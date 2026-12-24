@@ -144,11 +144,17 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 	require.NoError(t, err, "the check on a cluster that keeps answering; it said:\n%s", w.said())
 	assert.Equal(t, []string{
 		"disable_public_interface hel1", "enable_public_interface hel1",
-		"disable_public_interface fsn1", "poweroff gateway-fsn1", "poweroff node-fsn1",
-		"poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
-		"disable_public_interface nbg1", "poweroff node-nbg1", "poweron node-nbg1", "enable_public_interface nbg1",
-		"disable_public_interface hel1", "poweroff node-hel1", "poweron node-hel1", "enable_public_interface hel1",
-	}, sortedWithin(w.changes()), "one entrance out and back, then each location, and neither the jump host nor another run's node")
+		"detach_from_network api", "attach_to_network api 10.0.0.1",
+		"poweroff node-fsn1", "poweron node-fsn1", "poweroff node-nbg1", "poweron node-nbg1", "poweroff node-hel1", "poweron node-hel1",
+		"detach_from_network api", "disable_public_interface fsn1", "poweroff gateway-fsn1", "poweroff node-fsn1",
+		"attach_to_network api 10.0.0.1", "poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
+		"disable_public_interface nbg1", "poweroff gateway-nbg1", "poweroff node-nbg1",
+		"poweron gateway-nbg1", "poweron node-nbg1", "enable_public_interface nbg1",
+		"disable_public_interface hel1", "poweroff gateway-hel1", "poweroff node-hel1",
+		"poweron gateway-hel1", "poweron node-hel1", "enable_public_interface hel1",
+	}, sortedWithin(w.changes()), "one entrance, the API load balancer and each control-plane node out and back, then each location, "+
+		"and neither the jump host nor another run's node")
+	assert.Equal(t, []string{"10.0.0.51", "10.0.0.52"}, w.around, "the control-plane nodes the check read the API at, each one outside what was off")
 	for _, reading := range []string{
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org while it was off",
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org once it was on again",
@@ -169,6 +175,19 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 		"ready pods in each location while nbg1 is off, at ",
 		"  the Deployment web/front: fsn1 1, nbg1 0, hel1 1",
 		"ready pods in each location after hel1 came back, at ",
+		"the check reads the API at the control-plane node node-nbg1 while the API load balancer is off",
+		"a new pod ran in fsn1", "after the API load balancer was switched off",
+		"every node that stayed on was Ready throughout the outage of the API load balancer: node-fsn1, node-hel1, node-nbg1",
+		"every node that stayed on was Ready throughout the outage of the control-plane node node-hel1: node-fsn1, node-nbg1",
+		"every node that stayed on was Ready throughout the outage of fsn1: node-hel1, node-nbg1",
+		"the longest time without a heartbeat of node-hel1 while the API load balancer was off: ",
+		"the longest time without a heartbeat of node-nbg1 while fsn1 was off: ",
+		"while the API load balancer was off, the API from a pod in fsn1: 3 reads, 0 unanswered",
+		"while the control-plane node node-hel1 was off, the API from outside: ",
+		"the gateway 10.0.0.2 passed a pod's call on to Hetzner's API after the Update",
+		"the gateway 10.0.0.3 passed a pod's call on to Hetzner's API while fsn1 was off",
+		"from the start of the outage of fsn1 until it was over, the outside from a pod in nbg1: 3 reads, 0 unanswered",
+		"the cluster runs no Redis with Sentinel",
 	} {
 		assert.Contains(t, w.said(), reading, "a reading of the check")
 	}
@@ -211,6 +230,18 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 		"a part has two instances in one location after the Update": {[]string{"front piled up"},
 			[]string{"the Deployment web/front does not have a ready pod in every location after the Update: fsn1 1, nbg1 2, hel1 0"},
 			[]string{"ready pods in each location after hel1 came back"}},
+		"a node loses the API with its load balancer": {[]string{"a node goes with the API load balancer"},
+			[]string{"node-nbg1 was not Ready at the end of the outage of the API load balancer",
+				"node-nbg1 was not Ready at the end of the outage of fsn1"}, nil},
+		"no gateway passes a call on": {[]string{"the gateways pass nothing on"},
+			[]string{"the gateway 10.0.0.2 did not pass a pod's call on to Hetzner's API after the Update: 7 refused 000",
+				"the gateway 10.0.0.4 did not pass a pod's call on to Hetzner's API while nbg1 was off"}, nil},
+		"the pods reach no gateway at all": {[]string{"the pods reach no gateway"},
+			[]string{"NOT TAKEN: whether the gateway 10.0.0.3 passes a pod's call on to Hetzner's API while fsn1 was off"}, nil},
+		"the pods lose the outside for a moment, and a Sentinel names a new writer": {
+			[]string{"the pods lose the outside for a moment", "Redis runs Sentinel"}, nil,
+			[]string{"until it was over, the outside from a pod in nbg1 went unanswered from ",
+				"a Sentinel of cache/redis named 10.96.0.2 the writer "}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -257,21 +288,43 @@ func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatLeadsThroughALostGat
 	}
 }
 
-func TestZoneOutage_TakesNoFurtherLocationWhileOneIsNotBack(t *testing.T) {
-	w := newOutageWorld(t, "nbg1 stays off")
-	z := w.check(t)
-	z.times.recoverMost = 500 * time.Millisecond
+func TestZoneOutage_TakesNothingFurtherWhileAPartIsNotBack(t *testing.T) {
+	for name, c := range map[string]struct{ quirk, fails string }{
+		"a control-plane node": {"nbg1 stays off",
+			"the cluster did not become whole again after the outage of the control-plane node node-nbg1: the nodes node-nbg1 are not Ready"},
+		"the API load balancer, which the check then reads the API through again": {"the API load balancer stays off",
+			"the cluster did not become whole again after the outage of the API load balancer: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t, c.quirk)
+			z := w.check(t)
+			z.times.recoverMost = 500 * time.Millisecond
 
-	err := w.runCheck(t, z)
+			err := w.runCheck(t, z)
 
-	assert.ErrorContains(t, err, "the cluster did not become whole again after the outage of nbg1: the nodes node-nbg1 are not Ready", "the failure")
-	assert.ErrorContains(t, err, "NOT TAKEN: the outage of hel1", "the location after it")
-	assert.NotContains(t, w.changes(), "poweroff node-hel1", "the servers switched off")
+			assert.ErrorContains(t, err, c.fails, "the failure")
+			assert.ErrorContains(t, err, "NOT TAKEN: the outage of the control-plane node node-hel1", "the node after it")
+			assert.ErrorContains(t, err, "NOT TAKEN: the outage of hel1", "the last location")
+			assert.NotContains(t, w.changes(), "poweroff node-hel1", "the servers switched off")
+		})
+	}
+}
+
+func TestZoneOutage_LeavesTheAPILoadBalancerOnWhenNoNodeTakesTheChecksOwnWay(t *testing.T) {
+	w := newOutageWorld(t, "no node takes the check's tunnel")
+
+	err := w.runCheck(t, w.check(t))
+
+	assert.ErrorContains(t, err, "NOT TAKEN: the outage of the API load balancer: ", "the load balancer alone")
+	assert.ErrorContains(t, err, "NOT TAKEN: the API load balancer off during the outage of fsn1: ", "the load balancer with its location")
+	assert.ErrorContains(t, err, "the certificate names another address", "the reason")
+	assert.NotContains(t, w.changes(), "detach_from_network api", "what the check switched off")
+	assert.Contains(t, w.changes(), "poweroff node-hel1", "what the check went on to")
 }
 
 func TestZoneOutage_SwitchesOnAgainWhatHetznerRefusesForAMoment(t *testing.T) {
 	w := newOutageWorld(t)
-	w.refusals = map[string]int{"enable_public_interface hel1": 2, "poweron node-nbg1": 1}
+	w.refusals = map[string]int{"enable_public_interface hel1": 2, "attach_to_network api": 1, "poweron node-nbg1": 1}
 	z := w.check(t)
 
 	err := w.runCheck(t, z)
@@ -282,6 +335,7 @@ func TestZoneOutage_SwitchesOnAgainWhatHetznerRefusesForAMoment(t *testing.T) {
 	defer w.mu.Unlock()
 	assert.True(t, w.entrances[13].on, "the entrance in hel1 is on")
 	assert.True(t, w.servers[2].on, "the node in nbg1 is on")
+	assert.Equal(t, worldAPIPlace, w.apiAddress, "the API load balancer's address")
 }
 
 func TestZoneOutage_StopsAndKeepsTheRecordWhileAnEntranceIsNotOnAgain(t *testing.T) {
@@ -293,7 +347,7 @@ func TestZoneOutage_StopsAndKeepsTheRecordWhileAnEntranceIsNotOnAgain(t *testing
 	err := w.runCheck(t, z)
 
 	assert.ErrorContains(t, err, "FAILED: switching the entrance in hel1 on again", "the failure")
-	assert.ErrorContains(t, err, "NOT TAKEN: the outage of each location", "what the check left out")
+	assert.ErrorContains(t, err, "NOT TAKEN: the outage of each location, of each control-plane node and of the API load balancer", "what the check left out")
 	assert.Equal(t, []string{"disable_public_interface hel1"}, w.changes(), "what the check switched")
 	left, err := readJSON[switchedOff](z.offFile())
 	require.NoError(t, err)
@@ -382,16 +436,18 @@ func TestZoneOutage_TakesNoReadingOnAClusterThatDidNotStand(t *testing.T) {
 
 	z.check(t.Context(), a, false, nil)
 
-	assert.ErrorContains(t, z.end(t.Context(), nil), "NOT TAKEN: the outage of each location: the cluster did not stand")
+	assert.ErrorContains(t, z.end(t.Context(), nil),
+		"NOT TAKEN: the outage of each location, of each control-plane node and of the API load balancer: the cluster did not stand")
 	assert.Empty(t, w.changes(), "what the check switched")
 }
 
 func TestSwitchOn_ClearsARecordWhosePartsAreAllOnWithoutAskingHetznerToSwitchThemOn(t *testing.T) {
 	w := newOutageWorld(t)
-	w.refusals = map[string]int{"poweron node-nbg1": -1, "enable_public_interface nbg1": -1}
+	w.refusals = map[string]int{"poweron node-nbg1": -1, "enable_public_interface nbg1": -1, "attach_to_network api": -1}
 	z := w.check(t)
 	z.times.recoverMost = 500 * time.Millisecond
-	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12, 404}}))
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12, 404},
+		API: &networkPlace{Balancer: worldAPI, Network: 4, Address: worldAPIPlace}}))
 
 	err := z.switchOn(t.Context())
 
@@ -402,28 +458,45 @@ func TestSwitchOn_ClearsARecordWhosePartsAreAllOnWithoutAskingHetznerToSwitchThe
 
 func TestSwitchOn_WaitsForASwitchOffUnderWayBeforeItReadsWhatIsOn(t *testing.T) {
 	w := newOutageWorld(t)
-	w.goingOff = []int64{2, 12}
+	w.goingOff = []int64{2, 12, worldAPI}
 	z := w.check(t)
-	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2}, Entrances: []int64{12}}))
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2}, Entrances: []int64{12},
+		API: &networkPlace{Balancer: worldAPI, Network: 4, Address: worldAPIPlace}}))
 
 	err := z.switchOn(t.Context())
 
 	require.NoError(t, err)
-	assert.Equal(t, []string{"poweron node-nbg1", "enable_public_interface nbg1"}, w.changes(), "what was switched on")
+	assert.Equal(t, []string{"attach_to_network api 10.0.0.1", "poweron node-nbg1", "enable_public_interface nbg1"}, w.changes(), "what was switched on")
 	assert.Empty(t, w.goingOff, "the parts whose switch-off the run did not wait for")
 }
 
 func TestZoneOutageStart_SwitchesOnWhatAKilledRunLeftOff(t *testing.T) {
-	w := newOutageWorld(t)
-	w.servers[2].on, w.entrances[12].on = false, false
-	z := w.check(t)
-	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12}}))
+	balancer := &networkPlace{Balancer: worldAPI, Network: 4, Address: worldAPIPlace}
+	for name, c := range map[string]struct {
+		off      switchedOff
+		apiPlace string
+		want     []string
+	}{
+		"a location, one server of which Hetzner no longer holds": {switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12}},
+			worldAPIPlace, []string{"poweron node-nbg1", "enable_public_interface nbg1"}},
+		"the API load balancer":                       {switchedOff{API: balancer}, "", []string{"attach_to_network api 10.0.0.1"}},
+		"an API load balancer that never went off it": {switchedOff{API: balancer}, worldAPIPlace, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			w.apiAddress = c.apiPlace
+			w.servers[2].on, w.entrances[12].on = false, false
+			z := w.check(t)
+			require.NoError(t, writeJSON(z.offFile(), c.off))
 
-	err := z.start(t.Context(), builtCommits{})
+			err := z.start(t.Context(), builtCommits{})
 
-	require.NoError(t, err, "a server Hetzner no longer holds stops nothing")
-	assert.Equal(t, []string{"poweron node-nbg1", "enable_public_interface nbg1"}, w.changes(), "what the run switched")
-	assert.ErrorContains(t, z.end(t.Context(), nil), "NOT TAKEN: the reads during a whole Update: no earlier run left a standing cluster to update")
+			require.NoError(t, err, "the run's start")
+			assert.Equal(t, c.want, w.changes(), "what the run switched")
+			assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
+			assert.ErrorContains(t, z.end(t.Context(), nil), "NOT TAKEN: the reads during a whole Update: no earlier run left a standing cluster to update")
+		})
+	}
 }
 
 func TestZoneOutageStart_FailsTheRunOnOnePageReadThatFailedDuringTheUpdate(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -30,7 +31,7 @@ import (
 )
 
 type worldServer struct {
-	name, location, gateway string
+	name, location, address string
 	labels                  map[string]string
 	on                      bool
 }
@@ -47,6 +48,10 @@ type outageWorld struct {
 	servers   map[int64]*worldServer
 	entrances map[int64]*worldEntrance
 	route     string
+	// apiAddress is the API load balancer's address on the network, and empty while it is off it.
+	apiAddress string
+	// around are the control-plane nodes the check reached the API at itself.
+	around []string
 	// calls are the changes asked of Hetzner, in order.
 	calls   []string
 	objects map[string]object
@@ -64,7 +69,7 @@ type outageWorld struct {
 	broken map[string]bool
 	// refusals is how often Hetzner still refuses an action, named as calls names it; a negative number never ends.
 	refusals map[string]int
-	// goingOff are the servers and entrances that read on until the action that switches them off ends.
+	// goingOff are the servers and load balancers that read on until the action that switches them off ends.
 	goingOff []int64
 	// renamed is the reverse name an entrance comes back with, when set.
 	renamed string
@@ -75,12 +80,18 @@ func clusterLabels(role controlplane.Role) map[string]string {
 	return map[string]string{controlplane.KeyBlock: scratchBlock, controlplane.KeySubscription: label.subscription(), controlplane.KeyRole: string(role)}
 }
 
-// newOutageWorld holds one node, one page reader and one instance of the Deployment web/front in each location, and in
-// fsn1 the one instance of web/solo, which also holds the Lease web/leader, and the gateway of the outbound route.
+const (
+	worldAPI      = 30
+	worldAPIPlace = "10.0.0.1"
+)
+
+// newOutageWorld holds one node, one gateway, one page reader and one instance of the Deployment web/front in each
+// location, and in fsn1 the API load balancer and the one instance of web/solo, which also holds the Lease web/leader. The
+// outbound route leads through the gateway in fsn1.
 func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 	t.Helper()
-	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2", objects: map[string]object{},
-		version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{},
+	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2", apiAddress: worldAPIPlace,
+		objects: map[string]object{}, version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{},
 		refusals: map[string]int{}}
 	for _, b := range broken {
 		w.broken[b] = true
@@ -92,10 +103,13 @@ func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 	foreign := clusterLabels(controlplane.RoleNode)
 	foreign[controlplane.KeySubscription] = "sub_another"
 	w.servers[91] = &worldServer{name: "another run's node", location: "fsn1", labels: foreign, on: true}
-	w.servers[20] = &worldServer{name: "gateway-fsn1", location: "fsn1", gateway: "10.0.0.2", labels: clusterLabels(controlplane.RoleGateway), on: true}
 	for i, location := range controlplane.Locations {
 		id := int64(i + 1)
-		w.servers[id] = &worldServer{name: "node-" + location, location: location, labels: clusterLabels(controlplane.RoleNode), on: true}
+		w.servers[id+20] = &worldServer{name: "gateway-" + location, location: location, address: fmt.Sprintf("10.0.0.%d", id+1),
+			labels: clusterLabels(controlplane.RoleGateway), on: true}
+		w.servers[id] = &worldServer{name: "node-" + location, location: location, address: fmt.Sprintf("10.0.0.%d", id+50),
+			labels: clusterLabels(controlplane.RoleNode), on: true}
+		w.storeHeartbeat("node-" + location)
 		w.entrances[id+10] = &worldEntrance{location: location, address: fmt.Sprintf("203.0.113.%d", id+10), name: location + ".example.org",
 			labels: clusterLabels(controlplane.RoleIngress), on: true}
 		w.store("/api/v1/nodes/node-"+location, object{"metadata": object{"name": "node-" + location, "labels": object{components.ZoneLabel: location}},
@@ -113,6 +127,13 @@ func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 		"metadata": object{"name": components.MeshProbeNamespace, "namespace": components.MeshProbeNamespace}, "spec": object{"replicas": 1,
 			"template": object{"spec": object{"containers": []any{object{"image": "registry.example.org/web@sha256:abc"}}}}}})
 	w.placeSolo("fsn1")
+	if w.broken["Redis runs Sentinel"] {
+		for _, location := range controlplane.Locations {
+			path := "/api/v1/namespaces/cache/pods/redis-" + location
+			w.storePod("cache", "redis-"+location, "node-"+location, "StatefulSet", "redis", object{})
+			w.objects[path]["spec"].(object)["containers"] = []any{object{"name": "redis"}, object{"name": "sentinel"}}
+		}
+	}
 	return w
 }
 
@@ -128,6 +149,11 @@ func (w *outageWorld) storePod(namespace, name, node, kind, owner string, labels
 	w.store("/api/v1/namespaces/"+namespace+"/pods/"+name, object{
 		"metadata": object{"name": name, "namespace": namespace, "labels": labels, "ownerReferences": []any{object{"kind": kind, "name": owner, "controller": true}}},
 		"spec":     object{"nodeName": node}, "status": object{"phase": "Running", "conditions": readyIs(true)}})
+}
+
+func (w *outageWorld) storeHeartbeat(node string) {
+	w.store("/apis/coordination.k8s.io/v1/namespaces/kube-node-lease/leases/"+node, object{"metadata": object{"name": node, "namespace": "kube-node-lease"},
+		"spec": object{"holderIdentity": node, "renewTime": time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")}})
 }
 
 func (w *outageWorld) placeSolo(location string) {
@@ -157,13 +183,26 @@ func (w *outageWorld) location(at string) bool {
 	return false
 }
 
+func readsReady(o object) bool {
+	var held kubeObject
+	raw, _ := json.Marshal(o)
+	_ = json.Unmarshal(raw, &held)
+	return held.ready()
+}
+
 // follow brings the cluster in line with what is on at Hetzner.
 func (w *outageWorld) follow() {
 	for _, location := range controlplane.Locations {
 		on := w.location(location)
+		if w.apiAddress == "" && location == "nbg1" && w.broken["a node goes with the API load balancer"] {
+			on = false
+		}
+		if on {
+			w.storeHeartbeat("node-" + location)
+		}
 		for path, o := range maps.Clone(w.objects) {
 			spec, _ := o["spec"].(object)
-			if path != "/api/v1/nodes/node-"+location && spec["nodeName"] != "node-"+location {
+			if path != "/api/v1/nodes/node-"+location && spec["nodeName"] != "node-"+location || readsReady(o) == on {
 				continue
 			}
 			next := maps.Clone(o)
@@ -223,7 +262,7 @@ func (s *worldServer) hetzner(id int64) object {
 		status = hcloud.ServerStatusRunning
 	}
 	return object{"id": id, "name": s.name, "labels": s.labels, "status": status, "location": object{"name": s.location},
-		"private_net": []any{object{"network": 4, "ip": s.gateway}}}
+		"private_net": []any{object{"network": 4, "ip": s.address}}}
 }
 
 func (w *outageWorld) hetznerEntrance(id int64, e *worldEntrance) object {
@@ -233,6 +272,15 @@ func (w *outageWorld) hetznerEntrance(id int64, e *worldEntrance) object {
 	}
 	return object{"id": id, "name": e.location, "labels": e.labels, "location": object{"name": e.location},
 		"public_net": object{"enabled": e.on, "ipv4": object{"ip": address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}}
+}
+
+func (w *outageWorld) hetznerAPI() object {
+	networks := []any{}
+	if w.apiAddress != "" {
+		networks = append(networks, object{"network": 4, "ip": w.apiAddress})
+	}
+	return object{"id": worldAPI, "name": "api", "labels": clusterLabels(controlplane.RoleAPI), "location": object{"name": "fsn1"},
+		"private_net": networks, "public_net": object{"enabled": false, "ipv4": object{}, "ipv6": object{}}}
 }
 
 // endSwitchOff ends action when it is the one that switches a part in goingOff off, and takes w.mu as held.
@@ -246,6 +294,9 @@ func (w *outageWorld) endSwitchOff(action int64) {
 	}
 	if e := w.entrances[id]; e != nil {
 		e.on = false
+	}
+	if id == worldAPI {
+		w.apiAddress = ""
 	}
 	w.goingOff = slices.DeleteFunc(w.goingOff, func(other int64) bool { return other == id })
 }
@@ -274,6 +325,9 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 			if selected(e.labels, selector) && (e.on || !w.broken["an entrance goes with the public side"]) {
 				items = append(items, w.hetznerEntrance(id, e))
 			}
+		}
+		if selected(clusterLabels(controlplane.RoleAPI), selector) {
+			items = append(items, w.hetznerAPI())
 		}
 		list("load_balancers", items)
 		return
@@ -321,8 +375,31 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case entrance != nil && r.Method == http.MethodGet:
 		_ = json.NewEncoder(rw).Encode(object{"load_balancer": w.hetznerEntrance(id, entrance)})
 		return
+	case call[1] == "load_balancers" && id == worldAPI && r.Method == http.MethodGet:
+		_ = json.NewEncoder(rw).Encode(object{"load_balancer": w.hetznerAPI()})
+		return
 	case server != nil && refused(server.name), entrance != nil && refused(entrance.location):
 		return
+	case call[1] == "load_balancers" && id == worldAPI:
+		var place struct {
+			IP string `json:"ip"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&place)
+		if refused("api") {
+			return
+		}
+		if call[3] == "attach_to_network" && w.apiAddress != "" {
+			rw.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(rw, `{"error":{"code":"load_balancer_already_attached","message":"attached"}}`)
+			return
+		}
+		w.calls = append(w.calls, strings.TrimSpace(call[3]+" api "+place.IP))
+		if !w.broken["the API load balancer stays off"] {
+			w.apiAddress = place.IP
+		} else {
+			w.apiAddress = ""
+		}
+		w.follow()
 	case call[1] == "servers" && server != nil:
 		w.calls = append(w.calls, call[3]+" "+server.name)
 		server.on = call[3] == "poweron" && !(w.broken["nbg1 stays off"] && server.location == "nbg1")
@@ -378,7 +455,7 @@ func (w *outageWorld) serveKube(rw http.ResponseWriter, r *http.Request) {
 	case path == nil:
 		http.NotFound(rw, r)
 	case path[5] != "":
-		w.serveReaderLog(rw)
+		w.serveLog(rw, r, path[4])
 	case r.Method == http.MethodPatch:
 		var o object
 		if err := json.NewDecoder(r.Body).Decode(&o); err != nil {
@@ -466,18 +543,47 @@ func (w *outageWorld) react(path []string, o object) {
 	}
 }
 
-func (w *outageWorld) serveReaderLog(rw http.ResponseWriter) {
-	if w.broken["the readers log nothing"] {
+func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod string) {
+	now := time.Now()
+	switch {
+	case r.URL.Query().Get("container") == "sentinel":
+		fmt.Fprintf(rw, "%s 1:X +sdown master shared 10.96.0.1 6379\n%s 1:X +switch-master shared 10.96.0.1 6379 10.96.0.2 6379\n",
+			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	case strings.HasPrefix(pod, "gateway-port"):
+		passes, reached := "0 401", "60 no such authority 000"
+		if w.broken["the gateways pass nothing on"] || w.broken["the pods reach no gateway"] {
+			passes = "7 refused 000"
+		}
+		if w.broken["the pods reach no gateway"] {
+			reached = "28 timed out 000"
+		}
+		for i := range controlplane.Locations {
+			fmt.Fprintf(rw, "READ %d passes:10.0.0.%d 3 %s\nREAD %d reached:10.0.0.%d 3 %s\n", now.UnixMilli(), i+2, passes, now.UnixMilli(), i+2, reached)
+		}
+	case !w.broken["the readers log nothing"]:
+		for _, at := range []time.Time{now.Add(-30 * time.Second), now.Add(-4 * time.Millisecond), now.Add(-3 * time.Millisecond), now} {
+			status, outbound := "0 200", "0 404"
+			if w.broken["the pods lose the API"] && now.Sub(at) < time.Second {
+				status = "28 timed out 000"
+			}
+			if w.broken["the pods lose the outside for a moment"] && at != now && now.Sub(at) < time.Second {
+				outbound = "28 timed out 000"
+			}
+			fmt.Fprintf(rw, "READ %d page 3 0 200\nREAD %d api 4 %s\nREAD %d outbound 5 %s\n", at.UnixMilli(), at.UnixMilli(), status, at.UnixMilli(), outbound)
+		}
+	}
+}
+
+// balanced is the cluster's API behind its load balancer.
+func (w *outageWorld) balanced(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	off := w.apiAddress == ""
+	w.mu.Unlock()
+	if off {
+		http.Error(rw, "the API load balancer is off the network", http.StatusBadGateway)
 		return
 	}
-	now := time.Now()
-	for _, at := range []time.Time{now.Add(-30 * time.Second), now.Add(-4 * time.Millisecond), now.Add(-3 * time.Millisecond), now} {
-		status := "0 200"
-		if w.broken["the pods lose the API"] && now.Sub(at) < time.Second {
-			status = "28 timed out 000"
-		}
-		fmt.Fprintf(rw, "READ %d page 3 0 200\nREAD %d api 4 %s\nREAD %d outbound 5 0 404\n", at.UnixMilli(), at.UnixMilli(), status, at.UnixMilli())
-	}
+	w.serveKube(rw, r)
 }
 
 // github is the cluster repository, which Argo CD brings to the cluster when a file changes.
@@ -556,8 +662,9 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	secure := httptest.NewUnstartedServer(http.HandlerFunc(w.servePage))
 	secure.TLS = &tls.Config{GetCertificate: w.certificateFor}
 	secure.StartTLS()
-	hetzner, kube := httptest.NewServer(http.HandlerFunc(w.serveHetzner)), httptest.NewServer(http.HandlerFunc(w.serveKube))
-	for _, srv := range []*httptest.Server{plain, secure, hetzner, kube} {
+	hetzner, kube := httptest.NewServer(http.HandlerFunc(w.serveHetzner)), httptest.NewServer(http.HandlerFunc(w.balanced))
+	node := httptest.NewServer(http.HandlerFunc(w.serveKube))
+	for _, srv := range []*httptest.Server{plain, secure, hetzner, kube, node} {
 		t.Cleanup(srv.Close)
 	}
 	in := scratchInputs(false)
@@ -569,6 +676,15 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	z.gh.http = &http.Client{Transport: roundTrip(w.github)}
 	z.results.say = w.log
 	z.open = func(context.Context) (*access, error) { return &access{kube: kube.Client(), base: kube.URL}, nil }
+	z.openNode = func(_ context.Context, address string) (*access, error) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.broken["no node takes the check's tunnel"] {
+			return nil, errors.New("the certificate names another address")
+		}
+		w.around = append(w.around, address)
+		return &access{kube: node.Client(), base: node.URL}, nil
+	}
 	z.dial = func(ctx context.Context, network, address string) (net.Conn, error) {
 		target, err := netip.ParseAddrPort(address)
 		if err != nil {
@@ -587,7 +703,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	}
 	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
 	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
-		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
+		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, apiOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second}
 	return z
 }

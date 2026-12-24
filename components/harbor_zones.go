@@ -8,23 +8,32 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// HarborAcrossZones is manifests with each of Harbor's parts that runs three instances, its database among them, keeping
-// the instance of a lost zone for that zone on a cluster that takes pods in three, and leaves Harbor as it is for fewer.
+// HarborAcrossZones is manifests with Harbor's Redis placed one server in each of three zones of podZones, or as evenly
+// as two allow, and with each other part that runs three instances keeping the one of a lost zone for that zone where
+// there are three. It leaves Harbor as it is for fewer than two.
 func HarborAcrossZones(manifests []Manifest, podZones []string) ([]Manifest, error) {
+	zones := distinctZones(podZones)
 	i := slices.IndexFunc(manifests, func(m Manifest) bool { return m.Name == HarborName })
-	if i < 0 || len(distinctZones(podZones)) < mostCopies {
+	if i < 0 || len(zones) < fewestSpreadZones {
 		return manifests, nil
 	}
 	docs := splitDocuments(string(manifests[i].Bytes))
 	for at, doc := range docs {
+		if len(zones) < mostCopies {
+			break
+		}
 		edited, err := waitingForItsZone(doc)
 		if err != nil {
 			return nil, fmt.Errorf("keeping Harbor's instances one in each zone: %w", err)
 		}
 		docs[at] = edited
 	}
+	spread, onePerZone, err := harborRedis.spread([]byte(strings.Join(docs, "---\n")), zones)
+	if err != nil {
+		return nil, fmt.Errorf("spreading Harbor's Redis over the zones %v: %w", zones, err)
+	}
 	placed := slices.Clone(manifests)
-	placed[i].Bytes = []byte(strings.Join(docs, "---\n"))
+	placed[i].Bytes, placed[i].Spread = spread, onePerZone
 	return placed, nil
 }
 

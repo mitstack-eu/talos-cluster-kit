@@ -216,7 +216,7 @@ var harborPasswords = []harborPassword{
 
 // HarborImages are the images Harbor's pods start, which a cluster running Harbor mirrors.
 func HarborImages() []string {
-	images, err := Manifest{Name: HarborName, Bytes: harborChart}.Images()
+	images, err := Manifest{Name: HarborName, Bytes: slices.Concat(harborChart, []byte("\n---\n"), harborRedisServers)}.Images()
 	if err != nil {
 		panic(fmt.Sprintf("Harbor's rendered chart names an image the kit cannot read: %v", err))
 	}
@@ -343,8 +343,9 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"kit-placeholder-bucket", in.Bucket,
 		"kit-placeholder-subscription", subscription,
 	).Replace(chart)
-	// Harbor keeps its data in a PostgreSQL cluster, whose instances elect the one that writes.
-	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...), Votes: true}}, nil
+	// Harbor keeps its data in a PostgreSQL cluster and a Redis, whose instances each elect the one that writes.
+	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Votes: true,
+		Bytes: slices.Concat(setup, []byte("\n---\n"+chart+"\n---\n"), harborRedisServers)}}, nil
 }
 
 // keyLeases are the lease containers of the key Job's scheduled run and of a sync's run, which leases the bucket's key

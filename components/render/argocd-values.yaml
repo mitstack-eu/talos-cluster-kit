@@ -92,10 +92,6 @@ notifications:
   subscriptions:
     - recipients: [mitstack]
       triggers: [on-deployed, on-sync-failed, on-health-degraded]
-redis:
-  image:
-    repository: public.ecr.aws/docker/library/redis
-    tag: 8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
 configs:
   # Argo CD 3 keeps object health off the Application unless this is "true", and the node report reads it there.
   params:

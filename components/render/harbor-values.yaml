@@ -165,18 +165,12 @@ database:
     coreDatabase: app
     existingSecret: harbor-database-app
     sslmode: require
+# components/harbor/redis.yaml holds the three servers, and harbor-redis-values.yaml their settings.
 redis:
-  type: internal
-  podLabels:
-    mitstack.dev/app: harbor-redis
-  # The internal Redis takes no password. Naming a Secret here keeps the chart from writing an empty password into the
-  # registry's Secret, a Secret holding data that the release would keep out of the cluster repository.
+  type: external
   external:
+    addr: harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379
+    sentinelMasterSet: harbor
+    # The servers take no password. Naming a Secret here keeps the chart from writing an empty password into the
+    # registry's Secret, a Secret holding data that the release would keep out of the cluster repository.
     existingSecret: harbor-redis
-  internal:
-    image:
-      repository: docker.io/goharbor/valkey-photon
-      tag: v2.15.4@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f
-    resources:
-      requests: {cpu: 20m, memory: 64Mi}
-      limits: {cpu: 500m, memory: 256Mi}

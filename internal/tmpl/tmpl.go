@@ -22,6 +22,19 @@ func Execute(t *template.Template, data any) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+// WithoutCommentLines drops every comment-only line of a shell script after the first, since a script travels in a
+// server's user data, which Hetzner caps. It would drop such a line inside a heredoc too.
+func WithoutCommentLines(script string) string {
+	lines := strings.SplitAfter(script, "\n")
+	kept := []string{lines[0]}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}
+
 // Indent prefixes every non-empty line of s with n spaces, so a file sits inside a YAML block scalar.
 func Indent(n int, s string) string {
 	pad := strings.Repeat(" ", n)

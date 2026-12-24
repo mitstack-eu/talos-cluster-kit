@@ -38,12 +38,15 @@ const (
 	admissionCopies = 3
 )
 
-// spreadManifest is a manifest whose Deployments the release runs as copies in distinct zones.
+// spreadManifest is a manifest whose Deployments and StatefulSets the release runs as copies in distinct zones.
 type spreadManifest struct {
 	name string
 	// servedWith is the manifest a set must serve for it to carry this one, and an empty one means every set does.
-	servedWith  string
-	runsOn      runsOn
+	servedWith string
+	runsOn     runsOn
+	// fewestZones is how many zones it takes to spread these, and prepare the edit that comes first.
+	fewestZones int
+	prepare     func(manifest []byte) ([]byte, error)
 	deployments []spreadDeployment
 }
 
@@ -77,6 +80,17 @@ type spreadDeployment struct {
 	// beforeZones takes a node with no zone label too, since the labeller reaches the API server over a pod network that
 	// starts with this Deployment, and so keeps its copies apart by a rule such a node meets.
 	beforeZones bool
+	// statefulSet is whether name is a StatefulSet, which always stops an instance before it starts the next.
+	statefulSet bool
+	// ownBudget is whether the manifest holds a disruption budget for it, since no pod under two can be evicted.
+	ownBudget bool
+}
+
+func (d spreadDeployment) kind() string {
+	if d.statefulSet {
+		return "StatefulSet"
+	}
+	return "Deployment"
 }
 
 func onePerZone(names ...string) []spreadDeployment {
@@ -91,6 +105,7 @@ var spreadManifests = []spreadManifest{
 	{name: ciliumManifestName, runsOn: everyNode,
 		deployments: []spreadDeployment{{name: "cilium-operator", beforeZones: true}}},
 	{name: "argocd", deployments: onePerZone("argocd-server", "argocd-repo-server", "argocd-applicationset-controller")},
+	argoCDRedis,
 	{name: "kyverno", deployments: append(
 		onePerZone("kyverno-background-controller", "kyverno-cleanup-controller", "kyverno-reports-controller"),
 		spreadDeployment{name: "kyverno-admission-controller", fewestCopies: admissionCopies, keepsRollout: true})},
@@ -117,7 +132,7 @@ func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, 
 	for _, m := range spreadManifests {
 		nodes := s.nodesFor(m)
 		zones := nodes.zones(podZones, controlPlaneZones)
-		if len(zones) < fewestSpreadZones || m.servedWith != "" && !servesManifest(served, m.servedWith) {
+		if len(zones) < max(m.fewestZones, fewestSpreadZones) || m.servedWith != "" && !servesManifest(served, m.servedWith) {
 			continue
 		}
 		i := slices.IndexFunc(served, func(held Manifest) bool { return held.Name == m.name })
@@ -130,7 +145,7 @@ func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, 
 		}
 		served[i].Bytes = spread
 		if nodes == appNodes {
-			served[i].Spread = onePerZone
+			served[i].Spread = slices.Concat(served[i].Spread, onePerZone)
 		}
 	}
 	s.Served = served
@@ -184,35 +199,50 @@ func placesOf(docs []string, declares func(doc string) bool) []int {
 	return places
 }
 
-// spread is manifest with each Deployment of m rewritten for a cluster of zones, every other document as it was, and a
-// disruption budget for each at the end, beside those that run one copy in each zone.
+// spread is manifest with each Deployment and StatefulSet of m rewritten for a cluster of zones, every other document as
+// it was, and a disruption budget for each at the end, beside those that run one copy in each zone.
 func (m spreadManifest) spread(manifest []byte, zones []string) ([]byte, []ZoneSpread, error) {
+	if m.prepare != nil {
+		var err error
+		if manifest, err = m.prepare(manifest); err != nil {
+			return nil, nil, err
+		}
+	}
 	docs := splitDocuments(string(manifest))
-	places := placesOf(docs, declaresDeployment)
+	places := map[string][]int{"Deployment": placesOf(docs, declaresDeployment), "StatefulSet": placesOf(docs, declaresStatefulSet)}
 	var budgets []string
 	var onePerZone []ZoneSpread
 	for _, d := range m.deployments {
-		i, root, err := documentIn(docs, places, "Deployment", d.name)
+		i, root, err := documentIn(docs, places[d.kind()], d.kind(), d.name)
 		if err != nil {
 			return nil, nil, err
 		}
 		var built deployment
 		if err := root.Decode(&built); err != nil {
-			return nil, nil, fmt.Errorf("the Deployment %s: decoding: %w", d.name, err)
+			return nil, nil, fmt.Errorf("the %s %s: decoding: %w", d.kind(), d.name, err)
 		}
 		copies, budget, err := d.spread(built, root, len(zones))
 		if err != nil {
-			return nil, nil, fmt.Errorf("the Deployment %s: %w", d.name, err)
+			return nil, nil, fmt.Errorf("the %s %s: %w", d.kind(), d.name, err)
 		}
 		spread, err := marshal(root)
 		if err != nil {
 			return nil, nil, err
 		}
 		docs[i] = string(spread)
-		budgets = append(budgets, string(budget))
-		if copies == len(zones) {
-			onePerZone = append(onePerZone, ZoneSpread{Namespace: built.Metadata.Namespace, Deployment: d.name, Zones: zones})
+		if !d.ownBudget {
+			budgets = append(budgets, string(budget))
 		}
+		if copies != len(zones) {
+			continue
+		}
+		placed := ZoneSpread{Namespace: built.Metadata.Namespace, Zones: zones}
+		if d.statefulSet {
+			placed.StatefulSet = d.name
+		} else {
+			placed.Deployment = d.name
+		}
+		onePerZone = append(onePerZone, placed)
 	}
 	last := len(docs) - 1
 	docs[last] = strings.TrimRight(docs[last], "\n") + "\n"
@@ -254,7 +284,7 @@ func (d spreadDeployment) spread(built deployment, root *yaml.Node, zones int) (
 	if err := setValue(spec, "replicas", copies); err != nil {
 		return 0, nil, err
 	}
-	if !d.keepsRollout {
+	if !d.keepsRollout && !d.statefulSet {
 		if err := stopBeforeStart(spec, away); err != nil {
 			return 0, nil, err
 		}

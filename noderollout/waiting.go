@@ -21,19 +21,9 @@ const (
 // awaitedLocations is, by component, the location with no worker that one of its three instances waits for, of each
 // component of release that serves from its other two locations and is held up by nothing else read tells of.
 func awaitedLocations(release []components.Manifest, read report.Read) (map[string]string, error) {
-	nodes, err := read.NodeVersions()
-	if err != nil {
+	empty, err := emptyLocations(release, read)
+	if err != nil || len(empty) == 0 {
 		return nil, err
-	}
-	staffed := map[string]bool{}
-	for _, node := range nodes {
-		if node.Serving && !slices.Contains(node.Taints, components.ControlPlaneLabel) {
-			staffed[node.Zone] = true
-		}
-	}
-	// A worker that names no zone yet may stand in the one an instance waits for.
-	if staffed[""] {
-		return nil, nil
 	}
 	apps, err := read.Applications()
 	if err != nil {
@@ -51,11 +41,37 @@ func awaitedLocations(release []components.Manifest, read report.Read) (map[stri
 		if err != nil {
 			return nil, err
 		}
-		if location != "" && !staffed[location] {
+		if slices.Contains(empty, location) {
 			awaited[m.Name] = location
 		}
 	}
 	return awaited, nil
+}
+
+// emptyLocations is each location release runs an instance in that has no serving worker, and none while a worker names
+// no zone, since it may stand in any of them.
+func emptyLocations(release []components.Manifest, read report.Read) ([]string, error) {
+	nodes, err := read.NodeVersions()
+	if err != nil {
+		return nil, err
+	}
+	var staffed []string
+	for _, node := range nodes {
+		if node.Serving && !slices.Contains(node.Taints, components.ControlPlaneLabel) {
+			staffed = append(staffed, node.Zone)
+		}
+	}
+	if slices.Contains(staffed, "") {
+		return nil, nil
+	}
+	var empty []string
+	for _, m := range release {
+		for _, s := range m.Spread {
+			empty = append(empty, s.Zones...)
+		}
+	}
+	slices.Sort(empty)
+	return slices.DeleteFunc(slices.Compact(empty), func(location string) bool { return slices.Contains(staffed, location) }), nil
 }
 
 // awaitedLocation is the one location every unhealthy object of m waits for, and is empty while any is unhealthy for
@@ -68,12 +84,16 @@ func awaitedLocation(m components.Manifest, app report.Application, read report.
 	awaited := ""
 	for _, object := range unhealthy {
 		i := slices.IndexFunc(m.Spread, func(s components.ZoneSpread) bool {
-			return object.Kind == "Deployment" && s.Namespace == object.Namespace && s.Deployment == object.Name
+			return s.Namespace == object.Namespace && (object.Kind == "Deployment" && s.Deployment == object.Name || object.Kind == "StatefulSet" && s.StatefulSet == object.Name)
 		})
 		if i < 0 || !rollsOut(object) {
 			return "", nil
 		}
-		pods, readable, err := read.DeploymentPods(object.Namespace, object.Name)
+		podsOf := read.DeploymentPods
+		if object.Kind == "StatefulSet" {
+			podsOf = read.StatefulSetPods
+		}
+		pods, readable, err := podsOf(object.Namespace, object.Name)
 		if err != nil || !readable {
 			return "", err
 		}
@@ -86,16 +106,16 @@ func awaitedLocation(m components.Manifest, app report.Application, read report.
 	return awaited, nil
 }
 
-// rollsOut is whether Argo CD reads the Deployment as still starting its instances, or as having passed the deadline
-// for that, in Argo CD's own words.
-func rollsOut(deployment report.Resource) bool {
-	return deployment.Health == progressing ||
-		deployment.Health == degraded && deployment.Message == fmt.Sprintf("Deployment %q exceeded its progress deadline", deployment.Name)
+// rollsOut is whether Argo CD reads the workload as still starting its instances, or a Deployment as having passed the
+// deadline for that, in Argo CD's own words.
+func rollsOut(workload report.Resource) bool {
+	return workload.Health == progressing ||
+		workload.Health == degraded && workload.Message == fmt.Sprintf("Deployment %q exceeded its progress deadline", workload.Name)
 }
 
 // emptyLocation is the one of three zones that holds no pod, once the others hold a Ready one each and the only pod
 // left waits for a node, and is empty otherwise.
-func emptyLocation(zones []string, pods []report.DeploymentPod) string {
+func emptyLocation(zones []string, pods []report.WorkloadPod) string {
 	if len(zones) != instancesThatSpareTwo || len(pods) != len(zones) {
 		return ""
 	}
@@ -158,11 +178,38 @@ func (b Baseline) passWaiting(apps []report.Application, read report.Read) (stri
 	why := ""
 	if len(voting) > 0 {
 		why += fmt.Sprintf("; the instances of %s elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves", components.Series(voting))
+		held, err := b.whatHolds(voting, read)
+		if err != nil {
+			return "", err
+		}
+		why += held
 	}
 	if len(lost) > 0 {
 		why += fmt.Sprintf("; %s served as the rollout of zone %s started, and that zone has no Ready worker since", components.Series(lost), b.Zone)
 	}
 	return why, nil
+}
+
+// whatHolds names each unhealthy object of the components voting names, then each location with no worker and what to do.
+func (b Baseline) whatHolds(voting []string, read report.Read) (string, error) {
+	held := ""
+	for _, name := range voting {
+		unhealthy, _, err := read.UnhealthyResources(rollout.ApplicationPrefix + name)
+		if err != nil {
+			return "", err
+		}
+		for _, object := range unhealthy {
+			held += fmt.Sprintf("; %s %s/%s does not read Healthy", object.Kind, object.Namespace, object.Name)
+		}
+	}
+	empty, err := emptyLocations(b.Components, read)
+	if err != nil {
+		return "", err
+	}
+	for _, location := range empty {
+		held += fmt.Sprintf("; location %s has no Ready worker, so power its server on or add a worker there", location)
+	}
+	return held, nil
 }
 
 // NamesWaiting says which locations have no worker and which components of release wait there with one of their three

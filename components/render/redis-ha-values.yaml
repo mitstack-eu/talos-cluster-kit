@@ -1,0 +1,29 @@
+# What the Redis of Argo CD and of Harbor share: three servers, each with a Sentinel and a check for two that both write.
+# scripts/render-components.sh sets the images, and components/zones.go the zone rule of the release.
+# An instance starts without waiting for the one before it, since that one may wait for a zone without a worker.
+podManagementPolicy: Parallel
+hardAntiAffinity: false
+persistentVolume:
+  enabled: false
+rbac:
+  create: false
+redis:
+  config:
+    save: '""'
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+sentinel:
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 250m, memory: 64Mi}
+splitBrainDetection:
+  resources:
+    requests: {cpu: 5m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+init:
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+containerSecurityContext:
+  readOnlyRootFilesystem: true

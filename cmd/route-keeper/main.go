@@ -40,7 +40,6 @@ const (
 	accountDir = "/var/run/secrets/kubernetes.io/serviceaccount/"
 	// kubernetesTimeout stays well under the lock's length, so a try at an API server that is gone leaves time for another.
 	kubernetesTimeout = 5 * time.Second
-	actionPoll        = time.Second
 	longestRetry      = 10 * time.Second
 )
 
@@ -49,8 +48,9 @@ type pod struct {
 	kubernetes routekeeper.Kubernetes
 	name       string
 	gateways   routekeeper.Passthrough
-	// retry is the pause before the next pass after so many failed ones in a row.
-	retry func(failed int) time.Duration
+	limit      *routekeeper.Pause
+	// retry is the wait before the next pass, or the next look at a running change, after so many in a row.
+	retry func(count int) time.Duration
 	log   io.Writer
 }
 
@@ -104,7 +104,8 @@ func inCluster(log io.Writer) (pod, error) {
 		},
 		name:     name,
 		gateways: routekeeper.Passthrough{Port: components.CloudAPIPort},
-		retry:    func(failed int) time.Duration { return min(time.Duration(failed+1)*time.Second, longestRetry) },
+		limit:    &routekeeper.Pause{Now: time.Now},
+		retry:    func(count int) time.Duration { return min(time.Duration(count+1)*time.Second, longestRetry) },
 		log:      log,
 	}, nil
 }
@@ -160,8 +161,8 @@ func (p pod) cloudThrough(ctx context.Context, gateway netip.Addr) (routekeeper.
 		return nil, fmt.Errorf("reading the Hetzner token: %w", err)
 	}
 	return controlplane.NewAPI(token, components.RouteKeeperName, controlplane.Calls{
-		HTTP:        p.gateways.Client(gateway),
-		PollBackoff: func(int) time.Duration { return actionPoll },
+		HTTP:        p.limit.Client(p.gateways.Client(gateway)),
+		PollBackoff: p.retry,
 	}), nil
 }
 

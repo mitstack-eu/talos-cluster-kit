@@ -44,7 +44,7 @@ func (l runLabel) refuseForeign(what, name string, labels map[string]string) err
 	if l.ownsHetznerResource(labels) {
 		return nil
 	}
-	return fmt.Errorf("Hetzner holds a %s %s that no run labelled %s made, and the run would use it as its own: delete it "+
+	return fmt.Errorf("the %s %s at Hetzner is not one a run labelled %s made, and the run would use it as its own: delete it "+
 		"or choose another -label", what, name, l)
 }
 

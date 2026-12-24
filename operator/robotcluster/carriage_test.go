@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"maps"
 	"net/http"
-	"os"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -81,9 +80,7 @@ func builtHoldingLegacyFiles(t *testing.T, opts ...robotclustertest.Option) *rob
 	t.Helper()
 	e := builtBefore(subscribedOnHel1(t, append([]robotclustertest.Option{hostsPlatform(t)}, opts...)...))
 	for _, path := range rollout.LegacyFiles {
-		data, err := os.ReadFile(filepath.Join("testdata", "legacy-hosting", path))
-		require.NoError(t, err)
-		e.GitHub.Plant(e.Repo(), path, string(data))
+		e.GitHub.Plant(e.Repo(), path, string(testutil.ReadTestdata(t, filepath.Join("legacy-hosting", path))))
 	}
 	e.Progress()
 	return e

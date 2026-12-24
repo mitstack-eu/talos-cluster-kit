@@ -118,8 +118,8 @@ write_files:
       docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5
       docker.io/istio/ztunnel:1.32.1-distroless@sha256:9a372db65e04b6c864673db960f43855c18556aa662f88011dd04a99af63749e
       docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e
-      docker.io/otel/opentelemetry-collector-contrib:0.163.1@sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806
-      docker.io/rancher/local-path-provisioner:v0.0.37@sha256:e757967a5ec338f6a9b371c5a9688bedaa8c3578ea3dd4db329ea0084be0a86f
+      docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
+      docker.io/rancher/local-path-provisioner:v0.0.39@sha256:1032cd465cdc5be1a30ac0516d19faa853effcb8affba6b5a3d9c71779dc54a7
       factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:58b27e80fa4ee063c07fa1e18493632426a985afeab8a99f22477b3f8063ebb0
       factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81
       ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75
@@ -133,11 +133,11 @@ write_files:
       ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20.0-dbe58322286a@sha256:e2cfb2703a6fe980aebd14df6fb0dbf23e58871753e58a55205567d091a29d3b
       ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
-      public.ecr.aws/docker/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
+      public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
       quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
-      quay.io/cilium/cilium-envoy:v1.38.6-1791537840-00e749f11f69334c625e53fc1ce2fc6c7f34a51f@sha256:d6c8c0c91954d1885026d82a31b341f37dcd34a4b127fdaf1587e43ddd224cef
-      quay.io/cilium/cilium:v1.19.9@sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a
-      quay.io/cilium/operator-generic:v1.19.9@sha256:a234406be11ad1bb1d41b111fba2cfe81a099b6c26b2634af95f42f295d35655
+      quay.io/cilium/cilium-envoy:v1.38.9-1794525428-787f14010d2a4ee23e811891f59b40baf56d04cd@sha256:711f7c0b1653b84dec7dc9fc19333abc93a0283474e40e6cb542bfb0d7a2527b
+      quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
+      quay.io/cilium/operator-generic:v1.19.11@sha256:1844dfff32907db51b4dd929c2eea6612225f0fb5ce0394b511187f571c7e394
       registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
       registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3
       registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4
@@ -147,12 +147,12 @@ write_files:
       registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
   - path: /etc/mitstack-gateway/manifests.txt
     content: |
-      00-cilium.yaml 645b95b7eba1249183938ec873882b78288cd053d4377ba4f22525d2e9f60219 /usr/local/lib/mitstack/components/cilium/cilium.yaml
-      01-cilium-policy-crd.yaml 582273fd2b7d7238563ad2976ba36905ba818834ed71c58cad6e51bb4762088b /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
-      09-argocd.yaml 5f9322bcfd806d5507b66c5fb788a886faa39ee3f37f34f53427433d2fa3de2e /usr/local/lib/mitstack/components/argocd/argocd.yaml
+      00-cilium.yaml 35d99c1021701716a767990c2a50052a51a60ea90253fb0e3aa61969e614edab /usr/local/lib/mitstack/components/cilium/cilium.yaml
+      01-cilium-policy-crd.yaml a9d376e8522087ecbf4610ef36941c851e6fc199671c069d32f3f5307d5874c4 /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
+      09-argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
-      14-local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
+      14-local-path-provisioner.yaml 19f85ed2286cf99241c1ca32d50376d1aa86ba292c551e3e30b8b40703efc4c7 /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
       02-istio-base.yaml aea73571316ec96a2d7f6be804fb16c1d58c8408a776fcc2c125e47790fc05a0 /usr/local/lib/mitstack/components/istio/istio-base.yaml
       03-istiod.yaml 5be37f4c1c6846db0057a73ec72c6942582355c726cc793f1a09c064b81fed70 /usr/local/lib/mitstack/components/istio/istiod.yaml
       04-istio-cni.yaml cd5aa1e13a5eec112730d8af7e4d5a7c218a9f48e564edd077d11108fc157e5a /usr/local/lib/mitstack/components/istio/istio-cni.yaml
@@ -168,22 +168,9 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Prepares a gateway once its packages are installed: copies every image of the mirror list into the local registry by
-      # digest with the skopeo image tools.env pins, then copies talosctl, kubectl and every served manifest out of the tools
-      # image tools.env names, read from that registry by its digest, refusing a file whose sha256 differs from tools.env or
-      # the list. Only then does it write the completion file, which Caddy waits for. Each step runs within its tools.env
-      # bound. The gateway has no login, so a failure writes its stage and error to GATEWAY_CONSOLE and GATEWAY_ISSUE, then
-      # powers the gateway off.
-      # Usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>
-      #   images.txt holds one name:tag@sha256:digest per line, and manifests.txt
-      #   one "<file name> <sha256> <path in the tools image>" per line.
-      #   PREPARE_BIN_DIR names where the binaries go, /usr/local/bin by default.
-      # It exists so the nodes pull and fetch only from the gateway, while the
-      # gateway alone reaches the public registries, and only for pinned bytes.
       set -euo pipefail
 
       readonly registry=127.0.0.1:5000
-      # The tools container is created and never started, so nothing in the tools image runs on the gateway.
       readonly tools_container=mitstack-gateway-tools
       stage="its start"
       completion=
@@ -216,7 +203,6 @@ write_files:
       trap power_off_unless_complete EXIT
       trap 'exit 143' TERM
 
-      # check_bounded <status> <what did not happen> <bound> fails on a step's non-zero status, naming the bound it overran.
       check_bounded() {
         case $1 in
           0) ;;
@@ -225,7 +211,6 @@ write_files:
         esac
       }
 
-      # mirror_image <name:tag@digest> copies one image, its digest preserved, under its name and tag, within COPY_SECONDS.
       mirror_image() {
         local ref=$1 name_tag digest status=0
         stage="the copy of $ref"
@@ -236,7 +221,6 @@ write_files:
         check_bounded "$status" "$ref did not copy into the gateway's image mirror" "$COPY_SECONDS"
       }
 
-      # open_tools_image creates the tools container from TOOLS_IMAGE as the local registry holds it, by its digest.
       open_tools_image() {
         local name_tag=${TOOLS_IMAGE%@*} status=0
         stage="the read of $TOOLS_IMAGE from the gateway's image mirror"
@@ -245,8 +229,6 @@ write_files:
         check_bounded "$status" "$TOOLS_IMAGE did not read from the gateway's image mirror" "$EXTRACT_SECONDS"
       }
 
-      # extract_checked <path> <sha256> <dest> <mode> copies one file out of the tools container within EXTRACT_SECONDS, and
-      # writes it only once its bytes match.
       extract_checked() {
         local tmp status=0
         stage="the copy of $1 out of the tools image"
@@ -261,8 +243,6 @@ write_files:
         rm -f "$tmp"
       }
 
-      # install_from_tools_image <manifests.txt> <manifest dir> copies talosctl, kubectl and every served manifest out of the
-      # tools image, which the mirror holds by now.
       install_from_tools_image() {
         local bin_dir=${PREPARE_BIN_DIR:-/usr/local/bin} file sha256 path status=0
         open_tools_image
@@ -282,7 +262,6 @@ write_files:
       main() {
         [ "$#" -eq 5 ] || fail "usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>"
         completion=$5
-        # shellcheck source=/dev/null
         . "$1"
         if [ -z "${EXTRACT_SECONDS:-}" ] || [ -z "${COPY_SECONDS:-}" ]; then
           fail "tools.env names no bound for a copy"
@@ -306,16 +285,6 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Starts etcd on a cluster's first control-plane node from the gateway, either
-      # empty or restored from a snapshot. After a restore it deletes every Node
-      # object outside --keep, and on every exit it deletes the admin talosconfig and
-      # the kubeconfig derived from it.
-      # Usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]
-      #   BOOTSTRAP_WAIT_ATTEMPTS and BOOTSTRAP_WAIT_SECONDS bound the wait for the
-      #   restored API server, 60 attempts 5 seconds apart by default.
-      # It exists because the bootstrap call accepts only the os:admin role, so the
-      # credential lives on the gateway for this one call and never on a node, and
-      # because a restore onto new servers stalls until the old Node objects go.
       set -euo pipefail
 
       node="" talosconfig="" snapshot="" keep=()

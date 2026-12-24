@@ -135,7 +135,9 @@ held_account() {
   status=${answer##*$'\n'}
   case $status in
     200) jq -er '.data.username' <<<"${answer%$'\n'*}" || fail "OpenBao's answer names no account for the engine, so this Job changed nothing" ;;
-    404) ;;
+    # An engine that holds no account answers 404 without an error, and one OpenBao could not start answers it with one.
+    404) [ -z "${answer%$'\n'*}" ] || jq -e '.errors // [] | length == 0' <<<"${answer%$'\n'*}" >/dev/null ||
+      fail "OpenBao answered 404 to reading the engine's account, so this Job stops here: ${answer%$'\n'*}" ;;
     *) fail "OpenBao answered $status to reading the engine's account, so this Job changed nothing" ;;
   esac
 }

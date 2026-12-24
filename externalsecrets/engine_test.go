@@ -1,3 +1,6 @@
+//go:build enginecases
+
+// The cases come from the kit's root test alone, so this file builds only under the tag that test passes.
 package externalsecrets
 
 import (

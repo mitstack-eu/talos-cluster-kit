@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
-	"slices"
 	"strconv"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
@@ -77,7 +76,7 @@ func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (in
 	case err != nil:
 		return 0, netip.Addr{}, errors.Join(err, h.api.DeleteFirewall(ctx, fw.ID))
 	case len(servers) != 1:
-		return 0, netip.Addr{}, fmt.Errorf("Hetzner answered %d servers for the helper's one create", len(servers))
+		return 0, netip.Addr{}, fmt.Errorf("the helper's one create got %d servers from Hetzner", len(servers))
 	}
 	public, err := netip.ParseAddr(servers[0].PublicIPv4)
 	if err != nil || !public.Is4() {
@@ -117,27 +116,6 @@ func (h helperCloud) sweep(ctx context.Context) (int, error) {
 		}
 	}
 	return len(servers), nil
-}
-
-// standing is whether a helper or a helper firewall of the subscription stands that keep refuses.
-func (h helperCloud) standing(ctx context.Context, keep func(controlplane.Server) bool) (bool, error) {
-	selector := HelperSelector(h.block, h.subID)
-	servers, err := h.api.ListServers(ctx, selector)
-	if err != nil {
-		return false, fmt.Errorf("listing the helpers: %w", err)
-	}
-	var held []int64
-	for _, s := range servers {
-		if !keep(s) {
-			return true, nil
-		}
-		held = append(held, s.FirewallIDs...)
-	}
-	firewalls, err := h.api.ListFirewalls(ctx, selector)
-	if err != nil {
-		return false, fmt.Errorf("listing the helpers' firewalls: %w", err)
-	}
-	return slices.ContainsFunc(firewalls, func(fw controlplane.Firewall) bool { return !slices.Contains(held, fw.ID) }), nil
 }
 
 // PlatformMailboxes are the platform's mailboxes of subID, reached through the events callback the call carries.

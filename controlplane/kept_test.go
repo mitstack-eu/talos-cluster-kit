@@ -45,8 +45,7 @@ func (h *harness) lose(loc string) {
 }
 
 func TestPlane_AnUpgradesReplacementsMirrorAnImageOfTheReleaseBeforeThatARunningPodNamesAndOneACronJobsTemplateNames(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	current := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	release := h.mirrored(h.gatewayIn(controlplane.GatewayLocation))
 	h.relabelGateways("an-earlier-list")
@@ -63,8 +62,7 @@ func TestPlane_AnUpgradesReplacementsMirrorAnImageOfTheReleaseBeforeThatARunning
 }
 
 func TestPlane_ALostGatewaysRebuildLeavesOutAnImageNoPodAndNoTemplateNamesAnyMore(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	release := h.mirrored(h.gatewayIn(controlplane.GatewayLocation))
 	h.images = []report.ImageRef{earlierTools, nightlyExport}
 	h.lose("hel1")
@@ -96,8 +94,7 @@ func TestPlane_ALostGatewaysRebuildKeepsTheImagesAnUpgradesReplacementKeeps(t *t
 }
 
 func TestPlane_CreatesNoGatewayWhileTheNewestNodeReportPredatesTheLocationsLossAndNamesItsReceivedAt(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.images = []report.ImageRef{earlierTools}
 	h.reportsStopAt = h.now
 	newest := h.reportReceived()
@@ -121,8 +118,7 @@ func TestPlane_CreatesNoGatewayWhileTheNewestNodeReportPredatesTheLocationsLossA
 }
 
 func TestPlane_KeepsTheRecordOfALocationsLossWhileTheAttachOfItsNewGatewayRuns(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.lose("hel1")
 	for calls := 0; len(controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "hel1")) == 0; calls++ {
 		require.Less(t, calls, 50, "the gateway in hel1 was not rebuilt within 50 calls")
@@ -146,8 +142,7 @@ func TestPlane_KeepsTheRecordOfALocationsLossWhileTheAttachOfItsNewGatewayRuns(t
 }
 
 func TestPlane_CreatesNoGatewayFromANodeReportReceivedInTheSecondBeforeTheLossWasSeen(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.now = h.now.Truncate(reportEvery).Add(reportEvery + 500*time.Millisecond)
 	h.reportsStopAt = h.now
 	h.lose("hel1")
@@ -160,8 +155,7 @@ func TestPlane_CreatesNoGatewayFromANodeReportReceivedInTheSecondBeforeTheLossWa
 }
 
 func TestPlane_CreatesNoGatewayOnceNodesRunWhileTheClusterHasSentNoNodeReport(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) { return nil, nil }
 	h.lose("hel1")
 
@@ -176,8 +170,7 @@ func TestPlane_CreatesNoGatewayOnceNodesRunWhileTheClusterHasSentNoNodeReport(t 
 
 func TestPlane_LeavesOutAnUnresolvedTagAndAnImageOnARegistryTheNodesReachDirectlyAndNamesEachBesideWhatItKeeps(t *testing.T) {
 	const direct = "registry.example.com/acme/api:v1@sha256:3bc801a33ea83df414e1aeb962a52412835be99db28668ec25de73fdd4733804"
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.images = []report.ImageRef{earlierTools, {Image: "ghcr.io/acme/cleanup:latest"},
 		{Image: direct, Digest: "sha256:3bc801a33ea83df414e1aeb962a52412835be99db28668ec25de73fdd4733804"},
 		{Image: "nginx:1.27", Digest: "sha256:4b5e57f6eb2f42b9039b3d1e13929295f231749c510cbe341cd68036d9af97e2"},
@@ -208,8 +201,7 @@ func TestPlane_LeavesOutAnUnresolvedTagAndAnImageOnARegistryTheNodesReachDirectl
 func TestPlane_AnUpgradeReplacesNoGatewayWhileTheNewestNodeReportListsNoImages(t *testing.T) {
 	for _, plane := range planesInOneAndThreeLocations {
 		t.Run(plane.name, func(t *testing.T) {
-			h := newHarness(t, plane.option)
-			h.built()
+			h := builtHarness(t, plane.option)
 			h.relabelGateways("an-earlier-list")
 			h.noImageList = true
 			writes := h.cloud.Writes()
@@ -241,8 +233,7 @@ func TestPlane_AGatewayKeeping300ImagesStaysInsideHetznersUserDataLimit(t *testi
 		"a cluster that hosts the platform": {hosting, withReports},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, opts...)
-			h.built()
+			h := builtHarness(t, opts...)
 			t.Logf("the user data of the install's gateway with the etcd bootstrap is %d bytes",
 				len(h.cloud.UserData[h.gatewayIn(controlplane.GatewayLocation).ID]))
 			var want []string
@@ -260,8 +251,7 @@ func TestPlane_AGatewayKeeping300ImagesStaysInsideHetznersUserDataLimit(t *testi
 }
 
 func TestPlane_APlaneInOneLocationThatLostItsGatewayBuildsItsSuccessorKeepingTheImagesOfTheNewestNodeReportReceivedBeforeTheLossAndSettles(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	lost := h.gatewayIn(controlplane.GatewayLocation)
 	release := h.mirrored(lost)
 	h.images = []report.ImageRef{earlierTools, nightlyExport}
@@ -296,8 +286,7 @@ func TestPlane_APlaneInOneLocationThatLostItsGatewayRefusesWithGatewayImagesUnre
 		}, "the cluster has sent no node report"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneLocation)
-			h.built()
+			h := builtHarness(t, oneLocation)
 			tc.arrange(h)
 			h.lose(controlplane.GatewayLocation)
 			specs := len(h.cloud.ServerSpecs)
@@ -320,8 +309,7 @@ func TestPlane_APlaneInOneLocationThatLostItsGatewayRefusesWithGatewayImagesUnre
 }
 
 func TestPlane_APlaneInOneLocationThatLostItsGatewayBeforeItsNetworkHeldTheEnrolmentAndIssuerLabelsRefusesAndSaysToSubscribeAgain(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	h.builtByAnEarlierRelease()
 	h.lose(controlplane.GatewayLocation)
 	specs := len(h.cloud.ServerSpecs)

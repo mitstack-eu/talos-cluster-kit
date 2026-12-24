@@ -220,8 +220,7 @@ func TestPlane_TheWorkerBuilderGoesWithAClusterBuildThatFails(t *testing.T) {
 }
 
 func TestPlane_DeleteDeletesTheWorkerImage(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	require.Len(t, h.workerImages(), 1, "worker images before the delete")
 
 	require.NoError(t, h.plane.Delete(context.Background()))
@@ -281,8 +280,6 @@ func TestWorkerBuild_TheFingerprintChangesWithEachProfileFieldAnExtensionAndTheI
 		"isolates each CI job":  changed(func(b *controlplane.WorkerBuild) { b.Profile.IsolatesJobs = true }),
 		"is autoscaled":         changed(func(b *controlplane.WorkerBuild) { b.Profile.Autoscaled = true }),
 		"keeps apps on workers": changed(func(b *controlplane.WorkerBuild) { b.Profile.AppsOnWorkers = true }),
-		"forwards its logs":     changed(func(b *controlplane.WorkerBuild) { b.Profile.ForwardsLogs = true }),
-		"a Cockpit-bound plane": controlplane.Plane{Telemetry: testutil.TelemetryExport()}.WorkerBuild(),
 		"carries an extension": changed(func(b *controlplane.WorkerBuild) {
 			b.Extensions = append(b.Extensions, "ghcr.io/siderolabs/gvisor:20260101.0@sha256:"+strings.Repeat("1", 64))
 		}),
@@ -412,8 +409,7 @@ func (h *harness) rebuild(fingerprint string) {
 var rebuiltFingerprint = strings.Repeat("ab", 16)
 
 func TestPlane_AWorkerBuilderTheClusterSendsIsSnapshottedBesideTheEarlierImageWhichGoesOnceTheNewOneIsChosen(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 
 	h.rebuild(rebuiltFingerprint)
@@ -434,8 +430,7 @@ func TestPlane_AWorkerBuilderTheClusterSendsIsSnapshottedBesideTheEarlierImageWh
 }
 
 func TestPlane_AWorkerBuilderOrderIsCreatedOnceAndTheEarlierImageStaysChosenUntilItsSnapshotIsAvailable(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.rebuild(rebuiltFingerprint)
 	order, err := h.plane.WorkerBuilderOrder(context.Background(), h.read(), rebuiltFingerprint)
@@ -498,8 +493,7 @@ func TestCreateWorkerBuilder_OrdersNothingAndIsRetriedWhenHetznerSellsNoPoolType
 }
 
 func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnceNoneDoes(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	worker := h.cloud.NextID()
 	h.cloud.Servers[worker] = &controlplane.Server{ID: worker, Name: "pool-a", Location: "fsn1", Status: controlplane.ServerRunning,
@@ -517,8 +511,7 @@ func TestPlane_KeepsTheEarlierWorkerImageWhileACloudWorkerBootsItAndDeletesItOnc
 }
 
 func TestPlane_KeepsTheEarlierWorkerImageNoServerBootsUntilTheClusterAppliedTheNewOne(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.plane.WorkerImageApplied = false
 	h.rebuild(rebuiltFingerprint)
@@ -533,8 +526,7 @@ func TestPlane_KeepsTheEarlierWorkerImageNoServerBootsUntilTheClusterAppliedTheN
 }
 
 func TestPlane_ARebuildThatDoesNotFinishIsRefusedAndThePoolKeepsBootingTheEarlierImage(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	earlier := h.workerImages()[0]
 	h.buildTakes = 0
 	h.rebuild(rebuiltFingerprint)

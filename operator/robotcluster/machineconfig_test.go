@@ -59,8 +59,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	return e
 }
 
@@ -172,24 +171,22 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
 }
 
-func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAndGiveWorkersCrunOnlyOnOneWhoseRunnersIsolateJobs(t *testing.T) {
+func TestUpdate_HasTheRolloutGiveWorkersCrunOnlyOnAClusterWhoseRunnersIsolateJobs(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		opts               []robotclustertest.Option
-		forwards, isolates string
+		pool     robotclustertest.Option
+		isolates string
 	}{
-		"bound to a cockpit":         {opts: []robotclustertest.Option{boundToACockpit}, forwards: "true", isolates: "false"},
-		"runners isolating each job": {opts: []robotclustertest.Option{withRunners(isolatingPool)}, forwards: "false", isolates: "true"},
-		"runners sharing their node": {opts: []robotclustertest.Option{withRunners(sharedPool)}, forwards: "false", isolates: "false"},
+		"runners isolating each job": {pool: withRunners(isolatingPool), isolates: "true"},
+		"runners sharing their node": {pool: withRunners(sharedPool), isolates: "false"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := standingCluster(t, tc.opts...)
+			e := standingCluster(t, tc.pool)
 			behind(e)
 			reportAMinuteOn(e)
 			e.Observe()
@@ -199,7 +196,6 @@ func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAn
 			jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)])), "Job")
 			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
-			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
 			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
 		})
 	}
@@ -444,8 +440,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs, err := e.Settle()
-	require.NoError(t, err)
+	obs := settled(e)
 	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 }
 

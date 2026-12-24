@@ -3,7 +3,6 @@ package controlplane_test
 // A plane with runners reads the cluster unhealthy, naming the figures, while its servers hold no runner job.
 
 import (
-	"context"
 	"strings"
 	"testing"
 
@@ -26,13 +25,11 @@ func TestPlane_ReadsTheClusterUnhealthyNamingEachTypeThatHoldsNoRunnerJobAndARoo
 		{"a pool of at most no servers and no dedicated node that has reported", testutil.RunnerRoom(0), []string{"no server has room", "at most 0 servers"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, runners)
-			h.built()
+			h := builtHarness(t, runners)
 			h.plane.Runners.Room = tc.room
 
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+			cause, detail := h.unhealthy()
 
-			require.NoError(t, err)
 			assert.Equal(t, "a server type the Cloud pool lists has no room for one runner job, or the room of the Cloud pool and the reported dedicated servers adds up to none, so jobs wait for a runner that never starts; the detail names each type and its figures, so list a larger type or raise cloudPoolMax", cause,
 				"the platform's catalogue lists the cause word for word")
 			for _, want := range tc.want {
@@ -56,12 +53,10 @@ func listedPool(notOffered ...string) func(*harness) {
 const storedDetailBytes = 300
 
 func TestPlane_ReadsTheClusterUnhealthyLeadingWithTheSizeNoServerOnSaleHoldsSoTheEnginesCutCopyStillNamesIt(t *testing.T) {
-	h := newHarness(t, listedPool("cx43", "cx53"))
-	h.built()
+	h := builtHarness(t, listedPool("cx43", "cx53"))
 
-	cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+	cause, detail := h.unhealthy()
 
-	require.NoError(t, err)
 	assert.Equal(t, controlplane.CauseRunnerRoomShort, cause, "the cause, with %s", detail)
 	assert.True(t, strings.HasPrefix(detail, "large jobs wait"), "the detail leads with the size no server on sale holds: %s", detail)
 	stored := cause + ": " + detail
@@ -80,12 +75,10 @@ func TestPlane_ReadsNoRoomCauseForAPlaneWhoseServersHoldItsJobsOrThatRunsNoRunne
 		{"a plane without runners", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.built()
+			h := builtHarness(t, tc.opts...)
 
-			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+			cause, detail := h.unhealthy()
 
-			require.NoError(t, err)
 			assert.Empty(t, cause, "the cause, with %s: %s", tc.name, detail)
 		})
 	}

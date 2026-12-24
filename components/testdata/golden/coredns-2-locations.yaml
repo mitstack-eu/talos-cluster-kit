@@ -106,6 +106,8 @@ spec:
       nodeSelector:
         kubernetes.io/os: linux
       priorityClassName: system-cluster-critical
+      securityContext:
+        runAsNonRoot: true
       serviceAccountName: coredns
       tolerations:
       - effect: NoSchedule

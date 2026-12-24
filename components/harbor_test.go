@@ -29,6 +29,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -565,17 +566,19 @@ type fakeHarbor struct {
 	pulledBy       []string
 	anonymousPulls bool
 	// engineConfig is what OpenBao's Harbor engine holds at harbor/config, refuseConfig and refuseRead have OpenBao
-	// refuse writing or reading it, pingFails has the engine store a written account and then refuse it, noSecret has
-	// Harbor answer a new robot without its secret, refuseRobots has Harbor refuse listing robots, revoked records the
-	// engine account Job's token revoked, and openBaoCalls counts the calls OpenBao took.
-	engineConfig map[string]string
-	refuseConfig bool
-	pingFails    bool
-	refuseRead   bool
-	noSecret     bool
-	refuseRobots bool
-	revoked      bool
-	openBaoCalls int
+	// refuse writing or reading it, engineStopped has it answer as for an engine it could not start, pingFails has the
+	// engine store a written account and then refuse it, noSecret has Harbor answer a new robot without its secret,
+	// refuseRobots has Harbor refuse listing robots, revoked records the engine account Job's token revoked, and
+	// openBaoCalls counts the calls OpenBao took.
+	engineConfig  map[string]string
+	refuseConfig  bool
+	engineStopped bool
+	pingFails     bool
+	refuseRead    bool
+	noSecret      bool
+	refuseRobots  bool
+	revoked       bool
+	openBaoCalls  int
 	// updated names each project an update request wrote, in order.
 	updated []string
 }
@@ -700,6 +703,9 @@ func (h *fakeHarbor) openBao(w http.ResponseWriter, r *http.Request, body []byte
 		_ = json.NewEncoder(w).Encode(map[string]any{"auth": map[string]string{"client_token": token}})
 	case r.Header.Get("X-Vault-Token") != token || h.revoked || (route == "GET harbor/config" && h.refuseRead):
 		w.WriteHeader(http.StatusForbidden)
+	case strings.HasSuffix(route, " harbor/config") && h.engineStopped:
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = io.WriteString(w, `{"errors":["no handler for route \"harbor/config\". route entry found, but backend is nil."]}`)
 	case route == "GET harbor/config" && h.engineConfig != nil:
 		_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]string{"url": h.engineConfig["url"], "username": h.engineConfig["username"]}})
 	case route == "POST harbor/config" && !h.refuseConfig:
@@ -1208,6 +1214,53 @@ func TestHarbor_AListedRepositoryRunsTheEngineFromTheToolsImageInOpenBaosPluginD
 	assert.ErrorContains(t, err, "extraconfig-from-values.hcl", "a configuration the chart keeps under another key")
 }
 
+// Argo CD runs the engine's two Jobs, which Talos would apply as plain objects, on either side of OpenBao's rollout.
+func TestHarbor_NoOpenBaoMemberRollsUntilTheEnginesHashIsRegisteredAndEachSyncRunsTheRolloutWhole(t *testing.T) {
+	in := harborInputs()
+	in.Pushers = harborPushers
+	set, err := components.HostingServed().RunningHarborEngine(&in, testutil.ToolsImage)
+	require.NoError(t, err)
+	openBao := testutil.Manifest(t, "openbao", set.Served)
+	assert.NotContains(t, string(openBao.Bytes), "mitstack-openbao-engine-", "the objects Talos applies")
+	files, err := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/cluster",
+		Components: []components.Manifest{openBao}}.Files("acme/cluster")
+	require.NoError(t, err)
+	var hooks []testutil.ObjectRef
+	for _, job := range [][2]string{{"mitstack-node", "mitstack-openbao-engine-register"}, {"openbao", "mitstack-openbao-rollout"}, {"mitstack-node", "mitstack-openbao-engine-settle"}} {
+		hooks = append(hooks, testutil.ObjectRef{Group: "batch", Kind: "Job", Namespace: job[0], Name: job[1]})
+	}
+	for _, hook := range []testutil.ObjectRef{hooks[0], hooks[2]} {
+		assert.Equal(t, "BeforeHookCreation,HookSucceeded", testutil.Field(t, testutil.Named(t, testutil.Documents(t, files[0].Bytes), "Job", hook.Name), "metadata", "annotations",
+			"argocd.argoproj.io/hook-delete-policy"), "each sync runs %s anew, and leaves none that Argo CD lists and the read-back refuses", hook.Name)
+	}
+	for name, ran := range map[string]int{"nothing stops it": 3, "the registration fails": 1, "the members' rollout stops": 2} {
+		t.Run(name, func(t *testing.T) {
+			c := testutil.BuildCluster(t)
+			if ran < len(hooks) {
+				c.FailHook(hooks[ran-1])
+			}
+			committed := map[string][]byte{}
+			for _, f := range files {
+				committed[f.Path] = f.Bytes
+			}
+			c.Commit(committed)
+
+			c.Sync()
+
+			var want, got []string
+			for _, hook := range hooks[:ran] {
+				want = append(want, "run "+hook.String())
+			}
+			for _, step := range c.Steps(rollout.ApplicationPrefix + "openbao") {
+				if strings.HasPrefix(step, "run ") && strings.Contains(step, "/mitstack-openbao-") {
+					got = append(got, step)
+				}
+			}
+			assert.Equal(t, want, got, "the hooks the sync ran")
+		})
+	}
+}
+
 // The engine account Job's first run: each listed project exists, private, and OpenBao holds a robot account that
 // lists robots and creates and deletes them, pulling and pushing, in the listed projects alone.
 func TestHarbor_TheEngineAccountJobCreatesEachListedProjectAndWritesOpenBaoAnAccountManagingRobotsInThemAlone(t *testing.T) {
@@ -1341,6 +1394,10 @@ func TestHarbor_TheEngineAccountJobKeepsACurrentAccountReplacesAStaleOneAndDelet
 			current(t, harbor)
 			harbor.refuseRead = true
 		}, check: refused("OpenBao answered 403")},
+		{name: "OpenBao holds the current account and could not start the engine", prepare: func(t *testing.T, harbor *fakeHarbor) {
+			current(t, harbor)
+			harbor.engineStopped = true
+		}, check: refused("backend is nil")},
 		{name: "OpenBao refuses the account", prepare: func(_ *testing.T, harbor *fakeHarbor) {
 			harbor.refuseConfig = true
 		}, check: refused("OpenBao")},

@@ -366,7 +366,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS",
 		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
@@ -377,6 +377,14 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 // upgrades are the calls that start a node's Talos upgrade.
 func upgrades(calls []string) []string {
 	return slices.DeleteFunc(slices.Clone(calls), func(call string) bool { return !strings.Contains(call, " upgrade ") })
+}
+
+// requireExit fails t unless err is the exit of a run that ended with code.
+func requireExit(t *testing.T, err error, code int, msgAndArgs ...any) {
+	t.Helper()
+	var exit *exec.ExitError
+	require.ErrorAs(t, err, &exit, msgAndArgs...)
+	assert.Equal(t, code, exit.ExitCode(), msgAndArgs...)
 }
 
 // cordoned has each named node read unschedulable until an uncordon or a Talos upgrade's reboot clears it.
@@ -565,19 +573,17 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 	assert.NotContains(t, out, "the running configuration of", "the Job printed a node's configuration")
 }
 
-func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTheAPIServerVerifyKubelets(t *testing.T) {
-	for _, setting := range []string{"FORWARD_LOGS", "VERIFY_KUBELETS"} {
-		c := newCluster(t, threeNodes)
+func TestJob_ChangesNoNodeWhenItCannotTellWhetherToHaveTheAPIServerVerifyKubelets(t *testing.T) {
+	c := newCluster(t, threeNodes)
 
-		out, err := c.run(t, setting+"=yes")
+	out, err := c.run(t, "VERIFY_KUBELETS=yes")
 
-		require.Error(t, err)
-		assert.Contains(t, out, setting+" is yes, neither true nor false")
-		assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
-	}
+	require.Error(t, err)
+	assert.Contains(t, out, "VERIFY_KUBELETS is yes, neither true nor false")
+	assert.Empty(t, c.tools.Calls(t), "the calls of a Job that cannot tell how to render a node")
 }
 
-func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
+func TestJob_HasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
 	render := func(flags string) string { return "machine-config --release " + release + flags }
 	watch := func(name string) string {
@@ -591,7 +597,6 @@ func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKube
 		atRelease, verifying, want []string
 		fails                      bool
 	}{
-		{"a rollout that forwards logs", "FORWARD_LOGS=true", nil, nil, slices.Repeat([]string{render(" --forward-logs")}, 3), false},
 		{"every kubelet verified and no API server verifying", "VERIFY_KUBELETS=true", everyNode, nil, []string{render(" --verify-kubelets"), render(" --verify-kubelets"), wait("poc-cp1"), wait("poc-cp2")}, false},
 		{"every kubelet verified and every API server verifying", "VERIFY_KUBELETS=true", everyNode, control, []string{watch("poc-cp1"), watch("poc-cp2")}, false},
 		{"a retry after an API server verifying never read Ready", "VERIFY_KUBELETS=true;FAKE_APISERVER_STUCK=poc-cp1", everyNode, []string{"poc-cp1"}, []string{watch("poc-cp1")}, true},
@@ -679,9 +684,7 @@ func TestJob_ChangesNoNodeAfterARefusalOrANodeThatDoesNotComeUpAtTheRelease(t *t
 
 			out, err := c.run(t, strings.Split(tc.env, ";")...)
 
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit)
-			assert.Equal(t, tc.exit, exit.ExitCode(), "the Job's pod failure policy fails the Job on exit 3 without a retry")
+			requireExit(t, err, tc.exit, "the Job's pod failure policy fails the Job on exit 3 without a retry")
 			assert.Equal(t, tc.applies, applies(c.calls(t)), "the nodes that changed")
 			for _, name := range tc.names {
 				assert.Contains(t, out, name)
@@ -835,9 +838,7 @@ func TestJob_StopsTheZoneAtANodeWhoseKubeletDoesNotRunThePinnedKubernetesAfterIt
 
 	out, err := c.run(t, "FAKE_KUBELET_STUCK=10.0.0.4")
 
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, out)
-	assert.Equal(t, 1, exit.ExitCode())
+	requireExit(t, err, 1, out)
 	assert.Equal(t, []string{"talosctl -n 10.0.0.4 apply-config --mode no-reboot --file <rendered>"}, applies(c.calls(t)),
 		"the zone's next node took the configuration after the first one's kubelet stayed on its release")
 	assert.Contains(t, out, "poc-cp1 does not run Kubernetes "+pinned+" within 5s of taking the configuration")
@@ -1028,9 +1029,7 @@ func TestJob_ChangesNoNodeOfAZoneHoldingANodeOnAPlatformOrWithAnExtensionNoInsta
 
 		out, err := c.run(t)
 
-		var exit *exec.ExitError
-		require.ErrorAs(t, err, &exit, worker)
-		assert.Equal(t, 3, exit.ExitCode(), "a refusal the Job's pod failure policy fails the Job on without a retry")
+		requireExit(t, err, 3, "%s: a refusal the Job's pod failure policy fails the Job on without a retry", worker)
 		assert.Empty(t, applies(c.calls(t)), "a node's configuration changed")
 		assert.Empty(t, upgrades(c.calls(t)), "a node's Talos changed")
 		assert.Contains(t, out, refusal)
@@ -1121,9 +1120,7 @@ func TestJob_StopsTheZoneAtANodeThatCannotPullItsInstallerOrDoesNotComeUpAtThePi
 
 			out, err := c.run(t, tc.env, "UPGRADE_WAIT_SECONDS=1", "INSTALLERS=hcloud="+installer)
 
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit)
-			assert.Equal(t, 1, exit.ExitCode())
+			requireExit(t, err, 1)
 			assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first failed")
 			assert.Contains(t, out, tc.want)
 			assert.Equal(t, tc.left, c.node(t, "poc-cp1"), "the node is schedulable and unmarked unless its upgrade started")
@@ -1246,9 +1243,7 @@ func TestJob_StopsTheZoneAtANodeItsDrainCannotEmptyAndLeavesItAsSchedulableAsItF
 
 			out, err := c.run(t, "FAKE_DRAIN_FAILS=poc-cp1")
 
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit, out)
-			assert.Equal(t, 1, exit.ExitCode())
+			requireExit(t, err, 1, out)
 			assert.Equal(t, nodeState{Talos: "v1.13.4", Cordoned: tc.cordoned}, c.node(t, "poc-cp1"), "the node a failed drain leaves")
 			assert.Empty(t, upgrades(c.calls(t)), "a node whose drain failed, or the next one, was upgraded")
 			assert.Contains(t, out, "draining poc-cp1 failed with exit status 1, so its Talos stays as it is")
@@ -1296,9 +1291,7 @@ func TestJob_StopsAZoneNoNodeCarriesNamingTheZoneAndChangesNoNode(t *testing.T) 
 
 	out, err := c.run(t)
 
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, out)
-	assert.Equal(t, 1, exit.ExitCode())
+	requireExit(t, err, 1, out)
 	assert.Equal(t, []string{"kubectl get nodes -o json"}, c.calls(t), "a node changed although none carries the zone")
 	assert.Contains(t, out, "no node carries topology.kubernetes.io/zone=fsn1")
 }
@@ -1309,9 +1302,7 @@ func TestJob_StopsTheZoneAtANodeWhoseTalosReleaseCannotBeReadAndUpgradesNoNode(t
 
 	out, err := c.run(t, "FAKE_FAIL=get node/poc-cp1 -o jsonpath={.status.nodeInfo.osImage}")
 
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, out)
-	assert.Equal(t, 1, exit.ExitCode())
+	requireExit(t, err, 1, out)
 	assert.Empty(t, upgrades(c.calls(t)), "a node whose Talos release could not be read was upgraded")
 	assert.Contains(t, out, `reading the Talos release of poc-cp1 failed with exit status 1, so its Talos stays as it is. kubectl said: "error: the server is currently unable to handle the request"`)
 }
@@ -1322,9 +1313,7 @@ func TestJob_StopsTheZoneAtANodeThatDoesNotReadReadyAfterItsUpgradeAndUpgradesNo
 
 	out, err := c.run(t, "FAKE_DOWN_AFTER_UPGRADE=poc-cp1")
 
-	var exit *exec.ExitError
-	require.ErrorAs(t, err, &exit, out)
-	assert.Equal(t, 1, exit.ExitCode())
+	requireExit(t, err, 1, out)
 	assert.Len(t, upgrades(c.calls(t)), 1, "the zone's second node upgraded after the first did not read Ready")
 	assert.Contains(t, out, "poc-cp1 does not read Ready within 5s of naming "+release+" on Talos "+tools.Pin("TALOS_VERSION"))
 }
@@ -1400,9 +1389,7 @@ func TestJob_StopsTheZoneAtADisruptionBudgetThatAllowsNoDisruptionAgainOrBudgets
 
 		out, err := c.run(t, budgets, "FAKE_BUDGET_HELD=openbao/openbao")
 
-		var exit *exec.ExitError
-		require.ErrorAs(t, err, &exit, out)
-		assert.Equal(t, 1, exit.ExitCode())
+		requireExit(t, err, 1, out)
 		assert.Contains(t, out, "the disruption budget openbao/openbao allows no disruption within ")
 		assert.Contains(t, out, "error: timed out waiting for the condition on poddisruptionbudgets/openbao, so poc-cp2 keeps its configuration and its Talos",
 			"the stop quotes what kubectl answered")
@@ -1510,9 +1497,7 @@ func TestJob_KeepsAWorkerHeldBackFromCIJobsAndFailsWithoutARetryNamingWhyWhenIts
 
 			out, err := c.run(t, tc.env...)
 
-			var exit *exec.ExitError
-			require.ErrorAs(t, err, &exit, out)
-			assert.Equal(t, 3, exit.ExitCode(), "a stop the Job's pod failure policy fails the Job on, since each retry would reboot the worker again")
+			requireExit(t, err, 3, "a stop the Job's pod failure policy fails the Job on, since each retry would reboot the worker again: %s", out)
 			assert.Contains(t, out, tc.reason, "the stop names why the pod did not complete")
 			assert.Contains(t, out, "so poc-worker1 stays held back from CI jobs")
 			assert.Equal(t, nodeconfig.JobIsolationHold, c.node(t, "poc-worker1").Taints, "the worker keeps the hold")

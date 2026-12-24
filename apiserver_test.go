@@ -408,7 +408,7 @@ type apiServer struct {
 func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	t.Helper()
 	toolsImage := os.Getenv("TOOLS_IMAGE")
-	require.NotEmpty(t, toolsImage, "TOOLS_IMAGE names the tools image to run, as the tools image CI job builds it")
+	require.NotEmpty(t, toolsImage, "TOOLS_IMAGE names the tools image to run, as the Go template's image gate passes it to scripts/image-check.sh")
 	s := &apiServer{toolsImage: toolsImage, etcd: "mitstack-apiserver-check-" + strings.ToLower(rand.Text()[:8]), keys: sharedDir(t)}
 	s.writeKeys(t)
 	apiServer := s.etcd + "-apiserver"

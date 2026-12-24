@@ -69,8 +69,7 @@ func TestRelease_EachManifestGrantingAPatchOnJobsAppliesThePolicyLimitingItsAcco
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
 			require.NoError(t, h.converge())
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			release, err := plane.Release(h.read())
 

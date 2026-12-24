@@ -73,7 +73,7 @@ func newNPMUpstream(t *testing.T, packages ...npmPackage) *npmUpstream {
 			http.NotFound(w, r)
 			return
 		}
-		w.Write(body)
+		_, _ = w.Write(body)
 	}))
 	t.Cleanup(u.Close)
 	return u

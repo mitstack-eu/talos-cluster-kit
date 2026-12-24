@@ -33,3 +33,15 @@ func Indent(n int, s string) string {
 	}
 	return strings.Join(lines, "\n")
 }
+
+// WithoutCommentLines drops each comment-only line but the first, a heredoc's too, to fit Hetzner's user data cap.
+func WithoutCommentLines(script string) string {
+	lines := strings.SplitAfter(script, "\n")
+	kept := []string{lines[0]}
+	for _, line := range lines[1:] {
+		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
+			kept = append(kept, line)
+		}
+	}
+	return strings.Join(kept, "")
+}

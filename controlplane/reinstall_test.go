@@ -48,8 +48,7 @@ func enrolledOnce(h *harness) {
 func builtFromAnEarlierRelease(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
 	controlplane.SwapToolsImage(t, earlierToolsImage)
-	h := newHarness(t, append([]func(*harness){sequential, neverEnrolled}, opts...)...)
-	h.built()
+	h := builtHarness(t, append([]func(*harness){sequential, neverEnrolled}, opts...)...)
 	controlplane.SwapToolsImage(t, recordedToolsImage)
 	return h
 }

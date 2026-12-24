@@ -212,14 +212,14 @@ func trustedProxySender(manifest []byte) (netip.Addr, error) {
 	}
 	trusted := byEntryPoint[proxyEntryPoints[0]]
 	if len(matches) != len(proxyEntryPoints) || slices.ContainsFunc(proxyEntryPoints, func(e string) bool { return byEntryPoint[e] != trusted }) {
-		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers as %v, want %v trusting the same one host", byEntryPoint, proxyEntryPoints)
+		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers as %v, want %v trusting the same one host", byEntryPoint, proxyEntryPoints)
 	}
 	prefix, err := netip.ParsePrefix(trusted)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers from %q: %w", trusted, err)
+		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers from %q: %w", trusted, err)
 	}
 	if !prefix.IsSingleIP() {
-		return netip.Addr{}, fmt.Errorf("Traefik's render trusts PROXY headers from %s, want the ingress load balancer's address alone", prefix)
+		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers from %s, want the ingress load balancer's address alone", prefix)
 	}
 	return prefix.Addr(), nil
 }
@@ -255,15 +255,15 @@ func (s Set) traefik() int {
 // onePublishable is the one address Traefik can write, since its ingress endpoint takes a single one.
 func onePublishable(addresses []netip.Addr) (netip.Addr, error) {
 	if len(addresses) == 0 {
-		return netip.Addr{}, errors.New("Traefik publishes the cluster's ingress address on every Ingress, and the set is given no address")
+		return netip.Addr{}, errors.New("the ingress controller, Traefik, publishes the cluster's ingress address on every Ingress, and the set is given no address")
 	}
 	for _, address := range addresses {
 		if !address.IsValid() || address.IsUnspecified() {
-			return netip.Addr{}, fmt.Errorf("Traefik cannot publish %s as an Ingress's address, since it names no host", address)
+			return netip.Addr{}, fmt.Errorf("the ingress controller, Traefik, cannot publish %s as an Ingress's address, since it names no host", address)
 		}
 	}
 	if len(addresses) > 1 {
-		return netip.Addr{}, fmt.Errorf("Traefik writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], joinAddrs(addresses[1:]))
+		return netip.Addr{}, fmt.Errorf("the ingress controller, Traefik, writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], joinAddrs(addresses[1:]))
 	}
 	return addresses[0], nil
 }

@@ -18,7 +18,7 @@ import (
 
 func TestToolsImage_MachineConfigPrintsTheConfigurationAReleaseGivesTheRunningNodeOnItsStdin(t *testing.T) {
 	built := os.Getenv("TOOLS_IMAGE")
-	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to run, as the tools image CI job builds it")
+	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to run, as the Go template's image gate passes it to scripts/image-check.sh")
 	const release = "sha256:5f0c1b2a3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcd"
 	cluster := testutil.NewCluster(t)
 	running, err := nodeconfig.Render(cluster, nodeconfig.Node{})

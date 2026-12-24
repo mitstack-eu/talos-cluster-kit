@@ -195,6 +195,7 @@ func TestCollector_MasksAFixtureTokenPasswordAndEmailInASpanAndItsEventAndDropsI
 	unsafe.Attributes = append(unsafe.Attributes, stringAttribute("enduser.note", "paid by "+pushedEmail),
 		stringAttribute("db.statement", "UPDATE users SET password="+password),
 		stringAttribute("rpc.message", "Bearer "+token),
+		stringAttribute("shop.api_key", password), stringAttribute("shop.passwd", password), stringAttribute("shop.privateKey", password),
 		stringAttribute("http.request.body", `{"card":"4111111111111111"}`),
 		stringAttribute("url.query", "session="+marker),
 		stringAttribute("http.request.header.authorization", "Bearer "+token),
@@ -262,7 +263,7 @@ func startPushRig(t *testing.T, shopIsTheHost bool) pushRig {
 	server.admin(t, nil, "patch", "pod", "shop-web", "-n", "app-shop", "--subresource=status", "--type=merge",
 		"-p", `{"status":{"phase":"Running","podIP":"`+shop.String()+`","podIPs":[{"ip":"`+shop.String()+`"}]}}`)
 	docs := withDebugExporter(t, testutil.Documents(t, rendered))
-	rig.collector = startCollector(t, server, docs, "node", map[string]string{"pods": sharedDir(t)}, rig.backend.caDir, rig.pushToken)
+	rig.collector = startCollector(t, server, docs, "node", map[string]string{"logs": sharedDir(t)}, rig.backend.caDir, rig.pushToken)
 	rig.collector.await(t, time.Minute, "Everything is ready")
 	rig.receiver = "http://" + node.String() + ":4318"
 	return rig
@@ -543,7 +544,7 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 	} {
 		docs := testutil.Documents(t, rendered)
 		image := testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string)
-		for _, which := range []string{"node", "cluster", "host"} {
+		for _, which := range []string{"node", "cluster"} {
 			t.Run(name+"/"+which, func(t *testing.T) {
 				dir := sharedDir(t)
 				writeFiles(t, dir, map[string][]byte{"config.yaml": []byte(collectorConfig(t, docs, which))})
@@ -918,7 +919,7 @@ func startKubeletRig(t *testing.T, certificate func(*apiServer) kubeletCertifica
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	kubeletDir := server.startKubelet(t, certificate(server), "10250", map[string][]byte{"stats/summary": kubeletSummary(0), "pods": []byte(kubeletPods)})
-	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": sharedDir(t)}, backend.caDir, rand.Text())
+	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"logs": sharedDir(t)}, backend.caDir, rand.Text())
 	return kubeletRig{collector: collector, backend: backend, kubeletDir: kubeletDir}
 }
 
@@ -968,22 +969,9 @@ func shipContainerLogLine(t *testing.T, message string) shipped {
 // the node copy as shipContainerLogLine runs it, and returns the record the backend received for each, in their order.
 func shipContainerLogLines(t *testing.T, podLogsDir string, messages ...string) []shipped {
 	t.Helper()
-	server := startAPIServer(t)
-	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
-	export := testutil.TelemetryExport()
-	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
-	rendered := renderedCollector(t, components.Default(), export)
-	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
-	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
-
-	logs := sharedDir(t)
-	podLogs := filepath.Join(logs, podLogsDir)
-	require.NoError(t, os.MkdirAll(podLogs, 0o755))
-	logFile := filepath.Join(podLogs, "0.log")
-	require.NoError(t, os.WriteFile(logFile, []byte(containerdLine("a line the Collector finds when it starts")), 0o644))
-	pushToken := rand.Text()
-	collector := startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"pods": logs}, backend.caDir, pushToken)
-	collector.await(t, time.Minute, "Started watching file", "/var/log/pods/"+podLogsDir+"/0.log")
+	logFile := filepath.Join("pods", podLogsDir, "0.log")
+	node := startNodeCopy(t, map[string]string{logFile: containerdLine("a line the Collector finds when it starts")})
+	node.collector.await(t, time.Minute, "Started watching file", "/var/log/"+logFile)
 
 	markers := make([]string, len(messages))
 	var lines strings.Builder
@@ -991,29 +979,70 @@ func shipContainerLogLines(t *testing.T, podLogsDir string, messages ...string) 
 		markers[i] = rand.Text()
 		lines.WriteString(containerdLine(message + " line=" + markers[i]))
 	}
-	file, err := os.OpenFile(logFile, os.O_APPEND|os.O_WRONLY, 0)
-	require.NoError(t, err)
-	_, err = file.WriteString(lines.String())
-	require.NoError(t, errors.Join(err, file.Close()))
+	node.append(t, logFile, lines.String())
+	got, _ := node.awaitEach(t, markers)
+	return got
+}
 
-	got := make([]shipped, len(messages))
-	left := len(messages)
+// nodeCopy is the node copy running as its DaemonSet runs it, over a directory that stands in for the node's /var/log.
+type nodeCopy struct {
+	backend         otlpBackend
+	collector       *followedContainer
+	logs, pushToken string
+}
+
+// startNodeCopy starts the node copy on a node whose /var/log holds files, each by its path there.
+func startNodeCopy(t *testing.T, files map[string]string) nodeCopy {
+	t.Helper()
+	server := startAPIServer(t)
+	node := nodeCopy{backend: startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway")), logs: sharedDir(t), pushToken: rand.Text()}
+	export := testutil.TelemetryExport()
+	export.MetricsEndpoint, export.LogsEndpoint = node.backend.url+"/otlp/v1/metrics", node.backend.url+"/otlp/v1/logs"
+	rendered := renderedCollector(t, components.Default(), export)
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
+	for name, text := range files {
+		path := filepath.Join(node.logs, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+		require.NoError(t, os.WriteFile(path, []byte(text), 0o644))
+	}
+	node.collector = startCollector(t, server, testutil.Documents(t, rendered), "node", map[string]string{"logs": node.logs}, node.backend.caDir, node.pushToken)
+	return node
+}
+
+func (n nodeCopy) append(t *testing.T, name, text string) {
+	t.Helper()
+	file, err := os.OpenFile(filepath.Join(n.logs, name), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	require.NoError(t, err)
+	_, err = file.WriteString(text)
+	require.NoError(t, errors.Join(err, file.Close()))
+}
+
+// awaitEach waits until the backend holds one record of each marker, and returns those in the markers' order beside the
+// body of every other record it received.
+func (n nodeCopy) awaitEach(t *testing.T, markers []string) ([]shipped, []string) {
+	t.Helper()
+	got, others := make([]shipped, len(markers)), []string(nil)
 	deadline := time.NewTimer(time.Minute)
 	defer deadline.Stop()
-	for left > 0 {
+	for left := len(markers); left > 0; {
 		select {
-		case record := <-backend.records:
-			if i := slices.IndexFunc(markers, func(marker string) bool { return strings.Contains(record.body, marker) }); i >= 0 {
-				require.Empty(t, got[i].body, "a second record of the line %q", messages[i])
-				record.pushToken = pushToken
-				got[i] = record
-				left--
+		case record := <-n.backend.records:
+			text := record.body + record.recordAttributes["content"]
+			i := slices.IndexFunc(markers, func(marker string) bool { return strings.Contains(text, marker) })
+			if i < 0 {
+				others = append(others, record.body)
+				continue
 			}
+			require.Nil(t, got[i].attributes, "a second record of the line %q", text)
+			record.pushToken = n.pushToken
+			got[i] = record
+			left--
 		case <-deadline.C:
-			require.FailNow(t, "the backend received no record of each line in a minute", "it received %+v, and the Collector printed:\n%s", got, collector.log())
+			require.FailNow(t, "the backend received no record of each line in a minute", "it received %+v, and the Collector printed:\n%s", got, n.collector.log())
 		}
 	}
-	return got
+	return got, others
 }
 
 func containerdLine(text string) string {
@@ -1030,7 +1059,7 @@ func renderedCollector(t *testing.T, set components.Set, export components.Telem
 
 func collectorWorkload(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
+	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
 	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
 }
 
@@ -1039,43 +1068,337 @@ func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]
 	return testutil.Field(t, collectorWorkload(t, docs, which), "spec", "template", "spec").(map[string]any)
 }
 
-func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithTheirNodeAndServiceAndMasked(t *testing.T) {
-	backend := startOTLPBackend(t, netip.MustParseAddr("127.0.0.1"))
-	export := testutil.TelemetryExport()
-	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
-	collector := runCollector(t, testutil.Documents(t, renderedCollector(t, components.Default(), export)), "host",
-		"mitstack-telemetry-host-check-"+strings.ToLower(rand.Text()[:8]), map[string]string{}, backend.caDir, rand.Text(), "--network", "host")
-	collector.await(t, time.Minute, "Everything is ready")
-	token, at := "ghp_"+rand.Text(), time.Date(2026, 12, 9, 10, 4, 5, 123456789, time.UTC)
+// talosLines are a line of each format the files Talos keeps under /var/log hold, as the source of the program that writes
+// it has it, with the service it comes from, the level and the fields its record carries, and the body that record has
+// where that is not the line itself.
+var talosLines = []struct {
+	format, file, service string
+	level                 logspb.SeverityNumber
+	line                  func(at time.Time, text string) string
+	fields                []string
+	body                  func(at time.Time, text string) string
+}{
+	{"etcd's zap JSON", "etcd.log", "etcd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+		return fmt.Sprintf(`{"level":"warn","ts":"%s","caller":"etcdserver/raft.go:416","msg":"%s"}`, at.Format("2006-01-02T15:04:05.000000Z07:00"), text)
+	}, []string{"caller"}, textAlone},
+	{"the kubelet's JSON", "kubelet.log", "kubelet", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+		return fmt.Sprintf(`{"ts":%d.4567,"caller":"kubelet/kubelet.go:2405","msg":" %s","err":"not found\n","v":0}`, at.UnixMilli(), text)
+	}, []string{"caller", "v"}, func(_ time.Time, text string) string { return text + ": not found" }},
+	{"the kubelet's klog text", "kubelet.log.1", "kubelet", logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, func(at time.Time, text string) string {
+		return fmt.Sprintf(`E%s %7d server.go:310] "%s" err="not found"`, at.Format("0102 15:04:05.000000"), 1, text)
+	}, nil, nil},
+	{"Go's log package, as machined uses it", "machined.log", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+		return at.Format("2006/01/02 15:04:05.000000") + " [talos] " + text
+	}, nil, nil},
+	{"machined's zap console", "machined.log.1", "machined", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
+		return at.Format("2006/01/02 15:04:05.000000 2006-01-02T15:04:05.000Z0700") + " \x1b[34mINFO\x1b[0m " + text
+	}, nil, nil},
+	{"controller-runtime's zap console with fields", "controller-runtime.log", "controller-runtime", logspb.SeverityNumber_SEVERITY_NUMBER_INFO, func(at time.Time, text string) string {
+		return at.Format("2006-01-02T15:04:05.000Z0700") + " INFO " + text + ` {"component": "controller-runtime"}`
+	}, []string{"component"}, func(at time.Time, text string) string {
+		return at.Format("2006-01-02T15:04:05.000Z0700") + " INFO " + text
+	}},
+	{"registryd's zap console", "registryd.log", "registryd", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+		return at.Format("2006-01-02T15:04:05.000Z0700") + " \x1b[33mWARN\x1b[0m " + text
+	}, nil, nil},
+	{"containerd's logrus text", "cri.log.1", "cri", logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, func(at time.Time, text string) string {
+		return fmt.Sprintf(`time="%s" level=error msg="%s"`, at.Format("2006-01-02T15:04:05.000000000Z07:00"), text)
+	}, nil, nil},
+	{"a kernel message", "kernel.log", "kernel", logspb.SeverityNumber_SEVERITY_NUMBER_WARN, func(at time.Time, text string) string {
+		return "kern: warning: [" + at.Format(time.RFC3339Nano) + "]: " + text
+	}, nil, nil},
+	{"a kernel audit record", "auditd.log", "auditd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+		return fmt.Sprintf("type=AVC msg=audit(%d.%03d:45): %s", at.Unix(), at.Nanosecond()/int(time.Millisecond), text)
+	}, nil, nil},
+	{"syslogd's JSON", "syslogd.log", "syslogd", logspb.SeverityNumber_SEVERITY_NUMBER_UNSPECIFIED, func(at time.Time, text string) string {
+		return fmt.Sprintf(`{"content":"%s","facility":0,"severity":6,"tag":"iscsid","timestamp":"%s"}`, text, at.Format(time.RFC3339Nano))
+	}, []string{"content", "facility", "severity", "tag", "timestamp"}, func(time.Time, string) string { return "" }},
+}
 
-	// Talos sends a kernel line as the service kernel, with the line's facility, level and time ahead of its text.
-	for service, prefix := range map[string]string{"etcd": "", "kernel": "kern: warning: [" + at.Format(time.RFC3339Nano) + "]: "} {
-		marker := rand.Text()
-		sendTalosLine(t, map[string]any{"msg": prefix + "auth " + token + " line=" + marker, "talos-service": service,
-			"talos-level": "warn", "talos-time": at.Format(time.RFC3339Nano)})
-		record := awaitRecord(t, backend, collector, marker)
+func textAlone(_ time.Time, text string) string { return text }
 
-		assert.Equal(t, service, record.attributes["service.name"], "the service the line came from")
-		assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the line came from")
-		assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
-		assert.Equal(t, prefix+"auth **** line="+marker, record.body, "the %s line's message alone, masked", service)
-		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_WARN, record.severity, "the level Talos read from the %s line", service)
-		assert.Equal(t, at, record.at.UTC(), "the time Talos read the %s line at", service)
-		for _, read := range []string{"talos-time", "talos-level", "talos-service", "msg"} {
-			assert.NotContains(t, record.recordAttributes, read, "the %s record keeps a field it was read into", service)
-		}
+// talosFields are the names of the fields record carries beside its body, less the counts the masking adds.
+func talosFields(record shipped) []string {
+	names := slices.Sorted(maps.Keys(record.recordAttributes))
+	return slices.DeleteFunc(names, func(name string) bool { return strings.HasPrefix(name, "redaction.") })
+}
+
+func TestCollector_TheNodeCopyShipsTheLastHoursLinesOfEachTalosServiceAndTheKernelUnderTheirNodeServiceTimeAndLevelMasked(t *testing.T) {
+	now, token := time.Now().UTC().Truncate(time.Millisecond), "ghp_"+rand.Text()
+	files, markers := map[string]string{"udevd.log": "starting with no time on its line\n"}, make([]string, len(talosLines))
+	for i, talos := range talosLines {
+		markers[i] = rand.Text()
+		files[talos.file] = talos.line(now.Add(-2*time.Hour), "already shipped") + "\n\tbelow the old line\n" +
+			talos.line(now, "auth "+token+" line="+markers[i]) + "\n"
+	}
+
+	node := startNodeCopy(t, files)
+
+	got, others := node.awaitEach(t, append(markers, "no time on its line"))
+	for i, talos := range talosLines {
+		t.Run(talos.format, func(t *testing.T) {
+			record, body := got[i], talos.line
+			if talos.body != nil {
+				body = talos.body
+			}
+			assert.Equal(t, talos.service, record.attributes["service.name"], "the service the line came from")
+			assert.Equal(t, "shop-node-fsn1", record.attributes["k8s.node.name"], "the node the line came from")
+			assert.Equal(t, collectorSubscription, record.attributes["mitstack.subscription.id"])
+			assert.Equal(t, body(now, "auth **** line="+markers[i]), record.body, "the line's message, masked")
+			assert.ElementsMatch(t, talos.fields, talosFields(record), "the fields beside the line's message, time and level")
+			assert.Equal(t, talos.level, record.severity, "the level the line names")
+			assert.Equal(t, now, record.at.UTC(), "the time the line names")
+		})
+	}
+	assert.Equal(t, "udevd", got[len(talosLines)].attributes["service.name"], "a service that writes no time on its lines")
+	assert.Empty(t, others, "the records of the lines older than an hour, which an earlier copy shipped")
+}
+
+func TestCollector_TheNodeCopyFollowsATalosLogThroughItsRotationLosingAndRepeatingNoLine(t *testing.T) {
+	etcd := func(marker string) string { return talosLines[0].line(time.Now().UTC(), marker) + "\n" }
+	markers := []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
+	node := startNodeCopy(t, map[string]string{"etcd.log": etcd(markers[0])})
+	node.collector.await(t, time.Minute, "Started watching file", "/var/log/etcd.log")
+
+	// Talos renames a full file and creates the next one, over the one it renamed before.
+	node.append(t, "etcd.log", etcd(markers[1]))
+	require.NoError(t, os.Rename(filepath.Join(node.logs, "etcd.log"), filepath.Join(node.logs, "etcd.log.1")))
+	node.append(t, "etcd.log", etcd(markers[2]))
+	node.append(t, "etcd.log", etcd(markers[3]))
+
+	got, others := node.awaitEach(t, markers)
+	for _, record := range got {
+		assert.Equal(t, "etcd", record.attributes["service.name"], "the service of the line %q", record.body)
+	}
+	last := rand.Text()
+	node.append(t, "etcd.log", etcd(last))
+	_, later := node.awaitEach(t, []string{last})
+	assert.Empty(t, append(others, later...), "the lines sent a second time")
+}
+
+// Talos writes a file out each time its buffer fills, wherever in a line that falls, and every 15 seconds.
+func TestCollector_TheNodeCopyShipsALineTalosWritesInTwoPartsAsOneRecordWithItsTokenMasked(t *testing.T) {
+	token, markers := "ghp_"+rand.Text(), []string{rand.Text(), rand.Text()}
+	line := talosLines[0].line(time.Now().UTC(), "auth "+token+" line="+markers[0]) + "\n"
+	half := strings.Index(line, token) + len(token)/2
+	node := startNodeCopy(t, map[string]string{"etcd.log": line[:half]})
+	node.collector.await(t, time.Minute, "Started watching file", "/var/log/etcd.log")
+
+	written := time.Now()
+	node.append(t, "kernel.log", "kern: info: ["+written.UTC().Format(time.RFC3339Nano)+"]: "+markers[1]+"\n")
+	_, others := node.awaitEach(t, markers[1:])
+	assert.Greater(t, time.Since(written), 15*time.Second, "how long the copy holds a file's last line for one below it")
+	assert.Empty(t, others, "the first part of the etcd line sent on its own")
+
+	node.append(t, "etcd.log", line[half:])
+	got, others := node.awaitEach(t, markers[:1])
+	assert.Equal(t, "auth **** line="+markers[0], got[0].body, "the etcd line's whole message, masked")
+	assert.Empty(t, others, "the parts of the etcd line sent as records of their own")
+}
+
+func TestCollector_TheNodeCopyShipsEachLineBelowATalosLineWithATimeAtThatTimeAndMasksAKeyPrintedThere(t *testing.T) {
+	keyLine := func() string { return (rand.Text() + rand.Text() + rand.Text())[:64] }
+	now, markers := time.Now().UTC().Truncate(time.Microsecond), []string{rand.Text(), rand.Text(), rand.Text(), "SUBSYSTEM=acpi"}
+
+	kernel := "kern: warning: [" + now.Format(time.RFC3339Nano) + "]: " + markers[2]
+	node := startNodeCopy(t, map[string]string{"kernel.log": kernel + "\n SUBSYSTEM=acpi\n", "etcd.log": strings.Join([]string{talosLines[0].line(now, markers[0]), "-----BEGIN PRIVATE KEY-----",
+		keyLine(), "\t" + keyLine() + "\r", "", `  panic: {"attempt": 3, "msg": "` + markers[1] + `"}`}, "\n") + "\n"})
+
+	got, others := node.awaitEach(t, markers)
+	assert.Equal(t, markers[0], got[0].body, "the line with a time")
+	assert.Equal(t, []string{"****", "****", "****"}, others, "the key's lines")
+	assert.Equal(t, "panic: "+markers[1], got[1].body, "the last line below it")
+	assert.Equal(t, []string{"attempt"}, talosFields(got[1]))
+	assert.Equal(t, kernel, got[2].body, "the kernel line")
+	assert.Equal(t, "SUBSYSTEM=acpi", got[3].body, "the line below the kernel line")
+	for _, i := range []int{1, 3} {
+		assert.Equal(t, now, got[i].at.UTC(), "the time of the line above %q", got[i].body)
 	}
 }
 
-// sendTalosLine writes line to the host copy's port as Talos's JSON lines sender writes one: a JSON object and a newline.
-func sendTalosLine(t *testing.T, line map[string]any) {
-	t.Helper()
-	text, err := json.Marshal(line)
-	require.NoError(t, err)
-	conn, err := net.DialTimeout("tcp", netip.AddrPortFrom(netip.MustParseAddr("127.0.0.1"), components.ServiceLogPort).String(), 10*time.Second)
-	require.NoError(t, err, "the host copy's listener on port %d", components.ServiceLogPort)
-	_, err = conn.Write(append(text, '\n'))
-	require.NoError(t, errors.Join(err, conn.Close()))
+func TestCollector_TheNodeCopyMasksASecretByTheFieldThatNamesItOrByItsPlainTextAndLeavesALineThatIsNoJSONAsText(t *testing.T) {
+	now, markers := time.Now().UTC(), []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
+	opening := `{"ts":"` + now.Format(time.RFC3339Nano) + `","path":"`
+	trailed, cutOff := opening+markers[1]+`","msg":"read"} and more`, opening+markers[2]+`","namespace":"{\"token\": {\"user\": \"(authorization\\\"  postgres://u:`
+	kernel := "kern: info: [" + now.Format(time.RFC3339Nano) + "]: " + markers[3]
+
+	node := startNodeCopy(t, map[string]string{
+		"etcd.log": `{"level":"warn","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[0] + `","err":"dial postgres://shop:Xy]7\"k}9@db",` +
+			`"password":" hunter \"two\", three","credentials":[{"user":"shop","password":"Xy]7k}9"}],"error":"reply {\"token\":\"s3cr3t\"}"}` + "\n" +
+			trailed + "\n" + cutOff + `v1}v2@db\` + "\n",
+		"kernel.log": kernel + ` {"irq": 9}` + "\n",
+	})
+
+	got, _ := node.awaitEach(t, markers)
+	assert.Equal(t, markers[0]+": dial postgres****db", got[0].body)
+	assert.Equal(t, []string{"credentials", "error", "password"}, talosFields(got[0]))
+	assert.Equal(t, "****", got[0].recordAttributes["password"])
+	assert.Equal(t, "****", got[0].recordAttributes["credentials"])
+	assert.Equal(t, `reply {"****"}`, got[0].recordAttributes["error"])
+	assert.Equal(t, trailed, got[1].body, "a line with more text after its JSON")
+	assert.Equal(t, strings.Replace(cutOff, "://u:", "****", 1)+`db\`, got[2].body, "a line of JSON that is cut off")
+	for _, record := range got[1:3] {
+		assert.Empty(t, talosFields(record), "the fields of the line %q", record.body)
+	}
+	assert.Equal(t, kernel, got[3].body, "a kernel message that ends in JSON")
+	assert.Equal(t, []string{"irq"}, talosFields(got[3]))
+}
+
+// refusedByTalos are lines whose JSON Talos's sender refuses and the Collector's parser takes, with a control picture such
+// as ␉ where the line holds the raw character.
+var refusedByTalos = []struct{ name, line string }{
+	{"a raw tab in a string", `{"msg":"dial␉tcp","content":"MARKER","api_key":"SECRET","passwd":"SECRET","privateKey":"SECRET"}`},
+	{"a raw colour code in a string", `{"msg":"␛[31mdial","content":"MARKER","privatekey":"SECRET"}`},
+	{"a number with a leading zero", `{"content":"MARKER","api_key":"SECRET","n":01}`},
+	{"a number that ends in its point", `{"content":"MARKER","api_key":"SECRET","n":1.}`},
+	{"null as a key", `{"content":"MARKER","api_key":"SECRET",null:1}`},
+	{"text after a NUL", `{"content":"MARKER","api_key":"SECRET"}␀ and more`},
+	{"a name before the JSON and one that opens its message", `volume "apikey: {"msg":"token: SECRET","content":"MARKER","n":02}`},
+	{"the same name before the JSON and in its message", `volume "privatekey=␌{"msg":"privatekey: SECRET","content":"MARKER","n":[007]}`},
+	{"a quoted name before the JSON", `failed to read client_secret': {"msg":"'apikey= SECRET","content":"MARKER","n":-2.}`},
+	{"a name before the JSON and a raw character in its time", `failed to read secrets= {"ts":"2026␁","msg":"\"credentials: SECRET","content":"MARKER"}`},
+	{"a name before the JSON and spaces around its message", `"client_secret: {"msg":"\u000b\u000b'secrets':  SECRET\r","content":"MARKER","n":01}`},
+	{"a URL's password in JSON in a string", `{"content":"MARKER","code":"[{\"path\": {\"privatekey\": \"postgres://u:v1}SECRET@db\"}}]","n":01}`},
+	{"a URL's password two names deep", `{"content":"MARKER","code":"{\"client_secret\": {\"passwd\": \"postgres://u:v1}SECRET@db\"}}","n":-01}`},
+	{"a URL's password in a list, below a name before the JSON", `no privatekey="␉{"content":"MARKER","pod":"{\"token\": [{\"password\": {\"privatekey\": \"postgres://u:v1}SECRET@db\"}}]}","n":02}`},
+	{"a URL's password below a name with no separator", `(privatekey {"content":"MARKER","lev␁el":"info","url":"{\"cookie\": {\"api_key\": \"postgres://u:v1}SECRET@db\"}}"}`},
+	{"a URL's password in the error", `"privatekey= {"content":"MARKER","err":"{\"passwd\": \"postgres://u:v1}SECRET@db\"}","n":-01}`},
+	{"a URL's password between spaced fields", `'cookie=' {"content":"MARKER","pod":"{\"token\": \"postgres://u:v1}SECRET@db\"}"  , "n" : 1.e5}`},
+	{"two URLs with raw characters", `{"content":"MARKER","code":"{\"client_secret\": \"postgres://u:v1␌}v2@db\",␛[31m \"secrets\": \"po␈stgres://u:v1}SECRET@db\"}","n":1.e5}`},
+	{"a URL beside a name a raw character splits", `{"content":"MARKER","pass␈word":"v1}v2","url":"{\"apikey\": \"postgres://u:v1}SECRET@db\"}","n":1.}`},
+	{"a URL's password with a raw character", `{"content":"MARKER","namespace":"{\"api_key\": \"postgres://u:v1␋}SECRET@db\"}"}`},
+	{"a URL after a value with a brace", `{"content":"MARKER","code":"{\"authorization\": {\"x-token-id\": \"v1}v2\"␋, \"api_key\": \"postgre␈s://u:v1}SECRET@db\"}}","n":01}`},
+	{"a URL a raw tab splits, in a list of fields", `{"content":"MARKER","user":[{"name␁":"failed to read api_key: post␉gres://u:v1}SECRET@db"}]}`},
+}
+
+func TestCollector_TheNodeCopyLeavesALineWhoseJSONTalosRefusesAsTextSoTheMasksCatchWhatTheyCatchInText(t *testing.T) {
+	secret, file, markers := rand.Text(), "", make([]string, len(refusedByTalos))
+	raw := []string{"␀", "\x00", "␁", "\x01", "␈", "\b", "␉", "\t", "␋", "\v", "␌", "\f", "␛", "\x1b", "SECRET", secret, "MARKER"}
+	for i, refused := range refusedByTalos {
+		markers[i] = rand.Text()
+		file += strings.NewReplacer(append(slices.Clone(raw), markers[i])...).Replace(refused.line) + "\n"
+	}
+
+	got, others := startNodeCopy(t, map[string]string{"etcd.log": file}).awaitEach(t, markers)
+
+	assert.Empty(t, others)
+	for i, refused := range refusedByTalos {
+		assert.Contains(t, got[i].body, `"content":"`+markers[i]+`"`, "the text of a line with %s", refused.name)
+		assert.Empty(t, talosFields(got[i]), "the fields of a line with %s", refused.name)
+		assert.NotContains(t, fmt.Sprint(got[i].body, got[i].recordAttributes), secret, "a line with %s", refused.name)
+	}
+}
+
+func TestCollector_TheNodeCopyMasksASecretInJSONBetweenTheUnicodeSpacesTalosTrims(t *testing.T) {
+	spaces := []string{"\v", "\u0085", "\u00a0", "\u2028", "\u3000"}
+	secret, file, markers := rand.Text(), "", make([]string, len(spaces))
+	for i, space := range spaces {
+		markers[i] = rand.Text()
+		quoted, err := json.Marshal(space)
+		require.NoError(t, err)
+		file += strings.NewReplacer("_", space, "~", strings.Trim(string(quoted), `"`), "MARKER", markers[i], "SECRET", secret).Replace(
+			`_MARKER_{"secrets":{"user":"SECRET"},"apiKey":"SECRET","passwd":"SECRET","msg":"~password~","err":"SECRET~"}_`) + "\n"
+	}
+
+	got, others := startNodeCopy(t, map[string]string{"etcd.log": file}).awaitEach(t, markers)
+
+	assert.Empty(t, others)
+	for i, space := range spaces {
+		assert.NotContains(t, fmt.Sprint(got[i].body, got[i].recordAttributes), secret, "the line with %q", space)
+		assert.Equal(t, markers[i]+" ****", got[i].body, "the line with %q", space)
+	}
+}
+
+// Talos's copy of apid prints a name before the time on some lines, and a field may hold an object with a time of its own.
+func TestCollector_TheNodeCopyTakesALinesOwnTimeAndLevelAndNoneThatAFieldsObjectHolds(t *testing.T) {
+	now, markers := time.Now().UTC().Truncate(time.Microsecond), []string{rand.Text(), rand.Text(), rand.Text(), rand.Text()}
+	const goLayout = "2006/01/02 15:04:05.000000"
+	old := now.Add(-2 * time.Hour)
+	deep := strings.Repeat(`{"at":`, 40) + `{"time":"` + old.Format(time.RFC3339Nano) + `","level":"debug","urls":[{}]}` + strings.Repeat("}", 40)
+	got, others := startNodeCopy(t, map[string]string{
+		"apid.log":     old.Format(goLayout) + " server.go:10: already shipped\napid/director " + now.Format(goLayout) + " director.go:82: " + markers[0] + "\n",
+		"ext-shop.log": `{"msg":"` + markers[1] + `","cert":{"time":"` + old.Format(time.RFC3339Nano) + `"}}` + "\n",
+		"etcd.log":     `{"level":"info","msg":"an {\"odd\"} ` + markers[2] + `","ts":"` + now.Format(time.RFC3339Nano) + `"}` + "\n",
+		"kubelet.log": `{"level":"info","ts":"` + old.Format(time.RFC3339Nano) + `","msg":"already shipped"}` + "\n" +
+			`{"peer":` + deep + `,"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[3] + `"}` + "\n",
+	}).awaitEach(t, markers)
+
+	assert.Empty(t, others, "the lines an earlier copy shipped")
+	assert.Equal(t, now, got[0].at.UTC(), "the time apid's line names")
+	assert.Equal(t, time.Unix(0, 0), got[1].at, "a line that names no time of its own")
+	assert.Equal(t, now, got[2].at.UTC(), "the time after a message with braces")
+	assert.Equal(t, now, got[3].at.UTC(), "the time after a field that holds objects")
+	assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, got[3].severity, "the level after a field that holds objects")
+}
+
+func TestCollector_TheNodeCopyShipsALineOfJSONWhoseTimeItCannotReadUnderItsOwnLevelBelowALineItLeavesOut(t *testing.T) {
+	now, markers := time.Now().UTC(), []string{rand.Text(), rand.Text(), rand.Text()}
+	above := func(age time.Duration) string {
+		return `{"level":"info","ts":"` + now.Add(-age).Format(time.RFC3339Nano) + `","msg":"above"}` + "\n"
+	}
+	got, others := startNodeCopy(t, map[string]string{
+		"etcd.log":    above(2*time.Hour) + `{"level":"error","msg":"` + markers[0] + `"}` + "\n",
+		"kubelet.log": above(2*time.Hour) + `{"level":"error","ts":"` + now.Format(time.RFC3339Nano) + `","msg":"` + markers[1] + `","peer":{"id":` + "\n",
+		"trustd.log":  above(time.Minute) + `{"level":"error","msg":"` + markers[2] + `"}` + "\n",
+	}).awaitEach(t, markers)
+
+	assert.Equal(t, []string{"above"}, others, "the lines above, less those an earlier copy shipped")
+	for i, want := range map[int]string{0: "names no time", 2: "names no time, below a line that is shipped"} {
+		assert.Equal(t, logspb.SeverityNumber_SEVERITY_NUMBER_ERROR, got[i].severity, "the level of a line that %s", want)
+	}
+	assert.Contains(t, got[1].body, `"level":"error"`, "a line that is cut off, as text")
+}
+
+func TestCollector_TheNodeCopyShipsALineAtTheFirstTimeItNamesInsideTheHourAndLeavesItOutOnlyWhenEachIsOlder(t *testing.T) {
+	now := time.Now().UTC().Truncate(time.Second)
+	old, next := now.Add(-2*time.Hour), now.Add(48*time.Hour)
+	text := func(at time.Time) string { return `"` + at.Format(time.RFC3339Nano) + `"` }
+	lines := []struct {
+		name, times string
+		at          time.Time
+	}{
+		{"a good ts beside an old time", `"ts":` + text(now) + `,"time":"2020-01-01T00:00:00Z",`, now},
+		{"a good ts in milliseconds beside an old time", fmt.Sprintf(`"time":"2020-01-01T00:00:00Z","ts":%d.25,`, now.UnixMilli()), now},
+		{"a good time beside an old ts", `"ts":` + text(old) + `,"time":` + text(now) + `,`, now},
+		{"a good time beside a ts that is to come", `"ts":` + text(next) + `,"time":` + text(now) + `,`, now},
+		{"two good times", `"time":` + text(now) + `,"ts":` + text(now.Add(-time.Minute)) + `,`, now.Add(-time.Minute)},
+		{"a good ts beside a zero time", `"ts":` + text(now) + `,"time":` + text(time.Time{}) + `,`, now},
+		{"a good ts beside a time that is no time", `"ts":` + text(now) + `,"time":"noon",`, now},
+		{"a ts in seconds", fmt.Sprintf(`"ts":%d,`, now.Unix()), now},
+		{"a time in seconds with a fraction", fmt.Sprintf(`"time":%d.5,`, now.Unix()-1), now.Add(-500 * time.Millisecond)},
+		{"a time in milliseconds", fmt.Sprintf(`"time":%d,`, now.UnixMilli()), now},
+		{"an old ts beside a time to come", `"ts":` + text(old) + `,"time":` + text(next) + `,`, time.Unix(0, 0).UTC()},
+		{"a zero time alone", `"time":` + text(time.Time{}) + `,`, time.Unix(0, 0).UTC()},
+		{"a ts of zero", `"ts":0,`, time.Unix(0, 0).UTC()},
+		{"a count for a time", `"time":45000000,`, time.Unix(0, 0).UTC()},
+		{"a time before the year 2000", `"time":"1999-12-31T23:59:59Z",`, time.Unix(0, 0).UTC()},
+		{"a good time beside a count for a ts", `"ts":100000000,"time":` + text(now) + `,`, now},
+	}
+	file, markers := "", make([]string, len(lines))
+	for i, line := range lines {
+		markers[i] = rand.Text()
+		file += `{"level":"info",` + line.times + `"msg":"` + markers[i] + `"}` + "\n"
+	}
+	for _, times := range []string{`"ts":` + text(old), `"ts":` + text(old) + `,"time":` + text(time.Time{}), `"ts":45000000,"time":"2000-01-01T00:00:00Z"`, fmt.Sprintf(`"ts":%d,"time":%s`, old.Unix(), text(old))} {
+		file += `{"level":"info",` + times + `,"msg":"already shipped"}` + "\n"
+	}
+	kernel := func(at time.Time, message string) string {
+		return "kern: info: [" + at.Format(time.RFC3339Nano) + "]: " + message + "\n"
+	}
+	markers = append(markers, rand.Text(), rand.Text())
+
+	got, others := startNodeCopy(t, map[string]string{
+		"ext-shop.log": file,
+		"kernel.log":   kernel(old, "already shipped") + kernel(next, markers[len(lines)]),
+		"ext-text.log": "1999-12-31T23:59:59Z " + markers[len(lines)+1] + "\n",
+	}).awaitEach(t, markers)
+
+	assert.Empty(t, others, "the lines whose every time is over an hour old")
+	for i, line := range lines {
+		assert.Equal(t, line.at, got[i].at.UTC(), "the time of a line with %s", line.name)
+	}
+	assert.Equal(t, time.Unix(0, 0), got[len(lines)].at, "the time of a line of text whose one time is to come")
+	assert.Equal(t, time.Unix(0, 0), got[len(lines)+1].at, "the time of a line of text dated before the year 2000")
 }
 
 func collectorConfig(t *testing.T, docs []map[string]any, which string) string {

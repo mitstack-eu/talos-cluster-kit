@@ -124,13 +124,13 @@ func (c *orderingCloud) ListServers(ctx context.Context, sel string) ([]controlp
 		return nil, err
 	}
 	if len(nodes) > 0 {
-		putServer(c.Fake, "shop-sub-0123-burst-cpx32-fsn1-"+strconv.Itoa(len(c.Fake.Servers)), c.plane.Labels(controlplane.RoleCloudWorker))
+		putServer(c.Fake, "shop-sub-0123-burst-cpx32-fsn1-"+strconv.Itoa(len(c.Servers)), c.plane.Labels(controlplane.RoleCloudWorker))
 	}
 	return servers, nil
 }
 
 func (c *orderingCloud) DeleteServer(ctx context.Context, id int64) error {
-	if s, ok := c.Fake.Servers[id]; ok {
+	if s, ok := c.Servers[id]; ok {
 		c.deleted = append(c.deleted, s.Labels[controlplane.KeyRole])
 	}
 	return c.Fake.DeleteServer(ctx, id)

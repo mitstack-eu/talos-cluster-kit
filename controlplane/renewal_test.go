@@ -91,8 +91,7 @@ func TestPlane_ReplacesEachGatewayPastItsRenewalPointAtItsAddressWithACertificat
 			"whose certificate lapses by %s as judged from its creation, so"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			tc.arrange(h)
 			old := h.gatewaysByLocation()
 			serials, lapsed := map[string]string{}, map[string]string{}
@@ -132,8 +131,7 @@ func TestPlane_ReplacesEachGatewayPastItsRenewalPointAtItsAddressWithACertificat
 }
 
 func TestPlane_BeginsReplacingAGatewayAtItsCertificatesRenewalPointAndChangesNothingInTheMinuteBefore(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	first := h.gatewayIn(controlplane.GatewayLocation)
 	writes := h.cloud.Writes()
 
@@ -149,8 +147,7 @@ func TestPlane_BeginsReplacingAGatewayAtItsCertificatesRenewalPointAndChangesNot
 }
 
 func TestPlane_RenewsOneLocationsGatewayAtATimeAndDeletesEachOnlyOnceTheGuardReadsTheOthersServing(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := h.gatewaysByLocation()
 	lapses := map[string]time.Time{}
 	for loc, gw := range old {
@@ -178,8 +175,7 @@ func TestPlane_RenewsOneLocationsGatewayAtATimeAndDeletesEachOnlyOnceTheGuardRea
 }
 
 func TestPlane_KeepsAGatewayPastItsRenewalPointWhileASecondGatewayReadsNotServingAndRenewsItOnceTheGuardReadsTheOthersServing(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	first, second := h.gatewayIn(controlplane.GatewayLocation), h.gatewayIn("nbg1")
 	h.reachRenewal()
 	h.failing = []string{controlplane.GatewayAddresses["hel1"]}
@@ -209,8 +205,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileASecondGatewayReadsNotServin
 }
 
 func TestPlane_AnUpgradePastTheRenewalPointReplacesEachGatewayOnceAndTheRenewalReplacesNoneAfterIt(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	h.relabelGateways("an-earlier-list")
 	h.reachRenewal()
 	from := len(h.events)
@@ -251,8 +246,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileItCouldBuildNoReplacementAnd
 			"the block passes no redundancy guard"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			first := h.gatewayIn(controlplane.GatewayLocation)
 			lapses := h.gatewayLeaf(first).NotAfter.UTC().Format(time.RFC3339)
 			h.reachRenewal()
@@ -275,8 +269,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileItCouldBuildNoReplacementAnd
 }
 
 func TestPlane_NamesAnExpiryLabelThatNamesNoTimeAsAProblemAndJudgesThatGatewaysCertificateFromItsCreation(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	first := h.gatewayIn(controlplane.GatewayLocation)
 	renewal := h.renewalPoint(first)
 	labels := maps.Clone(first.Labels)
@@ -294,8 +287,7 @@ func TestPlane_NamesAnExpiryLabelThatNamesNoTimeAsAProblemAndJudgesThatGatewaysC
 }
 
 func TestPlane_RenewsTheOtherLocationsGatewaysWhileOneLocationCanOrderNoSuccessor(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := h.gatewaysByLocation()
 	h.reachRenewal()
 	h.cloud.SoldOutIn = map[string][]string{controlplane.GatewayLocation: controlplane.GatewayServerTypes}
@@ -310,8 +302,7 @@ func TestPlane_RenewsTheOtherLocationsGatewaysWhileOneLocationCanOrderNoSuccesso
 }
 
 func TestPlane_LeavesAFailedGatewayPastItsRenewalPointToTheReplacementOfAFailedGatewayAndSettles(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	list := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	h.reachRenewal()
 	h.failing = []string{controlplane.GatewayAddress, controlplane.GatewayAddresses["hel1"]}
@@ -326,8 +317,7 @@ func TestPlane_LeavesAFailedGatewayPastItsRenewalPointToTheReplacementOfAFailedG
 }
 
 func TestPlane_RenewsFirstAGatewayPastItsRenewalPointThatDoesNotServeAndThePlaneLeftInPlace(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	left := h.gatewayIn("hel1")
 	labels := maps.Clone(left.Labels)
 	labels[controlplane.KeyGatewayReplaces] = "999"
@@ -349,8 +339,7 @@ func TestPlane_RenewsFirstAGatewayPastItsRenewalPointThatDoesNotServeAndThePlane
 }
 
 func TestPlane_RenewsAGatewayOfAnEarlierListWithoutAnUpgradeFromThisReleasesListKeepingTheImagesTheNodeReportNames(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	current := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	release := h.mirrored(h.gatewayIn(controlplane.GatewayLocation))
 	h.relabelGateways("an-earlier-list")
@@ -368,8 +357,7 @@ func TestPlane_RenewsAGatewayOfAnEarlierListWithoutAnUpgradeFromThisReleasesList
 }
 
 func TestPlane_RenewsTheOnlyGatewayOfAPlaneInOneLocationNamingTheOutageWithACertificateTheClustersGatewayCASigns(t *testing.T) {
-	h := newHarness(t, oneLocation)
-	h.built()
+	h := builtHarness(t, oneLocation)
 	old := h.gatewayIn(controlplane.GatewayLocation)
 	serial, lapses := h.gatewayLeaf(old).SerialNumber.Text(16), h.gatewayLeaf(old).NotAfter.UTC().Format(time.RFC3339)
 	h.reachRenewal()

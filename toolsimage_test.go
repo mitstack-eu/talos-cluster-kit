@@ -1,7 +1,7 @@
 //go:build toolsimage
 
-// A gateway's preparation copies talosctl, kubectl and every manifest it serves out of the tools image the tools image
-// CI job builds, read by its digest through Docker from the registry image the gateway runs, each with its pin.
+// A gateway's preparation copies talosctl, kubectl and every manifest it serves out of the tools image the Go template
+// builds, read by its digest through Docker from the registry image the gateway runs, each with its pin.
 package talosclusterkit
 
 import (
@@ -28,7 +28,7 @@ const toolsRepository = "127.0.0.1:5000/ghcr.io/mitstack-eu/talos-cluster-kit-to
 
 func TestToolsImage_AGatewaysPreparationCopiesTalosctlKubectlAndEveryServedManifestOutOfItByItsDigest(t *testing.T) {
 	built := os.Getenv("TOOLS_IMAGE")
-	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to copy out of, as the tools image CI job builds it")
+	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to copy out of, as the Go template's image gate passes it to scripts/image-check.sh")
 	set := components.HostingServed()
 	toolsImage := pushedToGatewayRegistry(t, built, gatewayFiles(t, set, testutil.ToolsImage))
 	files := gatewayFiles(t, set, toolsImage.Ref())

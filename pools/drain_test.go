@@ -45,21 +45,21 @@ fi
 `
 
 // runWorkerJob runs step's container as the kubelet would on node, with fake settings such as the Job's failed attempts.
-func runWorkerJob(t *testing.T, step, node string, fakes ...string) (string, error, []string) {
+func runWorkerJob(t *testing.T, step, node string, fakes ...string) (string, []string, error) {
 	t.Helper()
 	rendered, err := pools.RenderWorkerJob(step, "fsn1-1", worker)
 	require.NoError(t, err)
 	return runJob(t, rendered, node, fakes...)
 }
 
-func runIdleDrain(t *testing.T, node string, fakes ...string) (string, error, []string) {
+func runIdleDrain(t *testing.T, node string, fakes ...string) (string, []string, error) {
 	t.Helper()
 	rendered, err := pools.RenderIdleDrainJob("fsn1-1", worker)
 	require.NoError(t, err)
 	return runJob(t, rendered, node, fakes...)
 }
 
-func runJob(t *testing.T, rendered []byte, node string, fakes ...string) (string, error, []string) {
+func runJob(t *testing.T, rendered []byte, node string, fakes ...string) (string, []string, error) {
 	t.Helper()
 	jobs := testutil.Kind(testutil.Documents(t, rendered), "Job")
 	require.Len(t, jobs, 1)
@@ -70,11 +70,11 @@ func runJob(t *testing.T, rendered []byte, node string, fakes ...string) (string
 	require.NoError(t, os.WriteFile(filepath.Join(account, "token"), []byte("token-of-the-job"), 0o600))
 	out, err := tools.RunContainer(t, container, append([]string{"NODE_NAME=" + node, "JOB_NAMESPACE=mitstack-node", "SERVICE_ACCOUNT_DIR=" + account,
 		"KUBERNETES_SERVICE_HOST=10.96.0.1", "KUBERNETES_SERVICE_PORT=443"}, fakes...)...)
-	return out, err, tools.Calls(t)
+	return out, tools.Calls(t), err
 }
 
 func TestWorkerJob_DrainsTheNodeUnderItsPodsDisruptionBudgets(t *testing.T) {
-	out, err, calls := runWorkerJob(t, pools.DrainStep, "shop-node-hel1")
+	out, calls, err := runWorkerJob(t, pools.DrainStep, "shop-node-hel1")
 
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"kubectl drain " + worker + " --ignore-daemonsets --delete-emptydir-data --force --timeout=600s"}, calls)
@@ -91,7 +91,7 @@ func TestWorkerJob_ADrainADisruptionBudgetHoldsFailsNamingTheBudgetAndUncordonsO
 		"an attempt that cannot read its Job's count": {"", "1", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err, calls := runWorkerJob(t, pools.DrainStep, "shop-node-hel1", "FAKE_DRAIN_EXIT=1", "FAKE_FAILED="+tc.failed,
+			out, calls, err := runWorkerJob(t, pools.DrainStep, "shop-node-hel1", "FAKE_DRAIN_EXIT=1", "FAKE_FAILED="+tc.failed,
 				"FAKE_JOB_EXIT="+tc.jobExit, "FAKE_HELD=web-0")
 
 			require.Error(t, err, "the drain of a node whose pod a budget holds")
@@ -105,7 +105,7 @@ func TestWorkerJob_ADrainADisruptionBudgetHoldsFailsNamingTheBudgetAndUncordonsO
 }
 
 func TestWorkerJob_ADrainWhoseDryRunEvictionTheAPIRefusesFailsNamingTheAPIsAnswer(t *testing.T) {
-	out, err, _ := runWorkerJob(t, pools.DrainStep, "shop-node-hel1", "FAKE_DRAIN_EXIT=1",
+	out, _, err := runWorkerJob(t, pools.DrainStep, "shop-node-hel1", "FAKE_DRAIN_EXIT=1",
 		`FAKE_ANSWER={"kind":"Status","status":"Failure","reason":"Forbidden","message":"pods/eviction is forbidden","code":403}`)
 
 	require.Error(t, err, "the drain whose dry-run eviction the API refuses")
@@ -114,7 +114,7 @@ func TestWorkerJob_ADrainWhoseDryRunEvictionTheAPIRefusesFailsNamingTheAPIsAnswe
 }
 
 func TestWorkerJob_AnIdleDrainUncordonsTheNodeAndFailsNamingEachPodThatIsNotTheClustersOwnWithoutEvictingIt(t *testing.T) {
-	out, err, calls := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/busy-pods.json")
+	out, calls, err := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/busy-pods.json")
 
 	require.Error(t, err, "the idle drain of a node that runs an app's pod")
 	assert.Contains(t, out, "shop/web-0", "the Job's last words name the pod that keeps the node")
@@ -126,7 +126,7 @@ func TestWorkerJob_AnIdleDrainUncordonsTheNodeAndFailsNamingEachPodThatIsNotTheC
 }
 
 func TestWorkerJob_AnIdleDrainThatCannotReadTheNodesPodsUncordonsItAndFails(t *testing.T) {
-	out, err, calls := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/no-such-file.json")
+	out, calls, err := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/no-such-file.json")
 
 	require.Error(t, err, "the idle drain whose read of the node's pods fails")
 	assert.Equal(t, []string{"kubectl cordon " + worker, "kubectl uncordon " + worker}, withoutReads(calls),
@@ -134,7 +134,7 @@ func TestWorkerJob_AnIdleDrainThatCannotReadTheNodesPodsUncordonsItAndFails(t *t
 }
 
 func TestWorkerJob_AnIdleDrainDrainsANodeThatRunsOnlyTheClustersOwnPodsAndFinishedOnes(t *testing.T) {
-	out, err, calls := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/idle-pods.json")
+	out, calls, err := runIdleDrain(t, "shop-node-hel1", "FAKE_PODS=testdata/idle-pods.json")
 
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{"kubectl cordon " + worker, "kubectl drain " + worker + " --ignore-daemonsets --delete-emptydir-data --force --timeout=600s"},
@@ -146,7 +146,7 @@ func withoutReads(calls []string) []string {
 }
 
 func TestWorkerJob_RemoveNodeReleasesEachClaimOnALocalVolumeOfTheNodeAndThenDeletesItsNodeObject(t *testing.T) {
-	out, err, calls := runWorkerJob(t, pools.RemoveNodeStep, "shop-node-hel1")
+	out, calls, err := runWorkerJob(t, pools.RemoveNodeStep, "shop-node-hel1")
 
 	require.NoError(t, err, out)
 	assert.Equal(t, []string{
@@ -159,7 +159,7 @@ func TestWorkerJob_RemoveNodeReleasesEachClaimOnALocalVolumeOfTheNodeAndThenDele
 
 func TestWorkerJob_RefusesToActOnTheNodeItRunsOn(t *testing.T) {
 	for _, step := range []string{pools.DrainStep, pools.RemoveNodeStep} {
-		out, err, calls := runWorkerJob(t, step, worker)
+		out, calls, err := runWorkerJob(t, step, worker)
 
 		require.Error(t, err, "the %s Job on the node it acts on", step)
 		assert.Contains(t, out, "runs on "+worker, "the %s Job's refusal", step)

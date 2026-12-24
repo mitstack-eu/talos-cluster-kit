@@ -173,8 +173,8 @@ func (in Inputs) templateData() map[string]string {
 		"ServeSeconds":    seconds(serveBound),
 		"Console":         consolePath,
 		"Issue":           issuePath,
-		"PrepareScript":   prepareScript,
-		"BootstrapScript": string(etcd.BootstrapScript()),
+		"PrepareScript":   tmpl.WithoutCommentLines(prepareScript),
+		"BootstrapScript": tmpl.WithoutCommentLines(string(etcd.BootstrapScript())),
 		"RegistryImage":   registryImage,
 		"CaddyImage":      caddyImage,
 	}

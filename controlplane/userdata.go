@@ -12,6 +12,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/image"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
 	"go.yaml.in/yaml/v4"
 )
@@ -83,7 +84,7 @@ func imagerUserData(what, imager string, machineConfig, gatewayCA []byte, fetch 
 	if err != nil {
 		return "", err
 	}
-	script, err := serve.Gzipped([]byte(withoutCommentLines(buildImageScript)))
+	script, err := serve.Gzipped([]byte(tmpl.WithoutCommentLines(buildImageScript)))
 	if err != nil {
 		return "", err
 	}
@@ -109,18 +110,6 @@ func imagerUserData(what, imager string, machineConfig, gatewayCA []byte, fetch 
 		return "", fmt.Errorf("the %s's user data is %d bytes, over Hetzner's %d", what, len(out), gateway.UserDataLimit)
 	}
 	return out, nil
-}
-
-// withoutCommentLines drops every comment-only line after the first to save user data, and would drop one inside a heredoc.
-func withoutCommentLines(script string) string {
-	lines := strings.SplitAfter(script, "\n")
-	kept := []string{lines[0]}
-	for _, line := range lines[1:] {
-		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "")
 }
 
 // firstNodeBootstrap is the gateway's one etcd bootstrap: an admin talosconfig and the time it expires.

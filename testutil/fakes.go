@@ -41,6 +41,17 @@ func Golden(t *testing.T, path string, got []byte) {
 	require.Equal(t, string(want), string(got), "the render differs from %s; run go test with -update to record it on purpose", path)
 }
 
+// Reply answers a fake server's call with status and body.
+func Reply(w http.ResponseWriter, status int, body string) {
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, body)
+}
+
+// PolicyCovers matches path as an OpenBao policy path does, a trailing * standing for any rest and a + for one segment.
+func PolicyCovers(glob, path string) bool {
+	return regexp.MustCompile("^" + strings.NewReplacer(`/\+`, `/[^/]+`, `\*`, `.*`).Replace(regexp.QuoteMeta(glob)) + "$").MatchString(path)
+}
+
 // Tools is a directory of fake commands that each append their arguments to one calls log.
 type Tools struct {
 	Dir   string

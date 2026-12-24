@@ -101,7 +101,7 @@ func (p Plane) gatewayExtraImages() ([]components.Image, error) {
 		for _, ref := range components.HarborImages() {
 			image, err := components.ParseImage(ref)
 			if err != nil {
-				return nil, fmt.Errorf("Harbor's image: %w", err)
+				return nil, fmt.Errorf("the Harbor image: %w", err)
 			}
 			extra = append(extra, image)
 		}

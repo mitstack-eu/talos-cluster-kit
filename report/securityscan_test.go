@@ -86,7 +86,7 @@ func TestSecurityScan_RunsKubeBenchOnTheTalosBenchmarkAndKubescapeOnNSAAndPatche
 	}
 	assert.Regexp(t, `^kubectl patch configmap mitstack-security-scans -n kube-system --type merge --patch-file \S+$`, calls[len(calls)-1])
 
-	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": "v0.16.0", "startedAt": "2026-11-07T03:17:00Z",
+	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": tools.Pin("KUBE_BENCH_VERSION"), "startedAt": "2026-11-07T03:17:00Z",
 		"finishedAt": "2026-11-07T03:17:00Z", "profile": "cis-1.10",
 		"totals": map[string]any{"pass": float64(69), "fail": float64(3), "warn": float64(46), "info": float64(14)},
 		"failed": []any{
@@ -110,33 +110,33 @@ func TestSecurityScan_RunsKubeBenchOnTheTalosBenchmarkAndKubescapeOnNSAAndPatche
 	}
 	assert.Equal(t, []string{"C-0270", "C-0271", "C-0002", "C-0013", "C-0016", "C-0030", "C-0034", "C-0035", "C-0054", "C-0055", "C-0017"}, order,
 		"every failed control, the most severe first, then by id")
-	workload := func(name string) any { return map[string]any{"namespace": "kube-system", "kind": "Deployment", "name": name} }
+	workload := func(name string) any {
+		return map[string]any{"namespace": "kube-system", "kind": "Deployment", "name": name}
+	}
 	assert.Equal(t, map[string]any{"id": "C-0270", "name": testutil.Field(t, failed[0], "name"), "severity": "High", "failedResources": float64(3),
 		"resources": []any{workload("coredns"), workload("local-path-provisioner"), workload("metrics-server")}}, failed[0])
 	assert.Equal(t, []any{workload("local-path-provisioner"), workload("metrics-server")}, testutil.Field(t, failed[1], "resources"))
 	assert.Equal(t, []any{}, testutil.Field(t, failed[2], "resources"), "a Medium control lists no workload")
 
-	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"},
-		run.summary(t, "last-run"))
+	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(0), "output": "kube-bench: ran; kubescape: ran"}, run.summary(t, "last-run"))
 }
 
 func TestSecurityScan_KeepsAToolThatFailsAsAnErrorWithItsStderrRunsTheOtherAndExitsNonZero(t *testing.T) {
 	run := runScan(t, map[string]string{"kube-bench": `echo 'unable to detect running programs for component "apiserver"' >&2; exit 1`})
 
 	require.Error(t, run.err, "a failed tool fails the Job, so it runs again")
-	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": "v0.16.0", "startedAt": "2026-11-07T03:17:00Z",
+	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": tools.Pin("KUBE_BENCH_VERSION"), "startedAt": "2026-11-07T03:17:00Z",
 		"finishedAt": "2026-11-07T03:17:00Z", "profile": "cis-1.10",
 		"error": "kube-bench exited 1: unable to detect running programs for component \"apiserver\"\n"}, run.summary(t, "kube-bench"))
 	assert.NotContains(t, run.summary(t, "kubescape"), "error")
-	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(1),
-		"output": "kube-bench: failed; kubescape: ran"}, run.summary(t, "last-run"))
+	assert.Equal(t, map[string]any{"finishedAt": "2026-11-07T03:17:00Z", "exitStatus": float64(1), "output": "kube-bench: failed; kubescape: ran"}, run.summary(t, "last-run"))
 }
 
 func TestSecurityScan_RunsNoKubeBenchAndKeepsWhyWhenTheReaderFindsAComponentsProcessMissing(t *testing.T) {
 	run := runScan(t, map[string]string{"process-list": `echo '10.0.0.6 runs no etcd process, so no command line was written' >&2; exit 1`})
 
 	require.Error(t, run.err, "a scan that judged no flag fails the Job, so it runs again")
-	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": "v0.16.0", "startedAt": "2026-11-07T03:17:00Z",
+	assert.Equal(t, map[string]any{"tool": "kube-bench", "version": tools.Pin("KUBE_BENCH_VERSION"), "startedAt": "2026-11-07T03:17:00Z",
 		"finishedAt": "2026-11-07T03:17:00Z", "profile": "cis-1.10",
 		"error": "kube-bench did not run, since process-list exited 1: 10.0.0.6 runs no etcd process, so no command line was written\n"},
 		run.summary(t, "kube-bench"))
@@ -208,10 +208,10 @@ func TestManifests_RunsKubeBenchAsRootOnTheHostsConfigWithNoTokenAndKubescapeAsN
 	assert.Regexp(t, regexp.MustCompile(`^\d+ \d+ \* \* \*$`), testutil.Field(t, job, "spec", "schedule"), "once a day")
 	assert.Equal(t, "Replace", testutil.Field(t, job, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := scanPod(t)
-	assert.Equal(t, "mitstack-security-scan", testutil.Field(t, pod, "serviceAccountName"))
 	assert.NotContains(t, pod, "hostPID", "no container shares the node's process table, since kube-bench reads the reader's command lines")
-	assert.Equal(t, false, testutil.Field(t, pod, "automountServiceAccountToken"), "only the container that calls the API server holds a token")
-	assert.Equal(t, map[string]any{"node-role.kubernetes.io/control-plane": ""}, testutil.Field(t, pod, "nodeSelector"))
+	assert.Subset(t, pod, map[string]any{"serviceAccountName": "mitstack-security-scan", "automountServiceAccountToken": false,
+		"nodeSelector": map[string]any{"node-role.kubernetes.io/control-plane": ""}, "securityContext": map[string]any{"seccompProfile": map[string]any{"type": "RuntimeDefault"}}},
+		"only the container that calls the API server holds a token, and each one, kube-bench as root among them, keeps the runtime's system call filter")
 	bench := testutil.Item(t, pod, "kube-bench", "initContainers")
 	assert.Equal(t, []any{"bash", tools.ScriptDir + "/security-scan.sh", "bench"}, testutil.Field(t, bench, "command"))
 	assert.Equal(t, "/processes", testutil.ContainerEnv(t, bench)["SCAN_PROCESSES"])

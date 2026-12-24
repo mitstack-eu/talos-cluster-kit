@@ -22,7 +22,7 @@ import (
 // ToolsImage is a tools image reference for fixtures; nothing pulls it.
 const ToolsImage = "ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
-// Testdata returns the path of a file in this package's testdata directory, which holds throwaway keys only.
+// Testdata returns the path of a file in this package's testdata directory, which holds throwaway keys and shared fixtures.
 func Testdata(t *testing.T, name string) string {
 	t.Helper()
 	_, file, _, ok := runtime.Caller(0)
@@ -118,7 +118,6 @@ func NewCluster(t *testing.T, opts ...ClusterOption) nodeconfig.Cluster {
 		Secrets:        Secrets(t),
 		Network:        netip.MustParsePrefix("10.0.0.0/16"),
 		GatewayCA:      ReadTestdata(t, "gateway-ca.pem"),
-		ForwardsLogs:   true,
 		ServiceAccountIssuer: &url.URL{
 			Scheme: "https",
 			Host:   "mitstack-oidc-7kq2m4xw3pa3hd6rz5tn2cjvle.s3.eu-central-1.amazonaws.com",

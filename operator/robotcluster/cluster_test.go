@@ -673,8 +673,7 @@ func roomless(d contract.Desired) (*components.RunnerInputs, error) {
 func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settled(e)
 	e.Reports = nil
 
 	e.EnsureOrWait("the subscribe while no node report has arrived")
@@ -945,5 +944,13 @@ func presentThroughHooks(t *testing.T, e *robotclustertest.Env) contract.Observa
 	require.Equal(t, http.StatusOK, final.Status, "the settle's last answer: %s", final.Detail)
 	obs := e.Observe()
 	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
+	return obs
+}
+
+// settled settles e, failing the test when a subscribe is refused.
+func settled(e *robotclustertest.Env) contract.Observation {
+	e.T.Helper()
+	obs, err := e.Settle()
+	require.NoError(e.T, err, "the subscribe: %s", obs.StatusDetail)
 	return obs
 }

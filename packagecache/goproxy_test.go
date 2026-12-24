@@ -86,9 +86,9 @@ func newGoUpstream(t *testing.T, m goModule) *goUpstream {
 		case base + moduleVersion + ".info":
 			fmt.Fprintf(w, `{"Version":%q,"Time":"2026-11-01T00:00:00Z"}`, moduleVersion)
 		case base + moduleVersion + ".mod":
-			w.Write(m.mod)
+			_, _ = w.Write(m.mod)
 		case base + moduleVersion + ".zip":
-			w.Write(m.zip)
+			_, _ = w.Write(m.zip)
 		default:
 			http.NotFound(w, r)
 		}

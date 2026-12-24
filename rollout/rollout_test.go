@@ -79,9 +79,7 @@ func builtOnV0460(t *testing.T) *testutil.Cluster {
 	c := testutil.BuildCluster(t, built...)
 	committed := map[string][]byte{}
 	for _, path := range rollout.LegacyFiles {
-		data, err := os.ReadFile(filepath.Join("testdata", "v0.46.0", path))
-		require.NoError(t, err)
-		committed[path] = data
+		committed[path] = testutil.ReadTestdata(t, filepath.Join("legacy-hosting", path))
 	}
 	c.Commit(committed)
 	c.Sync()

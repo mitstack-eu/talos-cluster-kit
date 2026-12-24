@@ -140,7 +140,7 @@ var hostName = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]
 // CheckHarborHost refuses a host Harbor cannot serve at, one that is no DNS name.
 func CheckHarborHost(host string) error {
 	if !hostName.MatchString(host) || len(host) > 253 {
-		return fmt.Errorf("Harbor's host %q is no DNS name", host)
+		return fmt.Errorf("the Harbor host %q is no DNS name", host)
 	}
 	return nil
 }
@@ -151,14 +151,14 @@ func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
 		bucketErr, regionErr, endpointErr := CheckBucket(in.Bucket, in.Region, in.Endpoint)
 		errs = append(errs, bucketErr, regionErr, endpointErr)
 		if in.LeaseResource == "" {
-			errs = append(errs, errors.New("Harbor's bucket names no resource to lease its key from"))
+			errs = append(errs, errors.New("the Harbor bucket names no resource to lease its key from"))
 		}
 	}
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot name a prefix in Harbor's bucket", subscription))
 	}
 	if err := check.DigestRef(toolsImage); err != nil {
-		errs = append(errs, fmt.Errorf("Harbor's Jobs' tools image: %w", err))
+		errs = append(errs, fmt.Errorf("the tools image of Harbor's Jobs: %w", err))
 	}
 	for _, needed := range []string{traefikName, "cert-manager", "mitstack-hosting-tls", "external-secrets", "cloudnative-pg"} {
 		if !slices.ContainsFunc(s.Served, func(m Manifest) bool { return m.Name == needed }) {

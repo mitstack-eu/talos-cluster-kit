@@ -27,8 +27,8 @@
 # from one pinned chart or file, each checked against a published sha256.
 set -euo pipefail
 
-readonly cilium_version=1.19.9
-readonly cilium_chart_sha256=b54b1bae91bd87bcf9f19672e7f23304156697596332e6c64a53b62143b2b251
+readonly cilium_version=1.19.11
+readonly cilium_chart_sha256=2c716515157815c04e398f7c1bcc73140af014c2f7d028085aecc675b6ef95a9
 readonly cilium_chart_url="https://helm.cilium.io/cilium-${cilium_version}.tgz"
 readonly cilium_crd_sha256=ae742b7ad66ddb4af752b6ae9787f2d3bc4597e3f29df80417967767f9bf2a79
 readonly cilium_crd_url="https://raw.githubusercontent.com/cilium/cilium/v${cilium_version}/pkg/k8s/apis/cilium.io/client/crds/v2/ciliumclusterwidenetworkpolicies.yaml"
@@ -41,11 +41,11 @@ readonly kyverno_chart_version=3.10.0
 readonly kyverno_chart_sha256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301
 readonly kyverno_chart_url="https://kyverno.github.io/kyverno/kyverno-${kyverno_chart_version}.tgz"
 
-# The project publishes no chart repository, so the chart comes from the source archive of the commit its v0.0.37 tag
+# The project publishes no chart repository, so the chart comes from the source archive of the commit its v0.0.39 tag
 # names, whose contents GitHub keeps the same for a commit id.
-readonly local_path_version=0.0.37
-readonly local_path_commit=49b2be8e26d6d34c9afaa21fa33108d2e82f8955
-readonly local_path_archive_sha256=2b95efae90cd01de97dd9809739d24b0ad2ccaded6e86e308f71733b690b3de8
+readonly local_path_version=0.0.39
+readonly local_path_commit=21f7208e29e88c314e9bf29829860c44831bd57d
+readonly local_path_archive_sha256=a5d71347a7dcae8bbd6acfd8128b40ed55f9899513194db8a09ea992501151ab
 readonly local_path_archive_url="https://github.com/rancher/local-path-provisioner/archive/${local_path_commit}.tar.gz"
 
 readonly istio_version=1.32.1
@@ -62,9 +62,9 @@ readonly istio_charts=(
 # Each hosting chart is name, version, the sha256 its repository's index.yaml publishes, URL, namespace, and whether
 # the render creates that namespace.
 readonly hosting_charts=(
-  "openbao 0.30.2 53a55a9e53e28656b8d4b1264a549116267391eb2652735a855cd94fec461c9f https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.2/openbao-0.30.2.tgz openbao create"
-  "cert-manager v1.21.2 73a56e1728edd6c99f1f31082618c3259d279a76b7ebd3d4bdc5475c2442d34a https://charts.jetstack.io/charts/cert-manager-v1.21.2.tgz cert-manager create"
-  "trust-manager v0.25.0 b271163e34fdf5c0894e56e568f3616c0db3a02d7ea5a8f9bcfd42f9f3e111f0 https://charts.jetstack.io/charts/trust-manager-v0.25.0.tgz cert-manager -"
+  "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
+  "cert-manager v1.21.3 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17 https://charts.jetstack.io/charts/cert-manager-v1.21.3.tgz cert-manager create"
+  "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
   "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"
   "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"
   "traefik 41.6.1 1e65d46bae0ba0baef460a1d82686b50f156372865a3d7d8a85b51c3855b2ef9 https://traefik.github.io/charts/traefik/traefik-41.6.1.tgz traefik create"

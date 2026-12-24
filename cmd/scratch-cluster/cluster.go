@@ -224,6 +224,10 @@ func buildCluster(ctx context.Context, in inputs) error {
 	if err != nil {
 		return fmt.Errorf("the kit's Observe before the first call: %w", err)
 	}
+	var upgrade engineUpgrade
+	if in.harbor && askOperation(true, before.State) == robotcluster.OperationUpgrade {
+		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
+	}
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
@@ -300,7 +304,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 	defer access.close()
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
-		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access))
+		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access, upgrade))
 	} else {
 		unfinished = errors.Join(unfinished, checkApplications(ctx, access))
 	}

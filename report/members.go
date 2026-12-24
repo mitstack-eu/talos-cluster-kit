@@ -122,6 +122,7 @@ type reportedPod struct {
 	Phase         string  `json:"phase"`
 	OwnerKind     *string `json:"ownerKind"`
 	Ready         *bool   `json:"ready"`
+	Terminating   bool    `json:"terminating"`
 	Unschedulable bool    `json:"unschedulable"`
 	Containers    []struct {
 		Message string `json:"message"`
@@ -149,20 +150,24 @@ type DeploymentPod struct {
 	Ready, WaitsForNode bool
 }
 
-// DeploymentPods reads each pod of the Deployment that has not finished, and false when r gives any without its readiness.
+// DeploymentPods reads each pod of the Deployment that has neither finished nor leaves a node that is not Ready, which
+// Kubernetes lists until that node answers or its object goes, and false when r gives any without its readiness.
 func (r Read) DeploymentPods(namespace, name string) ([]DeploymentPod, bool, error) {
 	m, err := r.members()
 	if err != nil {
 		return nil, false, err
 	}
-	zones := map[string]string{}
+	zones, ready := map[string]string{}, map[string]bool{}
 	for _, n := range m.Nodes {
-		zones[n.Name] = n.Zone
+		zones[n.Name], ready[n.Name] = n.Zone, n.Ready
 	}
 	var out []DeploymentPod
 	for _, p := range m.Pods {
 		suffix, ok := strings.CutPrefix(p.Name, name+"-")
 		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != "ReplicaSet" || !replicaSuffix.MatchString(suffix) {
+			continue
+		}
+		if p.Terminating && p.Node != nil && !ready[*p.Node] {
 			continue
 		}
 		if p.Ready == nil {

@@ -157,10 +157,10 @@ func (b Baseline) passWaiting(apps []report.Application, read report.Read) (stri
 	}
 	why := ""
 	if len(voting) > 0 {
-		why += fmt.Sprintf("; the instances of %s elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves", listed(voting))
+		why += fmt.Sprintf("; the instances of %s elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves", components.Series(voting))
 	}
 	if len(lost) > 0 {
-		why += fmt.Sprintf("; %s served as the rollout of zone %s started, and that zone has no Ready worker since", listed(lost), b.Zone)
+		why += fmt.Sprintf("; %s served as the rollout of zone %s started, and that zone has no Ready worker since", components.Series(lost), b.Zone)
 	}
 	return why, nil
 }
@@ -178,7 +178,7 @@ func NamesWaiting(release []components.Manifest, read report.Read) (string, erro
 	}
 	var sentences []string
 	for _, location := range slices.Sorted(maps.Keys(waiting)) {
-		names := listed(waiting[location])
+		names := components.Series(waiting[location])
 		if len(waiting[location]) > 1 {
 			names = "each of " + names
 		}
@@ -186,12 +186,4 @@ func NamesWaiting(release []components.Manifest, read report.Read) (string, erro
 			location, names))
 	}
 	return strings.Join(sentences, "; "), nil
-}
-
-func listed(names []string) string {
-	last := len(names) - 1
-	if last < 1 {
-		return strings.Join(names, "")
-	}
-	return strings.Join(names[:last], ", ") + " and " + names[last]
 }

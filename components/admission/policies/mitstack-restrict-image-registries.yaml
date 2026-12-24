@@ -20,6 +20,13 @@ spec:
       - key: kubernetes.io/metadata.name
         operator: NotIn
         values: [kube-system, kube-public, kube-node-lease, argocd, kyverno, cnpg-system, mitstack-node, istio-system, traefik, cert-manager, openbao, external-secrets, harbor, local-path-storage]
+  # Kyverno points a path spelled object.spec or object.metadata at a controller's pod template, and these read the object
+  # that is being deleted itself.
+  matchConditions:
+  - name: not-the-update-that-finishes-a-deletion
+    expression: >-
+      !(oldObject != null && oldObject[?"metadata"].?deletionTimestamp.hasValue() && object[?"metadata"].?deletionTimestamp.hasValue()
+      && object.?spec == oldObject.?spec)
   variables:
   - name: containers
     expression: "object.spec.containers + object.spec.?initContainers.orValue([]) + object.spec.?ephemeralContainers.orValue([])"

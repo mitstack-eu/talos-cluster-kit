@@ -24,6 +24,10 @@ spec:
       !(object.metadata.namespace + "/" + object.metadata.name in [
         "cert-manager/mitstack-cert-manager-webhook", "cert-manager/mitstack-trust-manager-webhook",
         "external-secrets/mitstack-external-secrets-webhook", "traefik/mitstack-traefik-web"])
+  - name: not-the-update-that-finishes-a-deletion
+    expression: >-
+      !(oldObject != null && has(oldObject.metadata.deletionTimestamp) && has(object.metadata.deletionTimestamp)
+      && object.?spec == oldObject.?spec)
   variables:
   - name: plain
     expression: '["PERMISSIVE", "DISABLE"]'

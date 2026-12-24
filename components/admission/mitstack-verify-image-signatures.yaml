@@ -111,6 +111,13 @@ spec:
       operations: ["CREATE", "UPDATE"]
       resources: ["pods"]
 {{- template "checks" . }}
+  # Kyverno points a path spelled object.spec or object.metadata at a controller's pod template, and these read the object
+  # that is being deleted itself.
+  matchConditions:
+  - name: not-the-update-that-finishes-a-deletion
+    expression: >-
+      !(oldObject != null && oldObject[?"metadata"].?deletionTimestamp.hasValue() && object[?"metadata"].?deletionTimestamp.hasValue()
+      && object.?spec == oldObject.?spec)
 ---
 # kubectl debug adds an ephemeral container through an update of pods/ephemeralcontainers. Kyverno extends a policy to
 # the controllers that make pods only while it names pods alone, so this second policy judges that update.

@@ -74,6 +74,13 @@ spec:
     message: "mitstack-verify-image-signatures: an image of 123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop-api must carry the keyless signature of https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main, issued by https://token.actions.githubusercontent.com"
   - expression: "variables.images.filter(i, i.startsWith('123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop-web:') || i.startsWith('123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop-web@')).all(i, verifyImageSignatures(i, [attestors.signer3]) > 0)"
     message: "mitstack-verify-image-signatures: an image of 123456789012.dkr.ecr.eu-central-1.amazonaws.com/shop-web must carry the keyless signature of https://github.com/mitstack-eu/talos-cluster-kit/.github/workflows/ci.yml@refs/heads/main, issued by https://token.actions.githubusercontent.com"
+  # Kyverno points a path spelled object.spec or object.metadata at a controller's pod template, and these read the object
+  # that is being deleted itself.
+  matchConditions:
+  - name: not-the-update-that-finishes-a-deletion
+    expression: >-
+      !(oldObject != null && oldObject[?"metadata"].?deletionTimestamp.hasValue() && object[?"metadata"].?deletionTimestamp.hasValue()
+      && object.?spec == oldObject.?spec)
 ---
 # kubectl debug adds an ephemeral container through an update of pods/ephemeralcontainers. Kyverno extends a policy to
 # the controllers that make pods only while it names pods alone, so this second policy judges that update.

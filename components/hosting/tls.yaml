@@ -139,6 +139,11 @@ spec:
       apiVersions: ["*"]
       operations: ["CREATE", "UPDATE"]
       resources: ["certificates", "certificaterequests"]
+  matchConditions:
+  - name: not-the-update-that-finishes-a-deletion
+    expression: >-
+      !(oldObject != null && has(oldObject.metadata.deletionTimestamp) && has(object.metadata.deletionTimestamp)
+      && object.?spec == oldObject.?spec)
   variables:
   - name: clusterIssuer
     expression: 'object.spec.issuerRef.?kind.orValue("Issuer") == "ClusterIssuer" ? object.spec.issuerRef.name : ""'

@@ -157,6 +157,11 @@ func (p Plane) markKnowing(list gateway.List, ingress int) string {
 	return mark
 }
 
+// ofThisList reports whether gw is built from the list mark names, whichever load balancers stood when it was built.
+func ofThisList(gw Server, mark string) bool {
+	return strings.TrimSuffix(gw.Labels[KeyGatewayList], everyIngressMark) == strings.TrimSuffix(mark, everyIngressMark)
+}
+
 func knowsEveryIngress(gw Server) bool {
 	return strings.HasSuffix(gw.Labels[KeyGatewayList], everyIngressMark)
 }
@@ -539,14 +544,13 @@ func (p Plane) failedStep(ctx context.Context, st State, s site) (Step, bool, er
 	if st.lacksGateway(p.NodeLocations()) {
 		return Step{}, false, nil
 	}
-	list, err := p.gatewayList()
+	upgrade, err := p.replacement(st, s.network)
 	if err != nil {
 		return Step{}, false, err
 	}
-	mark := p.gatewayMark(list)
 	for _, loc := range p.NodeLocations() {
 		gw, _ := st.GatewayIn(loc)
-		if gw.Labels[KeyGatewayList] != mark {
+		if !ofThisList(gw, upgrade.digest) {
 			continue
 		}
 		f, err := p.failure(ctx, gw, s.network)
@@ -556,11 +560,15 @@ func (p Plane) failedStep(ctx context.Context, st State, s site) (Step, bool, er
 		case f.firstUnserved || f.servedAgain:
 			return p.unservedStep(gw, f), true, nil
 		case f.cause == "":
-			if step, ok, err := p.endReplacementStep(ctx, gw, s.network, mark); err != nil || ok {
+			// Ending a replacement the upgrade began would have the upgrade begin it anew on every call.
+			if upgrade.active && gw.Labels[KeyGatewayList] != upgrade.digest {
+				continue
+			}
+			if step, ok, err := p.endReplacementStep(ctx, gw, s.network, upgrade.digest); err != nil || ok {
 				return step, ok, err
 			}
 		case gw.Labels[KeyGatewayReplaces] == "":
-			return p.replaceGateway(ctx, st, s, removal{gw: gw, plan: mark, why: "which " + f.what, keeper: "the block",
+			return p.replaceGateway(ctx, st, s, removal{gw: gw, plan: upgrade.digest, why: "which " + f.what, keeper: "the block",
 				record: func(ctx context.Context) error { return p.recordFailed(ctx, s.network, gw) }})
 		}
 	}
@@ -1052,9 +1060,9 @@ func (f gatewayFailure) unhealthy(gw Server, digest string, oneLocation bool) (c
 	switch {
 	case f.cause == "":
 		return "", ""
-	case gw.Labels[KeyGatewayList] != digest && f.cause == CauseGatewayDown:
+	case !ofThisList(gw, digest) && f.cause == CauseGatewayDown:
 		return CauseEarlierGatewayDown, detail
-	case gw.Labels[KeyGatewayList] != digest:
+	case !ofThisList(gw, digest):
 		return "", ""
 	case gw.Labels[KeyGatewayReplaces] != "":
 		return CauseGatewayFailedAgain, fmt.Sprintf("%s; it replaced gateway %s, which failed from the same list, so the block leaves it in place",

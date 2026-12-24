@@ -66,8 +66,7 @@ func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceB
 	assert.NotContains(t, string(root), "github.com/mitstack-eu/block-kit", "the kit's root module takes nothing of block-kit")
 }
 
-// run-with-lease is a module of its own, since it takes client-go and the kit's root module takes none. Other images run
-// the binary too, so it must need no library of the image it was built in.
+// Other images run run-with-lease too, so it must need no library of the image it was built in.
 func TestToolsDockerfile_BuildsRunWithLeaseStaticallyFromItsOwnModuleAndInstallsItOnThePath(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)

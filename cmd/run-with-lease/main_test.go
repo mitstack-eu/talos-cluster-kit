@@ -25,6 +25,7 @@ import (
 
 const (
 	leasePath = "/apis/coordination.k8s.io/v1/namespaces/parts/leases/part"
+	podsPath  = "/api/v1/namespaces/parts/pods"
 	patience  = 20 * time.Second
 	pollEvery = 10 * time.Millisecond
 )
@@ -32,45 +33,53 @@ const (
 // quick is a timing whose expiry leaves a loaded machine seconds to spare.
 var quick = timing{lease: 6 * time.Second, renew: 1200 * time.Millisecond, retry: 200 * time.Millisecond, request: 400 * time.Millisecond, stop: 500 * time.Millisecond}
 
-// leaseServer is an API server that holds one Lease, and the pods named in it.
+// leaseServer is an API server that holds one Lease, and one pod where pod names it.
 type leaseServer struct {
 	*httptest.Server
 	mu       sync.Mutex
 	lease    *coordinationv1.Lease
 	version  int
 	written  time.Time
-	pods     map[string]bool
+	pod      string
+	watching int
 	requests []string
+	// changed closes at the next change of pod or answer.
+	changed chan struct{}
 	// answer, once set, answers every request in the server's place.
 	answer func(w http.ResponseWriter, r *http.Request)
 }
 
 func newLeaseServer(t *testing.T) *leaseServer {
 	t.Helper()
-	s := &leaseServer{pods: map[string]bool{}}
+	s := &leaseServer{changed: make(chan struct{})}
 	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	return s
 }
 
+// change applies a change that every open watch learns of.
+func (s *leaseServer) change(apply func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	apply()
+	close(s.changed)
+	s.changed = make(chan struct{})
+}
+
 func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
-	if answer := s.answer; answer != nil {
+	answer := s.answer
+	if answer == nil && strings.HasPrefix(r.URL.Path, podsPath) {
+		answer = s.answerPods
+	}
+	if answer != nil {
 		s.mu.Unlock()
 		answer(w, r)
 		return
 	}
 	defer s.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
-	if pod, ok := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/parts/pods/"); ok {
-		if !s.pods[pod] {
-			refuse(w, http.StatusNotFound, "NotFound")
-			return
-		}
-		_, _ = fmt.Fprintf(w, `{"kind":"Pod","apiVersion":"v1","metadata":{"name":%q}}`, pod)
-		return
-	}
 	if r.Method == http.MethodGet {
 		if s.lease == nil {
 			refuse(w, http.StatusNotFound, "NotFound")
@@ -94,6 +103,46 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s.lease)
 }
 
+// answerPods lists or watches the one pod the request selects, and closes the watch once answer is set.
+func (s *leaseServer) answerPods(w http.ResponseWriter, r *http.Request) {
+	query := r.URL.Query()
+	name, one := strings.CutPrefix(query.Get("fieldSelector"), "metadata.name=")
+	if r.URL.Path != podsPath || !one {
+		refuse(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	if query.Has("sendInitialEvents") {
+		refuse(w, http.StatusUnprocessableEntity, "Invalid") // The client then lists before it watches.
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	pod := fmt.Sprintf(`{"kind":"Pod","apiVersion":"v1","metadata":{"name":%q,"namespace":"parts","resourceVersion":"1"}}`, name)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if !query.Has("watch") {
+		if s.pod != name {
+			pod = ""
+		}
+		_, _ = fmt.Fprintf(w, `{"kind":"PodList","apiVersion":"v1","metadata":{"resourceVersion":"1"},"items":[%s]}`, pod)
+		return
+	}
+	s.watching++
+	defer func() { s.watching-- }()
+	for s.pod == name && s.answer == nil && r.Context().Err() == nil {
+		_ = http.NewResponseController(w).Flush()
+		changed := s.changed
+		s.mu.Unlock()
+		select {
+		case <-changed:
+		case <-r.Context().Done():
+		}
+		s.mu.Lock()
+	}
+	if s.pod != name {
+		_, _ = fmt.Fprintf(w, `{"type":"DELETED","object":%s}`, pod)
+	}
+}
+
 func refuse(w http.ResponseWriter, code int, reason string) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
@@ -101,9 +150,7 @@ func refuse(w http.ResponseWriter, code int, reason string) {
 }
 
 func (s *leaseServer) answersWith(answer func(w http.ResponseWriter, r *http.Request)) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.answer = answer
+	s.change(func() { s.answer = answer })
 }
 
 func (s *leaseServer) holder() string {
@@ -121,10 +168,23 @@ func (s *leaseServer) lastWrite() time.Time {
 	return s.written
 }
 
-func (s *leaseServer) setPod(name string, exists bool) {
+// awaitRenewal returns once the Lease is written again.
+func (s *leaseServer) awaitRenewal(t *testing.T) {
+	t.Helper()
+	before := s.lastWrite()
+	eventually(t, func() bool { return s.lastWrite().After(before) }, "the instance renews its lease")
+}
+
+// podRequests counts the requests for pods, and reports whether a watch of them is open.
+func (s *leaseServer) podRequests() (count int, watching bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.pods[name] = exists
+	for _, request := range s.requests {
+		if strings.Contains(request, podsPath) {
+			count++
+		}
+	}
+	return count, s.watching > 0
 }
 
 // instance is one running lease holder.
@@ -200,9 +260,12 @@ func (j journal) holds(line string) func() bool {
 	return func() bool { return slices.Contains(j.lines(), line) }
 }
 
-// untilStopped is a child that says it started and, once told to stop, takes a moment before it says it ended.
+// idle keeps a program running until a signal its trap answers.
+const idle = "; tail -f /dev/null & wait"
+
+// untilStopped is a program that says it started and, once told to stop, that it ended.
 func (j journal) untilStopped(name string) string {
-	return fmt.Sprintf(`trap 'sleep 0.3; echo %[1]s-ended >> %[2]s; exit 0' TERM; echo %[1]s-started >> %[2]s; while :; do sleep 0.02; done`, name, j)
+	return fmt.Sprintf(`trap 'echo %[1]s-ended >> %[2]s; exit 0' TERM; echo %[1]s-started >> %[2]s`, name, j) + idle
 }
 
 func alive(t *testing.T, pidFile string) func() bool {
@@ -219,16 +282,22 @@ func alive(t *testing.T, pidFile string) func() bool {
 
 func TestRun_TheWaitingInstanceStartsItsProgramOnlyOnceTheActiveOnesHasEndedAndWithoutAwaitingTheExpiry(t *testing.T) {
 	server, j := newLeaseServer(t), newJournal(t)
-	first := server.start(t, "first", j.untilStopped("first"), nil)
+	mayEnd := filepath.Join(t.TempDir(), "may-end")
+	require.NoError(t, syscall.Mkfifo(mayEnd, 0o600))
+	first := server.start(t, "first", fmt.Sprintf(`trap 'echo first-stopping >> %[1]s; read -r _ < %[2]s; echo first-ended >> %[1]s; exit 0' TERM
+		echo first-started >> %[1]s`, j, mayEnd)+idle, nil)
 	eventually(t, j.holds("first-started"), "the first instance runs its program")
 	server.start(t, "second", j.untilStopped("second"), nil)
 	never(t, j.holds("second-started"), "the second instance waits while the first holds the lease")
 
-	told := time.Now()
 	first.signals <- syscall.SIGTERM
+	eventually(t, j.holds("first-stopping"), "the first instance tells its program to stop")
+	never(t, j.holds("second-started"), "the second instance waits while the first one's program is stopping")
+	told := time.Now()
+	require.NoError(t, os.WriteFile(mayEnd, []byte("\n"), 0o600))
 	eventually(t, j.holds("second-started"), "the second instance takes over")
 
-	assert.Equal(t, []string{"first-started", "first-ended", "second-started"}, j.lines())
+	assert.Equal(t, []string{"first-started", "first-stopping", "first-ended", "second-started"}, j.lines())
 	assert.Less(t, time.Since(told), quick.lease, "the first instance gives the lease up once its program has ended")
 }
 
@@ -244,11 +313,11 @@ func TestRun_AnInstanceThatCannotRenewKillsItsProgramAndThatProgramsChildrenBefo
 	} {
 		t.Run(name, func(t *testing.T) {
 			server, dir := newLeaseServer(t), t.TempDir()
-			script := fmt.Sprintf(`trap '' TERM; sleep 600 & echo $! > %[1]s/grandchild; echo $$ > %[1]s/child; while :; do sleep 0.02; done`, dir)
+			script := fmt.Sprintf(`trap '' TERM; tail -f /dev/null & echo $! > %[1]s/grandchild; echo $$ > %[1]s/child; wait`, dir)
 			i := server.start(t, "stubborn", script, nil)
 			eventually(t, func() bool { _, err := os.Stat(dir + "/child"); return err == nil }, "the program runs")
 			child, grandchild := alive(t, dir+"/child"), alive(t, dir+"/grandchild")
-			time.Sleep(2 * quick.retry)
+			server.awaitRenewal(t)
 
 			server.answersWith(answer)
 			code := i.exitCode(t)
@@ -298,8 +367,8 @@ func TestRun_EndsWithItsProgramsExitCodeAndFreesTheLease(t *testing.T) {
 		"a program that ends well":                           {"exit 0", nil, 0},
 		"a program that fails":                               {"exit 7", nil, 7},
 		"a program killed by a signal":                       {"kill -KILL $$", nil, 128 + int(syscall.SIGKILL)},
-		"a program that answers the stop signal with a code": {`trap 'exit 3' TERM; echo ready > "$READY"; while :; do sleep 0.02; done`, syscall.SIGTERM, 3},
-		"a program that answers an interrupt with a code":    {`trap 'exit 4' INT; echo ready > "$READY"; while :; do sleep 0.02; done`, syscall.SIGINT, 4},
+		"a program that answers the stop signal with a code": {`trap 'exit 3' TERM; echo ready > "$READY"` + idle, syscall.SIGTERM, 3},
+		"a program that answers an interrupt with a code":    {`trap 'exit 4' INT; echo ready > "$READY"` + idle, syscall.SIGINT, 4},
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := newLeaseServer(t)
@@ -399,25 +468,45 @@ func TestRun_AWaitingInstancePassesACallOnToTheActiveOneAndLeavesThePortToItsPro
 func TestRun_WaitsForThePodItReplacesToBeGoneBeforeItAsksForTheLease(t *testing.T) {
 	server, j := newLeaseServer(t), newJournal(t)
 	health := freePort(t)
-	server.setPod("old-0", true)
+	server.pod = "old-0"
 
 	server.start(t, "new", j.untilStopped("new"), func(s *settings) { s.replaces, s.health, s.program = "old-0", health, "http://127.0.0.1:1" })
 
 	eventually(t, func() bool { return status("http://127.0.0.1:"+health+"/") == http.StatusOK }, "the new instance is ready, or its rollout never removes the old pod")
+	eventually(t, func() bool { _, watching := server.podRequests(); return watching }, "the new instance watches the old pod")
+	asked, _ := server.podRequests()
 	never(t, func() bool { return server.holder() != "" || j.holds("new-started")() }, "the old pod takes no lease, so the new one waits for it")
-	server.answersWith(func(w http.ResponseWriter, _ *http.Request) {
-		refuse(w, http.StatusInternalServerError, "InternalError")
-	})
-	server.setPod("old-0", false)
-	never(t, j.holds("new-started"), "an error says nothing about the old pod")
-	server.answersWith(nil)
+	askedSince, _ := server.podRequests()
+	assert.Equal(t, asked, askedSince, "the requests for the old pod, which the open watch tells of")
+	server.change(func() { server.pod = "" })
 	eventually(t, j.holds("new-started"), "the new instance runs its program once the old pod is gone")
 }
 
-func TestRun_AsksForNothingButItsOwnLease(t *testing.T) {
-	server := newLeaseServer(t)
+func TestRun_TakesNoErrorForThePodItReplacesBeingGone(t *testing.T) {
+	server, j := newLeaseServer(t), newJournal(t)
+	server.pod = "old-0"
+	server.start(t, "new", j.untilStopped("new"), func(s *settings) { s.replaces = "old-0" })
+	eventually(t, func() bool { _, watching := server.podRequests(); return watching }, "the new instance watches the old pod")
 
-	server.start(t, "only", fmt.Sprintf("sleep %.1f", (3*quick.retry).Seconds()), nil).exitCode(t)
+	server.answersWith(func(w http.ResponseWriter, _ *http.Request) {
+		refuse(w, http.StatusInternalServerError, "InternalError")
+	})
+	asked, _ := server.podRequests()
+	eventually(t, func() bool { again, _ := server.podRequests(); return again > asked }, "the new instance asks for the old pod again")
+	never(t, j.holds("new-started"), "an error says nothing about the old pod")
+	server.change(func() { server.pod, server.answer = "", nil })
+
+	eventually(t, j.holds("new-started"), "the new instance learns that the old pod went while its watch was closed")
+}
+
+func TestRun_AsksForNothingButItsOwnLease(t *testing.T) {
+	server, j := newLeaseServer(t), newJournal(t)
+	only := server.start(t, "only", j.untilStopped("only"), nil)
+	eventually(t, j.holds("only-started"), "the instance runs its program")
+	server.awaitRenewal(t)
+
+	only.signals <- syscall.SIGTERM
+	only.exitCode(t)
 
 	server.mu.Lock()
 	defer server.mu.Unlock()

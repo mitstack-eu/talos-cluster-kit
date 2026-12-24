@@ -227,19 +227,10 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			require.NoError(t, err)
 			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).PublicIPv4)})
 			require.NoError(t, err)
-			var carriedAtBuild []components.Manifest
-			for _, m := range slices.Concat(built.Served, built.Inline) {
-				if !slices.Contains(buildOnly, m.Name) {
-					carriedAtBuild = append(carriedAtBuild, m)
-				}
-			}
-			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.KeepOffControlPlane()
+			carriedAtBuild := slices.DeleteFunc(slices.Concat(built.Served, built.Inline), func(m components.Manifest) bool { return slices.Contains(buildOnly, m.Name) })
+			offControlPlane, err := components.Set{Served: carriedAtBuild}.KeepOffControlPlane()
 			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.ControllersAcrossZones(controlplane.Locations, controlplane.Locations)
-			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(controlplane.Locations)
-			require.NoError(t, err)
-			carriedAtBuild = oneActiveOver(t, spreadAtBuild, controlplane.Locations, controlplane.Locations...)
+			carriedAtBuild = spreadOver(t, offControlPlane, controlplane.Locations...)
 
 			release, err := plane.Release(h.read())
 
@@ -608,19 +599,14 @@ func steadyAndBurst(h *harness) []controlplane.Server {
 	return h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
 }
 
-// spreadOver is the manifest of set named name once its controllers are spread over zones, the approver's over the control plane's.
-func spreadOver(t *testing.T, set components.Set, name string, zones ...string) components.Manifest {
+// spreadOver is every manifest of set once its parts run over zones, and those on the control plane over its locations.
+func spreadOver(t *testing.T, set components.Set, zones ...string) []components.Manifest {
 	t.Helper()
-	spread, err := set.ControllersAcrossZones(zones, controlplane.Locations)
+	set, err := set.ControllersAcrossZones(zones, controlplane.Locations)
 	require.NoError(t, err)
-	return testutil.Manifest(t, name, oneActiveOver(t, spread, controlplane.Locations, zones...))
-}
-
-// oneActiveOver is every manifest of set and beside once each part of which one instance alone may act runs over zones, or
-// over controlPlane where it is placed there.
-func oneActiveOver(t *testing.T, set components.Set, controlPlane []string, zones ...string) []components.Manifest {
-	t.Helper()
-	set, beside, err := set.OneActiveAcrossZones(zones, controlPlane, nil, tools.Image)
+	set, err = set.IstiodAcrossNodes(controlplane.Locations)
+	require.NoError(t, err)
+	set, beside, err := set.OneActiveAcrossZones(zones, controlplane.Locations, nil, tools.Image)
 	require.NoError(t, err)
 	return slices.Concat(set.Served, set.Inline, beside)
 }
@@ -677,7 +663,7 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 
 			for _, m := range set.Served {
 				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud", "mitstack-egress-guard", "mitstack-mesh-probe", "local-path-provisioner", "sealed-secrets"}, m.Name) {
-					assert.Equal(t, spreadOver(t, set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
+					assert.Equal(t, testutil.Manifest(t, m.Name, spreadOver(t, set, tc.zones...)), testutil.Manifest(t, m.Name, release.Components),
 						"the %s manifest of a cluster whose pods may run in %v", m.Name, tc.zones)
 				}
 			}
@@ -702,8 +688,8 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	plane.AwaitsWorker = false
 	running := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "argocd", oneActiveOver(t, components.Default(), controlplane.Locations)), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
-	assert.Equal(t, testutil.Manifest(t, "argocd", oneActiveOver(t, kept, controlplane.Locations)), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
+	assert.Equal(t, testutil.Manifest(t, "argocd", spreadOver(t, components.Default())), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
+	assert.Equal(t, testutil.Manifest(t, "argocd", spreadOver(t, kept)), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
 	assert.False(t, plane.SealsCloudToken(), "a plane with no autoscaler and its worker installed seals no token")
 	assert.Equal(t, controller, []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
 	assert.NotContains(t, manifestNames(running.Components), "sealed-secrets", "the controller once the worker is installed")
@@ -783,7 +769,7 @@ func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAW
 		"istiod once a second Cloud pool worker joins")
 	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", withOne.Components),
 		"the CloudNativePG operator of a cluster whose one worker sits in fsn1")
-	assert.Equal(t, spreadOver(t, components.Default(), "cloudnative-pg", "fsn1", "nbg1"), testutil.Manifest(t, "cloudnative-pg", withTwo.Components),
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", spreadOver(t, components.Default(), "fsn1", "nbg1")), testutil.Manifest(t, "cloudnative-pg", withTwo.Components),
 		"the CloudNativePG operator once a worker in nbg1 joins")
 }
 
@@ -1214,11 +1200,9 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
 				"readers the cluster needs, which show the search finds them")
 			workloads := testutil.Workloads(t, docs)
-			copies := map[string]int{}
-			for _, w := range workloads {
-				copies[w.Name] = w.Copies
+			for _, name := range []string{components.AutoscalerName, "sealed-secrets-controller"} {
+				assert.Equal(t, tc.size, testutil.Field(t, testutil.Named(t, docs, "Deployment", name), "spec", "replicas"), "the instances of %s", name)
 			}
-			assert.Equal(t, []int{tc.size, tc.size}, []int{copies[components.AutoscalerName], copies["sealed-secrets-controller"]}, "the instances of the autoscaler and of its token's unsealer")
 			for _, reader := range readers {
 				running := slices.DeleteFunc(slices.Clone(workloads), func(w testutil.Workload) bool { return w.Account != reader })
 				require.NotEmpty(t, running, "the workloads that run as %s, which may read every namespace's Secrets", reader)

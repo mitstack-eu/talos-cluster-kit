@@ -65,7 +65,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		poolWorkers, labelled = p.steadyMembers(), nil
 	}
 	nodes := p.podNodes(poolWorkers)
-	if set, err = set.ControllersAcrossZones(podZones(nodes), p.NodeLocations()); err != nil {
+	if set, err = set.ControllersAcrossZones(nodes, p.NodeLocations()); err != nil {
 		return rollout.Release{}, err
 	}
 	if set, err = set.IstiodAcrossNodes(p.istiodNodes(nodes)); err != nil {
@@ -130,26 +130,25 @@ func (p Plane) awaitsEveryWorker() bool {
 // isolatesJobs is whether the plane's runners run each job in its own user namespace.
 func (p Plane) isolatesJobs() bool { return p.Runners != nil && p.Runners.IsolateJobs }
 
-// istiodNodes is how many nodes may take istiod: the control-plane nodes of a plane that isolates jobs, where istiod
-// runs as a reader of every namespace's Secrets, and nodes elsewhere.
-func (p Plane) istiodNodes(nodes []string) int {
+// istiodNodes holds the location of each node that may take istiod: the control-plane nodes of a plane that isolates
+// jobs, where istiod runs as a reader of every namespace's Secrets, and nodes elsewhere.
+func (p Plane) istiodNodes(nodes []string) []string {
 	if p.isolatesJobs() {
-		return len(p.NodeLocations())
+		return p.NodeLocations()
 	}
-	return len(nodes)
+	return nodes
 }
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless
-// AppsOnWorkers taints them, each worker outside Hetzner Cloud, whose location the plane does not hold and so is empty,
-// and each running Cloud pool worker but a burst member, since a node counted that a pod may not use would leave a
-// second replica Pending.
+// AppsOnWorkers taints them, each worker outside Hetzner Cloud, empty where the plane names no location for it, and each
+// running Cloud pool worker but a burst member, since a node counted that a pod may not use would leave a replica Pending.
 func (p Plane) podNodes(poolWorkers []Server) []string {
 	var nodes []string
 	if !p.AppsOnWorkers {
 		nodes = p.NodeLocations()
 	}
-	for range p.WorkerAddresses {
-		nodes = append(nodes, "")
+	for _, address := range p.WorkerAddresses {
+		nodes = append(nodes, p.WorkerLocations[address])
 	}
 	for _, worker := range poolWorkers {
 		if worker.Status == ServerRunning && worker.Labels[components.BurstLabel] != components.BurstValue {
@@ -157,11 +156,6 @@ func (p Plane) podNodes(poolWorkers []Server) []string {
 		}
 	}
 	return nodes
-}
-
-// podZones are the known locations of nodes, the zones a spread over them can count.
-func podZones(nodes []string) []string {
-	return slices.DeleteFunc(slices.Clone(nodes), func(location string) bool { return location == "" })
 }
 
 // The gateways serve the set without an address, since one tools image is built for every cluster.

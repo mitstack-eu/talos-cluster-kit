@@ -265,7 +265,17 @@ func TestCluster_IsolatesNoJobsWithTheSwitchOffOrNoRunnersWhateverTheNodeReports
 	}
 }
 
-func TestCluster_IsolatesJobsWaitsWhileNoFreshReportReadsEachWorkersExtensionsAndFailsWhenTheReportsCannotBeRead(t *testing.T) {
+func TestCluster_IsolatesJobsOfAClusterWithNoWorkerAtTheMoment(t *testing.T) {
+	idle := observe.NodeReport{ReceivedAt: sweptAt, Body: json.RawMessage(`{"nodes": [{"name": "shop-cp1", "controlPlane": true, "extensions": []}]}`)}
+	cluster := sweepingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, []observe.NodeReport{idle}, nil)
+
+	isolates, why, err := cluster.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
+
+	require.NoError(t, err)
+	assert.True(t, isolates, "each worker the autoscaler orders later boots the image that carries crun: %s", why)
+}
+
+func TestCluster_IsolatesJobsWaitsWhileNoFreshReportReadsEachWorkersExtensions(t *testing.T) {
 	unlisted := reportOfRunners(t, sweptAt, nil)
 	earlierKit := observe.NodeReport{ReceivedAt: sweptAt, Body: json.RawMessage(
 		`{"nodes": [{"name": "shop-cp1", "controlPlane": true, "extensions": []}, {"name": "shop-worker"}]}`)}
@@ -273,16 +283,18 @@ func TestCluster_IsolatesJobsWaitsWhileNoFreshReportReadsEachWorkersExtensionsAn
 	stale.ReceivedAt = sweptAt.Add(-time.Hour)
 	for name, tc := range map[string]struct {
 		reports []observe.NodeReport
+		readErr error
 		names   string
 	}{
-		"no report":                      {nil, "no node report that read everything has reached the platform"},
-		"only a report of a failed read": {[]observe.NodeReport{failedReport(t, sweptAt)}, "no node report that read everything has reached the platform"},
-		"a report naming no node":        {[]observe.NodeReport{unlisted}, "lists no node"},
-		"a report an earlier kit's sent": {[]observe.NodeReport{earlierKit}, "reads no Talos extensions of shop-worker"},
-		"a report over an hour old":      {[]observe.NodeReport{stale}, "received at 2026-11-23T08:00:00Z"},
+		"no report":                         {nil, nil, "no node report that read everything has reached the platform"},
+		"only a report of a failed read":    {[]observe.NodeReport{failedReport(t, sweptAt)}, nil, "no node report that read everything has reached the platform"},
+		"a report naming no node":           {[]observe.NodeReport{unlisted}, nil, "lists no node"},
+		"a report an earlier kit's sent":    {[]observe.NodeReport{earlierKit}, nil, "reads no Talos extensions of shop-worker"},
+		"a report over an hour old":         {[]observe.NodeReport{stale}, nil, "received at 2026-11-23T08:00:00Z"},
+		"reports the platform did not hand": {nil, errors.New("the platform answered 503"), "the platform answered 503"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			cluster := sweepingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, tc.reports, nil)
+			cluster := sweepingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, tc.reports, tc.readErr)
 
 			isolates, _, err := cluster.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
 
@@ -291,11 +303,6 @@ func TestCluster_IsolatesJobsWaitsWhileNoFreshReportReadsEachWorkersExtensionsAn
 			assert.ErrorContains(t, err, tc.names)
 		})
 	}
-
-	unread := sweepingCluster(&components.RunnerInputs{IsolateJobs: true}, nil, nil, errors.New("the platform answered 503"))
-	_, _, err := unread.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
-	assert.False(t, robotclustertest.Waiting(err), "a failed read is a failure")
-	assert.ErrorContains(t, err, "the platform answered 503")
 }
 
 func TestCluster_RunnersProblemNamesANewestReportThatIsNotTheNodeReportsJSON(t *testing.T) {

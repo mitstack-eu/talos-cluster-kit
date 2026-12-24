@@ -51,6 +51,10 @@ var brokenRules = []struct {
 	{"the annotation of a pod the mesh leaves out", "mitstack-require-mesh", []string{"Pod", "Deployment"}, nil, func(pod map[string]any) {
 		pod["metadata"].(map[string]any)["annotations"] = map[string]any{"sidecar.istio.io/status": "{}"}
 	}},
+	{"rights over its server", privilegedPodPolicy, []string{"Deployment"}, []string{"Pod"}, func(pod map[string]any) {
+		pod["spec"].(map[string]any)["hostPID"] = true
+		setContainer("securityContext", map[string]any{"privileged": true, "capabilities": map[string]any{"add": []any{"SYS_ADMIN"}}})(pod)
+	}},
 	{"no limits", "mitstack-require-resource-limits", []string{"Deployment"}, []string{"Pod"}, setContainer("resources", map[string]any{})},
 	{"an image from another registry", "mitstack-restrict-image-registries", []string{"Pod", "Deployment"}, nil, setContainer("image", "docker.io/library/nginx"+anyDigest)},
 	{"an unsigned image", components.SignaturePolicyName, []string{"Pod", "Deployment"}, nil, setContainer("image", unsignedImage)},
@@ -105,13 +109,21 @@ func TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThat
 		assert.Contains(t, out, "mitstack-require-strict-mtls:")
 	})
 
+	policyNames := slices.Collect(maps.Keys(policies))
 	kinds := map[string]bool{}
 	for _, rule := range brokenRules {
 		refused := func(name, verb string, object map[string]any) {
 			t.Run(name+rule.name+" is refused", func(t *testing.T) {
 				rule.breakIt(judgedPart(object))
+				namesOnlyAnotherRule := func(out string) bool {
+					return !denies(out, rule.policy) && slices.ContainsFunc(policyNames, func(policy string) bool { return denies(out, policy) })
+				}
 
 				out, err := c.dryRun(t, verb, object)
+				// The API server passes on the refusal of one webhook, any of those whose rules the change breaks.
+				for try := 0; try < 20 && err != nil && namesOnlyAnotherRule(out); try++ {
+					out, err = c.dryRun(t, verb, object)
+				}
 
 				require.Error(t, err, "the API server took %v", object)
 				assert.Contains(t, out, rule.policy+":")

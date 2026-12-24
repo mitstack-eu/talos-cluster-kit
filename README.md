@@ -10762,7 +10762,8 @@ alone can read it back.
 
 A run ends with exit status 1 when one of its reads fails, such as a read of
 the node reports that takes too long. Start it again with the same flags, and it
-continues from where the cluster stands.
+continues from where the cluster stands. With a Harbor flag, such a rerun can
+then fail at step 2 of the check of OpenBao's engine, as described below.
 
 The cluster's API answers on its private network alone. The run therefore
 makes a small jump host on that network and reaches the API over an SSH tunnel
@@ -11041,7 +11042,10 @@ the image back by its digest, so this run proves a push and a pull with no key
 lease. To run it, put `-harbor-on-disk` in place of `-harbor`
 in the `go run` line above. The cluster comes from the commit that `-commit`
 names, and the `cmd/scratch-cluster` that builds it comes from your clone. So
-your clone must have the flag, and that commit may be older than it.
+your clone must have the flag, and that commit may be older than it. A kit before
+0.269.0 has no `mitstack-openbao-engine-settle`. With a Harbor flag, a run that
+builds a cluster from such a commit fails at step 3 of the engine's check with
+`holds no Job`, and still makes the checks that follow.
 
 `-harbor-slow-push <duration>` beside `-harbor-on-disk` proves how the cluster
 takes a push that arrives slowly, such as a large layer over a slow line. Use it

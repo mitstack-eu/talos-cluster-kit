@@ -28,7 +28,10 @@ const (
 	harborKeySyncJob     = components.HarborBucketKeySyncJob
 	harborLibraryJob     = components.HarborLibraryJob
 	harborPullAccountJob = components.HarborPullAccountSyncJob
-	checkJobWait         = 10 * time.Minute
+	// The engine's two Jobs are named here, since this command also compiles in the tree of a kit without them.
+	engineRegisterJob = "mitstack-openbao-engine-register"
+	engineSettleJob   = "mitstack-openbao-engine-settle"
+	checkJobWait      = 10 * time.Minute
 	// firstSetupWait is past the hour until OpenBao's setup Job first starts and the 15 minutes one run may take.
 	firstSetupWait = 80 * time.Minute
 )
@@ -350,7 +353,7 @@ func (u engineUpgrade) judge(last lastSync) error {
 		return fmt.Errorf("Argo CD's last sync of %s finished at %s, before this run's upgrade began at %s", openBaoApplication,
 			last.finished.UTC().Format(time.RFC3339), u.began.UTC().Format(time.RFC3339))
 	}
-	for _, job := range []string{components.HarborEngineRegisterJob, components.HarborEngineSettleJob} {
+	for _, job := range []string{engineRegisterJob, engineSettleJob} {
 		if !slices.Contains(last.hooks, hookEnd{job, "Succeeded"}) {
 			return fmt.Errorf("%s did not succeed in the upgrade: %s", job, last)
 		}
@@ -439,12 +442,12 @@ func runSettleJob(ctx context.Context, a *access, in inputs, manifest string) (s
 		}
 		err := docs.Decode(&doc)
 		if errors.Is(err, io.EOF) {
-			return "", fmt.Errorf("the cluster repository's OpenBao manifest holds no Job %s", components.HarborEngineSettleJob)
+			return "", fmt.Errorf("the cluster repository's OpenBao manifest holds no Job %s", engineSettleJob)
 		}
 		if err != nil {
 			return "", fmt.Errorf("reading the cluster repository's OpenBao manifest: %w", err)
 		}
-		if doc.Kind == "Job" && doc.Metadata.Name == components.HarborEngineSettleJob {
+		if doc.Kind == "Job" && doc.Metadata.Name == engineSettleJob {
 			// The run reads only a Job's newest pod, so a second one would hide the reload the first one made.
 			doc.Spec["backoffLimit"] = 0
 			return runOwnJob(ctx, a, in, doc.Metadata.Namespace, doc.Metadata.Name, doc.Spec)

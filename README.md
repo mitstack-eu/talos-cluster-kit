@@ -1179,10 +1179,23 @@ interface is on.
 
 As long as Hetzner returns the load balancer's address, that address stays in
 `publicIpByLocation`, on every Ingress and in each gateway's port 80 rule.
-Visitors then find it again once the interface is on. If Hetzner returned no
-address, a new gateway could not be told it. An Update would then refuse before
-it deletes the first gateway, naming the location. Which of the two happens on a
-real load balancer is unproven.
+Visitors then find it again once the interface is on.
+
+An ingress load balancer for which Hetzner returns no address holds the Update,
+whether its interface is on or off. The Update does not finish, the machine
+configuration's rollout does not start, and the status names the load balancer
+and its location. A new gateway could not be told the address, so while a
+gateway is still to be replaced, the Update refuses before it deletes the first
+one.
+
+A Subscribe of such a cluster waits too, whichever location the load balancer is
+in. Earlier releases failed it instead when the address in `fsn1` was missing.
+While nothing else on the cluster needs a change, the waiting Subscribe writes
+nothing to Hetzner or to the cluster's repository. It names the load balancer
+and its location, and finishes once the address is back. A person has to repair
+the load balancer at Hetzner, since the plane never switches a public interface
+on. Whether Hetzner keeps the address of a real load balancer whose interface
+is off is unproven.
 
 ## How the gateways are kept
 
@@ -1710,10 +1723,10 @@ addresses from the rendered file. `IngressLoadBalancerAddresses` in
 that trusts a range. Each ingress load balancer joins the cluster's private
 network at the address of its location.
 
-Every cluster gets the same rendered file. A cluster with one node, or with the
-single gateway an old release built, therefore trusts all three addresses while
-only `10.0.0.4` holds a load balancer. The kit names the other two for
-nothing else.
+Every cluster gets the same rendered file. A cluster with one control-plane node,
+or with the single gateway an old release built, therefore trusts all three
+addresses while only `10.0.0.4` holds a load balancer. No other machine of the
+kit ever gets one of the other two addresses.
 
 Traefik reads a PROXY header from any other sender, drops it and keeps the
 sender's own address as the client's. A gateway, a builder, a node or any other
@@ -1732,7 +1745,9 @@ the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
 address, its ports and its targets throughout. When a gateway is lost before that
 Update, the plane builds a new one that forwards port 80 to the address in
 `fsn1` alone, and the Update later replaces it together with the other gateways.
-A cluster with one node keeps one ingress load balancer.
+A gateway forwards port 80 so that cert-manager, whose traffic leaves the
+cluster through a gateway, reaches an app's public hostname there. A cluster
+with one control-plane node keeps one ingress load balancer.
 
 A load balancer that sends visitors to a Traefik that does not trust it would
 have its header dropped, and every app would see the load balancer's address as
@@ -1747,7 +1762,7 @@ the visitor's. The Update therefore opens the new ones last:
    it is told to stop.
 4. `Plane.IngressTrust`, a function the block sets, returns what is still missing
    from the proof that every Traefik runs that release, or an empty text once
-   nothing is. The module `operator/robotcluster` takes it from
+   nothing is. The module `operator/robotcluster` reads that proof in
    the newest node report, which names the commit Traefik's Application last
    synced. The proof holds once three things are true. The report was made after
    that commit, the Traefik in that commit trusts every address, and the
@@ -1786,8 +1801,9 @@ control-plane node that still stands.
 
 A block that runs workers of its own sets `Plane.WorkerStep`, a function that
 returns their next step, and the plane takes that step before it asks for a load
-balancer. A load balancer that stands and lacks a port or every target waits for
-the same steps. One that is open takes a new worker as a target at once.
+balancer in `nbg1` or `hel1`. One of those two that stands and lacks a port or
+every target waits for the same steps, while the one in `fsn1` is repaired ahead
+of them. A load balancer that is open takes a new worker as a target at once.
 
 A block on `operator/robotcluster` whose clusters have three control-plane nodes
 declares one resource for each load balancer: `ingress-load-balancer-fsn1`,
@@ -7092,9 +7108,9 @@ then names an image the cluster cannot pull. The block commits after that.
 
 `Plane.GatewaysAwaitRelease` tells the block whether the cluster has yet to
 take the release. It reads true while some location's gateway was built from
-an earlier list, for other egress ports or for fewer ingress load balancers, so
-its `mitstack.dev/gateway-list` label differs from the one this release gives a
-gateway. It also reads true for a cluster with no network and for one built with
+an earlier release's image list, for other egress ports or for fewer ingress
+load balancers, so its `mitstack.dev/gateway-list` label differs from the one
+this release gives a gateway. It also reads true for a cluster with no network and for one built with
 a single gateway, since neither has taken the release. A location that lost its gateway awaits nothing, since the plane builds its next
 gateway from this release's list. Once it reads false, the carriage waits only
 on a gateway of this list that is missing or does not serve yet, such as one
@@ -12046,7 +12062,7 @@ load balancer sends ports 80 and 443 to Traefik's own ports 8000 and 8443 here,
 where on a cluster it sends them to NodePorts 30080 and 30081.
 
 Run this proof before a kit release that changes Traefik's PROXY trust or the
-ingress load balancer's address. Every resource carries the label
+private address of an ingress load balancer. Every resource carries the label
 `mitstack.dev/loop` with the name you give the run. The run costs a few cents
 and takes about ten minutes, and its last step deletes everything it made and
 lists the label empty.

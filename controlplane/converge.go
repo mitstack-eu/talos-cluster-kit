@@ -53,8 +53,8 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 
 // NextStep is the first step the plane lacks: on an upgrade's own call what the upgrade records, then the copy of a
 // cluster's identity labels onto its network, then each step in the order it depends on the one before, with a running
-// cluster's ingress load balancers that are missing or not open yet after WorkerStep, and none while only Hetzner or the
-// nodes can finish the work in flight.
+// cluster's ingress load balancers outside GatewayLocation that are missing or not open yet after WorkerStep, and none
+// while only Hetzner or the nodes can finish the work in flight.
 func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	// A cluster built again replaces every server an upgrade would, and the upgrade refuses a cluster that never reported.
 	if step, ok, err := p.reinstallStep(ctx, st, network); err != nil || ok {

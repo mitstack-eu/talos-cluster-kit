@@ -240,11 +240,15 @@ func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Netwo
 }
 
 // reachProblems names what keeps lb from serving as want. A public interface a person switched off is no problem here,
-// since the plane never switches it on and an upgrade would wait for ever, and Unhealthy names it.
+// since the plane never switches it on and an upgrade would wait for ever, and Unhealthy names it. One with no address
+// is, on or off, since no visitor or gateway can be told where it is.
 func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []string {
 	var missing []string
 	if lb.PrivateIPs[network.ID] == "" {
 		missing = append(missing, fmt.Sprintf("load balancer %d is not on network %d", lb.ID, network.ID))
+	}
+	if want.PublicInterface && lb.AssignedPublicIPv4 == "" {
+		missing = append(missing, fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, want.Location))
 	}
 	if lb.PublicInterface && !want.PublicInterface {
 		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is on, want off", lb.ID))

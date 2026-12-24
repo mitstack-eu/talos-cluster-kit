@@ -495,6 +495,28 @@ func TestRulesRendered_TellsAKitWithBothRulesFromOneWithNeitherAndRefusesHalf(t 
 	}
 }
 
+func TestRun_ReadiesAClusterForAKitWithoutTheRulesAndChecksOneForAKitWithThem(t *testing.T) {
+	for name, c := range map[string]struct {
+		set     components.Set
+		printed int
+		uid     string
+	}{
+		"a kit without the rules": {set: components.Set{}, printed: 2, uid: "uid-1"},
+		"a kit with them":         {set: components.Default(), printed: 1, uid: "uid-2"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := newRulesCluster()
+			check := cluster.check(t, changedCommit)
+
+			err := check.run(context.Background(), c.set)
+
+			require.NoError(t, err)
+			assert.Len(t, cluster.checks, c.printed, "how often the README's check ran: twice before the update, once after")
+			assert.Equal(t, c.uid, keptRecord(t).Pods[0].UID, "the first kept pod, which only the check after the update replaces")
+		})
+	}
+}
+
 func TestRuleMessages_AreTheOnesTheKitsRulesGive(t *testing.T) {
 	set := components.Default()
 	carried := map[string]string{}
@@ -529,6 +551,24 @@ func TestUpdateCheck_IsTheFirstShellBlockOfTheReadmesSectionOnTheUpdate(t *testi
 			assert.NotContains(t, script, "```")
 		})
 	}
+}
+
+func TestKeepUpdateCheck_WritesTheReadmesCommandsOnlyForARunThatChecksTheRules(t *testing.T) {
+	root := t.TempDir()
+	readme := "\n" + updateCheckHeading + "\n\n```bash\nkubectl get namespaces\n```\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "README.md"), []byte(readme), 0o600))
+	t.Setenv("XDG_CACHE_HOME", t.TempDir())
+
+	without := keepUpdateCheck(root, inputs{label: "mit7286"})
+	_, unkept := os.Stat(updateCheckFile("mit7286"))
+	with := keepUpdateCheck(root, inputs{label: "mit7286", podSecurityRules: true})
+
+	require.NoError(t, without)
+	assert.ErrorIs(t, unkept, os.ErrNotExist, "the kept check of a run without the flag")
+	require.NoError(t, with)
+	kept, err := os.ReadFile(updateCheckFile("mit7286"))
+	require.NoError(t, err)
+	assert.Equal(t, "kubectl get namespaces\n", string(kept))
 }
 
 // stubCheckTools puts a git and a docker on PATH that note how they were called, docker ending with code.

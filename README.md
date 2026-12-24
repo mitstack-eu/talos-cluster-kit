@@ -8281,6 +8281,10 @@ below the minimum, a pool that scales with no idle window, and a dedicated
 entry with no server number, no Robot account, or a server number listed
 twice. The idle window stops at 120 minutes because the platform keeps about
 four hours of node reports, and the window must fit inside them.
+The optional `cloudPoolMaxProcessors`, a whole number of 1 or more, is the most
+processors the pool's servers have together. Left empty, it sets no such
+ceiling. Only the cluster autoscaler keeps it, so the robot cluster module
+refuses it on a cluster that runs none.
 
 ```go
 p, err := pools.Parse(map[string]string{
@@ -8831,6 +8835,23 @@ adds the `cluster-autoscaler` component:
      sold-out group ahead in the order would therefore add at least one pass
      to the time a waiting pod spends before its server is ordered, which is
      why the ranker of item 11 moves those groups down.
+   - `--max-nodes-total` keeps the whole cluster within `cloudPoolMax`
+     servers and the nodes beside the pool.
+   - `--cores-total=0:<limit>` is there only when `cloudPoolMaxProcessors` is
+     set. The limit is that ceiling plus the processors of the nodes beside
+     the pool, because the autoscaler counts every node of the cluster. The
+     control-plane nodes count by their server type, and a dedicated worker
+     by the newest node report. A dedicated worker no report has read yet
+     adds nothing, so until then the pool gets less room and never more.
+     The autoscaler orders no server that would pass the limit, and it
+     counts a server it has ordered from the moment of the order. When too
+     few processors are left for a large type, it still orders a smaller one
+     that fits. Whichever of the two limits comes first holds the pool.
+     Lowering the ceiling stops new orders and deletes no server, so the
+     pool comes under it as idle workers go. A node beside the pool that
+     leaves the cluster gives the pool its processors until it is back. So
+     does an ordered server that has not joined within 15 minutes, until the
+     autoscaler deletes it.
    - `--startup-taint`, given once for each, names the two taints a new
      worker carries until it can take pods. A taint is a mark on a node that
      keeps off every pod that does not tolerate it. The first is
@@ -8985,7 +9006,9 @@ adds the `cluster-autoscaler` component:
    room for a replacement. The autoscaler never runs more than
    `cloudPoolMax` Cloud workers, so it orders no replacement while every old
    worker still stands. The old steady workers of such a pool therefore
-   stay until the pool size changes.
+   stay until the pool size changes. The same holds for a pool whose
+   `cloudPoolMaxProcessors` leaves no room for one server beyond its
+   `cloudPoolMin`.
 8. The autoscaler, the labeller, the retirer and the ranker read the token
    from the Secret `kube-system/cluster-autoscaler-hcloud`, which a Role lets
    their one service account alone read.
@@ -9257,6 +9280,12 @@ on it, the telemetry collector included. `components.RunnerRoom.Misfits` names
 each misfit, and the refusal changes nothing, since the autoscaler orders no
 server for a pod none of its groups would hold.
 
+A pool with a processor ceiling is refused, with `processor-ceiling-too-low`,
+while `cloudPoolMin` servers of a type it lists have more processors than the
+ceiling, or while one server does. The refusal names each such type, since the
+autoscaler could not keep the minimum on it. A type Hetzner does not publish is
+not judged, because nothing can order it.
+
 ### What the operator still does
 
 The operator orders no Cloud worker and records none. It keeps the control
@@ -9350,7 +9379,8 @@ otherwise acts on the pool only in these cases:
    N Cloud workers, between `min` and `max`". N counts the nodes the newest
    report lists in the autoscaler's groups whose server Hetzner still lists,
    so no per-server record is kept. A Node object whose server is gone counts
-   neither here nor toward the readiness a rollout waits for.
+   neither here nor toward the readiness a rollout waits for. Under a
+   processor ceiling the sentence goes on "and within N processors".
 3. **The health.** The node report carries the autoscaler's status ConfigMap,
    which a Role lets the report read alone in `kube-system`. A node group the
    autoscaler holds in backoff after Hetzner refused its order reads
@@ -9361,12 +9391,17 @@ otherwise acts on the pool only in these cases:
    group's code sets the cause and the detail names every group with its
    code. Otherwise a pool the newest report reads at its
    maximum while pods wait for a node reads unhealthy with
-   `scaling.CauseAtMaximum`.
+   `scaling.CauseAtMaximum`. A pool with too few processors left under its
+   ceiling for one more server of its smallest listed type reads unhealthy
+   with `scaling.CauseAtProcessorCeiling` while pods wait. While a smaller
+   type still fits, a job that needs a larger one waits with no such cause,
+   and only the alert below names it.
 4. **The alert.** The `RunnerPoolFull` rule in
    `components/telemetry/rules/logs/autoscaler.yaml` fires on the
    autoscaler's `FailedToScaleUpGroup` events, and on its
-   `NotTriggerScaleUp` events whose note reads "max node group size reached",
-   within ten minutes.
+   `NotTriggerScaleUp` events whose note reads "max node group size reached"
+   or "exceeded quota", within ten minutes. The second is the note of a group
+   whose next server would pass the processor limit.
 5. **The removal.** `controlplane.Plane.Delete` first deletes the
    control-plane servers the autoscaler runs on, then every server carrying
    the cluster's labels, so no server the autoscaler orders outlives the

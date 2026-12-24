@@ -31,7 +31,7 @@ func (k *Cluster) autoscalerPool(d contract.Desired) *components.AutoscalerPool 
 		return nil
 	}
 	return &components.AutoscalerPool{Min: pool.Min, Max: pool.Max, ServerTypes: pool.ServerTypes, Locations: pool.Locations,
-		IdleMinutes: max(1, int(pool.IdleWindow/time.Minute))}
+		IdleMinutes: max(1, int(pool.IdleWindow/time.Minute)), MaxProcessors: pool.MaxProcessors}
 }
 
 // projectRefusal refuses before any change while the project holds a server that is not the cluster's, since the
@@ -76,6 +76,28 @@ func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
 	return handler.Refuse("server-type-too-small",
 		"the autoscaler's server type %s, smaller than the worker image's %g GB, so Hetzner would boot no server of it and nothing was changed; list only types whose disk holds %g GB",
 		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
+}
+
+// processorCeilingRefusal refuses before any change a pool type whose servers at the pool's minimum have more processors
+// than its ceiling, since the autoscaler would order none of it, or fewer than the minimum, whatever waits.
+func (c convergence) processorCeilingRefusal() error {
+	pool := c.plane.Autoscaler
+	if pool.MaxProcessors == 0 {
+		return nil
+	}
+	fewest := max(pool.Min, 1)
+	var over []string
+	for _, name := range pool.ServerTypes {
+		if processors := fewest * pool.TypeProcessors[name]; processors > pool.MaxProcessors {
+			over = append(over, fmt.Sprintf("%d %s have %d processors", fewest, name, processors))
+		}
+	}
+	if len(over) == 0 {
+		return nil
+	}
+	return handler.Refuse("processor-ceiling-too-low",
+		"%s, and %s is %d, so the pool could not keep its minimum on each type it lists and nothing was changed; raise the ceiling or list smaller types",
+		strings.Join(over, " and "), pools.InputMaxProcessors, pool.MaxProcessors)
 }
 
 // runnerFitRefusal refuses before any change a pool whose node groups' types hold no job of a size whose scale set
@@ -219,19 +241,19 @@ func leftBehind(p controlplane.Plane, st controlplane.State, name string) bool {
 		!slices.ContainsFunc(st.Servers[pools.RoleCloudWorker], func(s controlplane.Server) bool { return s.Name == name })
 }
 
-// autoscaledWorkers are the nodes read names that are Cloud workers of the autoscaler's groups with a server.
-func autoscaledWorkers(p controlplane.Plane, st controlplane.State, read report.Read) (int, error) {
+// autoscaledWorkers are the servers of the nodes read names that are Cloud workers of the autoscaler's groups.
+func autoscaledWorkers(p controlplane.Plane, st controlplane.State, read report.Read) ([]controlplane.Server, error) {
 	listed, err := read.ListedNodes()
 	if err != nil {
-		return 0, err
+		return nil, err
 	}
-	count := 0
-	for _, n := range listed {
-		if autoscalerNode(p, n.Name) && !leftBehind(p, st, n.Name) {
-			count++
+	var workers []controlplane.Server
+	for _, s := range st.Servers[pools.RoleCloudWorker] {
+		if autoscalerNode(p, s.Name) && slices.ContainsFunc(listed, func(n report.Member) bool { return n.Name == s.Name }) {
+			workers = append(workers, s)
 		}
 	}
-	return count, nil
+	return workers, nil
 }
 
 // autoscalerSize says how many Cloud workers the newest node report reads the autoscaler running, empty while there is
@@ -241,12 +263,16 @@ func autoscalerSize(ctx context.Context, p controlplane.Plane, st controlplane.S
 	if err != nil || newest == nil {
 		return "", err
 	}
-	count, err := autoscaledWorkers(p, st, *newest)
+	workers, err := autoscaledWorkers(p, st, *newest)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("the autoscaler runs %d Cloud workers, between %d and %d, by the node report read at %s",
-		count, p.Autoscaler.Min, p.Autoscaler.Max, newest.At.UTC().Format(time.RFC3339)), nil
+	within := ""
+	if p.Autoscaler.MaxProcessors > 0 {
+		within = fmt.Sprintf(" and within %d processors", p.Autoscaler.MaxProcessors)
+	}
+	return fmt.Sprintf("the autoscaler runs %d Cloud workers, between %d and %d%s, by the node report read at %s",
+		len(workers), p.Autoscaler.Min, p.Autoscaler.Max, within, newest.At.UTC().Format(time.RFC3339)), nil
 }
 
 // maxRefusalMessage bounds the autoscaler's message a health detail quotes.
@@ -264,7 +290,8 @@ func cutBetweenCharacters(s string, n int) string {
 }
 
 // autoscalerHold names the health cause of a node group whose order Hetzner refused, by the error code it answered, or
-// of a pool the autoscaler holds at its maximum while the newest node report reads pods the scheduler finds no node for.
+// of a pool the autoscaler holds at its maximum of servers or of processors while the newest node report reads pods the
+// scheduler finds no node for.
 func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
 	newest, err := reports.ReadReport(ctx, time.Time{})
 	if err != nil || newest == nil {
@@ -283,9 +310,13 @@ func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.S
 		}
 		return scaling.RefusedOrderCause(r.Code), detail, nil
 	}
-	count, err := autoscaledWorkers(p, st, *newest)
-	if err != nil || count < p.Autoscaler.Max {
+	workers, err := autoscaledWorkers(p, st, *newest)
+	if err != nil {
 		return "", "", err
+	}
+	cause, limit := fullPool(*p.Autoscaler, workers)
+	if cause == "" {
+		return "", "", nil
 	}
 	waiting, err := newest.Unschedulable()
 	if err != nil || len(waiting) == 0 {
@@ -295,6 +326,30 @@ func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.S
 	for _, w := range waiting {
 		names = append(names, w.Name)
 	}
-	return scaling.CauseAtMaximum, fmt.Sprintf("the node report read at %s reads the autoscaler at its maximum of %d Cloud workers while %d pods wait for a node: %s",
-		newest.At.UTC().Format(time.RFC3339), p.Autoscaler.Max, len(names), strings.Join(names, ", ")), nil
+	return cause, fmt.Sprintf("the node report read at %s reads the autoscaler at %s while %d pods wait for a node: %s",
+		newest.At.UTC().Format(time.RFC3339), limit, len(names), strings.Join(names, ", ")), nil
+}
+
+// fullPool is the cause of a pool that takes no more server beside workers and the limit that holds it, both empty
+// while it takes one more of the smallest type it lists.
+func fullPool(pool components.AutoscalerPool, workers []controlplane.Server) (cause, limit string) {
+	if len(workers) >= pool.Max {
+		return scaling.CauseAtMaximum, fmt.Sprintf("its maximum of %d Cloud workers", pool.Max)
+	}
+	if pool.MaxProcessors == 0 {
+		return "", ""
+	}
+	used, smallest := 0, pool.MaxProcessors
+	for _, s := range workers {
+		used += pool.TypeProcessors[s.ServerType]
+	}
+	for _, name := range pool.ServerTypes {
+		if processors, published := pool.TypeProcessors[name]; published {
+			smallest = min(smallest, processors)
+		}
+	}
+	if used+smallest <= pool.MaxProcessors {
+		return "", ""
+	}
+	return scaling.CauseAtProcessorCeiling, fmt.Sprintf("%d of the %d processors its ceiling allows", used, pool.MaxProcessors)
 }

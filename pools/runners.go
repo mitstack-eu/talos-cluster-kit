@@ -14,7 +14,7 @@ import (
 // whether or not it sells it now, by what read measures of members or else its published size, and each dedicated
 // server read names, less the DaemonSets on it, beside the name of each one read does not name.
 func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members []controlplane.Server, read *report.Read) (components.RunnerRoom, error) {
-	room := components.RunnerRoom{CloudPoolMax: p.Cloud.Max}
+	room := components.RunnerRoom{CloudPoolMax: p.Cloud.Max, CloudPoolMaxProcessors: p.Cloud.MaxProcessors}
 	measured, offers, err := reportedRoom(members, read)
 	if err != nil {
 		return components.RunnerRoom{}, err
@@ -50,6 +50,7 @@ func RunnerRoom(ctx context.Context, plane controlplane.Plane, p Pools, members 
 		if err != nil {
 			return components.RunnerRoom{}, err
 		}
+		server.Processors = t.Cores
 		room.CloudPoolTypes = append(room.CloudPoolTypes, server)
 	}
 	for _, d := range p.Dedicated {

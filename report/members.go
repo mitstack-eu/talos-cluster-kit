@@ -196,6 +196,28 @@ func (r Read) Allocatable() (map[string]Request, error) {
 	return out, nil
 }
 
+// Processors is how many processors each node the report names has, cordoned and not serving ones too: its allocatable
+// CPU rounded up, since a node holds back less than one processor from its pods. A node that reports no CPU is absent.
+func (r Read) Processors() (map[string]int, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	for _, n := range m.Nodes {
+		cpu, ok := n.Allocatable["cpu"]
+		if !ok {
+			continue
+		}
+		offered, err := resource.ParseQuantity(cpu)
+		if err != nil {
+			return nil, fmt.Errorf("the node report read at %s gives node %s %q CPU to offer: %w", r.At.UTC().Format(time.RFC3339), n.Name, cpu, err)
+		}
+		out[n.Name] = int(offered.Value())
+	}
+	return out, nil
+}
+
 func (r Read) members() (members, error) {
 	var m members
 	if err := json.Unmarshal(r.Body, &m); err != nil {

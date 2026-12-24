@@ -327,6 +327,17 @@ listed type that holds the job: `cloudPoolMax` times the jobs one of its
 servers holds, plus each dedicated node's jobs. A roomier type further down
 the list does not raise the maximum.
 
+The optional `cloudPoolMaxProcessors` caps the processors of all the pool's
+servers together. The types differ in size, so one count of servers allows very
+different room and cost, depending on which type Hetzner has in stock. Under
+this ceiling the maximum counts the servers of the first listed type that fit
+in it, or `cloudPoolMax` when that is fewer. A ceiling of 80 holds ten cx43s of
+8 processors and so 20 small jobs, and 20 cpx32s of 4 processors hold 20 small
+jobs too. The maximum therefore stays right when the pool falls back to another
+type, as long as `cloudPoolMax` allows that many of the smallest listed type.
+Set `cloudPoolMax` to at least the ceiling divided by the processors of the
+smallest type.
+
 A third input, `cloudPoolMin`, is the number of Cloud servers the pool keeps
 running with no job waiting, its steady servers. Those servers are of the first
 type on sale. When that type holds no job of a size, those servers run

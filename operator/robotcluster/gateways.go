@@ -71,7 +71,7 @@ func (k *Cluster) judgingGateways(ctx context.Context, p controlplane.Plane, d c
 		// A hosting cluster's gateways mirror the hosting set's list; reading it installs nothing.
 		p.Hosting = &controlplane.Hosting{}
 	}
-	return p, fillRunnerRoom(ctx, p, d, st, reports)
+	return p, fillRoom(ctx, p, d, st, reports)
 }
 
 // GuardRemoval judges the kit's removal through block-kit's redundancy guard, which the kit's root module cannot import.

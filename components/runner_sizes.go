@@ -48,6 +48,9 @@ type ServerRoom struct {
 	Name             string
 	MilliCPU, Memory int64
 	WholeCores       int64
+	// Processors is how many processors a server of the type has, all of which count toward a pool's ceiling, those its
+	// DaemonSets and Talos take among them.
+	Processors int
 }
 
 func (s ServerRoom) String() string {
@@ -59,6 +62,8 @@ func (s ServerRoom) String() string {
 type RunnerRoom struct {
 	// CloudPoolMax is the most servers the Cloud pool runs at once.
 	CloudPoolMax int
+	// CloudPoolMaxProcessors is the most processors the Cloud pool's servers have together, 0 for no such ceiling.
+	CloudPoolMaxProcessors int
 	// CloudPoolTypes is what one server of each type the Cloud pool lists and Hetzner publishes offers job pods, in
 	// the pool's order.
 	CloudPoolTypes []ServerRoom
@@ -93,26 +98,34 @@ func (s RunnerSize) JobPods(room ServerRoom) int {
 	return int(max(pods, 0))
 }
 
-// MaxRunners is the maximum of size's scale set: the Cloud pool's maximum times the job pods a server of the type the
-// autoscaler orders for them holds, plus each dedicated node's.
+// MaxRunners is the maximum of size's scale set: the most servers the Cloud pool runs of the type the autoscaler orders
+// for its jobs times the job pods one holds, plus each dedicated node's.
 func (r RunnerRoom) MaxRunners(size RunnerSize) int {
-	_, pods := r.orderedType(size)
-	total := r.CloudPoolMax * pods
+	ordered, pods := r.orderedType(size)
+	total := r.mostServers(ordered) * pods
 	for _, node := range r.DedicatedNodes {
 		total += size.JobPods(node)
 	}
 	return total
 }
 
-// orderedType is the first listed Cloud pool type whose server holds a job of size, the one the autoscaler orders for
-// it while Hetzner sells it, and how many it holds.
-func (r RunnerRoom) orderedType(size RunnerSize) (name string, pods int) {
+// mostServers is how many servers of t alone the Cloud pool runs at once, within its maximum and its processor ceiling.
+func (r RunnerRoom) mostServers(t ServerRoom) int {
+	if r.CloudPoolMaxProcessors == 0 {
+		return r.CloudPoolMax
+	}
+	return min(r.CloudPoolMax, r.CloudPoolMaxProcessors/max(t.Processors, 1))
+}
+
+// orderedType is the first listed Cloud pool type the pool runs a server of that holds a job of size, the one the
+// autoscaler orders for it while Hetzner sells it, and how many it holds.
+func (r RunnerRoom) orderedType(size RunnerSize) (ordered ServerRoom, pods int) {
 	for _, t := range r.CloudPoolTypes {
-		if held := size.JobPods(t); held > 0 {
-			return t.Name, held
+		if held := size.JobPods(t); held > 0 && r.mostServers(t) > 0 {
+			return t, held
 		}
 	}
-	return "", 0
+	return ServerRoom{}, 0
 }
 
 // Capacity names in one clause each rendered size's maximum and the servers that hold its jobs, then each dedicated
@@ -124,7 +137,11 @@ func (r RunnerRoom) Capacity() []string {
 		for i, size := range sizes {
 			maxima[i] = fmt.Sprintf("%s %d", size.Name, r.MaxRunners(size))
 		}
-		lines = append(lines, "runners at once: "+series(maxima)+", on "+strings.Join(r.holders(sizes), " and "))
+		within := ""
+		if r.CloudPoolMaxProcessors > 0 {
+			within = fmt.Sprintf(" within %d Cloud processors", r.CloudPoolMaxProcessors)
+		}
+		lines = append(lines, "runners at once: "+series(maxima)+within+", on "+strings.Join(r.holders(sizes), " and "))
 	}
 	for _, node := range r.UnreportedDedicated {
 		lines = append(lines, node+" adds no room until a node report reads it")
@@ -156,22 +173,24 @@ func (r RunnerRoom) holders(sizes []RunnerSize) []string {
 // figure's type only when that type differs by size, and nothing when the pool holds none.
 func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
 	counts, typed := make([]string, len(sizes)), make([]string, len(sizes))
-	var types []string
+	var servers []string
 	for i, size := range sizes {
-		name, pods := r.orderedType(size)
+		ordered, pods := r.orderedType(size)
 		counts[i], typed[i] = strconv.Itoa(pods), strconv.Itoa(pods)
 		if pods > 0 {
-			typed[i] += " as a " + name
-			types = append(types, name)
+			typed[i] += " as a " + ordered.Name
+			if most := fmt.Sprintf("%d %s", r.mostServers(ordered), ordered.Name); !slices.Contains(servers, most) {
+				servers = append(servers, most)
+			}
 		}
 	}
-	slices.Sort(types)
-	types = slices.Compact(types)
 	switch {
-	case r.CloudPoolMax == 0 || len(types) == 0:
+	case len(servers) == 0:
 		return ""
-	case len(types) == 1:
-		return fmt.Sprintf("%d %s holding %s each", r.CloudPoolMax, types[0], series(counts))
+	case len(servers) == 1:
+		return fmt.Sprintf("%s holding %s each", servers[0], series(counts))
+	case r.CloudPoolMaxProcessors > 0:
+		return fmt.Sprintf("%s each holding %s", strings.Join(servers, " or "), series(typed))
 	}
 	return fmt.Sprintf("%d servers each holding %s", r.CloudPoolMax, series(typed))
 }

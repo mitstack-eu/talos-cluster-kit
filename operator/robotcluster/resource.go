@@ -116,6 +116,10 @@ func (k *Cluster) readPool(d contract.Desired) (pools.CloudPool, error) {
 			`params["cloudPoolMin"] is %q, and a cluster with no dedicated server runs its apps on the Cloud pool alone, so the pool keeps at least 1 worker`,
 			d.Params["cloudPoolMin"])
 	}
+	if err == nil && pool.MaxProcessors > 0 && !k.cfg.Autoscaler {
+		return pool, handler.Refuse("invalid-param", `params["%s"] is %d, and this cluster runs no cluster autoscaler, which alone keeps such a ceiling; leave it empty`,
+			pools.InputMaxProcessors, pool.MaxProcessors)
+	}
 	return pool, err
 }
 
@@ -343,7 +347,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
-	if err := fillRunnerRoom(ctx, plane, req.d, st, req.reports); err != nil {
+	if err := fillRoom(ctx, plane, req.d, st, req.reports); err != nil {
 		return convergence{}, err
 	}
 	repo, err := req.gh.Read(ctx)
@@ -368,6 +372,9 @@ func (c convergence) refusal(ctx context.Context) error {
 		return err
 	}
 	if c.plane.Autoscaler != nil {
+		if err := c.processorCeilingRefusal(); err != nil {
+			return err
+		}
 		if err := c.runnerFitRefusal(ctx); err != nil {
 			return err
 		}

@@ -122,6 +122,11 @@ type AutoscalerPool struct {
 	ServerTypes []string
 	Locations   []string
 	IdleMinutes int
+	// MaxProcessors is the most processors the pool's servers have together, 0 for no such ceiling, and OtherProcessors
+	// those of the nodes beside the pool, which the autoscaler counts toward the same limit.
+	MaxProcessors, OtherProcessors int
+	// TypeProcessors is how many processors a server of each type Hetzner publishes has, read only under a ceiling.
+	TypeProcessors map[string]int
 }
 
 // AutoscalerInputs switch the autoscaler on: its pool, the prefix every group name starts with, the label selector of
@@ -205,6 +210,12 @@ func (in AutoscalerInputs) validate(toolsImage string) error {
 	}
 	if pool.Min < 0 || pool.Min > pool.Max {
 		errs = append(errs, fmt.Errorf("the autoscaler's minimum %d is outside 0 to its maximum %d", pool.Min, pool.Max))
+	}
+	if pool.MaxProcessors < 0 {
+		errs = append(errs, fmt.Errorf("the autoscaler's pool has at most %d processors, and a ceiling is 1 or more", pool.MaxProcessors))
+	}
+	if pool.MaxProcessors > 0 && pool.OtherProcessors < 1 {
+		errs = append(errs, errors.New("the autoscaler's pool has a processor ceiling and names no processors of the nodes beside the pool, which would come off the pool's own"))
 	}
 	if len(pool.ServerTypes) == 0 {
 		errs = append(errs, errors.New("the autoscaler's pool names no server type"))
@@ -440,6 +451,9 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 		"--max-node-provision-time="+WorkerReadyWithin.String(),
 		"--max-node-startup-time="+WorkerReadyWithin.String(),
 	)
+	if in.Pool.MaxProcessors > 0 {
+		args = append(args, "--cores-total=0:"+strconv.Itoa(in.Pool.MaxProcessors+in.Pool.OtherProcessors))
+	}
 	workerImage := ""
 	if in.WorkerImage > 0 {
 		workerImage = strconv.FormatInt(in.WorkerImage, 10)

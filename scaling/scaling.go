@@ -17,6 +17,10 @@ import (
 // cluster type's failures name it.
 const CauseAtMaximum = "the Cloud pool holds its maximum while pods wait for a node; raise cloudPoolMax or lower the load"
 
+// CauseAtProcessorCeiling is the resource-health cause of a pool with too few processors left under its ceiling for one
+// more server of any type it lists, while pods wait for a node.
+const CauseAtProcessorCeiling = "the Cloud pool holds its most processors while pods wait for a node; raise cloudPoolMaxProcessors or lower the load"
+
 // CauseNoTypeHolds is the resource-health cause of a pod waiting for a node that no burst member of a type the pool
 // lists and Hetzner sells would hold.
 const CauseNoTypeHolds = "pods wait for a node that no server type the Cloud pool lists and Hetzner sells holds; lower the pods' requests or list a larger type in cloudPoolServerTypes"

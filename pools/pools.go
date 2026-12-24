@@ -34,6 +34,8 @@ type CloudPool struct {
 	ServerTypes []string
 	Locations   []string
 	Min, Max    int
+	// MaxProcessors is the most processors the pool's servers have together, 0 for a pool Max alone bounds.
+	MaxProcessors int
 	// IdleWindow is how long a member of a pool that scales runs no pod but the cluster's own before it goes.
 	IdleWindow time.Duration
 }
@@ -48,6 +50,8 @@ const (
 	inputMin       = "cloudPoolMin"
 	inputMax       = "cloudPoolMax"
 	inputIdle      = "cloudPoolIdleMinutes"
+	// InputMaxProcessors names the optional ceiling on the pool's processors, which only the cluster autoscaler keeps.
+	InputMaxProcessors = "cloudPoolMaxProcessors"
 	// maxIdleMinutes keeps the window inside the node reports the platform keeps, about four hours of them.
 	maxIdleMinutes = 120
 )
@@ -112,7 +116,7 @@ func dedicatedEntry(entry map[string]string) (Dedicated, error) {
 }
 
 func parseCloud(params map[string]string) (CloudPool, error) {
-	if !slices.ContainsFunc([]string{inputTypes, inputLocations, inputMin, inputMax, inputIdle}, func(in string) bool { return params[in] != "" }) {
+	if !slices.ContainsFunc([]string{inputTypes, inputLocations, inputMin, inputMax, inputIdle, InputMaxProcessors}, func(in string) bool { return params[in] != "" }) {
 		return CloudPool{}, nil
 	}
 	var pool CloudPool
@@ -136,6 +140,8 @@ func parseCloud(params map[string]string) (CloudPool, error) {
 		add(checkBounds(pool))
 	}
 	pool.IdleWindow, err = idleWindow(params[inputIdle], pool.Scales())
+	add(err)
+	pool.MaxProcessors, err = maxProcessors(params[InputMaxProcessors])
 	add(err)
 	return pool, errors.Join(errs...)
 }
@@ -185,6 +191,17 @@ func size(input, what, value string) (int, error) {
 	n, err := strconv.Atoi(value)
 	if err != nil || n < 0 {
 		return 0, fmt.Errorf("%s: %q is no whole number of servers, 0 or more", input, value)
+	}
+	return n, nil
+}
+
+func maxProcessors(value string) (int, error) {
+	if value == "" {
+		return 0, nil
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil || n < 1 {
+		return 0, fmt.Errorf("%s: %q is no whole number of processors, 1 or more", InputMaxProcessors, value)
 	}
 	return n, nil
 }

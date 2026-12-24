@@ -51,8 +51,7 @@ func TestSubscribe_BuildsTheCloudControlPlaneAndInstallsTheRobotServerAsItsWorke
 	assert.True(t, e.RenderedWorker().AppsOnWorkers, "the cluster keeps app pods off its control plane")
 	assert.NotNil(t, e.RenderedWorker().Secrets, "the cluster the worker is rendered from carries its keys")
 	assert.Equal(t, name, e.Robot.State(hel1Server).Name, "the Robot server's name")
-	assert.True(t, robotcluster.HoldsWorkerRules(e.Robot.Firewall(hel1Server), robotcluster.WorkerFirewallFor(plane, hel1Server)),
-		"the Robot firewall: %+v", e.Robot.Firewall(hel1Server))
+	assertNothingLeft(t, e, hel1Server)
 	vswitches := e.VSwitches()
 	require.Len(t, vswitches, 1, "vSwitches")
 	assert.Equal(t, []robot.VSwitchServer{{Number: hel1Server, Status: "ready"}}, vswitches[0].Servers)

@@ -213,6 +213,13 @@ func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read repo
 	if err != nil || reason == "" {
 		return nil, "", err
 	}
+	waiting, err := noderollout.NamesWaiting(due.release.Components, read)
+	if err != nil {
+		return nil, "", err
+	}
+	if waiting != "" {
+		reason += "; " + waiting
+	}
 	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
 		strings.Join(names, " and "), reason), nil
 }
@@ -504,7 +511,7 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 	if reading.Problem != "" {
 		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
 		if err != nil {
-			return "", "", err
+			waiting = "which instance waits for a location is unread: " + err.Error()
 		}
 		if waiting != "" {
 			waiting += "; "

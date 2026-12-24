@@ -41,12 +41,13 @@ func awaitedLocations(release []components.Manifest, read report.Read) (map[stri
 	}
 	awaited := map[string]string{}
 	for _, m := range release {
-		if m.Votes || !slices.ContainsFunc(apps, func(app report.Application) bool {
+		i := slices.IndexFunc(apps, func(app report.Application) bool {
 			return app.Name == rollout.ApplicationPrefix+m.Name && app.Sync == synced && (app.Health == progressing || app.Health == degraded)
-		}) {
+		})
+		if m.Votes || i < 0 {
 			continue
 		}
-		location, err := awaitedLocation(m, read)
+		location, err := awaitedLocation(m, apps[i], read)
 		if err != nil {
 			return nil, err
 		}
@@ -58,10 +59,10 @@ func awaitedLocations(release []components.Manifest, read report.Read) (map[stri
 }
 
 // awaitedLocation is the one location every unhealthy object of m waits for, and is empty while any is unhealthy for
-// another reason or read cannot tell.
-func awaitedLocation(m components.Manifest, read report.Read) (string, error) {
-	unhealthy, readable, err := read.UnhealthyResources(rollout.ApplicationPrefix + m.Name)
-	if err != nil || !readable {
+// another reason, none explains the health of app, m's Application, or read cannot tell.
+func awaitedLocation(m components.Manifest, app report.Application, read report.Read) (string, error) {
+	unhealthy, readable, err := read.UnhealthyResources(app.Name)
+	if err != nil || !readable || !slices.ContainsFunc(unhealthy, func(object report.Resource) bool { return object.Health == app.Health }) {
 		return "", err
 	}
 	awaited := ""
@@ -100,9 +101,11 @@ func emptyLocation(zones []string, pods []report.DeploymentPod) string {
 	}
 	empty := slices.Clone(zones)
 	for _, pod := range pods {
-		if pod.Ready {
-			empty = slices.DeleteFunc(empty, func(zone string) bool { return zone == pod.Zone })
-		} else if !pod.WaitsForNode {
+		i := slices.Index(empty, pod.Zone)
+		switch {
+		case pod.Ready && i >= 0:
+			empty = slices.Delete(empty, i, i+1)
+		case pod.Ready || !pod.WaitsForNode:
 			return ""
 		}
 	}
@@ -110,6 +113,56 @@ func emptyLocation(zones []string, pods []report.DeploymentPod) string {
 		return ""
 	}
 	return empty[0]
+}
+
+// passWaiting has each of apps read Healthy that nothing holds up but an instance waiting for a location with no worker,
+// and says why it leaves a component that votes, or one whose instance the zone's own rollout may have cost its worker.
+func (b Baseline) passWaiting(apps []report.Application, read report.Read) (string, error) {
+	awaited, err := awaitedLocations(b.Components, read)
+	if err != nil {
+		return "", err
+	}
+	var voting, lost []string
+	passed := map[string]bool{}
+	for i, app := range apps {
+		m := slices.IndexFunc(b.Components, func(m components.Manifest) bool { return app.Name == rollout.ApplicationPrefix+m.Name })
+		if m < 0 || app.Health == healthy {
+			continue
+		}
+		name := b.Components[m].Name
+		switch location := awaited[name]; {
+		case b.Components[m].Votes:
+			voting = append(voting, name)
+		case location == "":
+		case location == b.Zone && slices.Contains(b.Healthy, app.Name):
+			lost = append(lost, name)
+		default:
+			apps[i].Health, passed[app.Name] = healthy, true
+		}
+	}
+	// An Application takes the health of the ones it applies.
+	for i, app := range apps {
+		if len(passed) == 0 || app.Health == healthy || !slices.Contains(b.Healthy, app.Name) {
+			continue
+		}
+		unhealthy, readable, err := read.UnhealthyResources(app.Name)
+		if err != nil {
+			return "", err
+		}
+		if readable && len(unhealthy) > 0 && !slices.ContainsFunc(unhealthy, func(object report.Resource) bool {
+			return object.Kind != "Application" || !passed[object.Name]
+		}) {
+			apps[i].Health = healthy
+		}
+	}
+	why := ""
+	if len(voting) > 0 {
+		why += fmt.Sprintf("; the instances of %s elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves", listed(voting))
+	}
+	if len(lost) > 0 {
+		why += fmt.Sprintf("; %s served as the rollout of zone %s started, and that zone has no Ready worker since", listed(lost), b.Zone)
+	}
+	return why, nil
 }
 
 // NamesWaiting says which locations have no worker and which components of release wait there with one of their three

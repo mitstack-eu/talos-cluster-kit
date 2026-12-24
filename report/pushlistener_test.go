@@ -86,7 +86,10 @@ func streaming(events ...string) http.HandlerFunc {
 }
 
 func refused(status int) http.HandlerFunc {
-	return func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) }
+	return func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = io.WriteString(w, "{\"error\":\n\"the reason\"}")
+	}
 }
 
 func signal(id int, repository string) string {
@@ -177,6 +180,39 @@ func TestPushFollow_ARefreshThatFailedIsAskedForAgainOnTheNextStream(t *testing.
 
 	assert.Equal(t, []string{"", "", "7", "7"}, route.lastIDs())
 	assert.Len(t, argo.refreshed, 4, "signals 8 and 9 once each")
+}
+
+func TestPushFollow_AFirstSignalWhoseRefreshFailedHasEveryApplicationRefreshedOnTheNextStream(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster", "shop": "https://github.com/acme/shop"})
+	f, route, _ := pushFollower(t, argo, streaming(), streaming(signal(7, "acme/cluster")), streaming())
+	require.NoError(t, f.Step(t.Context()))
+	argo.refusals = 1
+	require.ErrorContains(t, f.Step(t.Context()), "the API server refused the refresh", "signal 7's")
+
+	require.NoError(t, f.Step(t.Context()))
+
+	assert.Equal(t, []string{"", "", ""}, route.lastIDs(), "the platform replays nothing to a stream that names no id")
+	assert.Equal(t, [][]string{{"cluster", "shop"}, {"cluster", "shop"}}, argo.refreshed)
+}
+
+func TestPushFollow_ARefreshHasThreeTriesOfItsOwnAfterAnotherFailedTwice(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
+	f, _, log := pushFollower(t, argo, streaming(signal(7, "acme/cluster")), streaming(signal(8, "acme/cluster")), streaming(signal(8, "acme/cluster")),
+		refused(http.StatusBadRequest), streaming())
+	require.NoError(t, f.Step(t.Context()))
+	argo.refusals = 4
+	for range 2 {
+		require.ErrorContains(t, f.Step(t.Context()), "signal 8")
+	}
+	require.ErrorContains(t, f.Step(t.Context()), "400")
+
+	for range 2 {
+		assert.ErrorContains(t, f.Step(t.Context()), "every Application")
+	}
+	require.NoError(t, f.Step(t.Context()))
+
+	assert.NotContains(t, log.String(), "passed over")
+	assert.Equal(t, [][]string{{"cluster"}, {"cluster"}, {"cluster"}}, argo.refreshed, "every Application, signal 7's, then every Application again")
 }
 
 func TestPushFollow_PassesOverARefreshThatFailedOnThreeStreamsAndAppliesTheNextSignal(t *testing.T) {
@@ -270,7 +306,7 @@ func TestPushFollow_ARefusedStreamFailsNamingTheStatusAndForgetsAnIDThePlatformC
 	f, route, _ := pushFollower(t, argo, streaming(signal(7, "acme/cluster")), refused(http.StatusServiceUnavailable), refused(http.StatusBadRequest), streaming())
 	require.NoError(t, f.Step(t.Context()))
 
-	assert.ErrorContains(t, f.Step(t.Context()), "503")
+	assert.ErrorContains(t, f.Step(t.Context()), `503: {"error": "the reason"}`, "the platform's own words, on one line")
 	assert.ErrorContains(t, f.Step(t.Context()), "400")
 	require.NoError(t, f.Step(t.Context()))
 
@@ -278,15 +314,30 @@ func TestPushFollow_ARefusedStreamFailsNamingTheStatusAndForgetsAnIDThePlatformC
 	assert.Len(t, argo.refreshed, 3, "every Application again once the id is gone")
 }
 
-func TestPushFollow_EndsAStreamThatFallsSilent(t *testing.T) {
+func TestPushFollow_FailsOnAnAnswerThatIsNoEventStreamAndRefreshesNothing(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
+	f, _, _ := pushFollower(t, argo, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<p>Hello</p>\n\n")
+	})
+
+	assert.ErrorContains(t, f.Step(t.Context()), "text/html")
+	assert.Empty(t, argo.refreshed)
+}
+
+func TestPushFollow_EndsAStreamThatFallsSilentNamingWhatItWaitedFor(t *testing.T) {
 	f, _, _ := pushFollower(t, &fakeArgo{}, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(http.StatusOK)
 		w.(http.Flusher).Flush()
 		<-r.Context().Done()
 	})
 	f.Silence = 20 * time.Millisecond
 
-	assert.ErrorContains(t, f.Step(t.Context()), "silent")
+	err := f.Step(t.Context())
+
+	assert.ErrorContains(t, err, "silent")
+	assert.ErrorContains(t, err, "reading the signal stream")
 }
 
 func TestPushFollow_RunOpensAStreamAfterEachThatEndsAndAtMostOneInEveryRetry(t *testing.T) {

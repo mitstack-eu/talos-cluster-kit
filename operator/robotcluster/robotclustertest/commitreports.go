@@ -32,7 +32,8 @@ func (e *Env) ReportCommits(status int) func() []CommitReport {
 	}
 }
 
-// LandedReports is a report of each commit that moved the cluster repository's main, oldest first.
+// LandedReports is a report of each commit to the cluster repository, oldest first, but those that wrote one file alone,
+// as seeding does, which the fake records without a SHA.
 func (e *Env) LandedReports() (landed []CommitReport) {
 	for _, c := range e.GitHub.Commits(e.Repo()) {
 		if c.SHA != "" {

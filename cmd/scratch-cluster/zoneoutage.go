@@ -55,20 +55,26 @@ var scratchOutageTimes = outageTimes{
 	recoverMost: 30 * time.Minute, settleMost: 10 * time.Minute,
 }
 
-// checkOutageFlags refuses the combinations of the two outage flags no run can take.
+// checkOutageFlags refuses the combinations of the three outage flags no run can take.
 func checkOutageFlags(in inputs) []string {
 	var refusals []string
-	if in.zoneOutage && in.wayBack {
-		refusals = append(refusals, "-zone-outage-check reads the way forward and -way-back-check the way back, so a run takes one of them")
+	asked := outageRunArgs(in)
+	if len(asked) > 1 {
+		refusals = append(refusals, "-update-readings reads an Update, -zone-outage-check an Update and the loss of each location, "+
+			"and -way-back-check the way back, so a run takes one of them")
 	}
-	if (in.zoneOutage || in.wayBack) && !in.everyLocation {
-		refusals = append(refusals, "-zone-outage-check and -way-back-check need a worker in each location, so they take -every-location beside them")
+	if len(asked) > 0 && !in.everyLocation {
+		refusals = append(refusals, "-update-readings, -zone-outage-check and -way-back-check need a worker in each location, "+
+			"so they take -every-location beside them")
 	}
 	return refusals
 }
 
 func outageRunArgs(in inputs) []string {
 	var args []string
+	if in.updateReadings {
+		args = append(args, "-update-readings")
+	}
 	if in.zoneOutage {
 		args = append(args, "-zone-outage-check")
 	}
@@ -171,7 +177,7 @@ type zoneOutage struct {
 }
 
 func newZoneOutage(in inputs, hc *hcloud.Client, dir string) *zoneOutage {
-	if !in.zoneOutage && !in.wayBack {
+	if len(outageRunArgs(in)) == 0 {
 		return nil
 	}
 	return &zoneOutage{in: in, hc: hc, gh: newGitHub(in), dir: dir, times: scratchOutageTimes, results: outageResults{say: say},

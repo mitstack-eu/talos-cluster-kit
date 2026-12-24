@@ -11473,8 +11473,9 @@ keep serving its visitors while one location is gone. A web entrance is an
 ingress load balancer, and visitors arrive through one in each location. With
 `-zone-outage-check`, a scratch run switches each location off in turn and
 prints what the cluster's visitors and its own pods notice. With
-`-way-back-check`, a run reads what happens when a cluster goes back to an
-older commit.
+`-update-readings`, a run reads what they notice of an update alone, and
+switches nothing off. With `-way-back-check`, a run reads what happens when a
+cluster goes back to an older commit.
 
 Three runs under one label take every reading. The variables are those of
 [the scratch run itself](#how-you-prove-a-component-change-on-a-scratch-cluster),
@@ -11487,8 +11488,13 @@ go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_im
 go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location -way-back-check
 ```
 
-Both flags need `-every-location`, and a run takes one of them. Add
+All three flags need `-every-location`, and a run takes one of them. Add
 `-harbor-on-disk` to all three runs to read Harbor during each outage too.
+
+To update the cluster to a commit in between, add a run with `-update-readings`
+between the first two. It takes only the first reading of the list below, the
+one during the update. One failed read of the page fails that run, and it exits
+with 0 when the page answered throughout and the cluster stands.
 
 The rest of this section uses these words:
 
@@ -11573,8 +11579,9 @@ are in `fsn1`. The cluster API's own load balancer stays on too. The outage of
 
 Stop a run with Ctrl-C. It then first switches on what it had switched off, so
 let it end by itself. It does the same when its terminal closes. When a run is
-killed all the same, the next run with either flag first switches on what it
-left off, which it reads from `zone-outage-off.json` in the run's directory.
+killed all the same, the next run with any of the three flags first switches on
+what it left off, which it reads from `zone-outage-off.json` in the run's
+directory.
 That file is the one record of what the check switched off, so delete it by hand
 only once everything it names is on again in Hetzner or deleted there.
 

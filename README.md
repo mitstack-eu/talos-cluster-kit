@@ -2679,8 +2679,8 @@ update that adds a debug container to a pod. Each of the first kind therefore
 lets one update through, in the match condition
 `not-the-update-that-finishes-a-deletion`. The object must carry its deletion
 time before and after that update, and its `spec` must stay exactly as it was.
-The label rule also needs the same labels, and the mesh rule the same
-annotations, since those rules read them. Every other update is judged as
+`mitstack-require-app-label` also needs the same labels, and
+`mitstack-require-mesh` the same annotations, since they read them. Every other update is judged as
 usual, even while the object is being deleted, and refused if it breaks the
 rule.
 
@@ -2693,13 +2693,15 @@ is gone, the change is refused with a message that opens
 The condition of a pod policy spells its paths `object[?"metadata"]` and
 `object.?spec`. Kyverno copies a pod policy onto the controllers that make
 pods, and it points the plain spelling `object.metadata` at the pod template,
-which carries no deletion time.
+which carries no deletion time. It leaves the other two spellings pointing at
+the controller itself, which carries one.
 
 The kit also ships three policies of Kubernetes' own kind,
-`ValidatingAdmissionPolicy`, and none of them needs the condition. Two judge
+`ValidatingAdmissionPolicy`, and none of them needs the condition.
+`mitstack-report-finished-job-ttl` and `mitstack-lease-finished-job-ttl` judge
 only the requests of one service account each, which is never the garbage
-collector's. The third guards a namespace that takes only dry runs of a pod or
-a Deployment, so it never holds one to delete.
+collector's. `mitstack-admission-probe-dry-run-only` guards a namespace that
+takes only dry runs of a pod or a Deployment, so it never holds one to delete.
 
 `TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThatBreaksARulePasses`
 in `apiserver_admission_test.go` runs a real API server, garbage collector and

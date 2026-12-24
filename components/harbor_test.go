@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -100,6 +101,53 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 	database := testutil.Named(t, docs, "Cluster", "harbor-database")
 	assert.EqualValues(t, 3, testutil.Field(t, database, "spec", "instances"))
 	assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, database, "spec", "topologySpreadConstraints", "0", "topologyKey"))
+}
+
+func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAndLeavesHarborAsItIsForFewer(t *testing.T) {
+	onDisk := components.HarborInputs{Host: harborHost}
+	for _, tc := range []struct {
+		name  string
+		in    components.HarborInputs
+		zones []string
+		parts []string
+	}{
+		{"three zones, one named twice", harborInputs(), []string{"fsn1", "nbg1", "hel1", "fsn1"},
+			[]string{"harbor-core", "harbor-database", "harbor-jobservice", "harbor-portal", "harbor-registry", "harbor-trivy"}},
+		{"three zones and one registry, on the cluster's disks", onDisk, []string{"fsn1", "nbg1", "hel1"},
+			[]string{"harbor-core", "harbor-database", "harbor-jobservice", "harbor-portal", "harbor-trivy"}},
+		{"two zones", harborInputs(), []string{"fsn1", "nbg1"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rendered, err := components.HostingServed().Harbor(&tc.in, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+			require.NoError(t, err)
+
+			placed, err := components.HarborAcrossZones(rendered, tc.zones)
+
+			require.NoError(t, err)
+			want := testutil.Documents(t, rendered[0].Bytes)
+			var changed []string
+			for i, doc := range testutil.Documents(t, placed[0].Bytes) {
+				if reflect.DeepEqual(want[i], doc) {
+					continue
+				}
+				changed = append(changed, testutil.Field(t, doc, "metadata", "name").(string))
+				spec := want[i]["spec"].(map[string]any)
+				pod, tolerating := spec, spec["affinity"]
+				if doc["kind"] != "Cluster" {
+					pod = testutil.Field(t, spec, "template", "spec").(map[string]any)
+					tolerating = pod
+				}
+				if doc["kind"] == "Deployment" {
+					spec["strategy"] = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+				}
+				testutil.Field(t, pod, "topologySpreadConstraints", "0").(map[string]any)["minDomains"] = 3
+				tolerating.(map[string]any)["tolerations"] = []any{map[string]any{"key": components.JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"}}
+				assert.Equal(t, want[i], doc, "the fields the zones change, and no other")
+			}
+			slices.Sort(changed)
+			assert.Equal(t, tc.parts, changed, "the parts that keep an instance for a lost zone")
+		})
+	}
 }
 
 func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCertificate(t *testing.T) {

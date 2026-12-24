@@ -1143,6 +1143,12 @@ func TestRelease_ARolloutOfAnyPartThatRunsThreeInstancesLeavesNoTwoInOneZone(t *
 	testutil.AssertRollsOutApart(t, release.Components)
 }
 
+func TestRelease_TheThirdInstanceOfAnyPartWaitsForItsZoneWhileThatZoneIsLost(t *testing.T) {
+	release, _ := carriedRelease(t, everyComponent...)
+
+	testutil.AssertWaitsForALostZone(t, release.Components)
+}
+
 func TestRelease_EachPartBehindAServiceKeepsServingForTenSecondsOnceItIsToldToStop(t *testing.T) {
 	release, _ := carriedRelease(t, everyComponent...)
 

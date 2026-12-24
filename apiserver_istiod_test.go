@@ -67,7 +67,7 @@ func startMeshNodes(t *testing.T, workerZones ...string) *meshNodes {
 	// The grace a node's heartbeat gets outlasts the check, since no node renews its lease and a lost node is marked so.
 	m.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--node-monitor-grace-period=1h",
-		"--controllers=deployment-controller,replicaset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller,serviceaccount-controller")
+		"--controllers=deployment-controller,replicaset-controller,statefulset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller,serviceaccount-controller")
 	m.run(t, "kubelet", m.toolsImage, "-e", "KUBECONFIG=/keys/admin.kubeconfig", "-v", m.stopped+":/stopped:ro", "--entrypoint", "bash", "--",
 		"-c", fakeKubelet)
 
@@ -88,7 +88,7 @@ func startMeshNodes(t *testing.T, workerZones ...string) *meshNodes {
 
 // meshNode is a node named name as its kubelet would register it, before setReady writes its room and readiness.
 func meshNode(name string, labels map[string]string, taints []map[string]any) map[string]any {
-	all := map[string]string{"kubernetes.io/hostname": name, "kubernetes.io/os": "linux"}
+	all := map[string]string{"kubernetes.io/hostname": name, "kubernetes.io/os": "linux", "kubernetes.io/arch": "amd64"}
 	maps.Copy(all, labels)
 	spec := map[string]any{}
 	if taints != nil {
@@ -139,13 +139,13 @@ func (m *meshNodes) applyIstiod(t *testing.T, workerZones ...string) {
 	m.applyPods(t, testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes))
 }
 
-// applyPods applies the Deployments in docs, their service accounts and disruption budgets, and the namespaces these
-// live in.
+// applyPods applies the Deployments and StatefulSets in docs, their service accounts and disruption budgets, and the
+// namespaces these live in.
 func (m *meshNodes) applyPods(t *testing.T, docs []map[string]any) {
 	t.Helper()
 	var namespaces, pods []any
 	for _, doc := range docs {
-		if !slices.Contains([]string{"ServiceAccount", "Deployment", "PodDisruptionBudget"}, doc["kind"].(string)) {
+		if !slices.Contains([]string{"ServiceAccount", "Deployment", "StatefulSet", "PodDisruptionBudget"}, doc["kind"].(string)) {
 			continue
 		}
 		namespaces = append(namespaces, map[string]any{"apiVersion": "v1", "kind": "Namespace",
@@ -362,12 +362,9 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 
 func TestAPIServer_ARolloutOfHarborEndsWithOneInstanceOfEachPartInEachOfThreeZones(t *testing.T) {
 	m := startMeshNodes(t, nodeZones...)
-	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
-		Endpoint: "https://s3.storage.example.com", LeaseResource: "arn:cloud:registry"}, "sub-0123", testutil.ToolsImage, "https://platform.example.com")
-	require.NoError(t, err)
 	parts := map[string]int{"harbor-core": 3, "harbor-jobservice": 3, "harbor-portal": 3, "harbor-registry": 3}
 	workers := spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}}
-	m.applyPods(t, slices.DeleteFunc(testutil.Documents(t, harbor[0].Bytes), func(doc map[string]any) bool {
+	m.applyPods(t, slices.DeleteFunc(harborOverZones(t), func(doc map[string]any) bool {
 		return parts[testutil.Field(t, doc, "metadata", "name").(string)] == 0
 	}))
 	m.await(t, func() bool { return m.serveApart(t, parts, workers, nil) }, "one instance of each part in each zone")

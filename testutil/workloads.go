@@ -114,6 +114,51 @@ func (w Workload) sharesAZone() string {
 	return "its rollout starts a pod while the old ones it replaces still count toward their zones"
 }
 
+// AssertWaitsForALostZone fails for each part of manifests that asks for three instances or more, a database cluster among
+// them, and lets the instance of a zone that has lost its nodes start beside another, where it would stay.
+func AssertWaitsForALostZone(t *testing.T, manifests []components.Manifest) {
+	t.Helper()
+	provisioned := map[any]bool{nil: true}
+	for _, m := range manifests {
+		for _, class := range Kind(Documents(t, m.Bytes), "StorageClass") {
+			provisioned[Field(t, class, "metadata", "name")] = class["provisioner"] != "kubernetes.io/no-provisioner"
+		}
+	}
+	judged := 0
+	for _, m := range manifests {
+		docs := Documents(t, m.Bytes)
+		pods := map[string]map[string]any{}
+		for _, w := range Workloads(t, docs) {
+			claims, _ := w.declared["volumeClaimTemplates"].([]any)
+			// A claim whose class none of manifests provisions binds only a volume made beforehand, which stays on its node.
+			keepsNode := slices.ContainsFunc(claims, func(claim any) bool {
+				return !provisioned[Field(t, claim, "spec").(map[string]any)["storageClassName"]]
+			})
+			if w.Copies >= 3 && !keepsNode {
+				pods[w.String()] = w.Spec()
+			}
+		}
+		for _, doc := range Kind(docs, "Cluster") {
+			spec, _ := doc["spec"].(map[string]any)
+			if instances, _ := spec["instances"].(int); instances >= 3 {
+				pods[RefOf(t, doc).String()] = spec
+			}
+		}
+		for name, spec := range pods {
+			judged++
+			t.Run(name, func(t *testing.T) {
+				affinity, _ := spec["affinity"].(map[string]any)
+				antiAffinity, _ := affinity["podAntiAffinity"].(map[string]any)
+				if zoneRule(antiAffinity["requiredDuringSchedulingIgnoredDuringExecution"]) != nil {
+					return
+				}
+				assert.Equal(t, 3, zoneRule(spec["topologySpreadConstraints"])["minDomains"], "the zones its rule counts, whether or not each has a node")
+			})
+		}
+	}
+	assert.NotZero(t, judged, "the parts that ask for three instances")
+}
+
 // AssertPausesBehindAService fails for each Deployment and StatefulSet of manifests whose pods a Service selects and that
 // stops the moment it is told to or loses time to stop by its pause, and for each no Service selects that waits for
 // requests it never gets. It reads the time a part is made with from the manifest's file under kit, the kit's root.

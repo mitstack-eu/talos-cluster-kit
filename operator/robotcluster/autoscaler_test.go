@@ -68,13 +68,13 @@ func workerImage(e *robotclustertest.Env) int64 {
 }
 
 // orderAsTheAutoscaler adds a running Cloud worker the way the autoscaler orders one: the cluster's labels and its
-// group's, booted from image, with no member key.
+// group's, in the location the group's name ends in, booted from image, with no member key.
 func orderAsTheAutoscaler(e *robotclustertest.Env, group string, image int64) controlplane.Server {
 	e.T.Helper()
 	labels := e.Plane().Labels(controlplane.RoleCloudWorker)
 	labels["hcloud/node-group"] = group
 	id := e.Cloud.NextID()
-	s := controlplane.Server{ID: id, Name: group + "-" + strings.Repeat("a", 8) + string(rune('a'+id%26)), Location: "fsn1",
+	s := controlplane.Server{ID: id, Name: group + "-" + strings.Repeat("a", 8) + string(rune('a'+id%26)), Location: group[strings.LastIndex(group, "-")+1:],
 		Status: controlplane.ServerRunning, Labels: labels, ImageID: image, Created: e.Now}
 	e.Cloud.Servers[id] = &s
 	return s

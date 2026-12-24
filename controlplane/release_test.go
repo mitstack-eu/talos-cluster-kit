@@ -239,7 +239,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(controlplane.Locations)
 			require.NoError(t, err)
-			carriedAtBuild = spreadAtBuild.Served
+			carriedAtBuild = testutil.Pausing(t, spreadAtBuild.Served)
 
 			release, err := plane.Release(h.read())
 
@@ -602,7 +602,7 @@ func spreadOver(t *testing.T, set components.Set, name string, zones ...string) 
 	t.Helper()
 	spread, err := set.ControllersAcrossZones(zones, controlplane.Locations)
 	require.NoError(t, err)
-	return testutil.Manifest(t, name, spread.Served)
+	return testutil.Manifest(t, name, testutil.Pausing(t, spread.Served))
 }
 
 // workerIn places the plane's worker outside Hetzner Cloud in location.
@@ -680,10 +680,10 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	plane.AwaitsWorker = false
 	running := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "argocd", components.Default().Served), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
-	assert.Equal(t, testutil.Manifest(t, "argocd", kept.Served), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
+	assert.Equal(t, testutil.Manifest(t, "argocd", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
+	assert.Equal(t, testutil.Manifest(t, "argocd", testutil.Pausing(t, kept.Served)), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
 	assert.False(t, plane.SealsCloudToken(), "a plane with no autoscaler and its worker installed seals no token")
-	assert.Equal(t, controller, []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
+	assert.Equal(t, testutil.Pausing(t, controller), []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
 	assert.NotContains(t, manifestNames(running.Components), "sealed-secrets", "the controller once the worker is installed")
 	nodeReport := func(r rollout.Release) string {
 		return string(testutil.Manifest(t, "mitstack-node-report", r.Components).Bytes)
@@ -699,7 +699,7 @@ func istiodOver(t *testing.T, set components.Set, nodes ...string) components.Ma
 	require.NoError(t, err)
 	spread, err := set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
-	return testutil.Manifest(t, "istiod", spread.Served)
+	return testutil.Manifest(t, "istiod", testutil.Pausing(t, spread.Served))
 }
 
 func TestRelease_RunsIstiodOverTheLocationsOfTheNodesThatMayTakeIt(t *testing.T) {
@@ -759,7 +759,7 @@ func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAW
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
 	assert.Equal(t, istiodOver(t, components.Default(), "fsn1", "nbg1"), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", withOne.Components),
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "cloudnative-pg", withOne.Components),
 		"the CloudNativePG operator of a cluster whose one worker sits in fsn1")
 	assert.Equal(t, spreadOver(t, components.Default(), "cloudnative-pg", "fsn1", "nbg1"), testutil.Manifest(t, "cloudnative-pg", withTwo.Components),
 		"the CloudNativePG operator once a worker in nbg1 joins")
@@ -777,7 +777,7 @@ func TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff(t *testing.T
 
 	release := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", release.Components),
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "cloudnative-pg", release.Components),
 		"the operator of a cluster whose only worker outside fsn1 is off")
 	assert.Equal(t, istiodOver(t, components.Default(), "", "fsn1"), testutil.Manifest(t, "istiod", release.Components),
 		"istiod on a cluster whose worker in nbg1 is off, which leaves its Robot worker and the worker in fsn1")

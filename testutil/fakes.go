@@ -219,6 +219,14 @@ func Manifest(t *testing.T, name string, lists ...[]components.Manifest) compone
 	return manifests[i]
 }
 
+// Pausing is manifests as a release carries them, each part behind a Service serving on for a while once told to stop.
+func Pausing(t *testing.T, manifests []components.Manifest) []components.Manifest {
+	t.Helper()
+	pausing, err := components.ServingWhileStopping(manifests)
+	require.NoError(t, err)
+	return pausing
+}
+
 // PublishedAddressArg is the Traefik argument that names the one address it writes into the status of each Ingress.
 const PublishedAddressArg = "--providers.kubernetesingress.ingressendpoint.ip="
 

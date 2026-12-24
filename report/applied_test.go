@@ -104,3 +104,16 @@ func TestRead_DeploymentPodsReadsEachUnfinishedPodOfTheDeploymentAloneAndCannotJ
 	assert.Equal(t, []report.DeploymentPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}, {Zone: "fsn1"}}, controller)
 	assert.False(t, webhookReadable, "whether a report from before it carried a pod's readiness can judge the Deployment")
 }
+
+func TestReport_ADeploymentsPodThatLeavesALostNodeIsGoneAndOneThatLeavesAReadyNodeIsStillOneOfItsPods(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, `jq '.items[0] as $pod | def leaves($name; $node): $pod
+		| .metadata += {name: $name, deletionTimestamp: "2026-10-23T09:10:00Z"} | .spec.nodeName = $node | .status.conditions[0].status = "False";
+		.items += [leaves("argocd-server-5d9c7b8f4-lost1"; "poc-talos4-cp3"), leaves("argocd-server-5d9c7b8f4-ready"; "poc-talos4-cp2")]' testdata/pods.json`))
+	require.NoError(t, err, out)
+
+	pods, readable, err := report.Read{Body: posted.raw}.DeploymentPods("argocd", "argocd-server")
+
+	require.NoError(t, err)
+	assert.True(t, readable, "whether the report gives each pod's readiness")
+	assert.Equal(t, []report.DeploymentPod{{Zone: "fsn1", Ready: true}, {Zone: "nbg1"}}, pods)
+}

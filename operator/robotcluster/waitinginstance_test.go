@@ -74,8 +74,7 @@ func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgent
 	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits istiod")
-	passAMinute(e)
-	reportAMinuteOn(e)
+	progressAMinute(e)
 
 	obs := e.Observe()
 
@@ -95,29 +94,23 @@ func TestObserve_NamesTheComponentThatDoesNotServeOnAReportWhosePodsCouldNotBeRe
 
 func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {
 	t.Parallel()
-	inNbg1 := func(role controlplane.Role) func(e *robotclustertest.Env) []controlplane.Server {
-		return func(e *robotclustertest.Env) []controlplane.Server {
-			return controlplane.ServersIn(e.ByRole(role), "nbg1")
-		}
-	}
-	for name, servers := range map[string]func(e *robotclustertest.Env) []controlplane.Server{
-		"a gateway": inNbg1(controlplane.RoleGateway), "a control-plane node": inNbg1(controlplane.RoleNode), "the entrance": nil,
-	} {
+	const entrance controlplane.Role = ""
+	for name, role := range map[string]controlplane.Role{"a gateway": controlplane.RoleGateway, "a control-plane node": controlplane.RoleNode, "the entrance": entrance} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := lacksWorkerInNbg1(t)
-			if servers == nil {
+			if role == entrance {
 				require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
 			} else {
-				require.NoError(t, e.Cloud.DeleteServer(t.Context(), servers(e)[0].ID))
+				require.NoError(t, e.Cloud.DeleteServer(t.Context(), controlplane.ServersIn(e.ByRole(role), "nbg1")[0].ID))
 			}
 
 			_, last := e.Driven("upgrade")
 
-			if servers == nil {
+			if role == entrance {
 				assert.NotEmpty(t, ingressLoadBalancer(e).PublicIPv4, "the entrance's address after the upgrade: %s", last.Detail)
 			} else {
-				assert.True(t, slices.ContainsFunc(servers(e), func(s controlplane.Server) bool { return s.Status == controlplane.ServerRunning }),
+				assert.True(t, slices.ContainsFunc(controlplane.ServersIn(e.ByRole(role), "nbg1"), func(s controlplane.Server) bool { return s.Status == controlplane.ServerRunning }),
 					"%s runs again after the upgrade: %s", name, last.Detail)
 			}
 		})

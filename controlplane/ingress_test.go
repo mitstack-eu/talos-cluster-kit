@@ -510,13 +510,17 @@ func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAnd
 			h, earlier := builtFromAnEarlierList(t, hosting, withReports)
 			published, off := h.publicIPs(), h.ingressIn(loc).ID
 			require.NoError(t, h.cloud.DisableLoadBalancerPublicInterface(context.Background(), off))
-			onlyTheInterface := fmt.Sprintf("load balancer %d's public interface is off, want on", off)
 
-			h.beginUpgrade()
-			h.drive("the Update", func() bool { return h.problems() == onlyTheInterface }, func() {
+			h.upgrade(func() {
 				require.Equal(t, published, h.publicIPs(), "publicIpByLocation during the Update")
 			})
+			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
 
+			require.NoError(t, err)
+			assert.Contains(t, cause, "public interface is off", "the cause the status names")
+			assert.Contains(t, detail, fmt.Sprintf("load balancer %d in %s", off, loc), "the load balancer the status names")
+			assert.Empty(t, h.plane.RolloutBlockers(context.Background(), h.read()), "what keeps the machine configuration's rollout from starting")
+			assert.False(t, h.ingressIn(loc).PublicInterface, "the interface a person switched off")
 			assert.Empty(t, h.stillStanding(earlier), "the gateways of the earlier list")
 			for _, gateway := range controlplane.Locations {
 				for _, address := range published {
@@ -529,6 +533,17 @@ func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAnd
 				testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", h.releaseOf(plane).Components)), "the address Traefik writes on every Ingress")
 		})
 	}
+}
+
+func TestPlane_TheAPILoadBalancersPublicInterfaceHoldsTheUpdateAndTheRolloutWhileItIsOn(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	api := h.loadBalancer(controlplane.RoleAPI).ID
+	h.cloud.LoadBalancers[api].PublicInterface = true
+	want := []string{fmt.Sprintf("load balancer %d's public interface is on, want off", api)}
+
+	assert.Equal(t, want, h.plane.Problems(context.Background(), h.read()), "problems")
+	assert.Equal(t, want, h.plane.RolloutBlockers(context.Background(), h.read()), "what keeps the rollout from starting")
 }
 
 func TestPlane_AnUpdateRemovesNoGatewayWhileAnIngressLoadBalancerHoldsNoAddress(t *testing.T) {

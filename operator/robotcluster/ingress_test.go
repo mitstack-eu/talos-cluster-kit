@@ -104,7 +104,7 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 	assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
 }
 
-func TestUpgrade_FinishesWhileOneIngressLoadBalancersPublicInterfaceIsOffAndPublishesTheSameAddressesOnceItIsOn(t *testing.T) {
+func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBalancersPublicInterfaceStaysOffAndIsNamed(t *testing.T) {
 	t.Parallel()
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {
@@ -112,22 +112,21 @@ func TestUpgrade_FinishesWhileOneIngressLoadBalancersPublicInterfaceIsOffAndPubl
 			e := hostingOnHel1(t)
 			before := e.Observe().Outputs["publicIpByLocation"]
 			relabelGateways(e, "an-earlier-list")
+			behind(e)
 			off := ingressIn(e, loc).ID
 			require.NoError(t, e.Cloud.DisableLoadBalancerPublicInterface(t.Context(), off))
-			replaced := func() bool {
-				return len(gatewayRows(e)) == 3 && !strings.Contains(fmt.Sprint(gatewayRows(e)), "an-earlier-list")
-			}
 
-			_, last := e.DrivenUntil("upgrade", replaced)
-			during := e.Observe()
-			e.Cloud.LoadBalancers[off].PublicInterface = true
-			after := settledPresent(e)
+			e.SettledUpgrade()
+			obs := e.Observe()
 
-			require.NoError(t, last.Err(), "the upgrade while the interface is off")
-			require.True(t, replaced(), "the gateways after the upgrade: %v", gatewayRows(e))
-			assert.Contains(t, during.StatusDetail, fmt.Sprintf("load balancer %d's public interface is off", off), "what the cluster reads while the interface is off")
-			assert.JSONEq(t, before, after.Outputs["publicIpByLocation"], "publicIpByLocation")
+			assert.Equal(t, contract.Present, obs.State, "the cluster after the upgrade: %s", obs.StatusDetail)
+			assert.NotContains(t, fmt.Sprint(gatewayRows(e)), "an-earlier-list", "the gateways after the upgrade")
+			assert.Empty(t, e.Earlier, "the nodes left on an earlier release's machine configuration")
+			assert.False(t, e.Cloud.LoadBalancers[off].PublicInterface, "the interface a person switched off")
+			assert.JSONEq(t, before, obs.Outputs["publicIpByLocation"], "publicIpByLocation")
 			assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
+			require.NotNil(t, obs.Unhealthy, "the failure the status names")
+			assert.Contains(t, obs.Unhealthy.Detail, fmt.Sprintf("load balancer %d in %s", off, loc), "the load balancer the status names")
 		})
 	}
 }

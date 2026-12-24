@@ -13,7 +13,7 @@ import (
 
 const githubAPI = "https://api.github.com"
 
-// gitHub calls the test organisation with the scratch token, which no message the run prints ever holds.
+// gitHub calls GitHub with the scratch token, which no message the run prints ever holds; owner is the test organisation.
 type gitHub struct {
 	owner, token string
 	http         *http.Client
@@ -110,9 +110,11 @@ type packageVersion struct {
 	} `json:"metadata"`
 }
 
-func (g gitHub) toolsPackagePath() string { return g.org() + "/packages/container/" + toolsPackage }
+func (g gitHub) toolsPackagePath() string {
+	return "/orgs/" + url.PathEscape(toolsOwner) + "/packages/container/" + toolsPackage
+}
 
-// toolsVersions lists the tools package's versions, none when the organisation holds no such package.
+// toolsVersions lists the versions of the kit's tools package, none when GitHub shows the token no such package.
 func (g gitHub) toolsVersions(ctx context.Context) ([]packageVersion, error) {
 	var versions []packageVersion
 	for page := 1; ; page++ {

@@ -214,7 +214,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -371,7 +371,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -558,7 +558,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "07831fdb533a80e60f9ecd9fbe80617f247d20d07c56535acb538fb4c035f4aa"
+        mitstack.dev/config-sha256: "feafee55190081462546b2ef6fccfaaf885d24714e068beff87753ba5c947be4"
     spec:
       priorityClassName: system-node-critical
       tolerations:
@@ -722,7 +722,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "e249165fbf4ecac94a8bcd11ce3c56fb0a0b22a1f2dbc0e2101a6d2c80e775b7"
+        mitstack.dev/config-sha256: "572399edaf4534fe435e58f0ede71527eb35a6bc44b004f46e82a39b43f95c1b"
     spec:
       priorityClassName: system-cluster-critical
       tolerations:

@@ -11254,18 +11254,18 @@ On a commit with the rules, the run checks them:
    the pod and its node. On a cluster that holds no such app, the run plants it
    and says that it judged no update.
 2. As the app's own account, it asks for another level on the app's namespace and
-   for a privileged pod. Each must be refused with the rule's own message, so a
-   missing right or a failed call to Kyverno is no pass. An ordinary label and a pod
-   that meets the rules must be admitted. Every one is a dry run, a request the
-   API server judges and does not carry out.
+   for a privileged pod. Each must be refused with the rule's own message, since
+   a missing right or a failed call to Kyverno refuses too. It also asks for an
+   ordinary label and for a pod that meets the rules, and both must be admitted.
+   All four are dry runs, requests the API server judges and does not carry out.
 3. It deletes one of the app's pods, and a new one must start.
 4. The README's commands must print nothing, so each namespace holds the labels
    its repository states. The run prints each namespace's level.
 
-To prove a change to the rules, run the command twice with one label, as for the
-slow push. The first run takes `$before` and `$before_image`, which the block
-above that pushes `$label-before` sets when you leave out its last command, the
-`go run`:
+To prove the update that brings the rules, run the command twice with one label,
+as for the slow push. Run the block above that pushes `$label-before`, but
+without its last command, the `go run`. It sets `$before` and `$before_image`
+for the first run:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$before" -tools-image "$before_image" \
@@ -11276,9 +11276,11 @@ above that pushes `$label-before` sets when you leave out its last command, the
 
 Harbor and the Collector are on so that the rules meet their pods too. No
 scratch run can show the cluster autoscaler's pod, for the reason given at
-`-autoscaler` above. To prove the change on a fresh cluster, tear the label down as
-below and dispatch the CI on your branch again, since the teardown deletes the
-label's images. Then run the second command alone.
+`-autoscaler` above.
+
+To prove the rules on a fresh cluster too, tear the label down as below. The
+teardown deletes the label's images, so dispatch the CI on your branch again.
+Then run the second command alone.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

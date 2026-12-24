@@ -333,7 +333,8 @@ func (c podSecurityCheck) pod(name string) map[string]any {
 			"requests": map[string]string{"cpu": "10m", "memory": "32Mi"}}}
 	return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": name,
 		"labels": map[string]string{loopLabel: string(c.in.label), appLabel: rulesAppName}},
-		"spec": map[string]any{"serviceAccountName": rulesAppName, "automountServiceAccountToken": false, "terminationGracePeriodSeconds": 1, "containers": []any{container}}}
+		"spec": map[string]any{"serviceAccountName": rulesAppName, "automountServiceAccountToken": false,
+			"terminationGracePeriodSeconds": 1, "containers": []any{container}}}
 }
 
 // plantApp gives the app's account the rights over its own namespace and pods that an app's account may hold.
@@ -398,7 +399,8 @@ func (c podSecurityCheck) appPods(ctx context.Context) ([]appPod, error) {
 			}
 		}
 	}
-	if err := c.api.get(ctx, "/api/v1/namespaces/"+rulesAppNamespace+"/pods?labelSelector="+url.QueryEscape(appLabel+"="+rulesAppName), &listed); err != nil {
+	path := "/api/v1/namespaces/" + rulesAppNamespace + "/pods?labelSelector=" + url.QueryEscape(appLabel+"="+rulesAppName)
+	if err := c.api.get(ctx, path, &listed); err != nil {
 		return nil, err
 	}
 	var pods []appPod

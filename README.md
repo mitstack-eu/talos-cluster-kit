@@ -6657,7 +6657,7 @@ A lost connection costs no signal within a day:
 |---|---|
 | The stream ends, as it does when the token expires after ten minutes | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
 | The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and opens the next one |
-| It holds no last signal, as after a restart, or last heard from the platform over a day ago | It refreshes every Application once, since it cannot know what it missed |
+| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application once, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream |
 | A refresh fails | It keeps the signal as not applied, so the next stream sends it again |
 
 The timed read stays as the backstop for a signal that never arrives.

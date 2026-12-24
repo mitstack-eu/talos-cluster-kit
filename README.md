@@ -6565,9 +6565,10 @@ when its apps run on workers, 30,717 on a cluster that hosts the platform and
 30,729 when it does both. The telemetry Collector's lease job adds about 350
 bytes, or about 450 on a cluster that hosts the platform. Those bytes are the
 job itself, its empty Secret, and the address of the manifest that lets the job
-clean up its own finished Jobs. The largest builder, on a cluster that does
-both, therefore takes 31,177, which leaves 567 bytes before the 1,024-byte
-reserve.
+set its own finished Jobs to be deleted after a day. The largest builder, on a
+cluster that does both, therefore takes 31,177, which leaves 567 bytes before
+the 1,024-byte reserve.
+
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,550 bytes,
 or about 31,160 on a cluster that hosts the platform. Test processes have read
@@ -11298,9 +11299,11 @@ Then build the cluster without the rules, and update it to the change:
 
 The second run must print a line with the words `kept running through the update
 from`. Look for that line and not only for the exit status.
-Once both refusals hold, the run records the app anew and deletes one of its
-pods. A rerun after a failure from that point on says that it judged no update,
-and can still pass. A rerun after an earlier failure judges the update again.
+
+Once the rules have refused the app's account both the other level and the
+privileged pod, the run records the app anew and deletes one of its pods. A
+rerun after a failure from that point on says that it judged no update, and can
+still pass. A rerun after an earlier failure judges the update again.
 
 Harbor and the Collector are on so that the rules meet their pods too. No
 scratch run can show the cluster autoscaler's pod, for the reason given at

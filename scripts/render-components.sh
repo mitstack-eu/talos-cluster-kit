@@ -9,6 +9,8 @@
 # once its configuration switches it on. It renders the runner services' ARC
 # controller from its chart, and the runner variant of each pod policy that
 # skips local-path-storage, which skips mitstack-runners beside it.
+# It renders the redis-ha chart, which Argo CD's chart ships, twice: for
+# Argo CD's Redis over three zones, and for Harbor's.
 # It ends each document whose last value is a block scalar with a comment line,
 # since Talos trims every document before it decodes it and would otherwise cut
 # that value's final line break. It drops an empty labels or annotations map
@@ -36,6 +38,12 @@ readonly cilium_crd_url="https://raw.githubusercontent.com/cilium/cilium/v${cili
 readonly argocd_chart_version=10.10.5
 readonly argocd_chart_sha256=ba6447eeed42bc41d1f0527721047b236304e97669a7b6286d02be4a1644ba7a
 readonly argocd_chart_url="https://github.com/argoproj/argo-helm/releases/download/argo-cd-${argocd_chart_version}/argo-cd-${argocd_chart_version}.tgz"
+
+# Argo CD's single Redis, and the servers and proxies of Argo CD's and Harbor's three, run these images.
+readonly redis_repository=public.ecr.aws/docker/library/redis
+readonly redis_tag=8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
+readonly haproxy_repository=public.ecr.aws/docker/library/haproxy
+readonly haproxy_tag=3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
 
 readonly kyverno_chart_version=3.10.0
 readonly kyverno_chart_sha256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301
@@ -138,8 +146,28 @@ render_argocd() {
     "$helm" template argocd "$work/argocd.tgz" \
       --namespace argocd \
       --kube-version "$kube_version" \
+      --set "redis.image.repository=$redis_repository,redis.image.tag=$redis_tag" \
       --values "$root/components/render/argocd-values.yaml"
   } > "$work/argocd.yaml"
+}
+
+# render_redis <release> renders the three Redis servers of argocd or harbor, by the redis-ha chart in the archive of
+# Argo CD's chart, which render_argocd fetches.
+render_redis() {
+  local chart="argo-cd/charts/redis-ha" version
+  tar -xzf "$work/argocd.tgz" -C "$work" "$chart"
+  version=$("$helm" show chart "$work/$chart" | awk '$1 == "version:" { print $2 }')
+  {
+    header "the redis-ha ${version} chart of the argo-cd ${argocd_chart_version} chart"
+    "$helm" template "$1" "$work/$chart" \
+      --namespace "$1" \
+      --kube-version "$kube_version" \
+      --skip-tests \
+      --values "$root/components/render/redis-ha-values.yaml" \
+      --values "$root/components/render/$1-redis-values.yaml" \
+      --set "image.repository=$redis_repository,image.tag=$redis_tag" \
+      --set "haproxy.image.repository=$haproxy_repository,haproxy.image.tag=$haproxy_tag"
+  } > "$work/$1-redis.yaml"
 }
 
 # render_kyverno prepends the namespace, since the chart creates none, and
@@ -290,16 +318,20 @@ main() {
   render_cilium
   render_cilium_crd
   render_argocd
+  render_redis argocd
+  render_redis harbor
   render_kyverno
   render_local_path
   render_arc_controller
   refuse_undigested "$work/cilium.yaml" render-components
   refuse_undigested "$work/argocd.yaml" render-components
+  refuse_undigested "$work/argocd-redis.yaml" render-components
+  refuse_undigested "$work/harbor-redis.yaml" render-components
   refuse_undigested "$work/kyverno.yaml" render-components
   refuse_undigested "$work/local-path-provisioner.yaml" render-components
   refuse_undigested "$work/gha-runner-scale-set-controller.yaml" render-components
 
-  local pairs=("cilium.yaml:components/cilium/cilium.yaml" "policy-crd.yaml:components/cilium/policy-crd.yaml" "argocd.yaml:components/argocd/argocd.yaml" "kyverno.yaml:components/kyverno/kyverno.yaml" "local-path-provisioner.yaml:components/local-path-provisioner/local-path-provisioner.yaml" "gha-runner-scale-set-controller.yaml:components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml")
+  local pairs=("cilium.yaml:components/cilium/cilium.yaml" "policy-crd.yaml:components/cilium/policy-crd.yaml" "argocd.yaml:components/argocd/argocd.yaml" "argocd-redis.yaml:components/argocd/redis-ha.yaml" "harbor-redis.yaml:components/harbor/redis.yaml" "kyverno.yaml:components/kyverno/kyverno.yaml" "local-path-provisioner.yaml:components/local-path-provisioner/local-path-provisioner.yaml" "gha-runner-scale-set-controller.yaml:components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml")
   local chart name file version sha256 url namespace create
   for chart in "${istio_charts[@]}"; do
     read -r name file sha256 <<< "$chart"
@@ -319,7 +351,7 @@ main() {
     drop_empty_metadata_maps "$work/${pair%%:*}"
     end_block_scalars "$work/${pair%%:*}"
     case "${pair%%:*}" in
-      argocd.yaml | istiod.yaml) keep_off_burst_nodes_preferring_workers "$work/${pair%%:*}" ;;
+      argocd.yaml | argocd-redis.yaml | istiod.yaml) keep_off_burst_nodes_preferring_workers "$work/${pair%%:*}" ;;
       *) keep_off_burst_nodes "$work/${pair%%:*}" ;;
     esac
   done

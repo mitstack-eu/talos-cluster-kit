@@ -116,6 +116,9 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	if harbor, err = components.HarborAcrossZones(harbor, nodes); err != nil {
+		return rollout.Release{}, err
+	}
 	return rollout.Release{
 		Components: slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
 			serviceProbe, harbor, autoscaler),

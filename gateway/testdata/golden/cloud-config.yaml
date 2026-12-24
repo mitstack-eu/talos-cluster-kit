@@ -133,7 +133,8 @@ write_files:
       ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20.0-dbe58322286a@sha256:e2cfb2703a6fe980aebd14df6fb0dbf23e58871753e58a55205567d091a29d3b
       ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
-      public.ecr.aws/docker/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
+      public.ecr.aws/docker/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+      public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
       quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
       quay.io/cilium/cilium-envoy:v1.38.6-1791537840-00e749f11f69334c625e53fc1ce2fc6c7f34a51f@sha256:d6c8c0c91954d1885026d82a31b341f37dcd34a4b127fdaf1587e43ddd224cef
       quay.io/cilium/cilium:v1.19.9@sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a
@@ -149,7 +150,7 @@ write_files:
     content: |
       00-cilium.yaml 645b95b7eba1249183938ec873882b78288cd053d4377ba4f22525d2e9f60219 /usr/local/lib/mitstack/components/cilium/cilium.yaml
       01-cilium-policy-crd.yaml 582273fd2b7d7238563ad2976ba36905ba818834ed71c58cad6e51bb4762088b /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
-      09-argocd.yaml 5f9322bcfd806d5507b66c5fb788a886faa39ee3f37f34f53427433d2fa3de2e /usr/local/lib/mitstack/components/argocd/argocd.yaml
+      09-argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
       14-local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
@@ -168,22 +169,9 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Prepares a gateway once its packages are installed: copies every image of the mirror list into the local registry by
-      # digest with the skopeo image tools.env pins, then copies talosctl, kubectl and every served manifest out of the tools
-      # image tools.env names, read from that registry by its digest, refusing a file whose sha256 differs from tools.env or
-      # the list. Only then does it write the completion file, which Caddy waits for. Each step runs within its tools.env
-      # bound. The gateway has no login, so a failure writes its stage and error to GATEWAY_CONSOLE and GATEWAY_ISSUE, then
-      # powers the gateway off.
-      # Usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>
-      #   images.txt holds one name:tag@sha256:digest per line, and manifests.txt
-      #   one "<file name> <sha256> <path in the tools image>" per line.
-      #   PREPARE_BIN_DIR names where the binaries go, /usr/local/bin by default.
-      # It exists so the nodes pull and fetch only from the gateway, while the
-      # gateway alone reaches the public registries, and only for pinned bytes.
       set -euo pipefail
 
       readonly registry=127.0.0.1:5000
-      # The tools container is created and never started, so nothing in the tools image runs on the gateway.
       readonly tools_container=mitstack-gateway-tools
       stage="its start"
       completion=
@@ -216,7 +204,6 @@ write_files:
       trap power_off_unless_complete EXIT
       trap 'exit 143' TERM
 
-      # check_bounded <status> <what did not happen> <bound> fails on a step's non-zero status, naming the bound it overran.
       check_bounded() {
         case $1 in
           0) ;;
@@ -225,7 +212,6 @@ write_files:
         esac
       }
 
-      # mirror_image <name:tag@digest> copies one image, its digest preserved, under its name and tag, within COPY_SECONDS.
       mirror_image() {
         local ref=$1 name_tag digest status=0
         stage="the copy of $ref"
@@ -236,7 +222,6 @@ write_files:
         check_bounded "$status" "$ref did not copy into the gateway's image mirror" "$COPY_SECONDS"
       }
 
-      # open_tools_image creates the tools container from TOOLS_IMAGE as the local registry holds it, by its digest.
       open_tools_image() {
         local name_tag=${TOOLS_IMAGE%@*} status=0
         stage="the read of $TOOLS_IMAGE from the gateway's image mirror"
@@ -245,8 +230,6 @@ write_files:
         check_bounded "$status" "$TOOLS_IMAGE did not read from the gateway's image mirror" "$EXTRACT_SECONDS"
       }
 
-      # extract_checked <path> <sha256> <dest> <mode> copies one file out of the tools container within EXTRACT_SECONDS, and
-      # writes it only once its bytes match.
       extract_checked() {
         local tmp status=0
         stage="the copy of $1 out of the tools image"
@@ -261,8 +244,6 @@ write_files:
         rm -f "$tmp"
       }
 
-      # install_from_tools_image <manifests.txt> <manifest dir> copies talosctl, kubectl and every served manifest out of the
-      # tools image, which the mirror holds by now.
       install_from_tools_image() {
         local bin_dir=${PREPARE_BIN_DIR:-/usr/local/bin} file sha256 path status=0
         open_tools_image
@@ -282,7 +263,6 @@ write_files:
       main() {
         [ "$#" -eq 5 ] || fail "usage: prepare.sh <tools.env> <images.txt> <manifests.txt> <manifest dir> <completion file>"
         completion=$5
-        # shellcheck source=/dev/null
         . "$1"
         if [ -z "${EXTRACT_SECONDS:-}" ] || [ -z "${COPY_SECONDS:-}" ]; then
           fail "tools.env names no bound for a copy"
@@ -306,16 +286,6 @@ write_files:
     permissions: "0755"
     content: |
       #!/usr/bin/env bash
-      # Starts etcd on a cluster's first control-plane node from the gateway, either
-      # empty or restored from a snapshot. After a restore it deletes every Node
-      # object outside --keep, and on every exit it deletes the admin talosconfig and
-      # the kubeconfig derived from it.
-      # Usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]
-      #   BOOTSTRAP_WAIT_ATTEMPTS and BOOTSTRAP_WAIT_SECONDS bound the wait for the
-      #   restored API server, 60 attempts 5 seconds apart by default.
-      # It exists because the bootstrap call accepts only the os:admin role, so the
-      # credential lives on the gateway for this one call and never on a node, and
-      # because a restore onto new servers stalls until the old Node objects go.
       set -euo pipefail
 
       node="" talosconfig="" snapshot="" keep=()

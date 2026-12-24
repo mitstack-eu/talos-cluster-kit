@@ -1,7 +1,7 @@
 versions v1.14.7 1.37.1
 served cilium components/cilium/cilium.yaml 645b95b7eba1249183938ec873882b78288cd053d4377ba4f22525d2e9f60219
 served cilium-policy-crd components/cilium/policy-crd.yaml 582273fd2b7d7238563ad2976ba36905ba818834ed71c58cad6e51bb4762088b
-served argocd components/argocd/argocd.yaml 5f9322bcfd806d5507b66c5fb788a886faa39ee3f37f34f53427433d2fa3de2e
+served argocd components/argocd/argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d
 served kyverno components/kyverno/kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb
 served cloudnative-pg components/cloudnative-pg/cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd
 served local-path-provisioner components/local-path-provisioner/local-path-provisioner.yaml d6fd12c9fe5b7363992d9a151504fdeeec64496685ec162d09f3538d3f2e997d
@@ -54,7 +54,8 @@ mirror ghcr.io/kyverno/reports-controller:v1.20.0@sha256:f54e3cc106fadb1a615d0ec
 mirror ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20.0-dbe58322286a@sha256:e2cfb2703a6fe980aebd14df6fb0dbf23e58871753e58a55205567d091a29d3b
 mirror ghcr.io/mitstack-eu/talos-cluster-kit-tools:recorded@sha256:0000000000000000000000000000000000000000000000000000000000000000
 mirror ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
-mirror public.ecr.aws/docker/library/redis:8.2.3-alpine@sha256:08ad0b1d280850169a790dba1393ff7a90aef951fc19632cf4d3ce4f78e679ba
+mirror public.ecr.aws/docker/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+mirror public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
 mirror quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
 mirror quay.io/cilium/cilium-envoy:v1.38.6-1791537840-00e749f11f69334c625e53fc1ce2fc6c7f34a51f@sha256:d6c8c0c91954d1885026d82a31b341f37dcd34a4b127fdaf1587e43ddd224cef
 mirror quay.io/cilium/cilium:v1.19.9@sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a

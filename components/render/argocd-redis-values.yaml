@@ -1,0 +1,66 @@
+# The Redis Argo CD uses on a cluster with workers in three zones, by the settings its own chart gives this one.
+auth: true
+existingSecret: argocd-redis
+redis:
+  masterGroupName: argocd
+sentinel:
+  # Argo CD's chart resets each Sentinel after a rollout, so it forgets the addresses of the servers that went.
+  lifecycle:
+    postStart:
+      exec:
+        command: [/bin/sh, -c, sleep 30; redis-cli -p 26379 sentinel reset argocd]
+# The mesh carries a call between two of its pods on 15008, where a policy judges it.
+networkPolicy:
+  enabled: true
+  ingressRules:
+    - selectors:
+        - podSelector:
+            matchLabels:
+              release: argocd
+              app: redis-ha
+        - podSelector:
+            matchLabels:
+              release: argocd
+              app: redis-ha-haproxy
+      ports:
+        - port: 15008
+          protocol: TCP
+  egressRules:
+    - selectors:
+        - podSelector:
+            matchLabels:
+              release: argocd
+              app: redis-ha
+      ports:
+        - port: 15008
+          protocol: TCP
+    - selectors:
+        - namespaceSelector: {}
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+haproxy:
+  enabled: true
+  hardAntiAffinity: false
+  # The labels of Argo CD's single Redis, so the Service and the policies Argo CD calls it through lead to the proxies.
+  labels:
+    app.kubernetes.io/instance: argocd
+    app.kubernetes.io/name: argocd-redis
+  serviceAccount:
+    automountToken: false
+  containerSecurityContext:
+    readOnlyRootFilesystem: true
+  resources:
+    requests: {cpu: 10m, memory: 32Mi}
+    limits: {cpu: 250m, memory: 128Mi}
+  init:
+    resources:
+      requests: {cpu: 10m, memory: 16Mi}
+      limits: {cpu: 100m, memory: 64Mi}
+  # The chart's own configuration, with each session cut once its server no longer leads. A server that follows refuses
+  # writes, and the chart would keep a session with it for up to 330 seconds.
+  customConfig: |
+    {{- $chart := merge (dict "Values" (mergeOverwrite (deepCopy .Values) (dict "haproxy" (dict "customConfig" "")))) (omit . "Values") }}
+    {{- printf "%s\n" (include "config-haproxy.cfg" $chart) | replace " rise 1\n" " rise 1 on-marked-down shutdown-sessions\n" | replace "\n    " "\n" }}

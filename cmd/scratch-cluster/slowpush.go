@@ -158,7 +158,7 @@ func readCheckLogin(ctx context.Context, a *access) (project, password string, e
 		}
 	}
 	if project == "" || name == "" {
-		return "", "", errors.New("Harbor's check names no project, or no Secret that holds the admin's password")
+		return "", "", errors.New("reading Harbor's check: it names no project, or no Secret that holds the admin's password")
 	}
 	var secret struct {
 		Data map[string][]byte `json:"data"`

@@ -436,7 +436,7 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 		}
 	}
 	assert.Subset(t, carried, []string{"Secret mitstack-telemetry-token", "CronJob mitstack-telemetry-lease", "DaemonSet mitstack-telemetry-node",
-		"Deployment mitstack-telemetry-cluster"}, "what Argo CD applies from the cluster repository")
+		"DaemonSet mitstack-telemetry-cluster"}, "what Argo CD applies from the cluster repository")
 }
 
 func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenBaoMemberAndGuardReplicaWhileEveryClustersScrapesArgoCDAndTheDatabases(t *testing.T) {

@@ -211,6 +211,17 @@ func ScrapeJobs(t *testing.T, docs []map[string]any) map[string]any {
 	return jobs
 }
 
+// ScrapedAddress is the address the scrape job dials the pod named pod on, by the rule that rewrites its address, whose
+// $$ the Collector reads as $.
+func ScrapedAddress(t *testing.T, job any, pod string) string {
+	t.Helper()
+	rules := Field(t, job, "relabel_configs").([]any)
+	i := slices.IndexFunc(rules, func(rule any) bool { return rule.(map[string]any)["target_label"] == "__address__" })
+	require.GreaterOrEqual(t, i, 0, "the job rewrites no address: %v", rules)
+	require.Equal(t, []any{"__meta_kubernetes_pod_name"}, Field(t, rules[i], "source_labels"))
+	return strings.ReplaceAll(Field(t, rules[i], "replacement").(string), "$$1", pod)
+}
+
 func Manifest(t *testing.T, name string, lists ...[]components.Manifest) components.Manifest {
 	t.Helper()
 	manifests := slices.Concat(lists...)

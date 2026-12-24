@@ -474,7 +474,7 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
 			"data": map[string]string{"priorities": string(prioritiesYAML)}},
 		// The labeller, the retirer and the ranker share the autoscaler's pod and service account, since they read and
-		// delete its servers and read Hetzner's stock with the same token, which no second account may hold.
+		// delete its servers and read Hetzner's stock with the same token, so none of them widens who may read it.
 		onControlPlane(AutoscalerName, []map[string]any{{
 			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
 			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
@@ -518,15 +518,23 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 	}
 	docs = append(docs, tokenWait(toolsImage)...)
 	docs = append(docs, steadyAnchors(in.Pool.Min, toolsImage)...)
+	out, err := encodeDocuments(docs)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+	}
+	return out, nil
+}
+
+func encodeDocuments(docs []map[string]any) ([]byte, error) {
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	for _, doc := range docs {
 		if err := enc.Encode(doc); err != nil {
-			return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+			return nil, err
 		}
 	}
 	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+		return nil, err
 	}
 	return out.Bytes(), nil
 }

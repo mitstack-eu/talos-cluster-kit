@@ -63,9 +63,10 @@ the order a block uses them.
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
-| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
+| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache`, `cmd/process-list`, `cmd/worker-image`, `cmd/route-keeper` and `cmd/egress-report` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
+| `routekeeper` | Moves the default route off a lost gateway from inside the cluster, as [the section on the route](#what-moves-the-default-route-off-a-lost-gateway) explains. `cmd/route-keeper` runs it | `Keeper`, `Keeper.Pass`, `Lease`, `Passthrough`, `Kubernetes` |
 | `testutil` | Holds the fixtures, fakes and decoders this module's tests and a block's tests share | `NewCluster`, `NewTools`, `Golden` |
 
 For example, this renders the configuration a Cloud cluster's image embeds,
@@ -117,12 +118,11 @@ gateway is built from a gateway list, the images it mirrors and the manifests
 it serves to the nodes, which the kit release pins. Those images include the
 tools image each kit release publishes under its own tag, so an upgrade onto any
 new kit release replaces each gateway. `gateway.List.Mark` gives the gateway's
-`mitstack.dev/gateway-list` label from that list and the ports. With no port
-beyond 443 the label is the list's digest alone, so a block that leaves
-`GatewayEgressPorts` unset adds nothing to it. A change of the ports beyond
-443 changes the label. The block's next upgrade brings a running cluster to
-the kit release the block pins, and it replaces each gateway with one that
-forwards the new ports.
+`mitstack.dev/gateway-list` label from that list, the ports beyond 443 and the
+port each gateway [passes on to Hetzner's Cloud API](#what-moves-the-default-route-off-a-lost-gateway).
+A change of any of them changes the label. The block's next upgrade brings a
+running cluster to the kit release the block pins, and it replaces each gateway
+with one that forwards the new ports.
 
 A Cloud cluster renders once with an empty `Node`, because every node boots
 from one snapshot and takes its name from Hetzner's metadata service. A
@@ -193,7 +193,7 @@ these documents, each named by its Talos kind:
 |---|---|
 | The cluster's keys | Every key document, through Talos's `NewBundleFromConfig` |
 | The cluster's name and the API's first address, the private load balancer every node reaches Kubernetes through | `KubeClusterConfig`, the cluster section |
-| The API's other addresses, one load balancer in each further location | The machine's `certSANs`, the names its API certificate holds |
+| The API's other addresses, one for each control-plane node | The machine's `certSANs`, which on a control-plane node are the names its API certificate holds |
 | The subscription, the mitstack subscription the cluster was created for, the private network the nodes share, and the node's own labels | `KubeNodeConfig`: the subscription and the node's own labels from its Kubernetes labels, the network from the subnet its kubelet binds to |
 | Whether apps stay off the control plane | The control-plane taint in `KubeNodeConfig` |
 | The Kubernetes version | The kubelet image in `KubeletConfig` |
@@ -1030,6 +1030,32 @@ A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
 [the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
 
+### How the nodes reach the API when a location is lost
+
+The API load balancer runs in `fsn1` alone, so a cluster with a node in each
+location has further ways to its API. Each control-plane node runs an API
+server, and its own private address is its zone's internal entrance to the
+API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
+`10.0.0.97` in `nbg1` and `10.0.0.98` in `hel1`.
+
+- A worker's API endpoint is the name `kubernetes-api.mitstack.internal`. Its
+  configuration gives that name four addresses, the load balancer's and each
+  control-plane node's. KubePrism, the API proxy Talos runs on each node, tries
+  every one of them, and the kubelet and Cilium reach the API through that
+  proxy.
+- A control-plane node keeps the load balancer's address as its endpoint. Its
+  proxy also tries the API server on the node itself.
+- Each API server's certificate names all four addresses.
+
+A cluster built before the addresses were fixed keeps the address each node
+has. The rollout Job hands a running worker the control-plane nodes' own
+addresses beside the fixed ones, with no reinstall. Such a cluster may hold a
+fixed address on another server or load balancer. The plane therefore creates
+each node stopped and off the network, reads which server or load balancer of
+the project holds the address, and joins the node at an address Hetzner picks
+when one does. An event then names the holder. The new node boots only once it
+has its address.
+
 ### How a cluster that never enrolled takes a new release
 
 This section builds on
@@ -1189,10 +1215,17 @@ node report since its creation reads its mirror answering. A gateway no report
 has read does not serve. `ReadGateway` gives the plane that reading, with `At`,
 the time it was taken, which `report.GatewayReadAt` reads: the outside probe's
 `probedAt`, else the body's `madeAt`, else the time the platform received the
-report. The route is a problem only while its gateway is off its address or a
-report reads its mirror failing, since a new cluster sends its first report
-once it is built. Each call does one of the following,
-as the cluster needs:
+report. The route is a problem only while its gateway is off its address, a
+report reads its mirror failing, or the gateway is gone since its last report,
+since a new cluster sends its first report once it is built.
+
+A gateway is gone once the last report that read it serving is older than
+`ReportSilence`, 14 minutes, and Hetzner's metrics hold no sample of its
+processor for the last five minutes. Old reports alone never move the route,
+since reports also stop when only the platform is unreachable. A gateway whose
+server runs while its system hangs still has samples, so only
+[the route keeper](#what-moves-the-default-route-off-a-lost-gateway) moves the
+route off it. Each call does one of the following, as the cluster needs:
 
 1. It moves the default route off a gateway that does not serve, to one that
    does, by deleting the route and adding it again.
@@ -1837,6 +1870,53 @@ zone, so the cluster's server is the only one it can ask.
 package's tests run against the fake in `controlplane/cloudtest`, which a
 block's tests can share.
 
+### What moves the default route off a lost gateway
+
+A cluster with a gateway in each location loses its way out when the gateway
+its default route names is lost, until the route names another. Two parts move
+it, and `Outputs` says in its detail which one covers the cluster:
+
+| Part | Where it runs | When it acts |
+|---|---|---|
+| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and asks the platform for a call, which moves the route |
+| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | Within about a minute by its timeouts, which no failover has measured yet |
+
+The route keeper exists because a block's program may itself run on the cluster
+that lost its way out, and then reaches Hetzner no more. A gateway that still
+runs answers at its private address whatever the default route names. So each
+gateway passes port 8443 of that address on to `api.hetzner.cloud` port 443,
+and to nothing else. Its firewall takes that port from the cluster's own
+network alone, and `systemd-socket-proxyd` looks the name up for each
+connection. TLS runs from the keeper to Hetzner, so the gateway sees no token.
+
+The keeper, `cmd/route-keeper`, holds one connection open through the route's
+gateway and checks again when it drops, or after a minute. Once three checks
+in a row fail, it moves the route to the first gateway through which Hetzner
+answers, in location order:
+
+- **One keeper changes the route at a time.** It first takes the Lease
+  `kube-system/route-keeper`, which another keeper may take once its holder has
+  left it unrenewed for 30 seconds. etcd keeps the lock with one control-plane
+  node lost.
+- **The keeper changes only the route it judged.** With the lock held, it reads
+  the network again. When an upgrade or another keeper has moved the route
+  meanwhile, it leaves the route there.
+- **It never moves the route back by itself.** A route whose gateway answers
+  stays, whoever set it.
+- **A missing route counts as a failing one.** Hetzner refuses a second default
+  route, so a move deletes the old one first. When the add then fails, the next
+  check adds the route at once.
+
+A keeper judges the gateway from its own node. When the private network breaks
+between two locations only, the keepers in them can disagree, and each can move
+the route in turn.
+
+The keeper reads the autoscaler's Hetzner token from its Secret, so it runs
+only where that token already is, and a cluster without the autoscaler has the
+health check alone. Its account may get that one Secret and take that one
+Lease. Its pod has no privilege on the node and a read-only root, and its
+network policy lets it reach the gateways' port 8443 and the API server alone.
+
 ### The order a cluster boots in
 
 A cluster boots in one order: the gateway, then a complete mirror, then the
@@ -1907,7 +1987,7 @@ where the last row says.
 | Disk encryption | `STATE` and `EPHEMERAL` are LUKS2 volumes, each under a key Talos derives from the node's UUID and the volume's name. `EPHEMERAL`'s key also takes the random salt its node's `STATE` holds. Talos 1.14's disk image holds neither volume, so every node formats and encrypts both on its first boot, under its own UUID and its own salt. The keys protect a disk that leaves its server, and not against whoever holds the Hetzner project's token | `systemVolumeDocuments` |
 | User volumes | Each user volume the set names, `local-path-provisioner` on every cluster and OpenBao's in the hosting set, is a directory Talos mounts at `/var/mnt/<name>` | `userVolumeDocuments` |
 | Service-account issuer | Every service-account token names `Cluster.ServiceAccountIssuer` as its issuer, which Talos passes to the API server as `--service-account-issuer`. `Render` refuses a control-plane node's cluster with no issuer, or with one that is not https, has no host, or carries a query or fragment. [How AWS comes to trust a cluster's tokens](#how-aws-comes-to-trust-a-clusters-tokens) says why | `adapt` in `nodeconfig/documents.go`, `checkIssuer` in `nodeconfig/nodeconfig.go` |
-| Worker nodes | A worker joins through the first private API load balancer and carries no manifest and no Talos API access, since only a control-plane node applies either. Its secrets are the Talos and Kubernetes CA certificates, the trustd and bootstrap tokens and the discovery identity. It holds no CA key, so neither the etcd authority's key nor the service-account signing key | `RenderWorker`, `documents` |
+| Worker nodes | A worker joins through a name its own static hosts give the API load balancer's address and each control-plane node's, as [the section on a lost location](#how-the-nodes-reach-the-api-when-a-location-is-lost) explains, and carries no manifest and no Talos API access, since only a control-plane node applies either. Its secrets are the Talos and Kubernetes CA certificates, the trustd and bootstrap tokens and the discovery identity. It holds no CA key, so neither the etcd authority's key nor the service-account signing key | `RenderWorker`, `documents` |
 
 A control-plane node's configuration holds every key of the cluster, its
 certificate authorities included, but no admin client certificate. Talos's etcd
@@ -6817,8 +6897,8 @@ The deny list holds the ranges the guard never passes a tunnel to, whatever
 the reach set names. The install gives the writer four fixed ranges: Talos's
 pod range `10.244.0.0/16`, its service range `10.96.0.0/12`, the cluster
 network `10.0.0.0/16`, and the control-plane endpoint `10.0.0.3/32`. The API
-load balancer has no public interface, so that private address is the
-endpoint's only one. The writer adds each address of each node as a range of
+load balancer has no public interface, so that private address is its only
+one. The writer adds each address of each node as a range of
 one address. It reads each node's internal and external address from
 Kubernetes. It then reads every address each node holds from Talos, which
 names a public address Kubernetes may not list. When Talos cannot be read, the
@@ -8987,8 +9067,10 @@ adds the `cluster-autoscaler` component:
    worker still stands. The old steady workers of such a pool therefore
    stay until the pool size changes.
 8. The autoscaler, the labeller, the retirer and the ranker read the token
-   from the Secret `kube-system/cluster-autoscaler-hcloud`, which a Role lets
-   their one service account alone read.
+   from the Secret `kube-system/cluster-autoscaler-hcloud`. Besides their one
+   service account, only the token wait Job's and
+   [the route keeper's](#what-moves-the-default-route-off-a-lost-gateway) may
+   read it, each through a Role of its own.
 9. The autoscaler, the labeller, the retirer and the ranker run as four
    containers of one pod, each on a read-only root. They share one writable `/tmp`, an
    `emptyDir` volume in memory that holds at most 32 MiB. The retirer's

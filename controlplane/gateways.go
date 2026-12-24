@@ -258,28 +258,57 @@ func runsAtItsAddress(gw Server, network Network) bool {
 }
 
 // serving reports whether a gateway runs at its address and a report since its creation reads its mirror answering,
-// so one no report has read does not serve, as waitingOn judges it.
+// so one no report has read does not serve, as waitingOn judges it, nor does one gone since that report.
 func (p Plane) serving(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return false, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && r.Serving, err
+	if err != nil || !r.Read || !r.Serving {
+		return false, err
+	}
+	gone, err := p.goneSince(ctx, gw, r.At)
+	return err == nil && !gone, err
 }
 
-// readFailing reports whether a gateway is off its address or a report since its creation reads its mirror failing,
-// which alone makes its route a problem, since a cluster sends its first report once it is built.
+// readFailing reports whether a gateway is off its address, gone since a report read it serving, or read failing by a
+// report since its creation, which alone make its route a problem, since a cluster sends its first report once it is built.
 func (p Plane) readFailing(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return true, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && !r.Serving, err
+	if err != nil || !r.Read {
+		return false, err
+	}
+	if !r.Serving {
+		return true, nil
+	}
+	return p.goneSince(ctx, gw, r.At)
 }
 
-func defaultRouteOf(n Network) (Route, bool) {
+// ReportSilence is how old a reading may grow before it alone no longer shows a gateway serving: three missed reports,
+// less the minute by which a health check may come early.
+const ReportSilence = 3*report.Interval - time.Minute
+
+// goneSince reports a gateway last read serving at read as gone once that is older than ReportSilence and Hetzner holds
+// no recent sample of it, since reports also stop when the platform alone is unreachable.
+func (p Plane) goneSince(ctx context.Context, gw Server, read time.Time) (bool, error) {
+	now := p.now()
+	if now.Sub(read) < ReportSilence {
+		return false, nil
+	}
+	m, err := p.API.ServerMetrics(ctx, gw.ID, now.Add(-report.Interval), now)
+	if err != nil {
+		return false, fmt.Errorf("reading whether Hetzner still measures %s, which no node report names since %s: %w",
+			gatewayName(gw), stampOf(read), err)
+	}
+	return len(m.Series[seriesCPU]) == 0, nil
+}
+
+func DefaultRouteOf(n Network) (Route, bool) {
 	for _, r := range n.Routes {
-		if r.Destination == defaultRoute {
+		if r.Destination == DefaultRoute {
 			return r, true
 		}
 	}
@@ -312,7 +341,7 @@ func (p Plane) routeTarget(ctx context.Context, st State, network Network, skip 
 
 // routeStep adds the default route when it is missing and moves it off a gateway that does not serve.
 func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, error) {
-	route, has := defaultRouteOf(s.network)
+	route, has := DefaultRouteOf(s.network)
 	if has {
 		if gw, ok := st.gatewayAt(route.Gateway); ok {
 			up, err := p.serving(ctx, gw, s.network)
@@ -349,7 +378,7 @@ func (p Plane) moveRoute(network Network, from Route, to Server, why string) Ste
 
 func (p Plane) addRoute(ctx context.Context, network Network, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := p.API.AddRoute(ctx, network.ID, Route{Destination: defaultRoute, Gateway: address}); err != nil {
+	if err := p.API.AddRoute(ctx, network.ID, Route{Destination: DefaultRoute, Gateway: address}); err != nil {
 		return fmt.Errorf("adding the default route via %s: %w", address, err)
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
@@ -788,7 +817,7 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 			}
 		}
 	}
-	if route, ok := defaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
+	if route, ok := DefaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
 		target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
 		if err != nil {
 			return Step{}, false, err

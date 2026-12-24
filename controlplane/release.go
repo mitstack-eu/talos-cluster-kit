@@ -113,12 +113,27 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	routeKeeper, err := p.routeKeeper()
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	return rollout.Release{
 		Components: slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS, escrow, snapshots, openBaoSetup,
-			serviceProbe, harbor, autoscaler),
+			serviceProbe, harbor, autoscaler, routeKeeper),
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil
+}
+
+func (p Plane) routeKeeper() ([]components.Manifest, error) {
+	if !p.keepsRoute() {
+		return nil, nil
+	}
+	keeper, err := components.RouteKeeper(components.RouteKeeperInputs{Selector: p.Selector(), Gateways: p.gatewayAddrs()}, toolsImage())
+	if err != nil {
+		return nil, err
+	}
+	return []components.Manifest{keeper}, nil
 }
 
 // awaitsEveryWorker is whether the plane's cluster has no node but its tainted control plane until the release brings

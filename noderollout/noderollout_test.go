@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -285,8 +286,13 @@ func oneMemberReport(healthy bool, at time.Time) report.Read {
 const zone = "fsn1"
 
 func rollout(read report.Read) noderollout.Rollout {
-	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Nodes: 3, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
+	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Nodes: 3, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard,
+		APINodes: []netip.Addr{netip.MustParseAddr("10.0.0.97"), netip.MustParseAddr("10.0.0.98")}}
 }
+
+// apiNodesOf are the flags the script renders a node of threeNodes with: where its control-plane nodes answer, then
+// where the plane builds their successors.
+const apiNodesOf = " --api-nodes 10.0.0.4,10.0.0.5,10.0.0.97,10.0.0.98"
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
 	t.Helper()
@@ -367,7 +373,7 @@ func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, er
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
 	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
-		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
+		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE", "API_NODES"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -554,9 +560,9 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 			"kubectl wait --for=condition=Ready --timeout=5s node/" + name}
 	}
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
-		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
-		"talosctl -n 10.0.0.5 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
-		"talosctl -n 10.0.1.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
+		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
+		"talosctl -n 10.0.0.5 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
+		"talosctl -n 10.0.1.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
 	}, change("10.0.0.4", "poc-cp1"), change("10.0.0.5", "poc-cp2"), change("10.0.1.4", "poc-worker1")),
 		c.calls(t), "every node's configuration is rendered before the first one changes, then each changes once Talos's watch reads etcd healthy again and only after the one before it runs the release")
 	left, err := os.ReadDir(tmp)
@@ -579,7 +585,7 @@ func TestJob_ChangesNoNodeWhenItCannotTellWhetherToForwardTheNodesLogsOrToHaveTh
 
 func TestJob_RendersEachNodeForwardingItsLogsAsToldAndHasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
-	render := func(flags string) string { return "machine-config --release " + release + flags }
+	render := func(flags string) string { return "machine-config --release " + release + flags + apiNodesOf }
 	watch := func(name string) string {
 		return `kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
 	}
@@ -1049,6 +1055,16 @@ func TestJob_RendersNoRolloutOfAZoneThatIsNoLabelValue(t *testing.T) {
 	}
 }
 
+func TestJob_RendersNoRolloutToldOfNoAddressAControlPlaneNodeIsBuiltAt(t *testing.T) {
+	r := rollout(etcdReport())
+	r.APINodes = nil
+
+	rendered, err := noderollout.Job(r)
+
+	require.ErrorContains(t, err, "control-plane")
+	assert.Empty(t, rendered, "a rollout that would leave each worker the load balancer alone")
+}
+
 func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigurationIsApplied(t *testing.T) {
 	installers, err := tools.Installers()
 	require.NoError(t, err)
@@ -1071,7 +1087,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		return []string{"kubectl --kubeconfig <admin> uncordon " + name, "kubectl --kubeconfig <admin> annotate node/" + name + " mitstack.dev/upgrading-talos-"}
 	}
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
-		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
+		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
 		"talosctl -n 10.0.0.4 get extensions -o jsonpath={.spec.metadata.name}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",

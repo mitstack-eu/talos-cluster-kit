@@ -201,6 +201,8 @@ func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAn
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
 			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
 			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
+			assert.Equal(t, strings.Join([]string{controlplane.NodeAddresses["fsn1"], controlplane.NodeAddresses["nbg1"], controlplane.NodeAddresses["hel1"]}, ","),
+				env["API_NODES"], "the address each location's control-plane node is built at, so a worker knows a node replaced later")
 		})
 	}
 }

@@ -630,7 +630,7 @@ this order:
    node it waits on the disruption budgets. A disruption budget caps how many
    of an app's pods may be down at once. OpenBao's budget lets one of its
    three members be down. The drain before an upgrade evicts through the
-   budgets and stops the Job when a pod stays past `NODE_WAIT_SECONDS`, so the
+   budgets and stops the Job when a pod stays past `DRAIN_WAIT_SECONDS`, so the
    Job first waits until the previous node's pods serve again.
    - A budget that Kubernetes has not yet worked out since it changed is
      waited on until Kubernetes has, and is then judged as below.
@@ -726,8 +726,10 @@ reboots the node it runs on. A pod that a reboot evicts counts against no
 retry, and the next pod leaves alone each node that already runs the release
 and the pinned Talos. Any other failure retries up to three times.
 
-The Job gives its script both waits from constants in `noderollout`: 300
-seconds as `NODE_WAIT_SECONDS` and 900 seconds as `UPGRADE_WAIT_SECONDS`. It
+The Job gives its script three waits from constants in `noderollout`: 300
+seconds as `NODE_WAIT_SECONDS`, 600 seconds as `DRAIN_WAIT_SECONDS` and 900
+seconds as `UPGRADE_WAIT_SECONDS`. A pod that asks for a long time to stop, so
+it can finish the work it holds, has the ten minutes of a drain for it. It
 sets `activeDeadlineSeconds` from them too. `noderollout` counts, in the script
 itself, the calls each wait bounds, so a call the script gains raises the
 deadline. The deadline covers each of those calls at each of the zone's nodes

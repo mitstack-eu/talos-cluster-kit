@@ -57,8 +57,8 @@ func (s ServerRoom) String() string {
 	return fmt.Sprintf("%s offers %dm CPU, %dMi and %d whole cores beside its DaemonSets", s.Name, s.MilliCPU, s.Memory>>20, s.WholeCores)
 }
 
-// RunnerRoom is the servers whose room a scale set's maximum adds up: the Cloud pool's maximum of servers of the types
-// it lists, and each dedicated node a node report has read.
+// RunnerRoom is the servers whose room a scale set's maximum adds up: as many servers of the types the Cloud pool lists
+// as its maximum and its processor ceiling allow, and each dedicated node a node report has read.
 type RunnerRoom struct {
 	// CloudPoolMax is the most servers the Cloud pool runs at once.
 	CloudPoolMax int
@@ -118,7 +118,7 @@ func (r RunnerRoom) mostServers(t ServerRoom) int {
 }
 
 // orderedType is the first listed Cloud pool type the pool runs a server of that holds a job of size, the one the
-// autoscaler orders for it while Hetzner sells it, and how many it holds.
+// scale set's maximum counts servers of, and how many it holds.
 func (r RunnerRoom) orderedType(size RunnerSize) (ordered ServerRoom, pods int) {
 	for _, t := range r.CloudPoolTypes {
 		if held := size.JobPods(t); held > 0 && r.mostServers(t) > 0 {

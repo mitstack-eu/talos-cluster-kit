@@ -20,8 +20,8 @@ func fillRoom(ctx context.Context, p controlplane.Plane, d contract.Desired, st 
 }
 
 // fillProcessors sets on p's autoscaler, when its pool has a processor ceiling, the processors of each type Hetzner
-// publishes and of the nodes beside the pool: each control-plane node by its type and the dedicated server's worker by
-// the newest full node report. A worker no report has read adds none, so the pool gets less room meanwhile, never more.
+// publishes and of the nodes beside the pool, each control-plane node by its type and the dedicated server's worker by
+// the newest full node report, so a worker no report has read leaves the pool less room meanwhile, never more.
 func fillProcessors(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) error {
 	if p.Autoscaler == nil || p.Autoscaler.MaxProcessors == 0 {
 		return nil

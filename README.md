@@ -8875,11 +8875,13 @@ adds the `cluster-autoscaler` component:
    `<prefix>-steady-<type>-<location>`, of 0 to `cloudPoolMax` servers. When
    `cloudPoolMax` is above `cloudPoolMin`, each server type and location also
    gets a burst group, `<prefix>-burst-<type>-<location>`, of up to
-   `cloudPoolMax` less `cloudPoolMin`. Under a processor ceiling a burst
-   group holds fewer, so that `cloudPoolMin` steady servers of the largest
-   listed type still fit, and a type left with no server gets no burst
-   group. The prefix is the app name and the
-   start of the subscription id. The app name is cut so that the longest
+   `cloudPoolMax` less `cloudPoolMin`. Under a processor ceiling each
+   burst group also holds no more than the ceiling leaves beside
+   `cloudPoolMin` steady servers of the largest listed type, and a type left
+   with no server gets no burst group. Several burst groups can still fill
+   the pool together, and a steady server lost then comes back once a burst
+   server goes. The prefix is the app name and the start of the subscription
+   id. The app name is cut so that the longest
    group name, a steady one, leaves room within the 63 characters Hetzner
    allows a server name for the 17 characters the autoscaler adds to it, a
    hyphen and up to 16 hexadecimal digits.

@@ -196,8 +196,8 @@ func (r Read) Allocatable() (map[string]Request, error) {
 	return out, nil
 }
 
-// Processors is how many processors each node the report names has, cordoned and not serving ones too: its allocatable
-// CPU rounded up, since a node holds back less than one processor from its pods. A node that reports no CPU is absent.
+// Processors is how many processors each node the report names with its CPU has, cordoned and not serving ones too, as
+// its allocatable CPU rounded up, since a node holds back less than one processor from its pods.
 func (r Read) Processors() (map[string]int, error) {
 	m, err := r.members()
 	if err != nil {

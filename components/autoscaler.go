@@ -190,8 +190,8 @@ func (in AutoscalerInputs) groups() []autoscalerGroup {
 	return groups
 }
 
-// burstServers is the most members a burst group of server type t grows to, which leaves room for Min steady members
-// of the largest type under the pool's maximum and its processor ceiling.
+// burstServers is the most members one burst group of server type t grows to, which alone leaves room for Min steady
+// members of the largest type under the pool's maximum and its processor ceiling.
 func (p AutoscalerPool) burstServers(t string) int {
 	most, processors := p.Max-p.Min, p.TypeProcessors[t]
 	if p.MaxProcessors == 0 || processors == 0 {

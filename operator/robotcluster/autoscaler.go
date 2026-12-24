@@ -78,9 +78,9 @@ func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
 		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
 }
 
-// processorCeilingRefusal refuses before any change a processor ceiling below a listed type's servers at the pool's
-// minimum, or below that minimum of a type too small for a job size beside the server the size needs, since the
-// autoscaler would never order what is over it, whatever waits.
+// processorCeilingRefusal refuses before any change a processor ceiling below one server of a listed type, or below the
+// pool's minimum of it with, for a type too small for a job size, the server that size needs, since the autoscaler
+// would never order what is over the ceiling, whatever waits.
 func (c convergence) processorCeilingRefusal() error {
 	pool := c.plane.Autoscaler
 	if pool.MaxProcessors == 0 {

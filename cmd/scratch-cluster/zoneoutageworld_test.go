@@ -62,6 +62,8 @@ type outageWorld struct {
 	solo string
 	// broken names what this world does wrong.
 	broken map[string]bool
+	// refusals is how often Hetzner still refuses an action, named as calls names it; a negative number never ends.
+	refusals map[string]int
 	// renamed is the reverse name an entrance comes back with, when set.
 	renamed string
 	lines   []string
@@ -76,7 +78,8 @@ func clusterLabels(role controlplane.Role) map[string]string {
 func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 	t.Helper()
 	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2", objects: map[string]object{},
-		version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{}}
+		version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{},
+		refusals: map[string]int{}}
 	for _, b := range broken {
 		w.broken[b] = true
 	}
@@ -173,9 +176,6 @@ func (w *outageWorld) follow() {
 		w.placeSolo(controlplane.Locations[slices.IndexFunc(controlplane.Locations, w.location)])
 		delete(w.objects, "/api/v1/namespaces/web/pods/solo-5c4-"+left)
 	}
-	if !w.location("fsn1") && !w.broken["the route stays"] {
-		w.route = "10.0.0.3"
-	}
 }
 
 func (w *outageWorld) log(format string, args ...any) {
@@ -260,7 +260,18 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	}
 	id, _ := strconv.ParseInt(call[2], 10, 64)
 	server, entrance := w.servers[id], w.entrances[id]
+	refused := func(name string) bool {
+		left := w.refusals[call[3]+" "+name]
+		if left != 0 {
+			w.refusals[call[3]+" "+name]--
+			rw.WriteHeader(http.StatusLocked)
+			_, _ = io.WriteString(rw, `{"error":{"code":"locked","message":"another action runs"}}`)
+		}
+		return left != 0
+	}
 	switch {
+	case server != nil && refused(server.name), entrance != nil && refused(entrance.location):
+		return
 	case call[1] == "servers" && server != nil:
 		w.calls = append(w.calls, call[3]+" "+server.name)
 		server.on = call[3] == "poweron" && !(w.broken["nbg1 stays off"] && server.location == "nbg1")
@@ -327,6 +338,8 @@ func (w *outageWorld) serveKube(rw http.ResponseWriter, r *http.Request) {
 		w.store(r.URL.Path, o)
 		w.react(path, o)
 		w.mu.Unlock()
+	case r.URL.Query().Get("watch") == "true" && w.broken["no watch is served"]:
+		http.Error(rw, "the API server is starting", http.StatusServiceUnavailable)
 	case r.URL.Query().Get("watch") == "true":
 		w.serveWatch(rw, r)
 	default:
@@ -430,6 +443,8 @@ func (w *outageWorld) github(req *http.Request) (*http.Response, error) {
 			break
 		}
 		fmt.Fprintf(answer, `{"sha":"sha-%d"}`, len(w.files[req.URL.Path]))
+	case w.broken["no commit lands"]:
+		answer.WriteHeader(http.StatusInternalServerError)
 	default:
 		var sent struct {
 			SHA     string `json:"sha"`
@@ -521,7 +536,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	}
 	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
 	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
-		routeEvery: 2 * time.Millisecond, firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
+		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second}
 	return z
 }

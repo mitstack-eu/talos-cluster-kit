@@ -7,6 +7,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/netip"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
@@ -143,7 +145,7 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 	for _, reading := range []string{
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org while it was off",
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org once it was on again",
-		"the outbound route moved from 10.0.0.2 to 10.0.0.3",
+		"not taken: how soon the kit's route keeper moves the outbound route",
 		"the Lease web/leader was active outside fsn1",
 		"the one instance of web/solo-5c4 was active outside fsn1",
 		"a new pod ran in nbg1", "a new pod ran in hel1",
@@ -196,7 +198,9 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 		"no certificate is issued": {[]string{"no certificate is issued"},
 			[]string{"issuing a certificate did not work while hel1 was off"}, nil},
 		"Argo CD syncs nothing though the outside is reached": {[]string{"Argo CD syncs nothing"},
-			[]string{"Argo CD syncing one change did not work while fsn1 was off"}, nil},
+			[]string{"FAILED: Argo CD syncing one change did not work while nbg1 was off"}, nil},
+		"no change is committed": {[]string{"no commit lands"},
+			[]string{"NOT TAKEN: Argo CD syncing one change while fsn1 was off: committing the change", "NOT TAKEN: Argo CD syncing one change while nbg1 was off"}, nil},
 		"a part has two instances in one location after the Update": {[]string{"front piled up"},
 			[]string{"the Deployment web/front does not have a ready pod in every location after the Update: fsn1 1, nbg1 2, hel1 0"},
 			[]string{"ready pods in each location after hel1 came back"}},
@@ -228,8 +232,8 @@ func errorText(err error) string {
 	return err.Error()
 }
 
-func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatStaysOnALostGateway(t *testing.T) {
-	w := newOutageWorld(t, "the route stays", "Argo CD syncs nothing", "the one instance stays")
+func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatLeadsThroughALostGateway(t *testing.T) {
+	w := newOutageWorld(t, "Argo CD syncs nothing", "the one instance stays")
 	z := w.check(t)
 	z.times.outageMost = 5 * time.Second
 
@@ -238,7 +242,6 @@ func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatStaysOnALostGateway(
 	assert.NotContains(t, errorText(err), "while fsn1 was off", "the outage of fsn1, whose gateway held the route")
 	assert.ErrorContains(t, err, "Argo CD syncing one change did not work while nbg1 was off", "an outage that left the route alone")
 	for _, reading := range []string{
-		"the outbound route did not move from 10.0.0.2 within the outage of fsn1",
 		"not taken: Argo CD syncing one change while fsn1 was off, since the outbound route leads through a gateway there",
 		"the one instance of web/solo-5c4 did not become active outside fsn1 within the outage",
 		"the Lease web/leader did not become active outside fsn1 within the outage",
@@ -257,6 +260,84 @@ func TestZoneOutage_TakesNoFurtherLocationWhileOneIsNotBack(t *testing.T) {
 	assert.ErrorContains(t, err, "the cluster did not become whole again after the outage of nbg1: the nodes node-nbg1 are not Ready", "the failure")
 	assert.ErrorContains(t, err, "NOT TAKEN: the outage of hel1", "the location after it")
 	assert.NotContains(t, w.changes(), "poweroff node-hel1", "the servers switched off")
+}
+
+func TestZoneOutage_SwitchesOnAgainWhatHetznerRefusesForAMoment(t *testing.T) {
+	w := newOutageWorld(t)
+	w.refusals = map[string]int{"enable_public_interface hel1": 2, "poweron node-nbg1": 1}
+	z := w.check(t)
+
+	err := w.runCheck(t, z)
+
+	require.NoError(t, err, "the check, whose cluster comes back a moment later; it said:\n%s", w.said())
+	assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	assert.True(t, w.entrances[13].on, "the entrance in hel1 is on")
+	assert.True(t, w.servers[2].on, "the node in nbg1 is on")
+}
+
+func TestZoneOutage_StopsAndKeepsTheRecordWhileAnEntranceIsNotOnAgain(t *testing.T) {
+	w := newOutageWorld(t)
+	w.refusals = map[string]int{"enable_public_interface hel1": -1}
+	z := w.check(t)
+	z.times.recoverMost = 500 * time.Millisecond
+
+	err := w.runCheck(t, z)
+
+	assert.ErrorContains(t, err, "FAILED: switching the entrance in hel1 on again", "the failure")
+	assert.ErrorContains(t, err, "NOT TAKEN: the outage of each location", "what the check left out")
+	assert.Equal(t, []string{"disable_public_interface hel1"}, w.changes(), "what the check switched")
+	left, err := readJSON[switchedOff](z.offFile())
+	require.NoError(t, err)
+	assert.Equal(t, []int64{13}, left.Entrances, "the entrances a later run switches on")
+}
+
+func TestSwitchOff_RefusesWhileTheRecordStillHoldsSomething(t *testing.T) {
+	w := newOutageWorld(t)
+	z := w.check(t)
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "hel1", Entrances: []int64{13}}))
+
+	err := z.switchOff(t.Context(), switchedOff{Location: "fsn1", Servers: []int64{1}, Entrances: []int64{11}})
+
+	assert.ErrorContains(t, err, z.offFile(), "the refusal names the record")
+	assert.Empty(t, w.changes(), "what was switched")
+	left, err := readJSON[switchedOff](z.offFile())
+	require.NoError(t, err)
+	assert.Equal(t, []int64{13}, left.Entrances, "the record")
+}
+
+func TestZoneOutage_CountsWhatItNeverReadAsNotTaken(t *testing.T) {
+	for name, c := range map[string]struct {
+		read func(ctx context.Context, z *zoneOutage)
+		gone bool
+		says string
+	}{
+		"no list of the parts": {func(ctx context.Context, z *zoneOutage) { z.awaitSettled(ctx) }, true,
+			"NOT TAKEN: whether every part had its instances back"},
+		"no stream of the parts": {func(ctx context.Context, z *zoneOutage) { z.awaitSettled(ctx) }, false,
+			"NOT TAKEN: whether every part had its instances back"},
+		"no stream of the active instances": {func(ctx context.Context, z *zoneOutage) {
+			o := outage{z: z, location: "fsn1", began: time.Now()}
+			o.awaitMoves(ctx, "/api/v1/pods", "the one instance of", []string{"web/solo"}, func(kubeObject) (string, time.Time) { return "", time.Time{} })
+		}, false, "NOT TAKEN: whether the one instance of web/solo became active outside fsn1"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			z := newOutageWorld(t, "no watch is served").check(t)
+			var err error
+			z.a, err = z.open(t.Context())
+			require.NoError(t, err)
+			if c.gone {
+				z.a.base = "http://127.0.0.1:1"
+			}
+			ctx, cancel := context.WithTimeout(t.Context(), 200*time.Millisecond)
+			defer cancel()
+
+			c.read(ctx, z)
+
+			assert.ErrorContains(t, z.results.err(), c.says, "a reading nobody took")
+		})
+	}
 }
 
 func TestZoneOutage_FailsAnEntranceThatDoesNotKeepItsAddressOrName(t *testing.T) {
@@ -377,14 +458,19 @@ func TestZoneOutageStart_ReadsAnEntranceTheUpdateAddsAndForgivesItsSilenceBefore
 }
 
 func TestWayBack_DeletesTheAddedEntrancesAndReportsWhatTheOlderCommitDoes(t *testing.T) {
+	refusal := func(class string) error {
+		return fmt.Errorf("the kit's Ensure: %w", &handler.Refused{Class: class, Detail: "the older kit refuses"})
+	}
 	for name, c := range map[string]struct {
 		ended error
 		fails bool
 		says  string
 	}{
-		"the older commit refuses":     {errors.New("the kit's Ensure: the older kit refuses"), false, "the way back ended with: the kit's Ensure: the older kit refuses"},
-		"the older commit builds it":   {nil, false, "the way back ended with the cluster standing at " + strings.Repeat("b", 40)},
-		"the user stopped the command": {context.Canceled, true, "deleted the web entrances in hel1 and nbg1"},
+		"the older commit refuses the newer cluster": {refusal("ambiguous-cluster"), false, "the older kit refuses"},
+		"the older commit refuses something else":    {refusal("bad-parameter"), true, "deleted the web entrances in hel1 and nbg1"},
+		"Hetzner fails the older commit":             {errors.New("the kit's Ensure: server error (500)"), true, "deleted the web entrances in hel1 and nbg1"},
+		"the older commit builds it":                 {nil, false, "the way back ended with the cluster standing at " + strings.Repeat("b", 40)},
+		"the user stopped the command":               {context.Canceled, true, "deleted the web entrances in hel1 and nbg1"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newOutageWorld(t)

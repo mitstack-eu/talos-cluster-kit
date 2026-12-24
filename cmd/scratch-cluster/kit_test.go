@@ -33,7 +33,7 @@ const ScriptDir = "/usr/local/lib/mitstack"
 }
 
 func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree(t *testing.T) {
-	base := []string{"run", ".", "-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
+	base := []string{"-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
 		"-tools-image", testToolsImage, "-in-commit-tree"}
 	for name, c := range map[string]struct {
 		harbor, harborOnDisk, autoscaler, everyLocation, telemetry, podSecurityRules bool

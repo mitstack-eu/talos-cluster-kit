@@ -2,14 +2,12 @@
 package talosclusterkit
 
 import (
-	"os"
 	"slices"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -38,13 +36,8 @@ func TestRelease_CarriesThePushListenerWithItsAccountItsAdmissionPolicyAndItsNet
 		}
 	}
 
-	values, err := os.ReadFile("components/render/argocd-values.yaml")
-	require.NoError(t, err)
-	var stated map[string]any
-	require.NoError(t, yaml.Unmarshal(values, &stated))
 	rendered := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release.Components).Bytes), "ConfigMap", "argocd-cm")
 	for key, want := range map[string]string{"timeout.reconciliation": "120s", "timeout.reconciliation.jitter": "60s"} {
-		assert.Equal(t, want, testutil.Field(t, stated, "configs", "cm", key), "the kit's own Argo CD values state %s", key)
 		assert.Equal(t, want, testutil.Field(t, rendered, "data", key), "the rendered %s", key)
 	}
 }

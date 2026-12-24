@@ -35,13 +35,17 @@ func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServe
 	server.admin(t, nil, "wait", "--for=condition=Established", "crd/applications.argoproj.io", "--timeout=30s")
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	for _, name := range applications {
-		server.admin(t, jsonOf(t, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
-			"metadata": map[string]any{"name": name, "namespace": "argocd", "labels": map[string]any{"kept": "yes"}, "annotations": map[string]any{"kept": "yes"},
-				"finalizers": []any{"resources-finalizer.argocd.argoproj.io"}},
-			"spec": map[string]any{"project": "default", "destination": map[string]any{"name": "in-cluster", "namespace": "argocd"},
-				"source": map[string]any{"repoURL": "https://github.com/acme/cluster", "path": "cluster", "targetRevision": "main"}}}), "create", "-f", "-")
+		server.createApplication(t, map[string]any{"name": name, "namespace": "argocd", "labels": map[string]any{"kept": "yes"}, "annotations": map[string]any{"kept": "yes"},
+			"finalizers": []any{"resources-finalizer.argocd.argoproj.io"}})
 	}
 	return server
+}
+
+func (s *apiServer) createApplication(t *testing.T, metadata map[string]any) {
+	t.Helper()
+	s.admin(t, jsonOf(t, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application", "metadata": metadata,
+		"spec": map[string]any{"project": "default", "destination": map[string]any{"name": "in-cluster", "namespace": "argocd"},
+			"source": map[string]any{"repoURL": "https://github.com/acme/cluster", "path": "cluster", "targetRevision": "main"}}}), "create", "-f", "-")
 }
 
 func (s *apiServer) patchApplication(t *testing.T, name, body string) (string, error) {
@@ -62,6 +66,20 @@ func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOth
 	server.admin(t, nil, "annotate", "applications.argoproj.io", "asked", "argocd.argoproj.io/refresh-", "-n", "argocd")
 	out, err = server.patchApplication(t, "asked", normalRefresh)
 	require.NoError(t, err, "a refresh once Argo CD took the last one off printed:\n%s", out)
+
+	t.Run("an Application that holds no annotation yet", func(t *testing.T) {
+		server.createApplication(t, map[string]any{"name": "fresh", "namespace": "argocd"})
+
+		out, err := server.patchApplication(t, "fresh", specChange)
+		require.Error(t, err, "a spec change printed:\n%s", out)
+		assert.Contains(t, out, listenerPolicy, "the admission policy's refusal")
+
+		out, err = server.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "annotate", "applications.argoproj.io", "fresh",
+			"argocd.argoproj.io/refresh=normal", "--namespace", "argocd", "--field-manager", listenerAccount)
+		require.NoError(t, err, "a normal refresh printed:\n%s", out)
+		asked := string(server.admin(t, nil, "get", "applications.argoproj.io", "fresh", "-n", "argocd", "-o", `jsonpath={.metadata.annotations}`))
+		assert.JSONEq(t, `{"argocd.argoproj.io/refresh":"normal"}`, asked)
+	})
 
 	refresh := func(rest string) string {
 		return `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"normal"` + rest

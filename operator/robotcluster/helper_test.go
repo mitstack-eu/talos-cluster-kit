@@ -46,7 +46,7 @@ func helperFirewalls(e *robotclustertest.Env) []*controlplane.Firewall {
 }
 
 // assertNothingLeft checks no helper, helper firewall, open mailbox, rescue boot or rescue key outlived the step, and
-// the server holds its worker firewall again.
+// the server holds its worker firewall again and nothing more.
 func assertNothingLeft(t *testing.T, e *robotclustertest.Env, server int64) {
 	t.Helper()
 	assert.Empty(t, e.Helpers(), "helpers standing")
@@ -56,8 +56,9 @@ func assertNothingLeft(t *testing.T, e *robotclustertest.Env, server int64) {
 	for _, key := range e.Robot.Keys() {
 		assert.NotContains(t, key.Name, "rescue", "a rescue key Robot still holds")
 	}
-	assert.True(t, robotcluster.HoldsWorkerRules(e.Robot.Firewall(server), robotcluster.WorkerFirewallFor(e.Plane(), server)),
-		"the Robot firewall: %+v", e.Robot.Firewall(server))
+	held, worker := e.Robot.Firewall(server), robotcluster.WorkerFirewallFor(e.Plane(), server)
+	assert.True(t, robotcluster.HoldsWorkerRules(held, worker), "the Robot firewall: %+v", held)
+	assert.ElementsMatch(t, worker.Input, held.Input, "the Robot firewall's input rules, which let in no helper")
 }
 
 func TestSubscribe_BuildsAndInstallsWithNoEgressAddressInTheOperatorsEnvironment(t *testing.T) {
@@ -106,12 +107,7 @@ func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescu
 
 	require.ErrorContains(t, err, "the location is out of capacity", "the subscribe")
 	assert.Empty(t, e.Network().Labels[robotcluster.KeyWorkerHelper], "the helper the network records")
-	assert.Empty(t, e.Helpers(), "helpers standing")
-	assert.Empty(t, helperFirewalls(e), "helper firewalls standing")
-	assert.Zero(t, e.Mail.Open(), "mailboxes open")
-	assert.False(t, e.Robot.State(hel1Server).RescueActive, "the server's rescue boot")
-	assert.Equal(t, robotcluster.WorkerFirewallFor(e.Plane(), hel1Server).Input, e.Robot.Firewall(hel1Server).Input,
-		"the server's inbound rules, the worker's own that Begin wrote before the helper, with no rescue window")
+	assertNothingLeft(t, e, hel1Server)
 	_, settled := e.Driven("subscribe")
 	require.False(t, settled.Pending, "the cluster did not settle once a helper could start: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")

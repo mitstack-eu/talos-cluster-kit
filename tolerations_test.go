@@ -322,7 +322,7 @@ func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneO
 					}
 				}
 			}
-			assert.Equal(t, 8, checked, "istiod and Argo CD's seven workloads")
+			assert.Equal(t, 9, checked, "istiod, Argo CD's seven workloads and the empty StatefulSet beside its application controller")
 		})
 	}
 }

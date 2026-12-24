@@ -76,7 +76,7 @@ func TestUpgrade_ThatGrowsTheCloudPoolRunsOneInstanceInTheDedicatedWorkersLocati
 	workers := cloudWorkers(e)
 	require.Len(t, workers, 2, "the Cloud pool's workers")
 	assert.Equal(t, []string{"components/argocd/manifest.yaml", "components/cloudnative-pg/manifest.yaml", "components/istiod/manifest.yaml",
-		"components/kyverno/manifest.yaml", "components/mitstack-mesh-probe/manifest.yaml", labellerFile}, written,
+		"components/kyverno/manifest.yaml", "components/local-path-provisioner/manifest.yaml", "components/mitstack-mesh-probe/manifest.yaml", labellerFile}, written,
 		"what the commit after the pool step wrote, each spread component beside the control plane's own and the labeller")
 	assert.ElementsMatch(t, append(nodes, workers[0].Name+"="+workers[0].Location, workers[1].Name+"="+workers[1].Location), labelled(e),
 		"the nodes the cluster's labeller names once the upgrade settled")

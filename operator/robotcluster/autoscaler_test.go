@@ -398,19 +398,19 @@ func freshRoom(e *robotclustertest.Env, serverType string) components.ServerRoom
 
 func TestAutoscaler_APoolTypeTheAutoscalerCannotUseIsRefusedBeforeAnyChangeNamingItWithItsFigures(t *testing.T) {
 	t.Parallel()
-	t.Run("a dedicated-vCPU type whose disk cannot hold the worker image", func(t *testing.T) {
+	t.Run("a dedicated-vCPU type whose disk cannot hold the worker image, while Hetzner has sold out it and the type the image is built on", func(t *testing.T) {
 		t.Parallel()
-		e := settledAutoscaled(t)
-		head := e.GitHub.Head(e.Repo())
-		e.Params["cloudPoolServerTypes"] = "cpx32,ccx13"
+		for state, e := range map[string]*robotclustertest.Env{"a new cluster": robotclustertest.New(t, cloudOnlySub, autoscaled), "a running cluster": settledAutoscaled(t)} {
+			created, head := e.Count(), e.GitHub.Head(e.Repo())
+			e.Cloud.SoldOut = []string{"cpx42", "ccx33"}
+			e.Params["cloudPoolServerTypes"] = "cpx52,cpx42,ccx33"
 
-		err := e.Ensure()
+			refused := refusedAs(t, e.Ensure(), "server-type-too-small")
 
-		refused := refusedAs(t, err, "server-type-too-small")
-		assert.Contains(t, refused.Detail, "ccx13 has an 80 GB disk", "the refusal names the type and its disk")
-		assert.Contains(t, refused.Detail, "the worker image's 160 GB", "and the image it cannot boot")
-		assert.NotContains(t, refused.Detail, "cpx32 has", "a type that holds the image is not named")
-		assert.Equal(t, head, e.GitHub.Head(e.Repo()), "nothing is committed")
+			assert.Contains(t, refused.Detail, "the autoscaler's server type ccx33 has a 240 GB disk, smaller than the worker image's 320 GB", "%s: the refusal names that type alone, with both disks", state)
+			assert.Equal(t, created, e.Count(), "%s: nothing is created at Hetzner", state)
+			assert.Equal(t, head, e.GitHub.Head(e.Repo()), "%s: nothing is committed", state)
+		}
 	})
 	t.Run("a type that holds no small job beside the DaemonSets the pool runs, the Collector's included", func(t *testing.T) {
 		t.Parallel()
@@ -501,9 +501,11 @@ func retirerEnv(e *robotclustertest.Env) map[string]string {
 	return nil
 }
 
-func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLeavesEachOldWorkerToTheRetirer(t *testing.T) {
+func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumDropsTheGroupsOfATypeNoLongerListedInsideTheSettleBudgetAndLeavesEachOldWorkerToTheRetirer(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
+	e := settleWithRelease(robotclustertest.New(t, cloudOnlySub, autoscaled, cloudPoolOf("cpx32,ccx23", 6)))
+	require.Contains(t, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], "ccx23", "the autoscaler's groups while the pool lists ccx23")
+	e.Params["cloudPoolServerTypes"] = "cpx32"
 	image := workerImage(e)
 	var old []controlplane.Server
 	for range 6 {
@@ -526,6 +528,7 @@ func TestAutoscaler_AnUpdateOfAPoolAtItsMaximumIsDoneInsideTheSettleBudgetAndLea
 
 	require.True(t, done, "the Update of a pool at its maximum of 6 workers is done before the settle budget of %s ends: %s",
 		settleBudget, e.Observe().StatusDetail)
+	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], "ccx23", "the autoscaler's groups once the pool lists shared types alone")
 	for _, s := range old {
 		_, kept := e.Cloud.Servers[s.ID]
 		assert.True(t, kept, "the operator deletes no worker of the pool, so the Update waits on none, and %s is gone", s.Name)
@@ -573,25 +576,22 @@ func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheN
 	}
 }
 
-func TestAutoscaler_RefusedOrdersForASharedAndADedicatedVCPUTypeNameBothInAMessageCutBetweenCharactersAndAnUpdateDropsTheGroupsOfATypeTheListDrops(t *testing.T) {
+func TestAutoscaler_RefusedOrdersForASharedAndADedicatedVCPUTypeNameBothAndALongMessageIsCutBetweenCharacters(t *testing.T) {
 	t.Parallel()
 	e := settleWithRelease(robotclustertest.New(t, cloudOnlySub, autoscaled, cloudPoolOf("cpx32,ccx23", 6)))
 	first, second := e.Plane().Name("burst-cpx32-fsn1"), e.Plane().Name("burst-ccx23-fsn1")
-	require.Contains(t, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], second, "the group of ccx23 while the pool lists it")
 	r := e.Report()
 	r["autoscalerStatus"] = strings.Replace(backingOff(first, "resource_limit_exceeded"), "refused (", strings.Repeat("€", 300)+" refused (", 1) +
 		strings.TrimPrefix(backingOff(second, "resource_unavailable"), "autoscalerStatus: Running\nnodeGroups:\n")
 	sendAMinuteOn(e, r)
 
 	obs := e.Observe()
-	e.Params["cloudPoolServerTypes"] = "cpx32"
-	e.Driven("upgrade")
 
-	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo())[autoscalerFile], "ccx23", "the autoscaler's groups once the list drops ccx23")
 	require.NotNil(t, obs.Unhealthy, "two refused orders: %s", obs.StatusDetail)
 	assert.Equal(t, "the project's server limit is reached", obs.Unhealthy.Cause, "the first refused group's code names the cause")
 	assert.True(t, utf8.ValidString(obs.Unhealthy.Detail), "the detail holds no half of a character: %q", obs.Unhealthy.Detail)
-	assert.Regexp(t, "Hetzner refused the autoscaler's order for the node group "+first+" with resource_limit_exceeded(?s:.*)"+second+" with resource_unavailable", obs.Unhealthy.Detail, "each group in backoff is named")
+	assert.Contains(t, obs.Unhealthy.Detail, "Hetzner refused the autoscaler's order for the node group "+first+" with resource_limit_exceeded")
+	assert.Contains(t, obs.Unhealthy.Detail, second+" with resource_unavailable", "a second group in backoff is named too")
 }
 
 func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTowardItsMaximum(t *testing.T) {

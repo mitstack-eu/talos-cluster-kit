@@ -1,6 +1,6 @@
 package pools_test
 
-// A server type offers a pod the least that the serving, uncordoned nodes of the pool's members of it report.
+// A server type offers a pod the least its members' serving, uncordoned nodes report, and must have a disk that holds the worker image.
 
 import (
 	"encoding/json"
@@ -54,6 +54,35 @@ func TestMeasuredBy_TakesEachTypesLeastRoomFromItsMembersServingNodesAndNoneFrom
 		"cx23": {MilliCPU: 1900, Memory: 3500 << 20},
 		"cx33": {MilliCPU: 3950, Memory: 7243 << 20},
 	}, measured, "the room of cx23 by the least of two nodes, of cx33 by its uncordoned node, and of no type whose only nodes are leaving, not Ready, under disk pressure or silent")
+}
+
+func TestBelowImage_IsEachListedTypeWhoseDiskHoldsNeitherTheImageThatStandsNorTheLeastOneTheSharedTypesBuild(t *testing.T) {
+	published := []controlplane.ServerType{{Name: "cx23", DiskGB: 40}, {Name: "cx43", DiskGB: 160}, {Name: "cpx42", DiskGB: 320}, {Name: "cx53", DiskGB: 320},
+		{Name: "ccx13", DiskGB: 80}, {Name: "ccx23", DiskGB: 160}, {Name: "ccx33", DiskGB: 240}}
+	cases := map[string]struct {
+		listed     []string
+		standingGB float64
+		below      []string
+		imageGB    float64
+	}{
+		"no image yet and a dedicated type below the least shared one":  {[]string{"cx53", "cx43", "ccx13"}, 0, []string{"ccx13"}, 160},
+		"no image yet and a dedicated type equal to the least shared":   {[]string{"cx53", "cx43", "ccx23"}, 0, nil, 160},
+		"a standing image smaller than any the shared types build":      {[]string{"cx53", "cpx42", "ccx33"}, 160, []string{"ccx33"}, 320},
+		"a standing image larger than the least the shared types build": {[]string{"cx23", "cx43", "ccx13"}, 160, []string{"cx23", "ccx13"}, 160},
+		"a type Hetzner no longer publishes":                            {[]string{"cx43", "ccx63"}, 0, nil, 160},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			below, imageGB := pools.BelowImage(published, tc.listed, tc.standingGB)
+
+			var names []string
+			for _, serverType := range below {
+				names = append(names, serverType.Name)
+			}
+			assert.Equal(t, tc.below, names, "the types too small for the image")
+			assert.InDelta(t, tc.imageGB, imageGB, 0, "the disk the image needs")
+		})
+	}
 }
 
 func TestMeasuredBy_FailsOnAFigureThatIsNoQuantityNamingTheNode(t *testing.T) {

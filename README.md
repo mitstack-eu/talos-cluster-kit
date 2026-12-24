@@ -6634,6 +6634,13 @@ cluster repository. The build does not carry it, since the builder's user data
 has no room for it, and before Argo CD reads that repository the listener has
 nothing to refresh.
 
+| File | What it holds |
+|---|---|
+| `report/pushlistener.go` | How the listener follows the platform's stream, matches a repository and tries a failed refresh again |
+| `report/pushcluster.go` | The kubectl calls that list the Applications and ask for a refresh |
+| `report/push-listener.yaml` | The Deployment, its account and the objects that limit it |
+| `cmd/push-listener` | The program the Deployment runs, which the tools image carries |
+
 The platform opens no connection into a cluster, so the listener opens one
 outward and keeps it open: `GET /v1/cluster-signals/{subscription}` at the
 platform's origin. The platform sends one event on that stream for each commit
@@ -6666,8 +6673,8 @@ most once in three minutes, and a commit that lands between two of those streams
 can wait for the timed read.
 
 The timed read stays as the backstop for a signal that never arrives.
-`components/render/argocd-values.yaml` states it as 120 seconds, plus up to 60
-seconds that Argo CD adds at random.
+Argo CD's chart sets it to 120 seconds, plus up to 60 seconds that Argo CD adds
+at random, and `pushlistener_test.go` fails when a chart update changes either.
 
 The listener holds no secret. It mints a ten-minute token of its own service
 account for two audiences, the platform's origin and `cluster-signals`. Three

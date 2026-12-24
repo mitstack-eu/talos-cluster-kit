@@ -40,7 +40,7 @@ func firstLine(s string) string {
 	return line
 }
 
-// KubectlCluster is the policy writer's cluster through kubectl and talosctl.
+// KubectlCluster is the policy writer's and the push listener's cluster through kubectl and talosctl.
 type KubectlCluster struct {
 	Run Runner
 }

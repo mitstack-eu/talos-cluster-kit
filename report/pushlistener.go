@@ -1,0 +1,236 @@
+package report
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"net/url"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+)
+
+const (
+	// PushListener names the push listener's Deployment, its service account and each object that limits the account.
+	PushListener = "mitstack-push-listener"
+	// SignalsAudience is the audience, beside the platform's origin, of each token that opens the signal stream.
+	SignalsAudience = "cluster-signals"
+	// SignalSilence is how long an open stream may carry nothing, three of the keepalives the platform sends every 15
+	// seconds.
+	SignalSilence = 45 * time.Second
+	// The platform keeps a signal for a day, so an id from a stream last heard before that may have missed one.
+	signalsKept = 24 * time.Hour
+	// A token the platform takes lives ten minutes at most, and the stream ends with it.
+	signalTokenLifetime = 10 * time.Minute
+	clusterCallLimit    = time.Minute
+	signalLineLimit     = 1 << 20
+	refreshAnnotation   = "argocd.argoproj.io/refresh"
+)
+
+// errSilent ends a stream whose connection died without either end closing it.
+var errSilent = errors.New("the signal stream fell silent")
+
+// PushCluster is what the push listener does in the cluster.
+type PushCluster interface {
+	// Token mints a token of account in namespace for audiences, lasting lifetime.
+	Token(ctx context.Context, namespace, account string, audiences []string, lifetime time.Duration) (string, error)
+	// Applications is the repository URLs each Application reads by its name, without those already asked for a refresh.
+	Applications(ctx context.Context) (map[string][]string, error)
+	// Refresh asks Argo CD to read the repositories of the named Applications again.
+	Refresh(ctx context.Context, names []string) error
+}
+
+// PushFollow follows the platform's stream of commits, and has Argo CD read each repository a commit landed on.
+type PushFollow struct {
+	Origin       *url.URL
+	Subscription string
+	Cluster      PushCluster
+	// Client holds no timeout of its own, since a stream stays open until its token expires.
+	Client  *http.Client
+	Silence time.Duration
+	Log     io.Writer
+	Now     func() time.Time
+
+	// lastID is the last signal applied, which the platform replays from, and heardAt when a stream last carried a line.
+	lastID  string
+	heardAt time.Time
+}
+
+// commitSignal is one event of the stream.
+type commitSignal struct {
+	id, event, data string
+}
+
+// Step opens the stream once and applies each signal until the stream ends, first refreshing every Application when no
+// id tells the platform what to replay. An id moves on only once its signal is applied, so the next stream repeats a
+// refresh that failed.
+func (f *PushFollow) Step(ctx context.Context) error {
+	if f.Now().Sub(f.heardAt) > signalsKept {
+		f.lastID = ""
+	}
+	streamCtx, end := context.WithCancelCause(ctx)
+	defer end(nil)
+	silence := time.AfterFunc(f.Silence, func() { end(errSilent) })
+	defer silence.Stop()
+	err := f.follow(ctx, streamCtx, silence)
+	if errors.Is(context.Cause(streamCtx), errSilent) {
+		return fmt.Errorf("%w for %s", errSilent, f.Silence)
+	}
+	return err
+}
+
+// Run opens a stream after each that ends, at most one in every retry, until ctx ends.
+func (f *PushFollow) Run(ctx context.Context, retry time.Duration) error {
+	for ctx.Err() == nil {
+		next := time.After(retry)
+		if err := f.Step(ctx); err != nil && ctx.Err() == nil {
+			f.logf("%v", err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-next:
+		}
+	}
+	return ctx.Err()
+}
+
+func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer) error {
+	stream, err := f.open(streamCtx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stream.Close() }()
+	// A stream carries no line while its signal is applied, so the cluster's own time is no silence.
+	apply := func(repository string) error {
+		silence.Stop()
+		defer silence.Reset(f.Silence)
+		return f.refresh(ctx, repository)
+	}
+	if f.lastID == "" {
+		if err := apply(""); err != nil {
+			return fmt.Errorf("refreshing every Application: %w", err)
+		}
+	}
+	lines := bufio.NewScanner(stream)
+	lines.Buffer(nil, signalLineLimit)
+	var next commitSignal
+	for lines.Scan() {
+		silence.Reset(f.Silence)
+		f.heardAt = f.Now()
+		if line := lines.Text(); line != "" {
+			next.read(line)
+			continue
+		}
+		if next.id != "" {
+			repository, err := next.repository()
+			if err != nil {
+				f.logf("passed over signal %s: %v", next.id, err)
+			} else if err := apply(repository); err != nil {
+				return fmt.Errorf("applying signal %s for %s: %w", next.id, repository, err)
+			}
+			f.lastID = next.id
+		}
+		next = commitSignal{}
+	}
+	if err := lines.Err(); err != nil {
+		return fmt.Errorf("reading the signal stream: %w", err)
+	}
+	return nil
+}
+
+func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
+	token, err := f.Cluster.Token(ctx, nodeconfig.TalosAPINamespace, PushListener, []string{f.Origin.String(), SignalsAudience}, signalTokenLifetime)
+	if err != nil {
+		return nil, fmt.Errorf("minting the signal stream's token: %w", err)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, f.Origin.JoinPath("v1", "cluster-signals", f.Subscription).String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "text/event-stream")
+	if f.lastID != "" {
+		req.Header.Set("Last-Event-ID", f.lastID)
+	}
+	resp, err := f.Client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("opening the signal stream: %w", err)
+	}
+	if resp.StatusCode == http.StatusOK {
+		return resp.Body, nil
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == http.StatusBadRequest {
+		f.lastID = ""
+	}
+	return nil, fmt.Errorf("the signal stream answered %d", resp.StatusCode)
+}
+
+// refresh asks for a refresh of each Application that reads repository, an owner/name, or of every one when it is empty.
+func (f *PushFollow) refresh(ctx context.Context, repository string) error {
+	ctx, cancel := context.WithTimeout(ctx, clusterCallLimit)
+	defer cancel()
+	applications, err := f.Cluster.Applications(ctx)
+	if err != nil {
+		return fmt.Errorf("listing the Applications: %w", err)
+	}
+	reads := func(string) bool { return true }
+	if repository != "" {
+		reads = repositoryURL(repository).MatchString
+	}
+	names := slices.DeleteFunc(slices.Sorted(maps.Keys(applications)), func(name string) bool { return !slices.ContainsFunc(applications[name], reads) })
+	if len(names) == 0 {
+		return nil
+	}
+	if err := f.Cluster.Refresh(ctx, names); err != nil {
+		return err
+	}
+	f.logf("asked Argo CD to refresh %s", strings.Join(names, ", "))
+	return nil
+}
+
+// repositoryURL matches the URL forms Argo CD's own GitHub webhook matches, for the repository named owner/name.
+func repositoryURL(repository string) *regexp.Regexp {
+	return regexp.MustCompile(`(?i)^((https?|ssh)://)?([\w.][\w.-]{0,30}[\w.$-]?@)?((alt)?ssh\.)?github\.com(:\d+)?[:/]` +
+		regexp.QuoteMeta(repository) + `(\.git)?$`)
+}
+
+// read takes one field line of an event stream, a comment line among them having no name.
+func (s *commitSignal) read(line string) {
+	name, value, _ := strings.Cut(line, ":")
+	value = strings.TrimPrefix(value, " ")
+	switch name {
+	case "id":
+		s.id = value
+	case "event":
+		s.event = value
+	case "data":
+		s.data += value
+	}
+}
+
+func (s commitSignal) repository() (string, error) {
+	if s.event != "commit" {
+		return "", fmt.Errorf("its event %q is no commit", s.event)
+	}
+	var landed struct{ Repository string }
+	if err := json.Unmarshal([]byte(s.data), &landed); err != nil {
+		return "", fmt.Errorf("its data is no commit: %w", err)
+	}
+	if landed.Repository == "" {
+		return "", errors.New("its commit names no repository")
+	}
+	return landed.Repository, nil
+}
+
+func (f *PushFollow) logf(format string, args ...any) {
+	_, _ = fmt.Fprintf(f.Log, "push listener: "+format+"\n", args...)
+}

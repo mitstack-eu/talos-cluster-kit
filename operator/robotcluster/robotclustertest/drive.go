@@ -234,7 +234,6 @@ func (e *Env) DrivenUntil(op string, stop func() bool) (first, last Answer) {
 	return first, last
 }
 
-// SettledUpgrade is Settled for an upgrade.
 func (e *Env) SettledUpgrade() Answer {
 	e.T.Helper()
 	return e.Settled("upgrade")

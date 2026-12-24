@@ -188,8 +188,7 @@ type Env struct {
 	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
 	ArgoBehind bool
 
-	hooks *hooks
-	// eventsCallback is the url and token each Post hands the operator to reach the platform with, none while nil.
+	hooks          *hooks
 	eventsCallback map[string]string
 	mu             sync.Mutex
 	// played holds each helper whose step PlayHelpers has run.

@@ -10,8 +10,7 @@ import (
 // CommitReport is one commit the operator tells the platform it landed.
 type CommitReport struct{ Repository, Commit string }
 
-// ReportCommits has each Post carry the callback of a platform that answers a commit report with status, and returns the
-// reports that platform was sent.
+// ReportCommits has a fake platform answer each commit report with status, and returns the reports it was sent.
 func (e *Env) ReportCommits(status int) func() []CommitReport {
 	e.T.Helper()
 	var reports []CommitReport

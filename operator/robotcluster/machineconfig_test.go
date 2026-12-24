@@ -199,10 +199,8 @@ func TestUpdate_HasTheRolloutForwardEachNodesLogsOnlyOnAClusterBoundToACockpitAn
 			jobs := testutil.Kind(testutil.Documents(t, []byte(e.GitHub.RepoFiles(e.Repo())[noderollout.Path(e.Release(), first)])), "Job")
 			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
-			assert.Equal(t, tc.forwards, env["FORWARD_LOGS"], "whether the Job's script renders each node's configuration forwarding its lines")
-			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
-			assert.Equal(t, strings.Join([]string{controlplane.NodeAddresses["fsn1"], controlplane.NodeAddresses["nbg1"], controlplane.NodeAddresses["hel1"]}, ","),
-				env["API_NODES"], "the address each location's control-plane node is built at, so a worker knows a node replaced later")
+			assert.Equal(t, map[string]string{"FORWARD_LOGS": tc.forwards, "ISOLATE_JOBS": tc.isolates, "API_NODES": "10.0.0.99,10.0.0.97,10.0.0.98"},
+				map[string]string{"FORWARD_LOGS": env["FORWARD_LOGS"], "ISOLATE_JOBS": env["ISOLATE_JOBS"], "API_NODES": env["API_NODES"]}, "whether the Job's script forwards each node's lines, whether it takes the crun installer, and the control-plane nodes' addresses it gives each worker")
 		})
 	}
 }

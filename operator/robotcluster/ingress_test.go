@@ -111,32 +111,25 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 
 func TestUpgrade_KeepsTheNewIngressLoadBalancersEmptyAndReadsUnknownUntilANodeReportProvesEveryTraefiksTrust(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		unprove func(e *robotclustertest.Env)
+	for name, tc := range map[string]struct {
+		traefik robotclustertest.AppState
 		want    string
 	}{
-		{"one node still runs the earlier Traefik", func(e *robotclustertest.Env) { e.AppHealth = map[string]string{traefikApp: "Progressing"} },
-			"the Application component-traefik reads Synced and Progressing"},
-		{"a Traefik does not run", func(e *robotclustertest.Env) { e.AppHealth = map[string]string{traefikApp: "Degraded"} },
-			"the Application component-traefik reads Synced and Degraded"},
-		{"Argo CD has not applied the manifest", func(e *robotclustertest.Env) {
-			e.Apps = map[string]robotclustertest.AppState{traefikApp: {Health: "Healthy", Sync: "OutOfSync"}}
-		}, "the Application component-traefik reads OutOfSync and Healthy"},
-		{"the sync that applies it failed", func(e *robotclustertest.Env) {
-			e.Apps = map[string]robotclustertest.AppState{traefikApp: {Health: "Healthy", Sync: "Synced", LastSync: "Failed"}}
-		}, "reads Synced and Healthy with its last sync Failed"},
+		"one node still runs the earlier Traefik": {robotclustertest.AppState{Health: "Progressing", Sync: "Synced"}, "reads Synced and Progressing"},
+		"a Traefik does not run":                  {robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}, "reads Synced and Degraded"},
+		"Argo CD has not applied the manifest":    {robotclustertest.AppState{Health: "Healthy", Sync: "OutOfSync"}, "reads OutOfSync and Healthy"},
+		"the sync that applies it failed":         {robotclustertest.AppState{Health: "Healthy", Sync: "Synced", LastSync: "Failed"}, "reads Synced and Healthy with its last sync Failed"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := carriedToMain(t)
 			first := ingressLoadBalancer(e)
-			tc.unprove(e)
+			e.Apps = map[string]robotclustertest.AppState{traefikApp: tc.traefik}
 			e.Progress()
 
 			redriven, waiting, obs := e.Post("subscribe"), e.Post("validate"), e.Observe()
 			held := openLocations(e)
-			e.AppHealth, e.Apps = nil, nil
+			e.Apps = nil
 			final := e.SettleHooks(nil)
 
 			require.NoError(t, redriven.Err(), "a subscribe while the trust is unproven")
@@ -144,7 +137,7 @@ func TestUpgrade_KeepsTheNewIngressLoadBalancersEmptyAndReadsUnknownUntilANodeRe
 			assert.Equal(t, contract.Unknown, obs.State, "the cluster while the trust is unproven")
 			assert.Nil(t, obs.Unhealthy, "no failure is named while the trust is unproven")
 			assert.Contains(t, obs.StatusDetail, ingressEmpty, "what the cluster waits on")
-			assert.Contains(t, obs.StatusDetail, tc.want, "why the trust is unproven")
+			assert.Contains(t, obs.StatusDetail, "the Application component-traefik "+tc.want, "why the trust is unproven")
 			assert.True(t, waiting.Pending, "the settle check while the trust is unproven: %s", waiting.Detail)
 			assert.False(t, waiting.Redrive, "a subscribe asked for that would change nothing: %s", waiting.Detail)
 			assert.False(t, final.Pending || final.Err() != nil, "the settle once the trust is proven: %s", final.Detail)
@@ -198,11 +191,7 @@ func TestValidate_ReadsTheIngressLoadBalancerOfEachLocationAndGivesItsAddressAsP
 	t.Parallel()
 	e := carriedToMain(t)
 	reading := func(loc string) contract.Observation {
-		o, ok := e.Cluster.Observers()[robotcluster.Located(robotcluster.ResourceIngressLoadBalancer, loc)]
-		require.True(t, ok, "an observer of the ingress load balancer in %s", loc)
-		obs, err := o.ObserveResource(t.Context(), contract.ResourceRef{Desired: e.Desired()})
-		require.NoError(t, err)
-		return obs
+		return robotReading(t, e, robotcluster.Located(robotcluster.ResourceIngressLoadBalancer, loc))
 	}
 
 	empty := reading("hel1")

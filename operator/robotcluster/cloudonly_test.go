@@ -124,8 +124,7 @@ func TestCloudOnlyCluster_ReadsItsRobotResourcesAbsentWithNoRobotCall(t *testing
 	e := settledCloudOnly(t)
 
 	for _, name := range []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall} {
-		obs, err := e.Cluster.Observers()[name].ObserveResource(context.Background(), contract.ResourceRef{Desired: e.Desired()})
-		require.NoError(t, err, name)
+		obs := robotReading(t, e, name)
 		assert.Equal(t, contract.Absent, obs.State, "%s: %s", name, obs.StatusDetail)
 	}
 	assert.Empty(t, e.Robot.Requests(), "the Robot fake's calls")
@@ -314,8 +313,7 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 	assert.Contains(t, refused.Detail, `params["robotServerNumber"]`, "the refusal names the input")
 	assert.Equal(t, contract.Unknown, e.Observe().State, "the cluster")
 	for _, name := range []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall} {
-		obs, err := e.Cluster.Observers()[name].ObserveResource(context.Background(), contract.ResourceRef{Desired: e.Desired()})
-		require.NoError(t, err, name)
+		obs := robotReading(t, e, name)
 		assert.Equal(t, contract.Unknown, obs.State, "%s: %s", name, obs.StatusDetail)
 	}
 	refusedAs(t, e.Delete(), "robot-left-in-place")

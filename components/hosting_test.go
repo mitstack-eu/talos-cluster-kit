@@ -815,10 +815,8 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 func TestHosting_TraefikTrustsAProxyHeaderOnWebAndWebsecureFromEachLocationsIngressLoadBalancerAlone(t *testing.T) {
 	const senders = "10.0.0.4/32,10.0.0.242/32,10.0.0.243/32"
 	for name, traefik := range traefikInEachSet(t) {
-		assert.ElementsMatch(t, []string{
-			"--entryPoints.web.proxyProtocol.trustedIPs=" + senders,
-			"--entryPoints.websecure.proxyProtocol.trustedIPs=" + senders,
-		}, testutil.TraefikArgs(t, traefik, "proxyProtocol"), "the PROXY protocol arguments of Traefik in %s", name)
+		assert.ElementsMatch(t, []string{"--entryPoints.web.proxyProtocol.trustedIPs=" + senders, "--entryPoints.websecure.proxyProtocol.trustedIPs=" + senders},
+			testutil.TraefikArgs(t, traefik, "proxyProtocol"), "the PROXY protocol arguments of Traefik in %s", name)
 	}
 }
 
@@ -827,10 +825,8 @@ func TestHosting_ANewTraefikServesBeforeTheOneItReplacesStopsWhichStillTakesTheR
 		daemonSet := namedDocument(t, traefik, "DaemonSet", "traefik")
 		assert.Equal(t, map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 1, "maxUnavailable": 0}},
 			testutil.Field(t, daemonSet, "spec", "updateStrategy"), "how a change of Traefik rolls out in %s", name)
-		assert.ElementsMatch(t, []string{
-			"--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=10s",
-			"--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=10s",
-		}, testutil.TraefikArgs(t, traefik, "requestAcceptGraceTimeout"), "how long a stopping Traefik takes new requests in %s", name)
+		assert.ElementsMatch(t, []string{"--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=10s", "--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=10s"},
+			testutil.TraefikArgs(t, traefik, "requestAcceptGraceTimeout"), "how long a stopping Traefik takes new requests in %s", name)
 	}
 }
 

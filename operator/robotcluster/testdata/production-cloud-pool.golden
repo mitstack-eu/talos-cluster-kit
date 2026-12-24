@@ -10,6 +10,16 @@ attach the ingress load balancer in fsn1 to the network (took)
 add port 80 to the ingress load balancer in fsn1 (took)
 add port 443 to the ingress load balancer in fsn1 (took)
 target the nodes from the ingress load balancer in fsn1 (took)
+create the ingress load balancer in nbg1 (took)
+attach the ingress load balancer in nbg1 to the network (took)
+add port 80 to the ingress load balancer in nbg1 (took)
+add port 443 to the ingress load balancer in nbg1 (took)
+target the nodes from the ingress load balancer in nbg1 (took)
+create the ingress load balancer in hel1 (took)
+attach the ingress load balancer in hel1 to the network (took)
+add port 80 to the ingress load balancer in hel1 (took)
+add port 443 to the ingress load balancer in hel1 (took)
+target the nodes from the ingress load balancer in hel1 (took)
 create the gateway and the builders (took)
 attach the gateway in fsn1 to the network at its fixed address before its first boot (took)
 attach the gateway in nbg1 to the network at its fixed address before its first boot (took)
@@ -27,6 +37,8 @@ read the hardware of dedicated server 1000042 from a helper in its rescue system
 take the answer of the helper running dedicated server 1000042's hardware read (took)
 couple vSwitch mitstack-sub-a1b2c3d4e5f6's subnet 10.0.1.0/24 to the cluster network (took)
 target the worker at 10.0.1.2 from the ingress load balancer in fsn1 (took)
+target the worker at 10.0.1.2 from the ingress load balancer in nbg1 (took)
+target the worker at 10.0.1.2 from the ingress load balancer in hel1 (took)
 start the snapshot of the builder's disk (took)
 start the snapshot of the worker builder's disk (took)
 delete the builder, whose disk holds every key of the cluster, beside its snapshot (took)
@@ -34,11 +46,11 @@ create the node in fsn1 from the snapshot (took)
 create the node in nbg1 from the snapshot (took)
 create the node in hel1 from the snapshot (took)
 delete the worker builder beside its snapshot (took)
-commit Job mitstack-robot-image-4f48a2f893c9, which orders the worker's image server, to acme/shop-cluster (took)
-write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1017 (took)
+commit Job mitstack-robot-image-a1cf8ffbe285, which orders the worker's image server, to acme/shop-cluster (took)
+write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1019 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
-delete image server 1017, which no dedicated server waits for (took)
+delete image server 1019, which no dedicated server waits for (took)
 create the Cloud pool's workers shop-sub-a1b2-cloud-worker-fsn1-1 as cpx32 in fsn1 (took)
 
 ## cloud pool members
@@ -50,5 +62,5 @@ shop-sub-a1b2-cloud-worker-fsn1-1: mitstack.dev/block=test-robot-cluster,mitstac
 ## steps of further subscribes
 
 ## observed
-present: nodes 1014 in fsn1 at 10.0.0.5, 1015 in nbg1 at 10.0.0.6, 1016 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 345 objects
+present: nodes 1016 in fsn1 at 10.0.0.5, 1017 in nbg1 at 10.0.0.6, 1018 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 339 objects
 

@@ -17,9 +17,9 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"go.yaml.in/yaml/v4"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -143,22 +143,18 @@ func (m *meshNodes) applyIstiod(t *testing.T, workerZones ...string) {
 // live in.
 func (m *meshNodes) applyPods(t *testing.T, docs []map[string]any) {
 	t.Helper()
-	var out bytes.Buffer
-	namespaces := []string{"kube-system"}
+	var namespaces, pods []any
 	for _, doc := range docs {
 		if !slices.Contains([]string{"ServiceAccount", "Deployment", "PodDisruptionBudget"}, doc["kind"].(string)) {
 			continue
 		}
-		if namespace := testutil.Field(t, doc, "metadata", "namespace").(string); !slices.Contains(namespaces, namespace) {
-			namespaces = append(namespaces, namespace)
-			m.admin(t, nil, "create", "namespace", namespace)
-		}
-		data, err := yaml.Marshal(doc)
-		require.NoError(t, err)
-		out.WriteString("---\n")
-		out.Write(data)
+		namespaces = append(namespaces, map[string]any{"apiVersion": "v1", "kind": "Namespace",
+			"metadata": map[string]any{"name": testutil.Field(t, doc, "metadata", "namespace")}})
+		pods = append(pods, doc)
 	}
-	m.admin(t, out.Bytes(), "create", "-f", "-")
+	for _, items := range [][]any{namespaces, pods} {
+		m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": items}), "apply", "--server-side", "-f", "-")
+	}
 }
 
 type podCopy struct {
@@ -307,6 +303,8 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 	m := startMeshNodes(t, nodeZones...)
 	all := spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}, controlPlane: []string{"cp-1", "cp-2", "cp-3"}}
 	left := spreadNodes{workers: all.workers[:2], controlPlane: all.controlPlane[:2]}
+	// The node rollout that lifts the hold waits for every instance, so none may wait on a node that still carries it.
+	m.admin(t, nil, "taint", "node", "worker-3", nodeconfig.JobIsolationHold+":NoSchedule")
 	asked := m.applySpread(t, nodeZones...)
 	for deployment, instances := range asked {
 		require.Equal(t, 3, instances, "the instances %s asks for over three zones", deployment)
@@ -374,6 +372,49 @@ func TestAPIServer_EachControllerOfAClusterWithWorkersInTwoZonesServesFromTheOth
 	m.await(t, func() bool {
 		return m.serveApart(t, asked, spreadNodes{workers: []string{"worker-1"}, controlPlane: []string{"cp-1", "cp-3"}}, nil)
 	}, "one instance of each controller in each zone left, and all three of Kyverno's admission controller")
+}
+
+func TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideTheInstanceThatHeldTheZone(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "nbg1")
+	asked := m.applySpread(t, "fsn1", "nbg1")
+	m.await(t, func() bool {
+		return m.serveApart(t, asked, spreadNodes{workers: []string{"worker-1", "worker-2"}, controlPlane: []string{"cp-1", "cp-2", "cp-3"}}, nil)
+	}, "one instance of each controller in each zone its nodes sit in")
+	// The control plane keeps its three zones, so its two controllers do not shrink.
+	delete(asked, "cilium-operator")
+	delete(asked, "kubelet-serving-cert-approver")
+	built, err := components.HostingServed().KeepOffControlPlane()
+	require.NoError(t, err)
+	var docs []map[string]any
+	for _, manifest := range built.Served {
+		for _, doc := range testutil.Kind(testutil.Documents(t, manifest.Bytes), "Deployment") {
+			if _, spread := asked[testutil.Field(t, doc, "metadata", "name").(string)]; spread {
+				docs = append(docs, doc)
+			}
+		}
+	}
+
+	m.admin(t, nil, "cordon", "worker-2")
+	m.applyPods(t, docs)
+
+	for deployment := range asked {
+		m.admin(t, nil, "rollout", "status", "deployment", deployment, "-n", m.namespaces[deployment], "--timeout=2m")
+	}
+}
+
+func TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "fsn1", "nbg1", "hel1")
+	m.applyIstiod(t, "fsn1", "fsn1", "nbg1", "hel1")
+	var on []string
+	m.await(t, func() bool {
+		on = slices.Sorted(maps.Values(servingOn(m.copies(t))))
+		return len(on) == 3 && slices.Equal(on[1:], []string{"worker-3", "worker-4"})
+	}, "one instance of istiod in each of three zones")
+	other := map[string]string{"worker-1": "worker-2", "worker-2": "worker-1"}[on[0]]
+
+	m.lose(t, on[0])
+
+	m.waitServing(t, []string{other, "worker-3", "worker-4"}, "the lost node's instance starts on the zone's other worker")
 }
 
 // spreadNodes are the nodes that take pods, by whether the control plane's taint keeps the apps' pods off them.

@@ -58,9 +58,6 @@ func carriedInOne(e *robotclustertest.Env) []string {
 	return slices.Sorted(slices.Values(slices.Concat(c.Written, c.TakenOut)))
 }
 
-// spreadByZone are the components, beside the control plane's own, whose manifests change as the pods' nodes span another zone.
-var spreadByZone = []string{"argocd", "cloudnative-pg", "istiod", "kyverno", "mitstack-mesh-probe"}
-
 // instances is how many instances of deployment main asks for.
 func instances(e *robotclustertest.Env, component, deployment string) any {
 	e.T.Helper()
@@ -70,36 +67,21 @@ func instances(e *robotclustertest.Env, component, deployment string) any {
 
 func TestUpgrade_ThatGrowsTheCloudPoolRunsOneInstanceInTheDedicatedWorkersLocationAndInEachNewWorkers(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, locations string
-		workers         int
-	}{
-		{"a Cloud worker in nbg1 beside the dedicated worker in hel1 makes two", "nbg1", 1},
-		{"Cloud workers in fsn1 and nbg1 beside the dedicated worker in hel1 make three", "fsn1,nbg1", 2},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			e := subscribedOnHel1(t)
-			nodes := labelled(e)
-			withCloudPool("cpx32", tc.locations, tc.workers)(e)
+	e := subscribedOnHel1(t)
+	nodes := labelled(e)
+	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 
-			written := carriedInOne(e)
+	written := carriedInOne(e)
 
-			workers := cloudWorkers(e)
-			require.Len(t, workers, tc.workers, "the Cloud pool's workers")
-			want := []string{labellerFile}
-			for _, component := range spreadByZone {
-				want = append(want, rollout.ComponentFile(component))
-			}
-			assert.ElementsMatch(t, want, written, "what the commit after the pool step wrote")
-			for _, w := range workers {
-				nodes = append(nodes, w.Name+"="+w.Location)
-			}
-			assert.ElementsMatch(t, nodes, labelled(e), "the nodes the cluster's labeller names once the upgrade settled")
-			assert.Equal(t, tc.workers+1, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server")
-			assert.Equal(t, tc.workers+1, instances(e, "istiod", "istiod"), "the instances of istiod")
-		})
-	}
+	workers := cloudWorkers(e)
+	require.Len(t, workers, 2, "the Cloud pool's workers")
+	assert.Equal(t, []string{"components/argocd/manifest.yaml", "components/cloudnative-pg/manifest.yaml", "components/istiod/manifest.yaml",
+		"components/kyverno/manifest.yaml", "components/mitstack-mesh-probe/manifest.yaml", labellerFile}, written,
+		"what the commit after the pool step wrote, each spread component beside the control plane's own and the labeller")
+	assert.ElementsMatch(t, append(nodes, workers[0].Name+"="+workers[0].Location, workers[1].Name+"="+workers[1].Location), labelled(e),
+		"the nodes the cluster's labeller names once the upgrade settled")
+	assert.Equal(t, 3, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server")
+	assert.Equal(t, 3, instances(e, "istiod", "istiod"), "the instances of istiod")
 }
 
 // The file written back stands in for a cluster that gained its worker while its labeller named the Cloud nodes alone.

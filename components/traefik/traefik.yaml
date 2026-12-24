@@ -8936,6 +8936,7 @@ spec:
         - --entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32
         - --entryPoints.websecure.http.tls=true
         - --entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32
+        - --entryPoints.websecure.transport.respondingTimeouts.readTimeout=15m
         - --log.level=INFO
         env:
         - name: POD_NAME

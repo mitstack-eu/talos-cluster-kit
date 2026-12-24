@@ -338,12 +338,12 @@ func TestEnsure_OrdersTheFirstSmallServerTypeHetznerSellsInThePoolsLocation(t *t
 	}
 }
 
-func TestIngressAddress_IsThePublicAddressOfTheIngressLoadBalancerTheKitMadeInTheGatewaysLocation(t *testing.T) {
+func TestReadIngress_IsTheIngressLoadBalancerTheKitMadeInTheGatewaysLocation(t *testing.T) {
 	for name, c := range map[string]struct {
 		found hetznerAnswer
-		want  netip.Addr
+		want  ingressBalancer
 	}{
-		"the kit made it":                  {found: listOf("load_balancers", loadBalancerJSON(7, "fsn1", true, "203.0.113.10")), want: testIngress},
+		"the kit made it":                  {found: listOf("load_balancers", loadBalancerJSON(4711, "fsn1", true, "203.0.113.10")), want: testIngress},
 		"the kit has not made it yet":      {found: listOf("load_balancers")},
 		"its public interface is disabled": {found: listOf("load_balancers", loadBalancerJSON(7, "fsn1", false, ""))},
 		"only one in another location":     {found: listOf("load_balancers", loadBalancerJSON(8, "nbg1", true, "203.0.113.11"))},
@@ -352,21 +352,61 @@ func TestIngressAddress_IsThePublicAddressOfTheIngressLoadBalancerTheKitMadeInTh
 			fake := newFakeHetzner()
 			fake.on("GET /load_balancers", c.found)
 
-			got, err := ingressAddress(context.Background(), fake.client(t), label)
+			got, err := readIngress(context.Background(), fake.client(t), label)
 
 			require.NoError(t, err, "reading the cluster's ingress load balancer")
-			assert.Equal(t, c.want, got, "the ingress load balancer's public address")
+			assert.Equal(t, c.want, got, "the ingress load balancer's id and public address")
 			assert.Equal(t, "mitstack.dev/block=scratch-cluster,mitstack.dev/subscription=sub_mit7286,mitstack.dev/role=ingress",
 				fake.asked("GET /load_balancers").Get("label_selector"), "the run asks for the labels the kit gives the cluster's ingress load balancer")
 		})
 	}
 }
 
-func TestIngressAddress_FailsWithHetznersRefusal(t *testing.T) {
+func TestFindAPI_IsTheClustersNetworkAndTheAddressOfItsAPIOnIt(t *testing.T) {
+	const network, api = `{"id":3,"name":"net","ip_range":"10.0.0.0/16"}`, `{"id":4,"name":"api","private_net":[{"network":3,"ip":"10.0.0.7"}]}`
+	for name, c := range map[string]struct {
+		networks, balancers hetznerAnswer
+		breaks, refusal     string
+	}{
+		"both stand":                {networks: listOf("networks", network), balancers: listOf("load_balancers", api)},
+		"no network":                {networks: listOf("networks"), refusal: "finding the cluster's one network: 0 found"},
+		"no load balancer":          {networks: listOf("networks", network), balancers: listOf("load_balancers"), refusal: "finding the cluster's API load balancer on its network: 0 found"},
+		"the first read breaks off": {breaks: "/networks", refusal: "finding the cluster's one network: connection reset by peer"},
+		"the second read breaks off": {networks: listOf("networks", network), breaks: "/load_balancers",
+			refusal: "finding the cluster's API load balancer on its network: connection reset by peer"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := newFakeHetzner()
+			fake.on("GET /networks", c.networks)
+			fake.on("GET /load_balancers", c.balancers)
+			srv := httptest.NewServer(fake)
+			t.Cleanup(srv.Close)
+			hc := hcloud.NewClient(hcloud.WithEndpoint(srv.URL+"/v1"), hcloud.WithHTTPClient(&http.Client{Transport: roundTrip(func(req *http.Request) (*http.Response, error) {
+				if c.breaks != "" && strings.HasSuffix(req.URL.Path, c.breaks) {
+					return nil, broken
+				}
+				return http.DefaultTransport.RoundTrip(req)
+			})}))
+
+			found, address, err := findAPI(context.Background(), hc, inputs{label: label})
+
+			if c.refusal != "" {
+				require.Error(t, err)
+				assert.Equal(t, c.refusal, withoutAddresses(err), "the readout's line, which names no address")
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, int64(3), found.ID, "the cluster's network")
+			assert.Equal(t, "10.0.0.7", address, "the API's address on that network")
+		})
+	}
+}
+
+func TestReadIngress_FailsWithHetznersRefusal(t *testing.T) {
 	fake := newFakeHetzner()
 	fake.on("GET /load_balancers", hetznerError(http.StatusUnauthorized, "unauthorized"))
 
-	_, err := ingressAddress(context.Background(), fake.client(t), label)
+	_, err := readIngress(context.Background(), fake.client(t), label)
 
 	require.Error(t, err, "a refused read is no load balancer still to come")
 	assert.True(t, hcloud.IsError(err, hcloud.ErrorCodeUnauthorized), "the error is Hetzner's own: %v", err)

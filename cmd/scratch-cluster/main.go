@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [-harbor | -harbor-on-disk] [-autoscaler] [-every-location] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"time"
 )
 
 const (
@@ -48,7 +49,9 @@ type inputs struct {
 	harbor bool
 	// harborOnDisk binds no bucket, so Harbor keeps its layers on the cluster's disks.
 	harborOnDisk bool
-	autoscaler   bool
+	// harborSlowPush is the least time the run's push of one layer to Harbor lasts; zero sends none.
+	harborSlowPush time.Duration
+	autoscaler     bool
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
 	// gatewayEgressPorts are the TCP ports the gateways forward beside 443; nil leaves 443 alone.
@@ -98,6 +101,11 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.commit, "commit", "", "the full sha of the kit commit to build; empty builds the checkout's HEAD")
 	flags.BoolVar(&in.harbor, "harbor", false, "switch Harbor on and run its checks")
 	flags.BoolVar(&in.harborOnDisk, "harbor-on-disk", false, "switch Harbor on with no bucket, so it keeps its layers on the cluster's disks, and run its checks")
+	flags.Func("harbor-slow-push", "send Harbor one layer over its public name, slowly enough that the upload lasts at least this time, such as 90s",
+		func(value string) (err error) {
+			in.harborSlowPush, err = parseSlowPush(value)
+			return err
+		})
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.Func("gateway-egress-ports", "TCP ports the gateways forward beside 443, with commas between them, each checked by fetching a page from outside",
@@ -121,6 +129,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		refusals = append(refusals, "-harbor runs Harbor on a bucket and -harbor-on-disk on the cluster's disks, so a run takes one of them")
 	}
 	in.harbor = in.harbor || in.harborOnDisk
+	if in.harborSlowPush > 0 && !in.harbor {
+		refusals = append(refusals, "-harbor-slow-push pushes to the run's Harbor, so it takes -harbor or -harbor-on-disk beside it")
+	}
 	refusals = append(refusals, checkReachHostsFlag("-reach-hosts-next", &in.reachHostsNext)...)
 	if in.reachHostsNext != "" && in.reachHosts == "" {
 		refusals = append(refusals, "-reach-hosts-next grows the set -reach-hosts names, so it takes -reach-hosts beside it")

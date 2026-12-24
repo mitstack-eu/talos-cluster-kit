@@ -224,12 +224,18 @@ const PublishedAddressArg = "--providers.kubernetesingress.ingressendpoint.ip="
 
 func IngressEndpointArgs(t *testing.T, traefik components.Manifest) []string {
 	t.Helper()
+	return TraefikArgs(t, traefik, ".ingressendpoint.")
+}
+
+// TraefikArgs are the arguments of Traefik's DaemonSet that hold part in any case, as Traefik reads their names.
+func TraefikArgs(t *testing.T, traefik components.Manifest, part string) []string {
+	t.Helper()
 	var args []string
 	for _, daemonSet := range Kind(Documents(t, traefik.Bytes), "DaemonSet") {
 		for _, container := range Field(t, daemonSet, "spec", "template", "spec", "containers").([]any) {
 			containerArgs, _ := container.(map[string]any)["args"].([]any)
 			for _, arg := range containerArgs {
-				if strings.Contains(strings.ToLower(arg.(string)), ".ingressendpoint.") {
+				if strings.Contains(strings.ToLower(arg.(string)), strings.ToLower(part)) {
 					args = append(args, arg.(string))
 				}
 			}

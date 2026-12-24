@@ -26,8 +26,10 @@ import (
 
 const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
 
-// testIngress is the public address Hetzner gave the cluster's ingress load balancer.
-var testIngress = netip.MustParseAddr("203.0.113.10")
+// testIngress is the cluster's ingress load balancer, by the id and the public address Hetzner gave it.
+var testIngress = ingressBalancer{id: 4711, address: netip.MustParseAddr("203.0.113.10")}
+
+const testHarborHost = "harbor-4711.203-0-113-10.sslip.io"
 
 func scratchInputs(harbor bool) inputs {
 	return inputs{label: label, harbor: harbor, hetznerToken: "hetzner-token", githubOwner: "scratch-owner", githubToken: "github-token",
@@ -143,7 +145,7 @@ func TestScratchCluster_RendersHarborOnTheRunsBucketWhenHarborIsOn(t *testing.T)
 
 	require.NoError(t, err, "the plane of the run's request")
 	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
-	assert.Equal(t, "harbor.203-0-113-10.sslip.io", plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
+	assert.Equal(t, testHarborHost, plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
 	assert.Equal(t, "mit7286-harbor", plane.Harbor.Bucket, "Harbor's bucket is the one the run asks Scaleway for")
 	assert.Equal(t, scalewayEndpoint, plane.Harbor.Endpoint, "Harbor's bucket endpoint")
 	assert.Equal(t, scalewayRegion, plane.Harbor.Region, "Harbor's bucket region")
@@ -164,16 +166,21 @@ func TestScratchCluster_RendersHarborOnTheClustersDisksWhenTheRunBindsNoBucket(t
 	assert.Empty(t, d.Bindings, "no bucket is bound")
 	require.NotNil(t, plane.Harbor, "the plane runs Harbor")
 	assert.Empty(t, plane.Harbor.Bucket, "Harbor keeps its layers on the cluster's disks")
-	assert.Equal(t, "harbor.203-0-113-10.sslip.io", plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
+	assert.Equal(t, testHarborHost, plane.Harbor.Host, "Harbor's host is the name that resolves to the ingress load balancer")
 }
 
 func TestHarborHost_IsANameSslipIOResolvesToTheIngressLoadBalancersAddress(t *testing.T) {
-	address := netip.MustParseAddr("188.245.232.92")
+	host := harborHost(testIngress)
 
-	host := harborHost(address)
-
-	assert.Equal(t, "harbor.188-245-232-92.sslip.io", host, "harborHost(%s)", address)
+	assert.Equal(t, testHarborHost, host, "harborHost(%v)", testIngress)
 	assert.NoError(t, components.CheckHarborHost(host), "the kit takes %q as Harbor's host", host)
+}
+
+func TestHarborHost_IsAnotherNameForANewClusterThatGetsAnEarlierOnesAddress(t *testing.T) {
+	rebuilt := testIngress
+	rebuilt.id = 4712
+
+	assert.NotEqual(t, harborHost(testIngress), harborHost(rebuilt), "Let's Encrypt limits the certificates of one exact name")
 }
 
 func TestScratchRequest_SwitchesHarborOnOnlyOnceTheIngressLoadBalancerHasAnAddress(t *testing.T) {
@@ -181,14 +188,14 @@ func TestScratchRequest_SwitchesHarborOnOnlyOnceTheIngressLoadBalancerHasAnAddre
 	onDisk.harborOnDisk = true
 	for name, c := range map[string]struct {
 		in      inputs
-		ingress netip.Addr
+		ingress ingressBalancer
 		host    string
 	}{
 		"-harbor before the kit made the load balancer runs no Harbor yet":         {in: scratchInputs(true)},
 		"-harbor-on-disk before the kit made the load balancer runs no Harbor yet": {in: onDisk},
-		"-harbor once the load balancer has an address runs Harbor at its name":    {in: scratchInputs(true), ingress: testIngress, host: "harbor.203-0-113-10.sslip.io"},
+		"-harbor once the load balancer has an address runs Harbor at its name":    {in: scratchInputs(true), ingress: testIngress, host: testHarborHost},
 		"-harbor-on-disk once the load balancer has an address runs Harbor at its name": {in: onDisk, ingress: testIngress,
-			host: "harbor.203-0-113-10.sslip.io"},
+			host: testHarborHost},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cluster := robotcluster.New(scratchConfig(c.in, testToolsImage))

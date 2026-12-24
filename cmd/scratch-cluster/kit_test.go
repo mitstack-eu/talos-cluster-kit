@@ -4,6 +4,7 @@ package main
 import (
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -56,6 +57,15 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 			assert.Equal(t, c.want, got, "commitRunArgs(%+v)", in)
 		})
 	}
+}
+
+func TestCommitRunArgs_PassesTheSlowPushBesideItsHarbor(t *testing.T) {
+	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+		harbor: true, harborOnDisk: true, harborSlowPush: 90 * time.Second}
+
+	got := commitRunArgs(in)
+
+	assert.Equal(t, []string{"-in-commit-tree", "-harbor-on-disk", "-harbor-slow-push", "1m30s"}, got[len(got)-4:], "commitRunArgs(%+v)", in)
 }
 
 func TestPinToolsImage_RefusesASourceWithNoImageLine(t *testing.T) {

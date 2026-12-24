@@ -67,27 +67,42 @@ func runSelectors(in inputs) []string {
 
 func accessName(in inputs) string { return string(in.label) + "-access" }
 
+// findAPI is the cluster's network, and the address its API load balancer answers at on it.
+func findAPI(ctx context.Context, hc *hcloud.Client, in inputs) (*hcloud.Network, string, error) {
+	const network, balancer = "finding the cluster's one network", "finding the cluster's API load balancer on its network"
+	networks, err := hc.Network.AllWithOpts(ctx, hcloud.NetworkListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(in)}})
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", network, err)
+	}
+	if len(networks) != 1 {
+		return nil, "", fmt.Errorf("%s: %d found", network, len(networks))
+	}
+	lbs, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{
+		LabelSelector: clusterSelector(in) + "," + controlplane.KeyRole + "=" + string(controlplane.RoleAPI)}})
+	if err != nil {
+		return nil, "", fmt.Errorf("%s: %w", balancer, err)
+	}
+	if len(lbs) != 1 || len(lbs[0].PrivateNet) == 0 {
+		return nil, "", fmt.Errorf("%s: %d found", balancer, len(lbs))
+	}
+	return networks[0], lbs[0].PrivateNet[0].IP.String(), nil
+}
+
 // openAccess makes or reuses the jump host, opens the tunnel to the API load balancer, and writes the admin kubeconfig
 // beside the run's keys for a person to read the cluster with too.
 func openAccess(ctx context.Context, in inputs) (*access, error) {
 	hc := hetzner(in)
-	networks, err := hc.Network.AllWithOpts(ctx, hcloud.NetworkListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(in)}})
-	if err != nil || len(networks) != 1 {
-		return nil, fmt.Errorf("finding the cluster's one network: %d found, %v", len(networks), err)
+	network, apiAddress, err := findAPI(ctx, hc, in)
+	if err != nil {
+		return nil, err
 	}
-	lbs, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{
-		LabelSelector: clusterSelector(in) + "," + controlplane.KeyRole + "=" + string(controlplane.RoleAPI)}})
-	if err != nil || len(lbs) != 1 || len(lbs[0].PrivateNet) == 0 {
-		return nil, fmt.Errorf("finding the cluster's API load balancer on its network: %d found, %v", len(lbs), err)
-	}
-	apiAddress := lbs[0].PrivateNet[0].IP.String()
 	dir := stateDir(in.label)
 	keyFile := filepath.Join(dir, "access_ed25519")
 	public, err := keptSSHKey(keyFile)
 	if err != nil {
 		return nil, err
 	}
-	host, err := ensureJumpHost(ctx, hc, in, networks[0], public)
+	host, err := ensureJumpHost(ctx, hc, in, network, public)
 	if err != nil {
 		return nil, err
 	}

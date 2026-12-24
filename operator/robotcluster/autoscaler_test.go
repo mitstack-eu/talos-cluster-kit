@@ -376,14 +376,21 @@ var cockpitOutputs = map[string]string{"otlpTokenHeader": "X-TOKEN",
 	"otlpMetricsEndpoint": "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics",
 	"otlpLogsEndpoint":    "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"}
 
+// planeWithACockpit is e's plane with the telemetry of the Cockpit boundToACockpit binds.
+func planeWithACockpit(e *robotclustertest.Env) controlplane.Plane {
+	e.T.Helper()
+	p := e.Plane()
+	p.Telemetry = components.TelemetryExport{Resource: "scaleway.cockpit", MetricsEndpoint: cockpitOutputs["otlpMetricsEndpoint"],
+		LogsEndpoint: cockpitOutputs["otlpLogsEndpoint"], TokenHeader: cockpitOutputs["otlpTokenHeader"]}
+	return p
+}
+
 // freshRoom is what a fresh server of serverType offers a job beside every DaemonSet the kit renders for e's pool,
 // with the Collector of the Cockpit it is bound to among them.
 func freshRoom(e *robotclustertest.Env, serverType string) components.ServerRoom {
 	e.T.Helper()
-	p := e.Plane()
+	p := planeWithACockpit(e)
 	p.API = e.Cloud
-	p.Telemetry = components.TelemetryExport{Resource: "scaleway.cockpit", MetricsEndpoint: cockpitOutputs["otlpMetricsEndpoint"],
-		LogsEndpoint: cockpitOutputs["otlpLogsEndpoint"], TokenHeader: cockpitOutputs["otlpTokenHeader"]}
 	daemons, err := p.DaemonSetPods()
 	require.NoError(e.T, err)
 	var names []string

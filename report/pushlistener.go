@@ -73,8 +73,8 @@ type commitSignal struct {
 	id, event, data string
 }
 
-// Step applies the signals of one stream, after a refresh of every Application, at most one in fullRefreshGap, when no
-// id says what to replay. The next stream makes up for a refresh that failed, from the last id or by refreshing them all.
+// Step applies the signals of one stream, and first refreshes every Application, at most once in fullRefreshGap, when no
+// id says what to replay.
 func (f *PushFollow) Step(ctx context.Context) error {
 	if f.Now().Sub(f.lastHeard) > signalsKept {
 		f.lastID = ""

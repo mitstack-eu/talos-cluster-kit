@@ -185,6 +185,20 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 	}
 	assert.Equal(t, map[string]string{"enforce": "restricted"}, server.podSecurityLabels(t, "app-tools"), "the level Argo CD put back")
 
+	t.Run("admitted: another account takes the last finalizers off a namespace with a level, whose deletion then ends", func(t *testing.T) {
+		server.admin(t, []byte("{apiVersion: v1, kind: Namespace, metadata: {name: app-gone, finalizers: [example.com/hold], labels: {"+podSecurityLabel+"enforce: restricted}}}"), "create", "-f", "-")
+		server.admin(t, nil, "delete", "namespace", "app-gone", "--wait=false")
+		for _, command := range [][]string{
+			{"kubectl", "patch", "namespace", "app-gone", "--type=merge", "-p", `{"metadata":{"finalizers":null}}`},
+			// The API server puts its own finalizer in a namespace's spec, which only the finalize address takes off.
+			sent(labelled("app-gone", "restricted"), "replace --raw /api/v1/namespaces/app-gone/finalize -f -"),
+		} {
+			out, err := server.asIn(t, "argocd", "other", nil, command...)
+			require.NoError(t, err, "%q printed:\n%s", command, out)
+		}
+
+		assert.Empty(t, server.admin(t, nil, "get", "namespace", "app-gone", "--ignore-not-found"), "the namespace is gone")
+	})
 	t.Run("refused: an app's account changes any label of another app's namespace", func(t *testing.T) {
 		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-tools", "team=shop")...)
 

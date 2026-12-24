@@ -70,9 +70,15 @@ func gated(t *testing.T, release []components.Manifest, edits ...string) (failed
 	return failed, sentence
 }
 
-// afterPods is where nbg1Lost's list of pods ends.
-const afterPods = `}],
+const (
+	// afterPods is where nbg1Lost's list of pods ends.
+	afterPods = `}],
 "argocd"`
+	hel1Node       = `{"name": "w-hel1"`
+	notReadyInNbg1 = `{"name": "w-nbg1", "zone": "nbg1", "ready": false}, `
+	onLostWorker   = `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
+			"node": "w-nbg1", "phase": "Running", "ready": false, "containers": [{"name": "main"}]`
+)
 
 func TestGate_PassesAComponentOneOfWhoseThreeInstancesWaitsForALocationWithNoWorkerAndNamesBoth(t *testing.T) {
 	for name, edits := range map[string][]string{
@@ -81,6 +87,8 @@ func TestGate_PassesAComponentOneOfWhoseThreeInstancesWaitsForALocationWithNoWor
 			rolling, `"health": "Degraded", "message": "Deployment \"background\" exceeded its progress deadline"`},
 		"beside an evicted pod Kubernetes still lists": {afterPods, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
 			"node": "w-fsn1", "phase": "Failed", "ready": false, "containers": []` + afterPods},
+		"beside the instance of the lost worker, which Kubernetes lists until the Node object goes": {hel1Node, notReadyInNbg1 + hel1Node,
+			afterPods, onLostWorker + `, "terminating": true` + afterPods},
 	} {
 		t.Run(name, func(t *testing.T) {
 			failed, sentence := gated(t, kyverno(false, "fsn1", "hel1", "nbg1"), edits...)
@@ -102,6 +110,9 @@ func TestGate_HoldsAComponentThatReadsNotHealthyForAnyOtherReason(t *testing.T) 
 		"the instance was placed and fails its readiness check": {waiting, `"node": "w-nbg1", "phase": "Running", "ready": false, "containers": [{"name": "main", "state": "running"}]`},
 		"a second instance crashes beside the one that waits": {afterPods, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
 			"node": "w-fsn1", "phase": "Running", "ready": false, "containers": [{"name": "main"}]` + afterPods},
+		"a report from before it told which instances leave lists the lost worker's": {hel1Node, notReadyInNbg1 + hel1Node, afterPods, onLostWorker + afterPods},
+		"an instance leaves a worker that is Ready": {afterPods, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
+			"node": "w-fsn1", "phase": "Running", "ready": false, "terminating": true, "containers": [{"name": "main"}]` + afterPods},
 		"a second instance waits":                       {inHel1, waiting},
 		"no instance waits and two share a location":    {waiting, strings.Replace(inHel1, "w-hel1", "w-fsn1", 1)},
 		"nothing explains why it is Degraded":           {appState, `"health": "Degraded", "sync": "Synced"`},

@@ -1146,7 +1146,7 @@ func TestRelease_ARolloutOfAnyPartThatRunsThreeInstancesLeavesNoTwoInOneZone(t *
 func TestRelease_EachPartBehindAServiceKeepsServingForTenSecondsOnceItIsToldToStop(t *testing.T) {
 	release, _ := carriedRelease(t, everyComponent...)
 
-	testutil.AssertPausesBehindAService(t, release.Components)
+	testutil.AssertPausesBehindAService(t, "..", release.Components)
 }
 
 func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAndTheEnrolmentSecretAndJob(t *testing.T) {

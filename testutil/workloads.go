@@ -2,11 +2,17 @@ package testutil
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/siderolabs/talos/pkg/machinery/constants"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
@@ -109,27 +115,53 @@ func (w Workload) sharesAZone() string {
 }
 
 // AssertPausesBehindAService fails for each Deployment and StatefulSet of manifests whose pods a Service selects and that
-// stops the moment it is told to, and for each no Service selects that waits for requests it never gets.
-func AssertPausesBehindAService(t *testing.T, manifests []components.Manifest) {
+// stops the moment it is told to or loses time to stop by its pause, and for each no Service selects that waits for
+// requests it never gets. It reads the time a part is made with from the manifest's file under kit, the kit's root.
+func AssertPausesBehindAService(t *testing.T, kit string, manifests []components.Manifest) {
 	t.Helper()
 	var docs []map[string]any
 	for _, m := range manifests {
 		docs = append(docs, Documents(t, m.Bytes)...)
 	}
 	behind := 0
-	for _, w := range Workloads(t, docs) {
-		if w.Kind != "Deployment" && w.Kind != "StatefulSet" {
-			continue
-		}
-		selected := slices.ContainsFunc(docs, w.takesRequestsOf)
-		if selected {
+	for _, m := range manifests {
+		for _, w := range Workloads(t, Documents(t, m.Bytes)) {
+			if w.Kind != "Deployment" && w.Kind != "StatefulSet" {
+				continue
+			}
+			if !slices.ContainsFunc(docs, w.takesRequestsOf) {
+				t.Run(w.String(), func(t *testing.T) { assert.False(t, w.pauses(t, 30), "it pauses, and no Service selects its pods") })
+				continue
+			}
 			behind++
+			t.Run(w.String(), func(t *testing.T) {
+				made, err := os.ReadFile(filepath.Join(kit, m.Path))
+				require.NoError(t, err)
+				assert.True(t, w.pauses(t, w.graceIn(t, string(made))), "a Service selects its pods, and they pause")
+			})
 		}
-		t.Run(w.String(), func(t *testing.T) {
-			assert.Equal(t, selected, w.pauses(t), "a Service selects its pods, and they pause")
-		})
 	}
 	assert.NotZero(t, behind, "the parts behind a Service")
+}
+
+var graceLine = regexp.MustCompile(`(?m)^ {6}terminationGracePeriodSeconds: (\d+)$`)
+
+// graceIn is the seconds the pods of w get to stop in manifest, a file that may be a template, which are Kubernetes' 30
+// where it names none.
+func (w Workload) graceIn(t *testing.T, manifest string) int {
+	t.Helper()
+	declares := regexp.MustCompile(`(?m)^  name: "?` + regexp.QuoteMeta(w.Name) + `"?$`)
+	for _, doc := range strings.Split(manifest, "\n---") {
+		if !strings.Contains(doc, "\nkind: "+w.Kind+"\n") || !declares.MatchString(doc) {
+			continue
+		}
+		if line := graceLine.FindStringSubmatch(doc); line != nil {
+			seconds, err := strconv.Atoi(line[1])
+			require.NoError(t, err)
+			return seconds
+		}
+	}
+	return 30
 }
 
 // takesRequestsOf is whether doc is a Service that selects the pods of w.
@@ -149,9 +181,9 @@ func (w Workload) takesRequestsOf(doc map[string]any) bool {
 	return true
 }
 
-// pauses is whether the pods of w keep serving for ten seconds once told to stop, with ten more to finish what they
-// hold, or run a command of their own before they stop.
-func (w Workload) pauses(t *testing.T) bool {
+// pauses is whether the pods of w keep serving for ten seconds once told to stop, on top of the grace seconds they are
+// made with, or run a command of their own before they stop.
+func (w Workload) pauses(t *testing.T, grace int) bool {
 	t.Helper()
 	containers, _ := w.Spec()["containers"].([]any)
 	sleeping := 0
@@ -170,8 +202,7 @@ func (w Workload) pauses(t *testing.T) bool {
 		return false
 	}
 	assert.Len(t, containers, sleeping, "the containers that pause")
-	grace, _ := w.Spec()["terminationGracePeriodSeconds"].(int)
-	assert.GreaterOrEqual(t, grace, 20, "the seconds a pod gets to stop, the pause included")
+	assert.Equal(t, grace+10, w.Spec()["terminationGracePeriodSeconds"], "the seconds a pod gets to stop, its own and the pause's")
 	return true
 }
 

@@ -302,6 +302,7 @@ func (s *apiServer) startApprover(t *testing.T, rendered []byte) *followedContai
 
 // followedContainer holds each line a running container prints.
 type followedContainer struct {
+	name    string
 	mu      sync.Mutex
 	output  []string
 	printed chan struct{}
@@ -311,7 +312,9 @@ type followedContainer struct {
 // followLogs follows what the running container name prints until the test ends.
 func followLogs(t *testing.T, name string) *followedContainer {
 	t.Helper()
-	return followOutput(t, exec.Command("docker", "logs", "--follow", name))
+	c := followOutput(t, exec.Command("docker", "logs", "--follow", name))
+	c.name = name
+	return c
 }
 
 // followOutput starts follow and holds each line it prints until the test ends.

@@ -593,8 +593,9 @@ func TestHosting_ServesOpenBaoACertificateForEveryAddressItsMembersAndClientsDia
 		hosts = append(hosts, m[1])
 	}
 	require.Len(t, hosts, 2+components.OpenBaoMembers)
-	for _, target := range testutil.Field(t, testutil.ScrapeJobs(t, collectorDocs(t, set, testutil.TelemetryExport()))["openbao"], "static_configs").([]any) {
-		hosts = append(hosts, strings.Split(testutil.Field(t, target, "targets", "0").(string), ":")[0])
+	scrape := testutil.ScrapeJobs(t, collectorDocs(t, set, testutil.TelemetryExport()))["openbao"]
+	for i := range components.OpenBaoMembers {
+		hosts = append(hosts, strings.Split(testutil.ScrapedAddress(t, scrape, fmt.Sprintf("openbao-%d", i)), ":")[0])
 	}
 	for _, host := range hosts {
 		assert.True(t, slices.ContainsFunc(patterns, func(p string) bool { return regexp.MustCompile(p).MatchString(host) }), "the certificate does not name %s", host)

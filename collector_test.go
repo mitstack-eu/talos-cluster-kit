@@ -59,6 +59,8 @@ const (
 	backendCADir          = "/etc/mitstack-collector-check"
 	appShopNamespace      = "{apiVersion: v1, kind: Namespace, metadata: {name: app-shop, labels: {mitstack.dev/app: shop}}}"
 	appOtherNamespace     = "{apiVersion: v1, kind: Namespace, metadata: {name: app-other, labels: {mitstack.dev/app: other}}}"
+	// shopNode is the node each copy a check runs serves.
+	shopNode = "shop-node-fsn1"
 	// shopPod is bound to the node the node copy serves, where no kubelet runs, so the check patches its address in.
 	shopPod = `{apiVersion: v1, kind: Pod, metadata: {name: shop-web, namespace: app-shop}, spec: {nodeName: shop-node-fsn1,
   automountServiceAccountToken: false, containers: [{name: web, image: registry.example/shop:1}]}}`
@@ -470,7 +472,15 @@ func TestCollector_ReadsTheLevelAKlogLineOpensWithAndLeavesEachLineWholeAndEvery
 	}
 }
 
-func TestCollector_TheClusterCopyShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {
+// eventsRig is two nodes' cluster copies on one API server, of which first read the events before second started.
+type eventsRig struct {
+	server        *apiServer
+	backend       otlpBackend
+	first, second *followedContainer
+}
+
+func startEventsRig(t *testing.T) eventsRig {
+	t.Helper()
 	server := startAPIServer(t)
 	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
@@ -478,20 +488,69 @@ func TestCollector_TheClusterCopyShipsEachEventOnceUnderTheEventsServiceNameAtTh
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
-	collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{}, backend.caDir, rand.Text())
-	collector.await(t, time.Minute, "Everything is ready")
+	start := func() *followedContainer {
+		// The copies share one network here, where a second could not serve its own metrics page.
+		collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{}, backend.caDir, rand.Text(),
+			"--set=service.telemetry.metrics.level=none")
+		collector.await(t, time.Minute, "Everything is ready")
+		return collector
+	}
+	rig := eventsRig{server: server, backend: backend, first: start()}
+	rig.awaitAnEvent(t)
+	rig.second = start()
+	return rig
+}
+
+// awaitAnEvent makes an event each second until a copy ships one, since a watch misses what came before it.
+func (r eventsRig) awaitAnEvent(t *testing.T) {
+	t.Helper()
+	marker, deadline, again := rand.Text(), time.NewTimer(time.Minute), time.NewTicker(time.Second)
+	defer deadline.Stop()
+	defer again.Stop()
+	for made := 0; ; {
+		select {
+		case <-again.C:
+			made++
+			r.server.admin(t, []byte(shopEvent("Normal", fmt.Sprintf("%s-%d", marker, made))), "create", "-f", "-")
+		case record := <-r.backend.records:
+			if strings.Contains(record.body, marker) {
+				return
+			}
+		case <-deadline.C:
+			require.FailNow(t, "no copy shipped an event in a minute", "the first copy printed:\n%s", r.first.log())
+		}
+	}
+}
+
+func TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemIsLost(t *testing.T) {
+	rig := startEventsRig(t)
+
+	testutil.Docker(t, "kill", rig.first.name)
+	<-rig.first.stopped
+
+	rig.awaitAnEvent(t)
+}
+
+func TestCollector_OfTwoClusterCopiesOneShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {
+	rig := startEventsRig(t)
+	collector := rig.first
 	markers := map[string]string{"Warning": rand.Text(), "Normal": rand.Text()}
 
 	for kind, marker := range markers {
-		server.admin(t, []byte(shopEvent(kind, marker)), "create", "-f", "-")
+		rig.server.admin(t, []byte(shopEvent(kind, marker)), "create", "-f", "-")
 	}
 
 	got := map[string]shipped{}
 	deadline := time.NewTimer(time.Minute)
 	defer deadline.Stop()
-	for len(got) < len(markers) {
+	// A copy sends its batch after 200 milliseconds, so this long shows whether the other one ships the events too.
+	quiet := time.NewTimer(10 * time.Second)
+	defer quiet.Stop()
+	for settled := false; len(got) < len(markers) || !settled; {
 		select {
-		case record := <-backend.records:
+		case <-quiet.C:
+			settled = true
+		case record := <-rig.backend.records:
 			for kind, marker := range markers {
 				if strings.Contains(record.body, marker) {
 					_, again := got[kind]
@@ -526,7 +585,7 @@ func shopEvent(kind, marker string) string {
 	return fmt.Sprintf(`{apiVersion: events.k8s.io/v1, kind: Event, metadata: {name: shop-web.%s, namespace: app-shop},
   eventTime: %q, reportingController: mitstack.dev/collector-check, reportingInstance: check, action: Check,
   reason: BackOff, type: %s, note: "Back-off restarting failed container web %s", regarding: {kind: Pod, namespace: app-shop, name: shop-web}}`,
-		strings.ToLower(kind), time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), kind, marker)
+		strings.ToLower(marker), time.Now().UTC().Format("2006-01-02T15:04:05.000000Z"), kind, marker)
 }
 
 func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *testing.T) {
@@ -560,7 +619,7 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 func TestCollector_AnOpenBaoMemberAnswersTheClusterCopysScrapeWithItsSealStateWithoutATokenAndServesNothingElseThere(t *testing.T) {
 	job := testutil.ScrapeJobs(t, testutil.Documents(t, renderedCollector(t, components.HostingServed(), testutil.TelemetryExport())))["openbao"]
 	require.NotNil(t, job, "the cluster copy's openbao scrape job")
-	_, port, err := net.SplitHostPort(testutil.Field(t, job, "static_configs", "0", "targets", "0").(string))
+	_, port, err := net.SplitHostPort(testutil.ScrapedAddress(t, job, "openbao-0"))
 	require.NoError(t, err)
 	address, client := startOpenBaoMember(t, port)
 	query := url.Values{}
@@ -580,26 +639,38 @@ func TestCollector_AnOpenBaoMemberAnswersTheClusterCopysScrapeWithItsSealStateWi
 	assert.Equal(t, http.StatusNotFound, other, "the API, asked on the metrics listener")
 }
 
-func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetItCannotScrapeAndNoErrorOrSeriesForDatabasesWhereNoneRuns(t *testing.T) {
+func TestCollector_TheClusterCopySendsUpAtZeroForEachTargetOfItsOwnNodeItCannotScrapeAndNoErrorOrSeriesForDatabasesWhereNoneRuns(t *testing.T) {
 	rig := startClusterRig(t)
 	backend, collector := rig.backend, rig.collector
+	rig.createNamespace(t, "argocd")
+	rig.createNamespace(t, "openbao")
+	rig.runPod(t, shopNode, "argocd", "argocd-application-controller-0", map[string]any{"app.kubernetes.io/name": "argocd-application-controller"},
+		map[string]any{"name": "controller", "image": "registry.example/argocd:1", "ports": []any{map[string]any{"name": "metrics", "containerPort": 8082}}})
+	for member, node := range map[string]string{"openbao-0": shopNode, "openbao-1": "shop-node-nbg1"} {
+		rig.runPod(t, node, "openbao", member, map[string]any{"app.kubernetes.io/name": "openbao", "component": "server"},
+			map[string]any{"name": "openbao", "image": "registry.example/openbao:1", "ports": []any{map[string]any{"name": "https", "containerPort": 8200}}})
+	}
 
-	down := map[string]scraped{}
-	deadline := time.NewTimer(3 * time.Minute)
+	down, sent := map[string]scraped{}, map[string]int{}
+	deadline := time.NewTimer(4 * time.Minute)
 	defer deadline.Stop()
-	for len(down) < 1+components.OpenBaoMembers {
+	// Each target has its own moment in the minute, so one of another node would have had its turn once these came twice.
+	for sent["argocd argocd-application-controller-0"] < 2 || sent["openbao openbao-0"] < 2 {
 		select {
 		case up := <-backend.ups:
+			target := up.job + " " + up.attributes["k8s.pod.name"]
+			sent[target]++
 			if up.value == 0 {
-				down[up.job+" "+up.attributes["k8s_pod_name"]] = up
+				down[target] = up
 			}
 		case <-deadline.C:
-			require.FailNow(t, "the backend received no up at 0 for every target", "it received %v, and the Collector printed:\n%s", slices.Collect(maps.Keys(down)), collector.log())
+			require.FailNow(t, "the backend did not receive up twice for every target", "it received %v, and the Collector printed:\n%s", sent, collector.log())
 		}
 	}
 
-	assert.ElementsMatch(t, []string{"argocd ", "openbao openbao-0", "openbao openbao-1", "openbao openbao-2"}, slices.Collect(maps.Keys(down)),
-		"no stand-in serves the targets, so each reads up at 0 with the member it names")
+	assert.ElementsMatch(t, []string{"argocd argocd-application-controller-0", "openbao openbao-0"}, slices.Collect(maps.Keys(sent)),
+		"the copy on openbao-1's node reads that one")
+	assert.Len(t, down, len(sent), "no stand-in serves the targets, so each reads up at 0 with the pod it names")
 	for target, up := range down {
 		assert.Equal(t, collectorSubscription, up.attributes["mitstack.subscription.id"], "the up series of %s", target)
 	}
@@ -650,7 +721,7 @@ func TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingIts
 			}
 			received[pod][got.name] = got.value
 			server, _, _ := strings.Cut(pod, "-")
-			assert.Equal(t, map[string]string{"cnpg_cluster": server, "k8s.pod.name": pod, "mitstack.subscription.id": collectorSubscription,
+			assert.Equal(t, map[string]string{"cnpg_cluster": server, "k8s.pod.name": pod, "k8s.node.name": shopNode, "mitstack.subscription.id": collectorSubscription,
 				"k8s.namespace.name": map[string]string{"postgres": "app-shop", "orders": "app-other"}[server],
 				"mitstack.app":       map[string]string{"postgres": "shop", "orders": "other"}[server]}, got.attributes, "the labels of %s", got.name)
 		case <-deadline.C:
@@ -694,7 +765,7 @@ func (r clusterRig) startDatabase(t *testing.T, namespace, server string, instan
 	t.Helper()
 	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", namespace)
 	for _, instance := range instances {
-		r.runPod(t, namespace, instance, map[string]any{"cnpg.io/cluster": server, "cnpg.io/podRole": "instance"}, map[string]any{
+		r.runPod(t, shopNode, namespace, instance, map[string]any{"cnpg.io/cluster": server, "cnpg.io/podRole": "instance"}, map[string]any{
 			"name": "postgres", "image": "registry.example/postgres:18",
 			"ports": []any{map[string]any{"name": "postgresql", "containerPort": 5432}, map[string]any{"name": "metrics", "containerPort": r.servePage(t, 0, databasePage)}}})
 	}
@@ -716,7 +787,7 @@ type clusterRig struct {
 	collector *followedContainer
 }
 
-// startClusterRig runs the hosting set's cluster copy as its Deployment runs it, sending to a stand-in backend.
+// startClusterRig runs the hosting set's cluster copy as its DaemonSet runs it on shopNode, sending to a stand-in backend.
 func startClusterRig(t *testing.T) clusterRig {
 	t.Helper()
 	server := startAPIServer(t)
@@ -742,9 +813,8 @@ func (r clusterRig) startEgressGuard(t *testing.T) {
 	template := testutil.Field(t, guard, "spec", "template")
 	container := testutil.Field(t, template, "spec", "containers", "0")
 	r.servePage(t, metricsPort(t, container), egressGuardPage)
-	r.server.admin(t, nil, "create", "namespace", components.EgressGuardNamespace)
-	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", components.EgressGuardNamespace)
-	r.runPod(t, components.EgressGuardNamespace, components.EgressGuardName+"-0", testutil.Field(t, template, "metadata", "labels"), map[string]any{
+	r.createNamespace(t, components.EgressGuardNamespace)
+	r.runPod(t, shopNode, components.EgressGuardNamespace, components.EgressGuardName+"-0", testutil.Field(t, template, "metadata", "labels"), map[string]any{
 		"name": testutil.Field(t, container, "name"), "image": testutil.Field(t, container, "image"), "ports": testutil.Field(t, container, "ports")})
 }
 
@@ -763,13 +833,20 @@ func (r clusterRig) servePage(t *testing.T, port uint16, text string) uint16 {
 	return listener.Addr().(*net.TCPAddr).AddrPort().Port()
 }
 
-// runPod records a running pod whose address is the one the test listens on.
-func (r clusterRig) runPod(t *testing.T, namespace, name string, labels any, container map[string]any) {
+// createNamespace makes the namespace name with the account its pods run as.
+func (r clusterRig) createNamespace(t *testing.T, name string) {
+	t.Helper()
+	r.server.admin(t, nil, "create", "namespace", name)
+	r.server.admin(t, nil, "create", "serviceaccount", "default", "-n", name)
+}
+
+// runPod records a pod running on node whose address is the one the test listens on.
+func (r clusterRig) runPod(t *testing.T, node, namespace, name string, labels any, container map[string]any) {
 	t.Helper()
 	address := networkAddress(t, r.server.etcd, "Gateway").String()
 	r.server.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod",
 		"metadata": map[string]any{"name": name, "namespace": namespace, "labels": labels},
-		"spec":     map[string]any{"containers": []any{container}}}), "apply", "-f", "-")
+		"spec":     map[string]any{"nodeName": node, "containers": []any{container}}}), "apply", "-f", "-")
 	r.server.admin(t, nil, "patch", "pod", name, "-n", namespace, "--subresource=status",
 		"--type=merge", "-p", `{"status":{"phase":"Running","podIP":"`+address+`","podIPs":[{"ip":"`+address+`"}]}}`)
 }
@@ -1030,8 +1107,7 @@ func renderedCollector(t *testing.T, set components.Set, export components.Telem
 
 func collectorWorkload(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment", "host": "DaemonSet"}[which]
-	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
+	return testutil.Named(t, docs, "DaemonSet", "mitstack-telemetry-"+which)
 }
 
 func collectorPod(t *testing.T, docs []map[string]any, which string) map[string]any {
@@ -1044,7 +1120,7 @@ func TestCollector_TheHostCopyShipsATalosServiceLineAndAKernelLineTaggedWithThei
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
 	collector := runCollector(t, testutil.Documents(t, renderedCollector(t, components.Default(), export)), "host",
-		"mitstack-telemetry-host-check-"+strings.ToLower(rand.Text()[:8]), map[string]string{}, backend.caDir, rand.Text(), "--network", "host")
+		"mitstack-telemetry-host-check-"+strings.ToLower(rand.Text()[:8]), map[string]string{}, backend.caDir, rand.Text(), []string{"--network", "host"})
 	collector.await(t, time.Minute, "Everything is ready")
 	token, at := "ghp_"+rand.Text(), time.Date(2026, 12, 9, 10, 4, 5, 123456789, time.UTC)
 
@@ -1346,19 +1422,22 @@ func bodyText(body *commonpb.AnyValue) string {
 }
 
 // startCollector runs the which copy's container as Kubernetes runs it, with standIns as the directories of the volumes
-// beside its configuration and token, pushToken where its token Secret mounts and the backend's CA from caDir.
-func startCollector(t *testing.T, server *apiServer, docs []map[string]any, which string, standIns map[string]string, caDir, pushToken string) *followedContainer {
+// beside its configuration and token, pushToken where its token Secret mounts, the backend's CA from caDir and the
+// Collector's further args.
+func startCollector(t *testing.T, server *apiServer, docs []map[string]any, which string, standIns map[string]string, caDir, pushToken string, args ...string) *followedContainer {
 	t.Helper()
 	namespace := testutil.Field(t, collectorWorkload(t, docs, which), "metadata", "namespace").(string)
 	account := testutil.Field(t, collectorPod(t, docs, which), "serviceAccountName").(string)
-	return runCollector(t, docs, which, server.etcd+"-collector-"+which, standIns, caDir, pushToken, "--network", "container:"+server.etcd,
-		"-v", server.serviceAccount(t, namespace, account)+":"+serviceAccountDir+":ro",
-		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT="+apiServerPort,
-		"-e", "K8S_NODE_IP=127.0.0.1", "-e", "K8S_POD_IP="+networkAddress(t, server.etcd, "IPAddress").String())
+	name := server.etcd + "-collector-" + which + "-" + strings.ToLower(rand.Text()[:8])
+	return runCollector(t, docs, which, name, standIns, caDir, pushToken, []string{"--network", "container:" + server.etcd,
+		"-v", server.serviceAccount(t, namespace, account) + ":" + serviceAccountDir + ":ro",
+		"-e", "KUBERNETES_SERVICE_HOST=127.0.0.1", "-e", "KUBERNETES_SERVICE_PORT=" + apiServerPort,
+		"-e", "K8S_NODE_IP=127.0.0.1", "-e", "K8S_POD_IP=" + networkAddress(t, server.etcd, "IPAddress").String()}, args...)
 }
 
-// runCollector runs the which copy's container as name on the node shop-node-fsn1, with docker's further run arguments.
-func runCollector(t *testing.T, docs []map[string]any, which, name string, standIns map[string]string, caDir, pushToken string, docker ...string) *followedContainer {
+// runCollector runs the which copy's container as name on the node shopNode, with docker's further run arguments and the
+// Collector's further args.
+func runCollector(t *testing.T, docs []map[string]any, which, name string, standIns map[string]string, caDir, pushToken string, docker []string, collectorArgs ...string) *followedContainer {
 	t.Helper()
 	container := testutil.Field(t, collectorPod(t, docs, which), "containers", "0")
 	config, token := sharedDir(t), sharedDir(t)
@@ -1366,7 +1445,7 @@ func runCollector(t *testing.T, docs []map[string]any, which, name string, stand
 	writeFiles(t, token, map[string][]byte{"token": []byte(pushToken)})
 	sources := maps.Clone(standIns)
 	sources["config"], sources["token"] = config, token
-	args := append([]string{"run", "-d", "--name", name, "-e", "K8S_NODE_NAME=shop-node-fsn1",
+	args := append([]string{"run", "-d", "--name", name, "-e", "K8S_NODE_NAME=" + shopNode,
 		"-v", caDir + ":" + backendCADir + ":ro", "-e", "SSL_CERT_FILE=" + backendCADir + "/ca.crt"}, docker...)
 	for _, mount := range testutil.Field(t, container, "volumeMounts").([]any) {
 		volume := testutil.Field(t, mount, "name").(string)
@@ -1379,6 +1458,6 @@ func runCollector(t *testing.T, docs []map[string]any, which, name string, stand
 		args = append(args, arg.(string))
 	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
-	testutil.Docker(t, args...)
+	testutil.Docker(t, append(args, collectorArgs...)...)
 	return followLogs(t, name)
 }

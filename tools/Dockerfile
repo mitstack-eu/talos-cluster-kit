@@ -22,13 +22,18 @@
 # a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages,
 # and egress-report, which maps each block's copies to their account for the node report and writes the egress guard's
 # policy, deny list and token. egress-report is a module of its own, since it decides by block-kit's names and rules and
-# the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it.
+# the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it. The stage builds
+# run-with-lease too, which runs a controller with no election of its own under a Lease. It is a module of its own, since
+# it takes client-go, and the pods of other images copy its binary out of this one.
 FROM docker.io/library/golang:1.26.10-alpine@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696 AS machine-config
 
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/egress-report/go.mod cmd/egress-report/go.sum cmd/egress-report/
-RUN go mod download && go mod download -C cmd/egress-report
+COPY cmd/run-with-lease/go.mod cmd/run-with-lease/go.sum cmd/run-with-lease/
+RUN go mod download && go mod download -C cmd/egress-report && go mod download -C cmd/run-with-lease
+COPY cmd/run-with-lease/ cmd/run-with-lease/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/run-with-lease -trimpath -ldflags="-s -w" -o /run-with-lease .
 COPY cmd/machine-config/ cmd/machine-config/
 COPY components/ components/
 COPY internal/ internal/
@@ -116,6 +121,7 @@ COPY --from=machine-config /package-cache /usr/local/bin/package-cache
 COPY --from=machine-config /process-list /usr/local/bin/process-list
 COPY --from=machine-config /worker-image /usr/local/bin/worker-image
 COPY --from=machine-config /egress-report /usr/local/bin/egress-report
+COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease
 COPY --from=harbor-engine --chmod=0755 /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

@@ -121,6 +121,17 @@ jobs:
         working-directory: cmd/egress-report
         run: go test -race ./...
 
+      # run-with-lease is a module of its own, since it takes client-go, so the root's ./... never reaches it.
+      - name: go vet the lease command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/run-with-lease
+        run: go vet ./...
+
+      - name: go test the lease command
+        if: ${{ !cancelled() }}
+        working-directory: cmd/run-with-lease
+        run: go test -race ./...
+
       # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
         if: ${{ !cancelled() }}

@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -34,6 +35,7 @@ const (
 	silentReads = 3
 	// newerCluster is the class of the refusal an older kit gives a cluster that holds more than it knows.
 	newerCluster = "ambiguous-cluster"
+	everyOutage  = "the outage of each location, of each control-plane node and of " + apiBalancer
 )
 
 // outageTimes are the check's rhythm and its limits.
@@ -41,7 +43,7 @@ type outageTimes struct {
 	every, readLimit, slow    time.Duration
 	retry                     time.Duration
 	firstAnswer               time.Duration
-	entranceOff               time.Duration
+	entranceOff, apiOff       time.Duration
 	outageAtLeast, outageMost time.Duration
 	recoverMost, settleMost   time.Duration
 }
@@ -49,7 +51,7 @@ type outageTimes struct {
 var scratchOutageTimes = outageTimes{
 	every: time.Second, readLimit: 10 * time.Second, slow: 2 * time.Second,
 	retry: time.Second, firstAnswer: 5 * time.Minute,
-	entranceOff: 2 * time.Minute,
+	entranceOff: 2 * time.Minute, apiOff: 10 * time.Minute,
 	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
 	outageAtLeast: 3 * time.Minute, outageMost: 12 * time.Minute,
 	recoverMost: 30 * time.Minute, settleMost: 10 * time.Minute,
@@ -161,7 +163,9 @@ type zoneOutage struct {
 	hc   *hcloud.Client
 	gh   gitHub
 	open func(context.Context) (*access, error)
-	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// openNode reads the API at one control-plane node's address, past the API load balancer.
+	openNode func(ctx context.Context, address string) (*access, error)
+	dial     func(ctx context.Context, network, address string) (net.Conn, error)
 	// publicRoots verify Harbor's own certificate; nil takes the workstation's.
 	publicRoots *x509.CertPool
 	times       outageTimes
@@ -181,8 +185,9 @@ func newZoneOutage(in inputs, hc *hcloud.Client, dir string) *zoneOutage {
 		return nil
 	}
 	return &zoneOutage{in: in, hc: hc, gh: newGitHub(in), dir: dir, times: scratchOutageTimes, results: outageResults{say: say},
-		open: func(ctx context.Context) (*access, error) { return openAccess(ctx, in) },
-		dial: (&net.Dialer{}).DialContext}
+		open:     func(ctx context.Context) (*access, error) { return openAccess(ctx, in) },
+		openNode: func(ctx context.Context, address string) (*access, error) { return openNodeAccess(ctx, in, address) },
+		dial:     (&net.Dialer{}).DialContext}
 }
 
 func utc(at time.Time) string { return at.UTC().Format("15:04:05") + " UTC" }
@@ -276,36 +281,46 @@ func (z *zoneOutage) end(ctx context.Context, result error) error {
 	return errors.Join(result, z.results.err())
 }
 
-// check takes one entrance out and puts it back, then switches each location off in turn, on a cluster that stands.
+// check takes one entrance out and puts it back, then the API load balancer, each control-plane node and each location in
+// turn, on a cluster that stands.
 func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, observe func(context.Context) (contract.Observation, error)) {
 	if z == nil || !z.in.zoneOutage {
 		return
 	}
 	if !stood {
-		z.results.notTaken("the outage of each location", "the cluster did not stand")
+		z.results.notTaken(everyOutage, "the cluster did not stand")
 		return
 	}
 	z.a = z.fresh(a)
 	defer func() { z.a = nil }()
 	if err := z.putPage(ctx); err != nil {
-		z.results.notTaken("the outage of each location", err.Error())
+		z.results.notTaken(everyOutage, err.Error())
 		return
 	}
 	z.awaitSettled(ctx)
 	z.readSpread(ctx, "after the Update", true)
+	z.readGatewayPorts(ctx, "gateway-port-"+newMark(), controlplane.GatewayLocation, "", "after the Update")
 	if !z.measureEntrance(ctx) {
-		z.results.notTaken("the outage of each location", "the check stopped, since the web entrance it took out is not on again")
+		z.results.notTaken(everyOutage, "the check stopped, since the web entrance it took out is not on again")
 		return
 	}
-	for i, location := range controlplane.Locations {
-		if !z.measureOutage(ctx, location, observe) {
-			for _, left := range controlplane.Locations[i+1:] {
-				z.results.notTaken("the outage of "+left, "the check stopped at "+location+", which did not end with a whole cluster")
+	steps, err := z.losses(ctx)
+	if err != nil {
+		z.results.notTaken(everyOutage, err.Error())
+		return
+	}
+	for i, step := range steps {
+		if !z.measureOutage(ctx, step, observe) {
+			for _, left := range steps[i+1:] {
+				z.results.notTaken("the outage of "+left.name, "the check stopped at "+step.name+", which did not end with a whole cluster")
 			}
 			return
 		}
 	}
 }
+
+// newMark ends the name of each object one reading makes, so no reading passes on an earlier one's.
+func newMark() string { return strconv.FormatInt(time.Now().UnixNano(), 36) }
 
 // entrance is one ingress load balancer of the run's cluster, with what a visitor knows it by.
 type entrance struct {
@@ -371,17 +386,26 @@ func (z *zoneOutage) deleteAddedEntrances(ctx context.Context) error {
 
 // switchedOff is what the check switched off, kept on disk so a later run switches on what a killed one left off.
 type switchedOff struct {
-	Location  string  `json:"location"`
-	Servers   []int64 `json:"servers"`
-	Entrances []int64 `json:"entrances"`
+	Location  string        `json:"location"`
+	Servers   []int64       `json:"servers"`
+	Entrances []int64       `json:"entrances"`
+	API       *networkPlace `json:"api,omitempty"`
 }
 
-func (s switchedOff) nothing() bool { return len(s.Servers)+len(s.Entrances) == 0 }
+func (o switchedOff) nothing() bool { return len(o.Servers)+len(o.Entrances) == 0 && o.API == nil }
+
+func (o switchedOff) String() string {
+	parts := []string{fmt.Sprintf("%d servers", len(o.Servers)), fmt.Sprintf("%d web entrances", len(o.Entrances))}
+	if o.API != nil {
+		parts = append(parts, apiBalancer)
+	}
+	return strings.Join(parts, ", ")
+}
 
 func (z *zoneOutage) offFile() string { return filepath.Join(z.dir, outageStateFile) }
 
-// partsIn are the run's cluster servers and entrances in location; the jump host and the stand-in carry the run's own
-// label instead of the cluster's, and the readings go through them.
+// partsIn are the run's cluster servers, entrances and API load balancer in location; the jump host and the stand-in
+// carry the run's own label instead of the cluster's, and the readings go through them.
 func (z *zoneOutage) partsIn(ctx context.Context, location string) (switchedOff, []*hcloud.Server, error) {
 	off := switchedOff{Location: location}
 	servers, err := z.hc.Server.AllWithOpts(ctx, hcloud.ServerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(z.in)}})
@@ -404,7 +428,11 @@ func (z *zoneOutage) partsIn(ctx context.Context, location string) (switchedOff,
 			off.Entrances = append(off.Entrances, e.id)
 		}
 	}
-	return off, servers, nil
+	api, stands, err := z.apiPlace(ctx)
+	if stands == location {
+		off.API = api
+	}
+	return off, servers, err
 }
 
 // switchOff refuses while the state file still names something, since writing over it would lose the one record of it.
@@ -420,6 +448,13 @@ func (z *zoneOutage) switchOff(ctx context.Context, off switchedOff) error {
 		return err
 	}
 	var actions []*hcloud.Action
+	if off.API != nil {
+		action, err := z.detach(ctx, off.API)
+		if err != nil {
+			return fmt.Errorf("taking %s off the network: %w", apiBalancer, err)
+		}
+		actions = append(actions, action)
+	}
 	for _, id := range off.Entrances {
 		action, _, err := z.hc.LoadBalancer.DisablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
 		if err != nil {
@@ -447,6 +482,14 @@ type offPart struct {
 
 func (z *zoneOutage) offParts(off switchedOff) []offPart {
 	var parts []offPart
+	if off.API != nil {
+		parts = append(parts, offPart{"the network of " + apiBalancer, func(ctx context.Context) (bool, error) {
+			lb, err := z.settledBalancer(ctx, off.API.Balancer)
+			return lb != nil && !slices.ContainsFunc(lb.PrivateNet, func(on hcloud.LoadBalancerPrivateNet) bool {
+				return on.Network != nil && on.Network.ID == off.API.Network
+			}), err
+		}, func(ctx context.Context) (*hcloud.Action, error) { return z.attach(ctx, off.API) }})
+	}
 	for _, id := range off.Servers {
 		parts = append(parts, offPart{fmt.Sprintf("the server %d", id), func(ctx context.Context) (bool, error) {
 			server, err := z.settledServer(ctx, id)
@@ -628,50 +671,66 @@ func (z *zoneOutage) readKept(ctx context.Context, taken entrance, when string) 
 	}
 }
 
-// measureOutage switches location off, reads what goes on without it, switches it on again, and reports whether the
+// measureOutage switches off what l names, reads what goes on without it, switches it on again, and reports whether the
 // cluster became whole.
-func (z *zoneOutage) measureOutage(ctx context.Context, location string, observe func(context.Context) (contract.Observation, error)) bool {
-	what := "the outage of " + location
+func (z *zoneOutage) measureOutage(ctx context.Context, l loss, observe func(context.Context) (contract.Observation, error)) bool {
+	what := "the outage of " + l.name
 	refused := func(err error) bool {
 		z.results.notTaken(what, err.Error())
 		return false
 	}
-	off, servers, err := z.partsIn(ctx, location)
-	if err != nil {
-		return refused(err)
-	}
-	if len(off.Servers) == 0 {
+	if !l.alone() && len(l.off.Servers) == 0 {
 		return refused(errors.New("the run has no server there"))
 	}
 	before, err := z.readParts(ctx)
 	if err != nil {
 		return refused(err)
 	}
-	remaining := before.zonesBut(location)
+	remaining := before.zonesKept(l)
 	if len(remaining) == 0 {
 		return refused(errors.New("the cluster has no node anywhere else"))
 	}
-	route, err := z.routeGateway(ctx)
-	if err != nil {
-		return refused(err)
-	}
-	certificate, err := z.sealingCertificate(ctx)
-	if err != nil {
-		return refused(err)
+	var route netip.Addr
+	var certificate string
+	if !l.alone() {
+		if route, err = z.routeGateway(ctx); err != nil {
+			return refused(err)
+		}
+		if certificate, err = z.sealingCertificate(ctx); err != nil {
+			return refused(err)
+		}
 	}
 	w := z.startWatch(ctx)
 	defer w.stop()
 	if silent := w.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
 		return refused(errors.New("before it began, " + silent))
 	}
+	goBack := func() {}
+	if l.off.API != nil {
+		back, err := z.goAround(ctx, l, w)
+		switch {
+		case err == nil:
+			goBack = back
+		case l.alone():
+			z.results.notTaken(what, err.Error())
+			return true
+		default:
+			z.results.notTaken(apiBalancer+" off during "+what, err.Error())
+			l.off.API = nil
+		}
+	}
 
-	o := outage{z: z, location: location, remaining: remaining, before: before, certificate: certificate,
-		route: route, routeGone: gatewayAmong(servers, route), began: time.Now(), mark: strconv.FormatInt(time.Now().UnixNano(), 36)}
-	z.results.reading("switching off %d servers and %d web entrances in %s at %s", len(off.Servers), len(off.Entrances), location, utc(o.began))
-	err = z.switchOff(ctx, off)
+	o := outage{z: z, loss: l, location: l.name, remaining: remaining, before: before, certificate: certificate,
+		route: route, routeGone: gatewayAmong(l.servers, route), began: time.Now(), mark: newMark()}
+	z.results.reading("switching off %s at %s: %s", l.name, utc(o.began), l.off)
+	err = z.switchOff(ctx, l.off)
 	if err == nil {
 		o.read(ctx)
-		z.readSpread(ctx, "while "+location+" is off", false)
+		if !l.alone() {
+			z.readSpread(ctx, "while "+l.name+" is off", false)
+			o.readRedis(ctx)
+		}
+		o.readNodes(ctx)
 		o.readVisitors(w)
 		o.readFromPods(ctx)
 	} else {
@@ -679,22 +738,31 @@ func (z *zoneOutage) measureOutage(ctx context.Context, location string, observe
 	}
 
 	backAt := time.Now()
-	z.results.reading("switching %s on again at %s", location, utc(backAt))
-	if err := z.switchOn(ctx); err != nil {
-		z.results.failed("switching %s on again: %v", location, err)
+	z.results.reading("switching %s on again at %s", l.name, utc(backAt))
+	err = z.switchOn(ctx)
+	goBack()
+	if err != nil {
+		z.results.failed("switching %s on again: %v", l.name, err)
 		return false
 	}
+	// A read that began before goBack may have passed the API load balancer by.
+	throughAll := time.Now()
 	if err := z.awaitWhole(ctx, before, observe); err != nil {
-		z.results.failed("the cluster did not become whole again after the outage of %s: %v", location, err)
+		z.results.failed("the cluster did not become whole again after the outage of %s: %v", l.name, err)
 		return false
 	}
-	if silent := w.awaitAnswered(ctx, backAt, z.times.firstAnswer); silent != "" {
-		z.results.failed("after the outage of %s, %s", location, silent)
+	if silent := w.awaitAnswered(ctx, throughAll, z.times.firstAnswer); silent != "" {
+		z.results.failed("after the outage of %s, %s", l.name, silent)
 		return false
 	}
-	z.results.reading("the cluster was whole again %s after %s was switched on", seconds(time.Since(backAt)), location)
+	z.results.reading("the cluster was whole again %s after %s was switched on", seconds(time.Since(backAt)), l.name)
+	if o.routeGone {
+		o.readOutboundGone(ctx)
+	}
 	z.awaitSettled(ctx)
-	z.readSpread(ctx, "after "+location+" came back", false)
+	if !l.alone() {
+		z.readSpread(ctx, "after "+l.name+" came back", false)
+	}
 	return true
 }
 
@@ -913,6 +981,8 @@ type watch struct {
 	z       *zoneOutage
 	cancel  context.CancelFunc
 	stopped chan struct{}
+	// api is the way each next read of the API takes.
+	api atomic.Pointer[access]
 
 	mu   sync.Mutex
 	open map[int64]entrance
@@ -924,7 +994,7 @@ type watch struct {
 func (z *zoneOutage) startWatch(ctx context.Context) *watch {
 	ctx, cancel := context.WithCancel(ctx)
 	w := &watch{journal: newJournal(), z: z, cancel: cancel, stopped: make(chan struct{}), open: map[int64]entrance{}}
-	a := *z.a
+	w.api.Store(z.a)
 	go func() {
 		defer close(w.stopped)
 		var reads sync.WaitGroup
@@ -938,7 +1008,7 @@ func (z *zoneOutage) startWatch(ctx context.Context) *watch {
 					reads.Go(func() { w.record(ctx, port.through(e.location), func() error { return z.readPage(ctx, e, port) }) })
 				}
 			}
-			reads.Go(func() { w.record(ctx, apiReads, func() error { return a.get(ctx, "/readyz", nil) }) })
+			reads.Go(func() { w.record(ctx, apiReads, func() error { return w.api.Load().get(ctx, "/readyz", nil) }) })
 			if askAgain(ctx, z.times.every) != nil {
 				return
 			}

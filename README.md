@@ -11636,23 +11636,50 @@ The run with `-zone-outage-check` takes its readings in this order:
    entrance, over HTTP and HTTPS, and the cluster's API every second. An
    entrance the update adds is read from its first answer on.
 2. Once the cluster stands, it prints the ready pods in each location of every
-   Deployment and StatefulSet that asks for three instances.
+   Deployment and StatefulSet that asks for three instances. A pod then asks
+   each gateway to pass one call on to Hetzner's API.
 3. It switches off the public side of one entrance for two minutes and
    switches it on again. It prints how long the entrance still let visitors in,
    and compares its addresses before, during and after.
-4. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
-   of `hel1`. Each outage lasts at least three minutes and at most twelve. The
-   next location goes only once every node is Ready and the kit reads the
-   cluster whole again, for which it allows 30 minutes.
+4. It takes the cluster API's load balancer off the cluster's network for at
+   least ten minutes, and puts it back at the same address.
+5. It switches off each control-plane node in turn, for at least three minutes.
+6. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
+   of `hel1`. The API's load balancer goes with the location it stands in. Each
+   outage lasts at least three minutes and at most twelve.
 
-During each outage it reads the page and the API from outside and from a pod in
-each other location. It times how long a new pod takes to run, and when each
-part with one active instance has moved. It also asks the supporting parts for
-one piece of work each: opening a new sealed secret, making a volume, syncing
-one change through Argo CD, and issuing a certificate. With Harbor on, it pushes
-and pulls one layer. It prints the ready pods in each location before it
-switches the location on, and again once the parts have all their instances
-back, for which it allows ten minutes.
+After each of the last three steps, the next one starts only once every node is
+Ready and the kit reads the cluster whole again. The check allows 30 minutes
+for that, and stops when it takes longer.
+
+During every outage of steps 4 to 6 it reads the page and the API, from outside
+and from a pod in each location that still has a node. It times how long a new
+pod takes to run there. It names the nodes that stayed Ready, and prints each
+node's longest time without a heartbeat. A node sends its heartbeats over its
+own way to the API, so that time shows how long a switch to another way took.
+The check follows the heartbeats through the API too, so a gap in its own
+reading can make that time look longer.
+
+While a whole location is off it reads more:
+
+- It times when each part with one active instance has moved. When the gateway
+  of the outbound route went with the location, it also prints how long the
+  outside was gone for a pod elsewhere.
+- It reads from the Sentinels' logs when a Redis had a new writer. Sentinel is
+  the program that picks one.
+- It asks each gateway that is on to pass a call on to Hetzner's API.
+- It asks the supporting parts for one piece of work each: opening a new sealed
+  secret, making a volume, syncing one change through Argo CD, and issuing a
+  certificate. With Harbor on, it pushes and pulls one layer.
+- It prints the ready pods in each location before it switches the location on,
+  and again once the parts have all their instances back, for which it allows
+  ten minutes.
+
+While the API's load balancer is off, the check reads the API at a control-plane
+node that is on, through the same jump host. It checks the node's certificate as
+it checks the load balancer's, and goes back to the load balancer afterwards.
+When no node answers that way, the load balancer stays on and its outage is
+reported as not taken.
 
 The check does not read how soon the kit's route keeper, which moves the
 outbound route to another gateway, does so. The keeper's token reaches a whole
@@ -11677,9 +11704,12 @@ says which findings fail the run.
 | One failed read of the page during the update | A read slower than two seconds, and a failed read of the API during the update |
 | The page or the API silent for the last three reads of an outage | Any silence that ended before, with its time and length |
 | No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
+| A node outside the outage that is not Ready at its end | A node's longest time without a heartbeat |
+| A node that was not Ready for a moment while the API's load balancer or one control-plane node was off | The same during the outage of a location |
+| A gateway a pod reaches, but that does not pass its call on | When a Redis had a new writer |
 | A part of three without a ready instance in each location after the update | The same count during an outage and after it |
 | An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | A single active instance that does not move |
-| An entrance or a location that cannot be switched on again, or a cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
+| Anything the check cannot switch on again, or a cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
 
 The run with `-way-back-check` first deletes the entrances outside `fsn1`. It
 then takes the readings of an update while the kit goes to the older commit, and
@@ -11688,9 +11718,8 @@ prints how that ends. An older kit may refuse the cluster with the error class
 That refusal is a reading and fails nothing. Any other error fails the run.
 
 The check touches only resources that carry the cluster's own labels. The jump
-host and the stand-in stay on, because the readings go through them, and both
-are in `fsn1`. The cluster API's own load balancer stays on too. The outage of
-`fsn1` is therefore less than the loss of that whole location.
+host and the stand-in stay on, because the readings go through them. Both are in
+`fsn1`, and they are all of the run that stays on there during its outage.
 
 Stop a run with Ctrl-C. It then first switches on what it had switched off, so
 let it end by itself. It does the same when its terminal closes. When a run is
@@ -11701,7 +11730,8 @@ That file is the one record of what the check switched off, so delete it by hand
 only once everything it names is on again in Hetzner or deleted there.
 
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
-the cluster is in `cmd/scratch-cluster/zoneoutageparts.go`.
+the cluster is in `zoneoutageparts.go` beside it. `zoneoutageapi.go` holds what
+is read of the API's load balancer, the nodes, the gateways and Redis.
 
 ### How a scratch run proves the cluster's telemetry
 

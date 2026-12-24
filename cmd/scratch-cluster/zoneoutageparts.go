@@ -133,6 +133,8 @@ func (z *zoneOutage) inOutage(api, kind, plural, name string, rest map[string]an
 	return kubeApply{base + "/namespaces/" + outageNamespace + "/" + plural + "/" + name, obj}
 }
 
+func inZone(zone string) map[string]string { return map[string]string{components.ZoneLabel: zone} }
+
 func appLabels(app string) map[string]string { return map[string]string{appLabel: app} }
 
 // outagePod is the spec of a pod that meets the restricted standard; extra sets further fields of its one container.
@@ -234,9 +236,9 @@ const (
 	fromPodOutbound = "outbound"
 )
 
-// readerScript prints one line for each read, which readerReads takes apart: the mark, the start in milliseconds, what
-// it read, the milliseconds it took, curl's exit and curl's words, the HTTP status last.
-func (z *zoneOutage) readerScript() string {
+// askFunction prints one line for each read, which readerReads takes apart: the mark, the start in milliseconds, what it
+// read, the milliseconds it took, curl's exit and curl's words, the HTTP status last.
+func (z *zoneOutage) askFunction() string {
 	return fmt.Sprintf(`ask() {
   local what=$1 from said ended
   shift
@@ -245,13 +247,17 @@ func (z *zoneOutage) readerScript() string {
   ended=$?
   echo "%s $from $what $(($(date +%%s%%3N) - from)) $ended" $said
 }
-while :; do
+`, int(z.times.readLimit.Seconds()), readerMark)
+}
+
+func (z *zoneOutage) readerScript() string {
+	return z.askFunction() + fmt.Sprintf(`while :; do
   ask %s http://%s/ &
   ask %s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt https://kubernetes.default.svc/readyz &
   ask %s %s/ &
   sleep %g
 done
-`, int(z.times.readLimit.Seconds()), readerMark, fromPodPage, outagePage, fromPodAPI, fromPodOutbound, z.in.platform, z.times.every.Seconds())
+`, fromPodPage, outagePage, fromPodAPI, fromPodOutbound, z.in.platform, z.times.every.Seconds())
 }
 
 // readerReads takes a reader pod's log apart; the page needs its 200, and of the API and the outside any answer but a
@@ -374,6 +380,9 @@ type kubeObject struct {
 			Name      string `json:"name"`
 		} `json:"claimRef"`
 		NodeAffinity json.RawMessage `json:"nodeAffinity"`
+		Containers   []struct {
+			Name string `json:"name"`
+		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
 		Phase         string          `json:"phase"`
@@ -398,6 +407,18 @@ func (o kubeObject) readySince() time.Time {
 	return time.Time{}
 }
 
+// ended tells a pod whose containers ran to their end, well or not.
+func (o kubeObject) ended() bool { return o.Status.Phase == "Succeeded" || o.Status.Phase == "Failed" }
+
+func (o kubeObject) runs(container string) bool {
+	for _, c := range o.Spec.Containers {
+		if c.Name == container {
+			return true
+		}
+	}
+	return false
+}
+
 func (o kubeObject) key() string { return o.Metadata.Namespace + "/" + o.Metadata.Name }
 
 // spreads tells a Deployment or StatefulSet that asks for one instance in each location.
@@ -415,8 +436,9 @@ func (o kubeObject) controller() string {
 	return ""
 }
 
-// clusterParts are the cluster's nodes by zone, its pods and its Leases at one moment.
+// clusterParts are the cluster's nodes, their zones, its pods and its Leases at one moment.
 type clusterParts struct {
+	nodes  []kubeObject
 	zones  map[string]string
 	pods   []kubeObject
 	leases []kubeObject
@@ -433,24 +455,21 @@ func (z *zoneOutage) list(ctx context.Context, path string) ([]kubeObject, error
 	return found.Items, err
 }
 
-func (z *zoneOutage) nodeZones(ctx context.Context) (map[string]string, error) {
-	nodes, err := z.list(ctx, "/api/v1/nodes")
-	if err != nil {
-		return nil, err
-	}
+func zonesOf(nodes []kubeObject) map[string]string {
 	zones := map[string]string{}
 	for _, n := range nodes {
 		zones[n.Metadata.Name] = n.Metadata.Labels[components.ZoneLabel]
 	}
-	return zones, nil
+	return zones
 }
 
 func (z *zoneOutage) readParts(ctx context.Context) (clusterParts, error) {
 	var parts clusterParts
 	var err error
-	if parts.zones, err = z.nodeZones(ctx); err != nil {
+	if parts.nodes, err = z.list(ctx, "/api/v1/nodes"); err != nil {
 		return parts, err
 	}
+	parts.zones = zonesOf(parts.nodes)
 	if parts.pods, err = z.list(ctx, "/api/v1/pods"); err != nil {
 		return parts, err
 	}
@@ -458,9 +477,16 @@ func (z *zoneOutage) readParts(ctx context.Context) (clusterParts, error) {
 	return parts, err
 }
 
-func (p clusterParts) zonesBut(location string) []string {
-	zones := slices.Compact(slices.Sorted(maps.Values(p.zones)))
-	return slices.DeleteFunc(zones, func(zone string) bool { return zone == location || zone == "" })
+// zonesKept are the zones in which a node stays on without what l switches off.
+func (p clusterParts) zonesKept(l loss) []string {
+	var kept []string
+	for node, zone := range p.zones {
+		if zone != "" && l.keeps(node, zone) {
+			kept = append(kept, zone)
+		}
+	}
+	slices.Sort(kept)
+	return slices.Compact(kept)
 }
 
 // holderZone is the zone of the pod or node a Lease's holder names; a holder is that name, often with a suffix of its
@@ -563,7 +589,7 @@ func spreadParts(deployments, statefulSets, pods []kubeObject, zones map[string]
 }
 
 func (z *zoneOutage) readSpreadParts(ctx context.Context) ([]spreadPart, error) {
-	zones, err := z.nodeZones(ctx)
+	nodes, err := z.list(ctx, "/api/v1/nodes")
 	if err != nil {
 		return nil, err
 	}
@@ -573,7 +599,7 @@ func (z *zoneOutage) readSpreadParts(ctx context.Context) ([]spreadPart, error) 
 			return nil, err
 		}
 	}
-	return spreadParts(lists[0], lists[1], lists[2], zones), nil
+	return spreadParts(lists[0], lists[1], lists[2], zonesOf(nodes)), nil
 }
 
 // readSpread prints the ready pods in each location of every part that asks for one there. With strict a part that lacks
@@ -692,9 +718,11 @@ func (z *zoneOutage) repositoryFile(path string) string {
 	return "/repos/" + clusterrepo.For(z.in.githubOwner, string(z.in.label)).FullName() + "/contents/" + path
 }
 
-// outage is one location switched off, with what ran before.
+// outage is one location, or one part alone, switched off, with what ran before.
 type outage struct {
-	z           *zoneOutage
+	z    *zoneOutage
+	loss loss
+	// location is what the readings call the loss.
 	location    string
 	remaining   []string
 	before      clusterParts
@@ -703,34 +731,47 @@ type outage struct {
 	// routeGone is set when the outbound route led through a gateway that is off now.
 	routeGone bool
 	began     time.Time
-	// mark ends the name of each object this outage makes, so no reading passes on an earlier one's.
-	mark string
+	mark      string
 }
 
-func (o *outage) name(what string) string { return what + "-" + o.location + "-" + o.mark }
+func (o *outage) name(what string) string { return what + "-" + o.mark }
 
 func (o *outage) since(at time.Time) string { return seconds(max(at.Sub(o.began), 0)) }
 
-// read takes every reading of the outage side by side and returns once each has ended, no sooner than outageAtLeast.
+// read takes every reading of the outage side by side and returns once each has ended, no sooner than the loss's least.
 func (o *outage) read(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, o.z.times.outageMost)
 	defer cancel()
-	var readings sync.WaitGroup
-	readings.Go(func() { _ = askAgain(ctx, o.z.times.outageAtLeast) })
-	o.readRoute()
-	readings.Go(func() { o.readLeaders(ctx) })
-	readings.Go(func() { o.readLonePods(ctx) })
+	throughout, ended := context.WithCancel(ctx)
+	var heartbeats, readings sync.WaitGroup
+	heartbeats.Go(func() { o.readHeartbeats(throughout) })
+	readings.Go(func() { _ = askAgain(ctx, o.loss.least) })
 	for _, zone := range o.remaining {
 		readings.Go(func() { o.readNewPod(ctx, zone) })
 	}
-	o.works(ctx, &readings, "opening a new sealed secret", false, o.openSealedSecret)
-	o.works(ctx, &readings, "making a new volume for a pod in "+o.remaining[0], false, o.makeVolume)
-	o.works(ctx, &readings, "Argo CD syncing one change", true, o.syncChange)
-	o.works(ctx, &readings, "issuing a certificate", false, o.issueCertificate)
+	if !o.loss.alone() {
+		o.readLocation(ctx, &readings)
+	}
+	readings.Wait()
+	ended()
+	heartbeats.Wait()
+}
+
+// readLocation reads what the location held besides its nodes, and what the supporting parts do without it.
+func (o *outage) readLocation(ctx context.Context, readings *sync.WaitGroup) {
+	o.readRoute()
+	readings.Go(func() { o.readLeaders(ctx) })
+	readings.Go(func() { o.readLonePods(ctx) })
+	readings.Go(func() {
+		o.z.readGatewayPorts(ctx, o.name("gateway-port"), o.remaining[0], o.location, "while "+o.location+" was off")
+	})
+	o.works(ctx, readings, "opening a new sealed secret", false, o.openSealedSecret)
+	o.works(ctx, readings, "making a new volume for a pod in "+o.remaining[0], false, o.makeVolume)
+	o.works(ctx, readings, "Argo CD syncing one change", true, o.syncChange)
+	o.works(ctx, readings, "issuing a certificate", false, o.issueCertificate)
 	if o.z.in.harbor {
 		readings.Go(func() { o.readHarbor(ctx) })
 	}
-	readings.Wait()
 }
 
 // errNoCommit marks a change that never reached the cluster repository, so the part that syncs it had nothing to do.
@@ -758,7 +799,7 @@ func (o *outage) works(ctx context.Context, readings *sync.WaitGroup, what strin
 func (o *outage) readNewPod(ctx context.Context, zone string) {
 	name := o.name("new-pod-in-" + zone)
 	pod := outagePod(o.z.in.toolsImage, []string{"sleep", "infinity"}, nil)
-	pod["nodeSelector"], pod["terminationGracePeriodSeconds"] = map[string]string{components.ZoneLabel: zone}, 0
+	pod["nodeSelector"], pod["terminationGracePeriodSeconds"] = inZone(zone), 0
 	err := o.z.put(ctx, o.z.inOutage("v1", "Pod", "pods", name, map[string]any{"spec": pod}))
 	var runs time.Time
 	if err == nil {
@@ -867,7 +908,7 @@ func (o *outage) makeVolume(ctx context.Context) error {
 	pod := outagePod(o.z.in.toolsImage, []string{"bash", "-c", "echo kept >/data/kept && [[ $(</data/kept) == kept ]]"},
 		map[string]any{"volumeMounts": []any{map[string]any{"name": "data", "mountPath": "/data"}}})
 	pod["volumes"] = []any{map[string]any{"name": "data", "persistentVolumeClaim": map[string]any{"claimName": name}}}
-	pod["nodeSelector"], pod["restartPolicy"] = map[string]string{components.ZoneLabel: o.remaining[0]}, "Never"
+	pod["nodeSelector"], pod["restartPolicy"] = inZone(o.remaining[0]), "Never"
 	if err := o.z.put(ctx,
 		o.z.inOutage("v1", "PersistentVolumeClaim", "persistentvolumeclaims", name, map[string]any{"spec": map[string]any{
 			"accessModes": []string{"ReadWriteOnce"}, "resources": map[string]any{"requests": map[string]string{"storage": "16Mi"}}}}),
@@ -877,7 +918,7 @@ func (o *outage) makeVolume(ctx context.Context) error {
 	phase := ""
 	if err := o.z.follow(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods"+named(name), func(p kubeObject) bool {
 		phase = p.Status.Phase
-		return phase == "Succeeded" || phase == "Failed"
+		return p.ended()
 	}); err != nil {
 		return err
 	}
@@ -1015,35 +1056,50 @@ func (o *outage) judge(what string, reads []timedRead, mustAnswer bool) {
 
 // readFromPods judges what the readers in the other locations saw, from their logs.
 func (o *outage) readFromPods(ctx context.Context) {
-	what := "the page and the API from a pod in another location while " + o.location + " was off"
-	pods, err := o.z.list(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods?labelSelector="+url.QueryEscape(appLabel+"="+outageReader))
-	if err != nil {
-		o.z.results.notTaken(what, err.Error())
-		return
-	}
 	for _, zone := range o.remaining {
-		i := slices.IndexFunc(pods, func(p kubeObject) bool { return o.before.zones[p.Spec.NodeName] == zone && p.ready() })
-		if i < 0 {
-			o.z.results.notTaken(what, "no reader is ready in "+zone)
+		reads, err := o.podReads(ctx, zone)
+		if err != nil {
+			o.z.results.notTaken("the page and the API from a pod in "+zone+" while "+o.location+" was off", err.Error())
 			continue
 		}
-		var log string
-		if err := o.z.a.get(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods/"+pods[i].Metadata.Name+"/log?sinceTime="+
-			url.QueryEscape(o.began.Add(-readerLead).UTC().Format(time.RFC3339)), &log); err != nil {
-			o.z.results.notTaken(what, "the reader in "+zone+": "+err.Error())
-			continue
-		}
-		reads := readerReads(log)
 		for _, read := range []struct{ key, what string }{{fromPodPage, "the page"}, {fromPodAPI, "the API"}, {fromPodOutbound, "the outside"}} {
 			said := read.what + " from a pod in " + zone
-			logged := reads[read.key]
-			slices.SortStableFunc(logged, func(a, b timedRead) int { return a.at.Compare(b.at) })
-			since := slices.IndexFunc(logged, func(r timedRead) bool { return !r.at.Before(o.began) })
-			if since < 0 || firstAnswerAfter(logged[:since], time.Time{}).IsZero() {
-				o.z.results.notTaken(said+" while "+o.location+" was off", "the reader logged no answer of it before the outage and a read since")
+			since, err := o.sinceItBegan(reads[read.key])
+			if err != nil {
+				o.z.results.notTaken(said+" while "+o.location+" was off", err.Error())
 				continue
 			}
-			o.judge(said, logged[since:], read.key != fromPodOutbound)
+			o.judge(said, since, read.key != fromPodOutbound)
 		}
 	}
+}
+
+// podReads are what a reader in zone logged, from shortly before the outage on.
+func (o *outage) podReads(ctx context.Context, zone string) (map[string][]timedRead, error) {
+	pods, err := o.z.list(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods?labelSelector="+url.QueryEscape(appLabel+"="+outageReader))
+	if err != nil {
+		return nil, err
+	}
+	i := slices.IndexFunc(pods, func(p kubeObject) bool {
+		return o.before.zones[p.Spec.NodeName] == zone && p.Spec.NodeName != o.loss.node && p.ready()
+	})
+	if i < 0 {
+		return nil, errors.New("no reader is ready in " + zone)
+	}
+	var log string
+	if err := o.z.a.get(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods/"+pods[i].Metadata.Name+"/log?sinceTime="+
+		url.QueryEscape(o.began.Add(-readerLead).UTC().Format(time.RFC3339)), &log); err != nil {
+		return nil, fmt.Errorf("the reader in %s: %w", zone, err)
+	}
+	return readerReads(log), nil
+}
+
+// sinceItBegan are the reads since the outage began, of a target the reader reached before.
+func (o *outage) sinceItBegan(logged []timedRead) ([]timedRead, error) {
+	slices.SortStableFunc(logged, func(a, b timedRead) int { return a.at.Compare(b.at) })
+	since := slices.IndexFunc(logged, func(r timedRead) bool { return !r.at.Before(o.began) })
+	if since < 0 || firstAnswerAfter(logged[:since], time.Time{}).IsZero() {
+		return nil, errors.New("the reader logged no answer of it before the outage and a read since")
+	}
+	return logged[since:], nil
 }

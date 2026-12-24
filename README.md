@@ -11466,6 +11466,88 @@ When a count is not zero, the teardown fails and keeps
 delete the cluster. Read the error, fix what it names, and run the teardown
 again with the same label until every count reads zero.
 
+### How a scratch run measures the loss of a location
+
+A cluster with a node and a web entrance in each of the three locations should
+keep serving its visitors while one location is gone. A web entrance is an
+ingress load balancer, and visitors arrive through one in each location. With
+`-zone-outage-check`, a scratch run switches each location off in turn and
+prints what the cluster's visitors and its own pods notice. With
+`-way-back-check`, a run reads what happens when a cluster goes back to an
+older commit.
+
+Three runs under one label take every reading. The variables are those of
+[the scratch run itself](#how-you-prove-a-component-change-on-a-scratch-cluster),
+with `before` and `before_image` for the commit before the change:
+
+```bash
+cd cmd/scratch-cluster
+go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location
+go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -every-location -zone-outage-check
+go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location -way-back-check
+```
+
+Both flags need `-every-location`, and a run takes one of them. Add
+`-harbor-on-disk` to all three runs to read Harbor during each outage too.
+
+The check puts one small page on the cluster, in the namespace
+`zone-outage-check`, with an instance in each location. A reader pod runs beside
+it on every node. The namespace has a network policy of its own, and the check
+changes none of the cluster's. What that leaves out of a reader's reach is
+reported as not taken.
+
+The run with `-zone-outage-check` takes its readings in this order:
+
+1. During the whole update, it reads the page every second through every web
+   entrance, over HTTP and HTTPS, and the cluster's API every second. An
+   entrance the update adds is read from its first answer on.
+2. Once the cluster stands, it prints the ready pods in each location of every
+   Deployment and StatefulSet that asks for three instances.
+3. It switches off the public side of one entrance for two minutes and
+   switches it on again. It prints how long the entrance still let visitors in,
+   and whether it kept its addresses.
+4. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
+   of `hel1`. Each outage lasts at least three minutes and at most twelve. The
+   next location goes only once every node is Ready and the kit reads the
+   cluster whole again, for which it allows 30 minutes.
+
+During each outage it reads the page and the API from outside and from a pod in
+each other location. It times how long a new pod takes to run, and when the
+outbound route and each part with one active instance have moved. It also asks
+the supporting parts for one piece of work each: opening a new sealed secret,
+making a volume, syncing one change through Argo CD, and issuing a certificate.
+With Harbor on, it pushes and pulls one layer. It prints the ready pods in each
+location before it switches the location on, and again once the parts have
+all their instances back, for which it allows ten minutes.
+
+A reading that finds a problem starts with `FAILED:`, one the run could not
+take with `NOT TAKEN:`, and either ends the run with exit status 1. The table
+says which findings fail the run.
+
+| Fails the run | Is printed only |
+|---|---|
+| One failed read of the page during the update | A read slower than two seconds, and a failed read of the API during the update |
+| The page or the API silent for the last three reads of an outage | A shorter silence, with its time and length |
+| No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
+| A part of three without a ready instance in each location after the update | The same count during an outage and after it |
+| An entrance that comes back with another address, or not at all | An outbound route, or a single active instance, that does not move |
+| A cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
+
+The run with `-way-back-check` first deletes the entrances outside `fsn1`. It
+then takes the readings of an update while the kit goes to the older commit, and
+prints how that ends. A refusal by the older kit is a reading, so it fails
+nothing.
+
+The check touches only resources that carry the cluster's own labels. The jump
+host and the stand-in stay on, because the readings go through them, and both
+are in `fsn1`. The cluster API's own load balancer stays on too. The outage of
+`fsn1` is therefore less than the loss of that whole location. When a run is
+killed during an outage, the next run with either flag first switches on what it
+left off, which it reads from `zone-outage-off.json` in the run's directory.
+
+The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
+the cluster is in `cmd/scratch-cluster/zoneoutageparts.go`.
+
 ### How a scratch run proves the cluster's telemetry
 
 With `-telemetry`, a scratch run shows that log lines and metrics arrive from

@@ -415,7 +415,12 @@ func (a *access) watchJob(ctx context.Context, namespace, name string, within ti
 // watch follows the object called name in the collection at path until ended says it ended or within passes.
 func (a *access) watch(ctx context.Context, path, what, name string, within time.Duration,
 	ended func(object json.RawMessage) (bool, error)) error {
-	path += fmt.Sprintf("?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d", url.QueryEscape(name), int(within.Seconds()))
+	return a.stream(ctx, path+fmt.Sprintf("?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d", url.QueryEscape(name), int(within.Seconds())),
+		what, ended)
+}
+
+// stream hands ended each object the watch at path sends, until ended says it is done.
+func (a *access) stream(ctx context.Context, path, what string, ended func(object json.RawMessage) (bool, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
 		return err

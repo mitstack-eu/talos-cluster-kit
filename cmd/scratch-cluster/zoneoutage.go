@@ -1,0 +1,952 @@
+package main
+
+import (
+	"context"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/netip"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+)
+
+const (
+	outageStateFile = "zone-outage-off.json"
+	builtFile       = "built-commits.json"
+	defaultRoute    = "0.0.0.0/0"
+	// entrancesEvery is how many reads pass between two looks for a new entrance, since each look spends a call of the
+	// account's rate limit.
+	entrancesEvery = 30
+	// silentReads is how many reads in a row go unanswered at an outage's end before the page or the API counts as gone.
+	silentReads = 3
+)
+
+// outageTimes are the check's rhythm and its limits.
+type outageTimes struct {
+	every, readLimit, slow    time.Duration
+	retry, routeEvery         time.Duration
+	firstAnswer               time.Duration
+	entranceOff               time.Duration
+	outageAtLeast, outageMost time.Duration
+	recoverMost, settleMost   time.Duration
+}
+
+var scratchOutageTimes = outageTimes{
+	every: time.Second, readLimit: 10 * time.Second, slow: 2 * time.Second,
+	retry: time.Second, routeEvery: 5 * time.Second,
+	firstAnswer: 5 * time.Minute,
+	entranceOff: 2 * time.Minute,
+	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
+	outageAtLeast: 3 * time.Minute, outageMost: 12 * time.Minute,
+	recoverMost: 30 * time.Minute, settleMost: 10 * time.Minute,
+}
+
+// checkOutageFlags refuses the combinations of the two outage flags no run can take.
+func checkOutageFlags(in inputs) []string {
+	var refusals []string
+	if in.zoneOutage && in.wayBack {
+		refusals = append(refusals, "-zone-outage-check reads the way forward and -way-back-check the way back, so a run takes one of them")
+	}
+	if (in.zoneOutage || in.wayBack) && !in.everyLocation {
+		refusals = append(refusals, "-zone-outage-check and -way-back-check need a worker in each location, so they take -every-location beside them")
+	}
+	return refusals
+}
+
+func outageRunArgs(in inputs) []string {
+	var args []string
+	if in.zoneOutage {
+		args = append(args, "-zone-outage-check")
+	}
+	if in.wayBack {
+		args = append(args, "-way-back-check")
+	}
+	return args
+}
+
+// builtCommits are the commit the run's cluster last stood at and the one a run last began to build on it.
+type builtCommits struct {
+	Stands string `json:"stands"`
+	Began  string `json:"began"`
+}
+
+// noUpdateTo says why a run to commit is no whole Update, and is empty when it is one.
+func (b builtCommits) noUpdateTo(commit string) string {
+	switch {
+	case b.Stands == "":
+		return "no earlier run left a standing cluster to update"
+	case b.Stands == commit:
+		return "the cluster already stands at " + commit
+	case b.Began == commit:
+		return "an earlier run already began this Update, so its first part went unread"
+	}
+	return ""
+}
+
+// beginCommit records that a run begins to build commit and returns what was recorded before it.
+func beginCommit(dir, commit string) (builtCommits, error) {
+	file := filepath.Join(dir, builtFile)
+	before, err := readJSON[builtCommits](file)
+	if err != nil {
+		return before, err
+	}
+	return before, writeJSON(file, builtCommits{Stands: before.Stands, Began: commit})
+}
+
+func standsAt(dir, commit string) error {
+	return writeJSON(filepath.Join(dir, builtFile), builtCommits{Stands: commit, Began: commit})
+}
+
+// outageResults prints each reading as it comes and keeps those that fail the run.
+type outageResults struct {
+	mu       sync.Mutex
+	say      func(string, ...any)
+	problems []string
+}
+
+func (r *outageResults) reading(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.say(format, args...)
+}
+
+func (r *outageResults) failed(format string, args ...any) {
+	r.keep("FAILED: ", fmt.Sprintf(format, args...))
+}
+
+func (r *outageResults) notTaken(what, why string) {
+	r.keep("NOT TAKEN: ", what+": "+why)
+}
+
+func (r *outageResults) keep(mark, problem string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.say("%s", mark+problem)
+	r.problems = append(r.problems, mark+problem)
+}
+
+func (r *outageResults) err() error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.problems) == 0 {
+		return nil
+	}
+	return fmt.Errorf("the outage readings hold %d problems:\n  %s", len(r.problems), strings.Join(r.problems, "\n  "))
+}
+
+// zoneOutage reads what a cluster's visitors and its own pods notice of an Update, of a lost entrance and of a lost
+// location; a nil one belongs to a run that asked for none of it.
+type zoneOutage struct {
+	in   inputs
+	hc   *hcloud.Client
+	gh   gitHub
+	open func(context.Context) (*access, error)
+	dial func(ctx context.Context, network, address string) (net.Conn, error)
+	// publicRoots verify Harbor's own certificate; nil takes the workstation's.
+	publicRoots *x509.CertPool
+	times       outageTimes
+	dir         string
+	results     outageResults
+
+	a       *access
+	page    pageCertificate
+	watched *watch
+	boots   map[string]string
+	// began is set once the reads of an Update run, so a run that failed before them never reads as a way back.
+	began bool
+}
+
+func newZoneOutage(in inputs, hc *hcloud.Client, dir string) *zoneOutage {
+	if !in.zoneOutage && !in.wayBack {
+		return nil
+	}
+	return &zoneOutage{in: in, hc: hc, gh: newGitHub(in), dir: dir, times: scratchOutageTimes, results: outageResults{say: say},
+		open: func(ctx context.Context) (*access, error) { return openAccess(ctx, in) },
+		dial: (&net.Dialer{}).DialContext}
+}
+
+func utc(at time.Time) string { return at.UTC().Format("15:04:05") + " UTC" }
+
+func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
+
+// start switches on what a killed run left off, and begins the reads of an Update before the kit's first call.
+func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
+	if z == nil {
+		return nil
+	}
+	if err := z.switchOn(ctx); err != nil {
+		return fmt.Errorf("switching on what an earlier outage left off: %w", err)
+	}
+	if why := built.noUpdateTo(z.in.commit); why != "" {
+		z.results.notTaken("the reads during a whole Update", why)
+		return nil
+	}
+	a, err := z.open(ctx)
+	if err != nil {
+		return err
+	}
+	z.a = z.fresh(a)
+	z.a.tunnel = a.tunnel
+	if err := z.putPage(ctx); err != nil {
+		return err
+	}
+	if z.in.wayBack {
+		if err := z.deleteAddedEntrances(ctx); err != nil {
+			return err
+		}
+	}
+	if z.boots, err = z.bootIDs(ctx); err != nil {
+		return err
+	}
+	z.watched = z.startWatch(ctx)
+	if silent := z.watched.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
+		z.watched.stop()
+		z.watched = nil
+		z.results.notTaken("the reads during a whole Update", "before the Update began, "+silent)
+		return nil
+	}
+	z.results.reading("reading the page and the API every %s from %s, while the cluster goes from %s to %s",
+		z.times.every, utc(time.Now()), built.Stands, z.in.commit)
+	z.began = true
+	return nil
+}
+
+// updated ends the reads of the Update and judges them: a failed page read fails the run, a slow one is printed.
+func (z *zoneOutage) updated(ctx context.Context) {
+	if z == nil {
+		return
+	}
+	if z.watched != nil {
+		z.watched.stop()
+		z.sayBoots(ctx)
+		for _, what := range z.watched.names() {
+			lines, unanswered := describeReads(what, sinceFirstAnswer(z.watched.of(what, time.Time{})), z.times.slow)
+			for _, line := range lines {
+				z.results.reading("during the Update, %s", line)
+			}
+			if unanswered > 0 && strings.HasPrefix(what, pageReads) && !z.in.wayBack {
+				z.results.failed("%d reads of %s went unanswered during the Update", unanswered, what)
+			}
+		}
+		z.watched = nil
+	}
+	if z.a != nil {
+		z.a.close()
+		z.a = nil
+	}
+}
+
+// end folds the readings into the run's result; the way back's own end, a refusal included, is a reading.
+func (z *zoneOutage) end(ctx context.Context, result error) error {
+	if z == nil {
+		return result
+	}
+	z.updated(ctx)
+	if z.in.wayBack && z.began && !errors.Is(result, context.Canceled) {
+		if result == nil {
+			z.results.reading("the way back ended with the cluster standing at %s", z.in.commit)
+		} else {
+			z.results.reading("the way back ended with: %v", result)
+		}
+		result = nil
+	}
+	return errors.Join(result, z.results.err())
+}
+
+// check takes one entrance out and puts it back, then switches each location off in turn, on a cluster that stands.
+func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, observe func(context.Context) (contract.Observation, error)) {
+	if z == nil || !z.in.zoneOutage {
+		return
+	}
+	if !stood {
+		z.results.notTaken("the outage of each location", "the cluster did not stand")
+		return
+	}
+	z.a = z.fresh(a)
+	defer func() { z.a = nil }()
+	if err := z.putPage(ctx); err != nil {
+		z.results.notTaken("the outage of each location", err.Error())
+		return
+	}
+	z.awaitSettled(ctx)
+	z.readSpread(ctx, "after the Update", true)
+	z.measureEntrance(ctx)
+	for i, location := range controlplane.Locations {
+		if !z.measureOutage(ctx, location, observe) {
+			for _, left := range controlplane.Locations[i+1:] {
+				z.results.notTaken("the outage of "+left, "the check stopped at "+location+", which did not end with a whole cluster")
+			}
+			return
+		}
+	}
+}
+
+// entrance is one ingress load balancer of the run's cluster, with what a visitor knows it by.
+type entrance struct {
+	id           int64
+	location     string
+	address      netip.Addr
+	address6     string
+	names        string
+	publicSideOn bool
+}
+
+func (e entrance) known() string {
+	return fmt.Sprintf("%s, %s and %s", e.address, e.address6, e.names)
+}
+
+func (z *zoneOutage) entrances(ctx context.Context) ([]entrance, error) {
+	selector := clusterSelector(z.in) + "," + controlplane.KeyRole + "=" + string(controlplane.RoleIngress)
+	balancers, err := z.hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
+	if err != nil {
+		return nil, fmt.Errorf("reading the cluster's web entrances: %w", err)
+	}
+	var found []entrance
+	for _, lb := range balancers {
+		if lb.Location == nil || !z.in.label.ownsHetznerResource(lb.Labels) {
+			continue
+		}
+		address, _ := netip.AddrFromSlice(lb.PublicNet.IPv4.IP)
+		found = append(found, entrance{id: lb.ID, location: lb.Location.Name, address: address.Unmap(),
+			address6: lb.PublicNet.IPv6.IP.String(), publicSideOn: lb.PublicNet.Enabled,
+			names: strings.TrimSpace("the reverse names " + lb.PublicNet.IPv4.DNSPtr + " " + lb.PublicNet.IPv6.DNSPtr)})
+	}
+	slices.SortFunc(found, func(a, b entrance) int { return strings.Compare(a.location, b.location) })
+	return found, nil
+}
+
+// deleteAddedEntrances deletes the entrances outside the gateways' first location, which the older commit never made.
+func (z *zoneOutage) deleteAddedEntrances(ctx context.Context) error {
+	found, err := z.entrances(ctx)
+	if err != nil {
+		return err
+	}
+	var deleted []string
+	for _, e := range found {
+		if e.location == controlplane.GatewayLocation {
+			continue
+		}
+		if _, err := z.hc.LoadBalancer.Delete(ctx, &hcloud.LoadBalancer{ID: e.id}); err != nil {
+			return fmt.Errorf("deleting the web entrance in %s: %w", e.location, err)
+		}
+		deleted = append(deleted, e.location)
+	}
+	if len(deleted) == 0 {
+		z.results.notTaken("the way back with the added entrances deleted", "the cluster has none")
+		return nil
+	}
+	z.results.reading("deleted the web entrances in %s", strings.Join(deleted, " and "))
+	return nil
+}
+
+// switchedOff is what the check switched off, kept on disk so a later run switches on what a killed one left off.
+type switchedOff struct {
+	Location  string  `json:"location"`
+	Servers   []int64 `json:"servers"`
+	Entrances []int64 `json:"entrances"`
+}
+
+func (z *zoneOutage) offFile() string { return filepath.Join(z.dir, outageStateFile) }
+
+// partsIn are the run's cluster servers and entrances in location; the jump host and the stand-in carry the run's own
+// label instead of the cluster's, and the readings go through them.
+func (z *zoneOutage) partsIn(ctx context.Context, location string) (switchedOff, []*hcloud.Server, error) {
+	off := switchedOff{Location: location}
+	servers, err := z.hc.Server.AllWithOpts(ctx, hcloud.ServerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(z.in)}})
+	if err != nil {
+		return off, nil, fmt.Errorf("reading the cluster's servers: %w", err)
+	}
+	servers = slices.DeleteFunc(servers, func(s *hcloud.Server) bool {
+		_, runsReadings := s.Labels[loopLabel]
+		return runsReadings || !z.in.label.ownsHetznerResource(s.Labels) || s.Location == nil || s.Location.Name != location
+	})
+	for _, s := range servers {
+		off.Servers = append(off.Servers, s.ID)
+	}
+	found, err := z.entrances(ctx)
+	if err != nil {
+		return off, nil, err
+	}
+	for _, e := range found {
+		if e.location == location {
+			off.Entrances = append(off.Entrances, e.id)
+		}
+	}
+	return off, servers, nil
+}
+
+func (z *zoneOutage) switchOff(ctx context.Context, off switchedOff) error {
+	if err := writeJSON(z.offFile(), off); err != nil {
+		return err
+	}
+	var actions []*hcloud.Action
+	for _, id := range off.Entrances {
+		action, _, err := z.hc.LoadBalancer.DisablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
+		if err != nil {
+			return fmt.Errorf("switching off the public side of the load balancer %d: %w", id, err)
+		}
+		actions = append(actions, action)
+	}
+	for _, id := range off.Servers {
+		action, _, err := z.hc.Server.Poweroff(ctx, &hcloud.Server{ID: id})
+		if err != nil {
+			return fmt.Errorf("switching off the server %d: %w", id, err)
+		}
+		actions = append(actions, action)
+	}
+	return z.hc.Action.WaitFor(ctx, actions...)
+}
+
+// switchOn switches on all the state file names, one that Hetzner no longer holds aside, and works on through an
+// interrupt, since a run must not leave a cluster half off.
+func (z *zoneOutage) switchOn(ctx context.Context) error {
+	off, err := readJSON[switchedOff](z.offFile())
+	if err != nil || len(off.Servers)+len(off.Entrances) == 0 {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), z.times.recoverMost)
+	defer cancel()
+	var actions []*hcloud.Action
+	var errs []error
+	started := func(action *hcloud.Action, what string, id int64, err error) {
+		switch {
+		case err == nil:
+			actions = append(actions, action)
+		case !hcloud.IsError(err, hcloud.ErrorCodeNotFound):
+			errs = append(errs, fmt.Errorf("switching on the %s %d: %w", what, id, err))
+		}
+	}
+	for _, id := range off.Servers {
+		action, _, err := z.hc.Server.Poweron(ctx, &hcloud.Server{ID: id})
+		started(action, "server", id, err)
+	}
+	for _, id := range off.Entrances {
+		action, _, err := z.hc.LoadBalancer.EnablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
+		started(action, "public side of the load balancer", id, err)
+	}
+	if err := errors.Join(append(errs, z.hc.Action.WaitFor(ctx, actions...))...); err != nil {
+		return err
+	}
+	return os.Remove(z.offFile())
+}
+
+// measureEntrance takes the public side of one added entrance away for a while and puts it back.
+func (z *zoneOutage) measureEntrance(ctx context.Context) {
+	const what = "one web entrance taken out"
+	found, err := z.entrances(ctx)
+	if err != nil {
+		z.results.notTaken(what, err.Error())
+		return
+	}
+	i := slices.IndexFunc(found, func(e entrance) bool { return e.location != controlplane.GatewayLocation && e.publicSideOn })
+	if i < 0 {
+		z.results.notTaken(what, "the cluster has no web entrance outside "+controlplane.GatewayLocation)
+		return
+	}
+	taken := found[i]
+	w := z.startWatch(ctx)
+	defer w.stop()
+	if silent := w.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
+		z.results.notTaken(what, "before it was taken out, "+silent)
+		return
+	}
+	offAt := time.Now()
+	err = z.switchOff(ctx, switchedOff{Location: taken.location, Entrances: []int64{taken.id}})
+	if err == nil {
+		err = askAgain(ctx, z.times.entranceOff)
+	}
+	backAt := time.Now()
+	if err := errors.Join(err, z.switchOn(ctx)); err != nil {
+		z.results.notTaken(what, err.Error())
+		return
+	}
+	for _, port := range entrancePorts {
+		reads := w.of(port.through(taken.location), offAt)
+		through, back := answeredBetween(reads, offAt, backAt), firstAnswerAfter(reads, backAt)
+		if through.IsZero() {
+			z.results.reading("no visitor got through the entrance in %s over %s once it was off", taken.location, port.scheme)
+		} else {
+			z.results.reading("the entrance in %s still let a visitor in over %s %s after it was switched off",
+				taken.location, port.scheme, seconds(through.Sub(offAt)))
+		}
+		if back.IsZero() {
+			back = w.awaitAnswer(ctx, port.through(taken.location), backAt, z.times.firstAnswer)
+		}
+		if back.IsZero() {
+			z.results.failed("the entrance in %s did not answer over %s within %s of being switched on again",
+				taken.location, port.scheme, z.times.firstAnswer)
+			continue
+		}
+		z.results.reading("the entrance in %s answered over %s %s after it was switched on again", taken.location, port.scheme,
+			seconds(back.Sub(backAt)))
+	}
+	after, err := z.entrances(ctx)
+	if err != nil {
+		z.results.notTaken("the addresses of the entrance that was taken out", err.Error())
+		return
+	}
+	for _, e := range after {
+		if e.id == taken.id && e.known() == taken.known() {
+			z.results.reading("the entrance in %s kept %s", taken.location, taken.known())
+			return
+		}
+		if e.id == taken.id {
+			z.results.failed("the entrance in %s had %s and came back with %s", taken.location, taken.known(), e.known())
+			return
+		}
+	}
+	z.results.failed("the entrance in %s was gone after it was switched on again", taken.location)
+}
+
+// measureOutage switches location off, reads what goes on without it, switches it on again, and reports whether the
+// cluster became whole.
+func (z *zoneOutage) measureOutage(ctx context.Context, location string, observe func(context.Context) (contract.Observation, error)) bool {
+	what := "the outage of " + location
+	refused := func(err error) bool {
+		z.results.notTaken(what, err.Error())
+		return false
+	}
+	off, servers, err := z.partsIn(ctx, location)
+	if err != nil {
+		return refused(err)
+	}
+	if len(off.Servers) == 0 {
+		return refused(errors.New("the run has no server there"))
+	}
+	before, err := z.readParts(ctx)
+	if err != nil {
+		return refused(err)
+	}
+	remaining := before.zonesBut(location)
+	if len(remaining) == 0 {
+		return refused(errors.New("the cluster has no node anywhere else"))
+	}
+	route, err := z.routeGateway(ctx)
+	if err != nil {
+		return refused(err)
+	}
+	certificate, err := z.sealingCertificate(ctx)
+	if err != nil {
+		return refused(err)
+	}
+	w := z.startWatch(ctx)
+	defer w.stop()
+	if silent := w.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
+		return refused(errors.New("before it began, " + silent))
+	}
+
+	o := outage{z: z, location: location, remaining: remaining, before: before, certificate: certificate,
+		route: route, routeGone: gatewayAmong(servers, route), began: time.Now(), mark: strconv.FormatInt(time.Now().UnixNano(), 36)}
+	z.results.reading("switching off %d servers and %d web entrances in %s at %s", len(off.Servers), len(off.Entrances), location, utc(o.began))
+	err = z.switchOff(ctx, off)
+	if err == nil {
+		o.read(ctx)
+		z.readSpread(ctx, "while "+location+" is off", false)
+		o.readVisitors(w)
+		o.readFromPods(ctx)
+	} else {
+		z.results.notTaken(what, err.Error())
+	}
+
+	backAt := time.Now()
+	z.results.reading("switching %s on again at %s", location, utc(backAt))
+	if err := z.switchOn(ctx); err != nil {
+		z.results.failed("switching %s on again: %v", location, err)
+		return false
+	}
+	if err := z.awaitWhole(ctx, before, observe); err != nil {
+		z.results.failed("the cluster did not become whole again after the outage of %s: %v", location, err)
+		return false
+	}
+	if silent := w.awaitAnswered(ctx, backAt, z.times.firstAnswer); silent != "" {
+		z.results.failed("after the outage of %s, %s", location, silent)
+		return false
+	}
+	z.results.reading("the cluster was whole again %s after %s was switched on", seconds(time.Since(backAt)), location)
+	z.awaitSettled(ctx)
+	z.readSpread(ctx, "after "+location+" came back", false)
+	return true
+}
+
+// awaitWhole waits until every node that stood before is Ready and the kit reads the cluster present.
+func (z *zoneOutage) awaitWhole(ctx context.Context, before clusterParts, observe func(context.Context) (contract.Observation, error)) error {
+	ctx, cancel := context.WithTimeout(ctx, z.times.recoverMost)
+	defer cancel()
+	ready := map[string]bool{}
+	missing := func() []string {
+		var names []string
+		for name := range before.zones {
+			if !ready[name] {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return names
+	}
+	if err := z.follow(ctx, "/api/v1/nodes", func(n kubeObject) bool {
+		ready[n.Metadata.Name] = n.ready()
+		return len(missing()) == 0
+	}); err != nil {
+		return fmt.Errorf("the nodes %s are not Ready: %w", strings.Join(missing(), ", "), err)
+	}
+	last := "nothing yet"
+	for unanswered := 0; ; unanswered++ {
+		obs, err := observe(ctx)
+		switch {
+		case err != nil:
+			last = err.Error()
+		case obs.State == contract.Present:
+			return nil
+		default:
+			last = fmt.Sprintf("%s: %s", obs.State, obs.StatusDetail)
+		}
+		if err := askAgain(ctx, askDelay(nil, false, unanswered, 0)); err != nil {
+			return fmt.Errorf("the kit last read the cluster %s: %w", last, err)
+		}
+	}
+}
+
+// routeGateway is the address the cluster's outbound route leads through, and the zero address when it has none.
+func (z *zoneOutage) routeGateway(ctx context.Context) (netip.Addr, error) {
+	networks, err := z.hc.Network.AllWithOpts(ctx, hcloud.NetworkListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(z.in)}})
+	if err != nil {
+		return netip.Addr{}, fmt.Errorf("reading the cluster's outbound route: %w", err)
+	}
+	for _, network := range networks {
+		for _, route := range network.Routes {
+			if route.Destination != nil && route.Destination.String() == defaultRoute {
+				address, _ := netip.AddrFromSlice(route.Gateway)
+				return address.Unmap(), nil
+			}
+		}
+	}
+	return netip.Addr{}, nil
+}
+
+func gatewayAmong(servers []*hcloud.Server, gateway netip.Addr) bool {
+	return slices.ContainsFunc(servers, func(s *hcloud.Server) bool {
+		return slices.ContainsFunc(s.PrivateNet, func(n hcloud.ServerPrivateNet) bool {
+			address, _ := netip.AddrFromSlice(n.IP)
+			return address.IsValid() && address.Unmap() == gateway
+		})
+	})
+}
+
+// timedRead is one read of the page or the API; its problem is empty when it was answered.
+type timedRead struct {
+	at      time.Time
+	took    time.Duration
+	problem string
+}
+
+// journal keeps every read under what it read.
+type journal struct {
+	mu    sync.Mutex
+	reads map[string][]timedRead
+	grown chan struct{}
+}
+
+func newJournal() *journal {
+	return &journal{reads: map[string][]timedRead{}, grown: make(chan struct{})}
+}
+
+func (j *journal) add(what string, read timedRead) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.reads[what] = append(j.reads[what], read)
+	close(j.grown)
+	j.grown = make(chan struct{})
+}
+
+func (j *journal) grew() <-chan struct{} {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.grown
+}
+
+func (j *journal) names() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	names := make([]string, 0, len(j.reads))
+	for what := range j.reads {
+		names = append(names, what)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// of are the reads of what that started at from or later, in the order they started, since a slow one ends after its
+// successors.
+func (j *journal) of(what string, from time.Time) []timedRead {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	var found []timedRead
+	for _, read := range j.reads[what] {
+		if !read.at.Before(from) {
+			found = append(found, read)
+		}
+	}
+	slices.SortStableFunc(found, func(a, b timedRead) int { return a.at.Compare(b.at) })
+	return found
+}
+
+// sinceFirstAnswer leaves out the reads of an entrance before it first answered, since no visitor is sent there yet.
+func sinceFirstAnswer(reads []timedRead) []timedRead {
+	first := slices.IndexFunc(reads, func(r timedRead) bool { return r.problem == "" })
+	if first < 0 {
+		return reads
+	}
+	return reads[first:]
+}
+
+// answeredBetween is when the last read answered between from and to started, and the zero time when none was.
+func answeredBetween(reads []timedRead, from, to time.Time) time.Time {
+	var last time.Time
+	for _, r := range reads {
+		if r.problem == "" && r.at.After(from) && r.at.Before(to) {
+			last = r.at
+		}
+	}
+	return last
+}
+
+func firstAnswerAfter(reads []timedRead, from time.Time) time.Time {
+	for _, r := range reads {
+		if r.problem == "" && !r.at.Before(from) {
+			return r.at
+		}
+	}
+	return time.Time{}
+}
+
+// silentAtEnd tells a reading that stayed gone from one short miss.
+func silentAtEnd(reads []timedRead) bool {
+	if len(reads) < silentReads {
+		return true
+	}
+	return !slices.ContainsFunc(reads[len(reads)-silentReads:], func(r timedRead) bool { return r.problem == "" })
+}
+
+// describeReads is a line of totals, then a line for each span of failed reads, up to the next answered one, and for each
+// slow answer; it also counts the failed reads.
+func describeReads(what string, reads []timedRead, slow time.Duration) (lines []string, unanswered int) {
+	if len(reads) == 0 {
+		return []string{what + " was never read"}, 0
+	}
+	var spans []string
+	slowest := time.Duration(0)
+	for i := 0; i < len(reads); i++ {
+		r := reads[i]
+		if r.problem == "" {
+			slowest = max(slowest, r.took)
+			if r.took > slow {
+				spans = append(spans, fmt.Sprintf("%s answered slowly at %s, after %s", what, utc(r.at), seconds(r.took)))
+			}
+			continue
+		}
+		next := i
+		for next < len(reads) && reads[next].problem != "" {
+			next++
+		}
+		until, end := "and was still silent at the last read", reads[next-1].at
+		if next < len(reads) {
+			until, end = "until "+utc(reads[next].at), reads[next].at
+		}
+		spans = append(spans, fmt.Sprintf("%s went unanswered from %s %s, for %s and %d reads: %s",
+			what, utc(r.at), until, seconds(end.Sub(r.at)), next-i, r.problem))
+		unanswered += next - i
+		i = next - 1
+	}
+	total := fmt.Sprintf("%s: %d reads, %d unanswered, the slowest answer after %s", what, len(reads), unanswered, seconds(slowest))
+	return append([]string{total}, spans...), unanswered
+}
+
+type entrancePort struct {
+	scheme string
+	port   string
+}
+
+// pageReads starts the name of every read of the page from outside.
+const pageReads = "the page over "
+
+const apiReads = "the API from outside"
+
+var entrancePorts = []entrancePort{{"http", "80"}, {"https", "443"}}
+
+func (p entrancePort) through(location string) string {
+	return pageReads + p.scheme + " through " + location
+}
+
+// watch reads the page through every entrance over both ports, and the API, once a second until it is stopped.
+type watch struct {
+	*journal
+	z       *zoneOutage
+	cancel  context.CancelFunc
+	stopped chan struct{}
+
+	mu   sync.Mutex
+	open map[int64]entrance
+	// looked is false until the entrances were read once.
+	looked bool
+}
+
+// startWatch never waits for a read before the next one, so a slow answer delays no other read.
+func (z *zoneOutage) startWatch(ctx context.Context) *watch {
+	ctx, cancel := context.WithCancel(ctx)
+	w := &watch{journal: newJournal(), z: z, cancel: cancel, stopped: make(chan struct{}), open: map[int64]entrance{}}
+	a := *z.a
+	go func() {
+		defer close(w.stopped)
+		var reads sync.WaitGroup
+		defer reads.Wait()
+		for tick := 0; ; tick++ {
+			if tick%entrancesEvery == 0 {
+				reads.Go(func() { w.lookForEntrances(ctx) })
+			}
+			for _, e := range w.entrances() {
+				for _, port := range entrancePorts {
+					reads.Go(func() { w.record(ctx, port.through(e.location), func() error { return z.readPage(ctx, e, port) }) })
+				}
+			}
+			reads.Go(func() { w.record(ctx, apiReads, func() error { return a.get(ctx, "/readyz", nil) }) })
+			if askAgain(ctx, z.times.every) != nil {
+				return
+			}
+		}
+	}()
+	return w
+}
+
+func (w *watch) stop() {
+	w.cancel()
+	<-w.stopped
+}
+
+// record leaves out a read the watch's own end cut short.
+func (w *watch) record(ctx context.Context, what string, read func() error) {
+	r := timedRead{at: time.Now()}
+	err := read()
+	r.took = time.Since(r.at)
+	if ctx.Err() != nil {
+		return
+	}
+	if err != nil {
+		r.problem = err.Error()
+	}
+	w.add(what, r)
+}
+
+// lookForEntrances adds the entrances it finds and drops none, since visitors keep an address they were given.
+func (w *watch) lookForEntrances(ctx context.Context) {
+	found, err := w.z.entrances(ctx)
+	if err != nil {
+		return
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.looked = true
+	for _, e := range found {
+		if e.publicSideOn && e.address.IsValid() {
+			w.open[e.id] = e
+		}
+	}
+}
+
+func (w *watch) entrances() []entrance {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	open := make([]entrance, 0, len(w.open))
+	for _, e := range w.open {
+		open = append(open, e)
+	}
+	return open
+}
+
+// awaitAnswered waits until the API and the page through each entrance answered a read started at from or later, and
+// says which did not within limit.
+func (w *watch) awaitAnswered(ctx context.Context, from time.Time, limit time.Duration) string {
+	late := time.After(limit)
+	for {
+		grew := w.grew()
+		var silent []string
+		w.mu.Lock()
+		looked := w.looked
+		w.mu.Unlock()
+		wanted := []string{apiReads}
+		for _, e := range w.entrances() {
+			for _, port := range entrancePorts {
+				wanted = append(wanted, port.through(e.location))
+			}
+		}
+		if len(wanted) == 1 {
+			silent = append(silent, "the page through any entrance")
+		}
+		for _, what := range wanted {
+			reads := w.of(what, from)
+			if firstAnswerAfter(reads, from).IsZero() {
+				said := what
+				if len(reads) > 0 {
+					said += " (" + reads[len(reads)-1].problem + ")"
+				}
+				silent = append(silent, said)
+			}
+		}
+		if looked && len(silent) == 0 {
+			return ""
+		}
+		slices.Sort(silent)
+		select {
+		case <-grew:
+			continue
+		case <-ctx.Done():
+		case <-late:
+		}
+		return "no answer came from " + strings.Join(silent, ", ")
+	}
+}
+
+// awaitAnswer is when the first answered read of what started at from or later, and the zero time when none came within
+// limit.
+func (w *watch) awaitAnswer(ctx context.Context, what string, from time.Time, limit time.Duration) time.Time {
+	late := time.After(limit)
+	for {
+		grew := w.grew()
+		if at := firstAnswerAfter(w.of(what, from), from); !at.IsZero() {
+			return at
+		}
+		select {
+		case <-grew:
+		case <-ctx.Done():
+			return time.Time{}
+		case <-late:
+			return time.Time{}
+		}
+	}
+}
+
+// readPage fetches the page as a new visitor of e does, over a connection of its own.
+func (z *zoneOutage) readPage(ctx context.Context, e entrance, port entrancePort) error {
+	ctx, cancel := context.WithTimeout(ctx, z.times.readLimit)
+	defer cancel()
+	client := z.visitor(e, z.page.roots)
+	defer client.CloseIdleConnections()
+	return expectPage(ctx, client, port.scheme+"://"+pageHost(z.in)+"/")
+}
+
+// fresh is a's API over a connection for each call, since a kept one may lead to a control-plane node that is off.
+func (z *zoneOutage) fresh(a *access) *access {
+	transport := a.kube.Transport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	return &access{base: a.base, kube: &http.Client{Timeout: z.times.readLimit, Transport: transport}}
+}

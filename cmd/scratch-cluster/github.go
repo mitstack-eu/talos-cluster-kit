@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,17 +25,30 @@ func newGitHub(in inputs) gitHub {
 }
 
 func (g gitHub) call(ctx context.Context, method, path string, into any) (int, error) {
-	return g.send(ctx, method, path, "application/vnd.github+json", into)
+	return g.send(ctx, method, path, "application/vnd.github+json", nil, into)
+}
+
+func (g gitHub) put(ctx context.Context, path string, body any) error {
+	_, err := g.send(ctx, http.MethodPut, path, "application/vnd.github+json", body, nil)
+	return err
 }
 
 // raw asks for a file's content as it stands, since the JSON form wraps it in base64.
 func (g gitHub) raw(ctx context.Context, path string, into *string) error {
-	_, err := g.send(ctx, http.MethodGet, path, "application/vnd.github.raw+json", into)
+	_, err := g.send(ctx, http.MethodGet, path, "application/vnd.github.raw+json", nil, into)
 	return err
 }
 
-func (g gitHub) send(ctx context.Context, method, path, accept string, into any) (int, error) {
-	req, err := http.NewRequestWithContext(ctx, method, githubAPI+path, nil)
+func (g gitHub) send(ctx context.Context, method, path, accept string, sent, into any) (int, error) {
+	var content io.Reader
+	if sent != nil {
+		data, err := json.Marshal(sent)
+		if err != nil {
+			return 0, err
+		}
+		content = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, githubAPI+path, content)
 	if err != nil {
 		return 0, err
 	}

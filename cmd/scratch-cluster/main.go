@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location [-zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -54,6 +54,10 @@ type inputs struct {
 	autoscaler     bool
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
+	// zoneOutage reads the page and the API through an Update, and then with each location switched off in turn.
+	zoneOutage bool
+	// wayBack deletes the web entrances an older commit never made, and reads what that commit then does.
+	wayBack bool
 	// telemetry ships the cluster's telemetry to the run's stand-in.
 	telemetry bool
 	// podSecurityRules checks the pod-security rules on the cluster, or readies it for the update that brings them.
@@ -114,6 +118,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		})
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
+	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page and the API during the Update to -commit, then with each location switched off in turn")
+	flags.BoolVar(&in.wayBack, "way-back-check", false, "delete the web entrances outside the first location, then report what the older -commit does with the cluster")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")
 	flags.BoolVar(&in.podSecurityRules, "pod-security-rules", false, "check that the cluster refuses an app's account a change of its "+
 		"namespace's Pod Security level and a privileged pod, or, on a commit without those rules, leave an app running for the update that brings them")
@@ -148,6 +154,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	if in.attack && in.reachHosts == "" {
 		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
 	}
+	refusals = append(refusals, checkOutageFlags(in)...)
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))
 	}

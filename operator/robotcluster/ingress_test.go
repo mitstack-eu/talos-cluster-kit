@@ -4,6 +4,7 @@ package robotcluster_test
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -74,7 +75,7 @@ func TestObserve_ReadsAClusterAnEarlierReleaseBuiltWithOneIngressLoadBalancerPre
 	require.NoError(t, redriven.Err(), "a subscribe before the upgrade")
 	assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe before the upgrade")
 	assert.Equal(t, contract.Present, obs.State, "the cluster before its upgrade: %s", obs.StatusDetail)
-	assert.JSONEq(t, `{"fsn1":"`+ingressLoadBalancer(e).PublicIPv4+`"}`, obs.Outputs["publicIpByLocation"], "publicIpByLocation before the upgrade")
+	assert.JSONEq(t, `{"fsn1":"`+ingressLoadBalancer(e).AssignedPublicIPv4+`"}`, obs.Outputs["publicIpByLocation"], "publicIpByLocation before the upgrade")
 }
 
 func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrustReadsBackWhileTheFirstServesUnchanged(t *testing.T) {
@@ -97,10 +98,42 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 	assert.False(t, settled.Pending, "the settle check: %s", settled.Detail)
 	assert.Equal(t, contract.Present, obs.State, "the cluster after its upgrade: %s", obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, openLocations(e), "the locations whose ingress load balancer serves")
-	assert.JSONEq(t, `{"fsn1":"`+first.PublicIPv4+`","nbg1":"`+ingressIn(e, "nbg1").PublicIPv4+`","hel1":"`+ingressIn(e, "hel1").PublicIPv4+`"}`,
+	assert.JSONEq(t, `{"fsn1":"`+first.AssignedPublicIPv4+`","nbg1":"`+ingressIn(e, "nbg1").AssignedPublicIPv4+`","hel1":"`+ingressIn(e, "hel1").AssignedPublicIPv4+`"}`,
 		obs.Outputs["publicIpByLocation"], "publicIpByLocation after the upgrade")
 	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the upgrade")
 	assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
+}
+
+func TestUpgrade_FinishesWhileOneIngressLoadBalancersPublicInterfaceIsOffAndPublishesTheSameAddressesOnceItIsOn(t *testing.T) {
+	t.Parallel()
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			t.Parallel()
+			e := hostingOnHel1(t)
+			before := e.Observe().Outputs["publicIpByLocation"]
+			relabelGateways(e, "an-earlier-list")
+			off := ingressIn(e, loc).ID
+			require.NoError(t, e.Cloud.DisableLoadBalancerPublicInterface(t.Context(), off))
+			replaced := func() bool {
+				return len(gatewayRows(e)) == len(controlplane.Locations) &&
+					!slices.ContainsFunc(gatewayRows(e), func(row string) bool { return strings.Contains(row, "an-earlier-list") })
+			}
+
+			_, last := e.DrivenUntil("upgrade", replaced)
+			during := e.Observe()
+			e.Cloud.LoadBalancers[off].PublicInterface = true
+			final := e.SettleHooks(nil)
+			after := e.Observe()
+
+			require.NoError(t, last.Err(), "the upgrade while the interface is off")
+			require.True(t, replaced(), "the gateways after the upgrade: %v", gatewayRows(e))
+			assert.Contains(t, during.StatusDetail, fmt.Sprintf("load balancer %d's public interface is off", off), "what the cluster reads while the interface is off")
+			assert.NoError(t, final.Err(), "the settle once the interface is on")
+			assert.Equal(t, contract.Present, after.State, "the cluster once the interface is on: %s", after.StatusDetail)
+			assert.JSONEq(t, before, after.Outputs["publicIpByLocation"], "publicIpByLocation")
+			assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
+		})
+	}
 }
 
 func TestUpgrade_KeepsTheNewIngressLoadBalancersEmptyAndReadsUnknownUntilANodeReportProvesEveryTraefiksTrust(t *testing.T) {
@@ -225,7 +258,7 @@ func TestValidate_ReadsTheIngressLoadBalancerOfEachLocationAndGivesItsAddressAsP
 	for _, loc := range controlplane.Locations {
 		got := reading(loc)
 		assert.Equal(t, contract.Present, got.State, "the ingress load balancer in %s: %s", loc, got.StatusDetail)
-		assert.Equal(t, map[string]string{"publicIp": ingressIn(e, loc).PublicIPv4, "exposure": "public"}, got.Outputs, "the outputs of the ingress load balancer in %s", loc)
+		assert.Equal(t, map[string]string{"publicIp": ingressIn(e, loc).AssignedPublicIPv4, "exposure": "public"}, got.Outputs, "the outputs of the ingress load balancer in %s", loc)
 	}
 	open := e.Cloud.LoadBalancers[ingressIn(e, "hel1").ID]
 	open.TargetSelectors, open.TargetIPs = nil, nil

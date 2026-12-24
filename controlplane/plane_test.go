@@ -332,7 +332,7 @@ func TestPlane_ASizeOfOneBuildsOneNodeBesideOneGatewayInFsn1AndJudgesNoOtherLoca
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(controlplane.GatewayAddress)}, h.installed[0].Gateways, "the gateways every node pulls through")
 	assert.Equal(t, "1", h.network().Labels[controlplane.KeySize], "the size the network records")
 	outputs, detail := h.plane.Outputs(h.read())
-	assert.Equal(t, map[string]string{"fsn1": h.ingressIn("fsn1").PublicIPv4}, publicByLocation(t, outputs), "publicIpByLocation")
+	assert.Equal(t, map[string]string{"fsn1": h.ingressIn("fsn1").AssignedPublicIPv4}, publicByLocation(t, outputs), "publicIpByLocation")
 	assert.Contains(t, detail, "an API load balancer in fsn1 and an ingress load balancer in fsn1 reach them")
 	assert.Len(t, h.cloud.LBSpecs, 2, "load balancer creates")
 }
@@ -707,11 +707,6 @@ func TestPlane_NoNodeCarriesUserDataAndOnlyTheGatewayHoldsAPublicAddress(t *test
 		require.True(t, ok, "the %s load balancer in the plane's state", r)
 		assert.Equal(t, r == controlplane.RoleIngress, lb.PublicInterface, "load balancer %s's public interface", lb.Name)
 		assert.NotEmpty(t, lb.AssignedPublicIPv4, "the address Hetzner assigned load balancer %s", lb.Name)
-		wantPublic := ""
-		if r == controlplane.RoleIngress {
-			wantPublic = lb.AssignedPublicIPv4
-		}
-		assert.Equal(t, wantPublic, lb.PublicIPv4, "load balancer %s serves the public address %q; want %q", lb.Name, lb.PublicIPv4, wantPublic)
 	}
 }
 
@@ -1253,8 +1248,8 @@ func TestPlane_ServesTheNodesThroughOneAPILoadBalancerInFsn1AndAnIngressLoadBala
 	public := map[string]string{}
 	for loc, address := range map[string]string{"fsn1": "10.0.0.4", "nbg1": "10.0.0.242", "hel1": "10.0.0.243"} {
 		lb := h.ingressIn(loc)
-		public[loc] = lb.PublicIPv4
-		assert.NotEmpty(t, lb.PublicIPv4, "the public address of the ingress load balancer in %s", loc)
+		public[loc] = lb.AssignedPublicIPv4
+		assert.NotEmpty(t, lb.AssignedPublicIPv4, "the public address of the ingress load balancer in %s", loc)
 		assert.Equal(t, map[int64]string{network.ID: address}, lb.PrivateIPs, "the private address of the ingress load balancer in %s", loc)
 		assert.Equal(t, []controlplane.Service{
 			{ListenPort: 80, DestinationPort: 30080, ProxyProtocol: true},
@@ -1350,7 +1345,7 @@ func TestPlane_AServerAttachThatLandedButFailedItsCallIsDoneOnTheNextCall(t *tes
 func TestPlane_CreatesNoGatewayWhileAnIngressLoadBalancerHasNoPublicAddress(t *testing.T) {
 	h := newHarness(t)
 	h.withLoadBalancers()
-	h.cloud.LoadBalancers[h.ingressIn("hel1").ID].PublicIPv4 = ""
+	h.cloud.LoadBalancers[h.ingressIn("hel1").ID].AssignedPublicIPv4 = ""
 
 	err := h.converge()
 

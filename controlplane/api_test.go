@@ -488,15 +488,13 @@ func TestHetznerAdapter_TargetsAWorkerByItsAddressRemovesALabelTargetAndReadsBot
 
 func TestHetznerAdapter_ReadsTheAddressHetznerAssignedALoadBalancerWhetherOrNotItsPublicInterfaceIsOn(t *testing.T) {
 	for _, tc := range []struct {
-		name, publicNet          string
-		wantPublic, wantAssigned string
+		name, publicNet string
+		wantInterface   bool
+		wantAssigned    string
 	}{
-		{"a load balancer whose public interface is on serves its assigned address",
-			`{"enabled": true, "ipv4": {"ip": "203.0.113.9"}}`, "203.0.113.9", "203.0.113.9"},
-		{"a load balancer whose public interface is off keeps its assigned address but serves none",
-			`{"enabled": false, "ipv4": {"ip": "203.0.113.9"}}`, "", "203.0.113.9"},
-		{"a load balancer Hetzner gave no address holds none",
-			`{"enabled": false, "ipv4": {"ip": null}}`, "", ""},
+		{"a load balancer whose public interface is on", `{"enabled": true, "ipv4": {"ip": "203.0.113.9"}}`, true, "203.0.113.9"},
+		{"a load balancer whose public interface is off keeps its assigned address", `{"enabled": false, "ipv4": {"ip": "203.0.113.9"}}`, false, "203.0.113.9"},
+		{"a load balancer Hetzner gave no address holds none", `{"enabled": false, "ipv4": {"ip": null}}`, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, _ := recordHetzner(t, map[string]string{
@@ -508,7 +506,7 @@ func TestHetznerAdapter_ReadsTheAddressHetznerAssignedALoadBalancerWhetherOrNotI
 
 			require.NoError(t, err)
 			require.Len(t, lbs, 1)
-			assert.Equal(t, tc.wantPublic, lbs[0].PublicIPv4, "the address read from public_net %s", tc.publicNet)
+			assert.Equal(t, tc.wantInterface, lbs[0].PublicInterface, "the public interface read from public_net %s", tc.publicNet)
 			assert.Equal(t, tc.wantAssigned, lbs[0].AssignedPublicIPv4, "the assigned address read from public_net %s", tc.publicNet)
 		})
 	}

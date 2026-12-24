@@ -420,7 +420,7 @@ func TestGateway_ForwardsPort80ToTheIngressLoadBalancersPublicAddressesAlone(t *
 func (h *harness) port80Rule() string {
 	var public []string
 	for _, loc := range controlplane.Locations {
-		public = append(public, h.ingressIn(loc).PublicIPv4)
+		public = append(public, h.ingressIn(loc).AssignedPublicIPv4)
 	}
 	return " ip daddr { " + strings.Join(public, ", ") + " } tcp dport 80 accept\n"
 }

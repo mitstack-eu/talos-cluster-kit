@@ -124,7 +124,7 @@ func rolloutPaths(e *robotclustertest.Env) (paths []string) {
 func publishesIngressAddress(e *robotclustertest.Env) bool {
 	held := e.GitHub.RepoFiles(e.Repo())[traefikFile]
 	endpoint := testutil.IngressEndpointArgs(e.T, components.Manifest{Bytes: []byte(held)})
-	return slices.Equal(endpoint, []string{testutil.PublishedAddressArg + ingressLoadBalancer(e).PublicIPv4})
+	return slices.Equal(endpoint, []string{testutil.PublishedAddressArg + ingressLoadBalancer(e).AssignedPublicIPv4})
 }
 
 func assertTraefikTrustsOnlyTheIngressLoadBalancers(e *robotclustertest.Env, when string) {
@@ -309,7 +309,7 @@ func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithThe
 	presentThroughHooks(t, e)
 
 	assert.Contains(t, without.StatusDetail, "no ingress load balancer in "+controlplane.GatewayLocation, "what the observe names without it")
-	require.NotEqual(t, lost.PublicIPv4, ingressLoadBalancer(e).PublicIPv4, "the replacement load balancer's address")
+	require.NotEqual(t, lost.AssignedPublicIPv4, ingressLoadBalancer(e).AssignedPublicIPv4, "the replacement load balancer's address")
 	assert.True(t, publishesIngressAddress(e), "Traefik's manifest on main names the replacement's address")
 }
 
@@ -327,7 +327,7 @@ func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheIngressLoadBa
 func TestSubscribe_FailsNamingAnIngressLoadBalancerThatStandsWithoutAPublicAddress(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)
-	e.Cloud.LoadBalancers[ingressLoadBalancer(e).ID].PublicIPv4 = ""
+	e.Cloud.LoadBalancers[ingressLoadBalancer(e).ID].AssignedPublicIPv4 = ""
 
 	err := e.Post("subscribe").Err()
 

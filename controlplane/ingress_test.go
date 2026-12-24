@@ -332,7 +332,7 @@ func TestPlane_AClusterAnEarlierReleaseBuiltKeepsItsOneIngressLoadBalancerAndRea
 	assert.Equal(t, before, h.cloud.Writes(), "changes without an Update: %v", h.steps)
 	assert.Empty(t, h.problems(), "the plane's problems")
 	assert.Empty(t, h.ingressWait(), "what the plane waits on")
-	assert.Equal(t, map[string]string{"fsn1": first.PublicIPv4}, h.publicIPs(), "publicIpByLocation")
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation")
 }
 
 func TestPlane_AnUpdateAddsEmptyIngressLoadBalancersThenGatewaysThatKnowThemAndOpensThemOnceTraefikTrustsThem(t *testing.T) {
@@ -354,7 +354,7 @@ func TestPlane_AnUpdateAddsEmptyIngressLoadBalancersThenGatewaysThatKnowThemAndO
 	assert.Empty(t, h.problems(), "the plane's problems while the new load balancers are empty")
 	assert.Equal(t, fmt.Sprintf("the ingress load balancer %d in nbg1 takes no visitor until every Traefik trusts it: %s", h.ingressIn("nbg1").ID, traefikBehind),
 		h.ingressWait(), "what the plane waits on")
-	assert.Equal(t, map[string]string{"fsn1": first.PublicIPv4}, h.publicIPs(), "publicIpByLocation while the new load balancers are empty")
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation while the new load balancers are empty")
 
 	h.untrusted = ""
 	require.NoError(t, h.converge())
@@ -363,7 +363,7 @@ func TestPlane_AnUpdateAddsEmptyIngressLoadBalancersThenGatewaysThatKnowThemAndO
 	h.requireOpen(first)
 	assert.Empty(t, h.problems(), "the plane's problems once every load balancer is open")
 	assert.Empty(t, h.ingressWait(), "what the plane waits on once every load balancer is open")
-	assert.Equal(t, map[string]string{"fsn1": first.PublicIPv4, "nbg1": h.ingressIn("nbg1").PublicIPv4, "hel1": h.ingressIn("hel1").PublicIPv4},
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4, "nbg1": h.ingressIn("nbg1").AssignedPublicIPv4, "hel1": h.ingressIn("hel1").AssignedPublicIPv4},
 		h.publicIPs(), "publicIpByLocation once every load balancer is open")
 }
 
@@ -385,7 +385,7 @@ func TestPlane_AnUpdateThatStopsAtAnIngressLoadBalancersStepAndRunsAgainFinishes
 			}
 			require.ErrorIs(t, stopped(), failure, "the Update that stops")
 			intact()
-			assert.Equal(t, map[string]string{"fsn1": first.PublicIPv4}, h.publicIPs(), "publicIpByLocation where the Update stopped")
+			assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation where the Update stopped")
 
 			h.upgrade(intact)
 			h.untrusted = ""
@@ -502,6 +502,54 @@ func TestPlane_AnUpdateAtTheLoadBalancerLimitBuildsALostGatewayAgainAndReplacesN
 
 	h.requireOpen(first)
 	assert.Empty(t, h.stillStanding(kept), "the earlier gateways once Hetzner accepted the load balancers")
+}
+
+func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAndKeepsEveryAddress(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			h := newHarness(t, hosting, withReports)
+			h.built()
+			published, off := h.publicIPs(), h.ingressIn(loc).ID
+			h.relabelGateways("an-earlier-list")
+			earlier := h.gatewayIDs()
+			require.NoError(t, h.cloud.DisableLoadBalancerPublicInterface(context.Background(), off))
+			onlyTheInterface := fmt.Sprintf("load balancer %d's public interface is off, want on", off)
+
+			h.beginUpgrade()
+			h.drive("the Update", func() bool { return h.problems() == onlyTheInterface }, func() {
+				require.Equal(t, published, h.publicIPs(), "publicIpByLocation during the Update")
+			})
+
+			assert.Empty(t, h.stillStanding(earlier), "the gateways of the earlier list")
+			for _, gateway := range controlplane.Locations {
+				for _, address := range published {
+					assert.Contains(t, h.firewallIn(gateway), address, "the firewall of the gateway in %s", gateway)
+				}
+			}
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+			assert.Equal(t, []string{testutil.PublishedAddressArg + published[controlplane.GatewayLocation]},
+				testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", h.releaseOf(plane).Components)), "the address Traefik writes on every Ingress")
+		})
+	}
+}
+
+func TestPlane_AnUpdateRemovesNoGatewayWhileAnIngressLoadBalancerHoldsNoAddress(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			h := newHarness(t, hosting, withReports)
+			h.built()
+			h.relabelGateways("an-earlier-list")
+			earlier := h.gatewayIDs()
+			h.cloud.LoadBalancers[h.ingressIn(loc).ID].AssignedPublicIPv4 = ""
+
+			h.plane.Upgrading = true
+			err := h.settle(nil)
+
+			assert.ErrorContains(t, err, "the ingress load balancer in "+loc+" has no public address", "the Update's answer")
+			assert.Equal(t, earlier, h.stillStanding(earlier), "the gateways left in place")
+		})
+	}
 }
 
 func TestPlane_AnUpdateOpensEveryIngressLoadBalancerOfAClusterThatHostsNoPlatformWithoutAskingForTraefiksTrust(t *testing.T) {

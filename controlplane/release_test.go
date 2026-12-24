@@ -114,18 +114,18 @@ func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNe
 	}
 
 	first, firstOutput := h.releaseOf(plane), outputAddress()
-	h.cloud.LoadBalancers[built.ID].PublicIPv4 = replacement
+	h.cloud.LoadBalancers[built.ID].AssignedPublicIPv4 = replacement
 	second, secondOutput := h.releaseOf(plane), outputAddress()
 
-	require.NotEqual(t, replacement, built.PublicIPv4, "the address the load balancer was built with")
-	assert.Equal(t, built.PublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
+	require.NotEqual(t, replacement, built.AssignedPublicIPv4, "the address the load balancer was built with")
+	assert.Equal(t, built.AssignedPublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + firstOutput}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", first.Components)),
 		"what Traefik writes into an Ingress's status on the cluster's first release")
 	assert.Equal(t, replacement, secondOutput, "the address the plane outputs once the load balancer is replaced")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + replacement}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", second.Components)),
 		"what Traefik writes into an Ingress's status once the load balancer is replaced")
 	for _, m := range second.Components {
-		assert.NotContains(t, string(m.Bytes), built.PublicIPv4, "the replaced load balancer's address in %s", m.Name)
+		assert.NotContains(t, string(m.Bytes), built.AssignedPublicIPv4, "the replaced load balancer's address in %s", m.Name)
 	}
 	for _, arg := range traefikArgs(t, second) {
 		assert.False(t, strings.HasPrefix(arg, "--providers.kubernetesingress.namespaces"), "Traefik serves the Ingresses of some namespaces alone: %s", arg)
@@ -140,7 +140,7 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 		{"a plane whose state holds no ingress load balancer yet", func(h *harness) controlplane.State { return h.read() }},
 		{"an ingress load balancer that holds no public address", func(h *harness) controlplane.State {
 			h.withLoadBalancers()
-			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].PublicIPv4 = ""
+			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].AssignedPublicIPv4 = ""
 			return h.read()
 		}},
 	} {
@@ -215,7 +215,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			require.NoError(t, err)
 			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			require.NoError(t, err)
-			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).PublicIPv4)})
+			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).AssignedPublicIPv4)})
 			require.NoError(t, err)
 			var carriedAtBuild []components.Manifest
 			for _, m := range slices.Concat(built.Served, built.Inline) {

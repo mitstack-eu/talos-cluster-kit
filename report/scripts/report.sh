@@ -1300,8 +1300,8 @@ body() {
         | {name: .metadata.name, createdAt: .metadata.creationTimestamp, generation: .metadata.generation,
           observedGeneration: .status.observedGeneration}
           + if $synced.status == "True" then {synced: true, syncedAt: $synced.lastUpdateTime} else {synced: false, syncedAt: null} end]};
-    # Of an Ingress's status only each address leaves the cluster, and its class is cut, since Kubernetes bounds no
-    # annotation's length on its own. A host needs no cut: Kubernetes takes only a DNS name, at most 253 characters.
+    # Of an Ingress's status only each address leaves the cluster, and its class is cut and its hosts are not, since
+    # Kubernetes bounds a host's length and no annotation's.
     def ingress: {
       namespace: .metadata.namespace, name: .metadata.name,
       class: (.spec.ingressClassName // .metadata.annotations["kubernetes.io/ingress.class"] // null | at_most_256),

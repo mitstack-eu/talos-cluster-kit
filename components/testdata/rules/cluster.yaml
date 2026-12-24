@@ -112,4 +112,4 @@ tests:
         exp_alerts:
           - exp_labels: {severity: critical, mitstack_subscription_id: sub_a}
             exp_annotations:
-              summary: The Collector that watches cluster sub_a as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node
+              summary: The Collector that watches cluster sub_a as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node; while no instance of it runs, ArgoCDApplicationDrift, OpenBaoSealed, OpenBaoUnreachable and EgressGuardRefusingTunnels cannot fire at all

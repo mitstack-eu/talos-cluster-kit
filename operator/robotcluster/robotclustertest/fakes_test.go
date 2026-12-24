@@ -217,8 +217,8 @@ func TestEnv_AParallelTestThatEndedLeavesItsArgoCDAndGitHubFakesToTheCollector(t
 	})
 }
 
-// keepStoppedTimers has the runtime keep every timer stopped before t ends, as it does by chance in a busy run, since
-// it drops one only from the front or the end of a processor's timers, or once a quarter of them are stopped.
+// keepStoppedTimers makes the runtime likely to keep a timer stopped before t ends, as it does by chance in a busy run:
+// among many live timers a stopped one stays until it is cheap to drop.
 func keepStoppedTimers(t *testing.T) {
 	processors := runtime.GOMAXPROCS(1)
 	live := make([]*time.Timer, 2000)

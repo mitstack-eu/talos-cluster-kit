@@ -137,10 +137,11 @@ func TestRunnerSize_JobPodsCountsOnlyWhatTheServersCPUItsMemoryAndItsWholeCoresA
 	}{
 		{"small jobs on a cpx32, its three whole cores holding one two-core runner", components.SmallRunner, testutil.CPX32Room, 1},
 		{"medium jobs on a cpx32", components.MediumRunner, testutil.CPX32Room, 1},
-		{"large jobs on a cpx32, short of seven whole cores", components.LargeRunner, testutil.CPX32Room, 0},
+		{"large jobs on a cpx32, short of four whole cores", components.LargeRunner, testutil.CPX32Room, 0},
 		{"small jobs on a cx43", components.SmallRunner, testutil.CX43Room, 2},
 		{"medium jobs on a cx43", components.MediumRunner, testutil.CX43Room, 2},
 		{"large jobs on a cx43", components.LargeRunner, testutil.CX43Room, 1},
+		{"large jobs on a cx53", components.LargeRunner, testutil.CX53Room, 2},
 		{"small jobs on a server short of memory alone", components.SmallRunner, components.ServerRoom{Name: "lean", MilliCPU: 20000, Memory: 2000 << 20, WholeCores: 19}, 0},
 		{"small jobs on a server whose DaemonSets take more than it offers", components.SmallRunner, components.ServerRoom{Name: "full", MilliCPU: -50, Memory: -1, WholeCores: 3}, 0},
 	} {
@@ -162,13 +163,13 @@ func TestWithRunners_RendersASmallAMediumAndALargeScaleSetEachLabelledByItsSizeW
 	}
 }
 
-func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheCPUAndMemoryOfTheSize(t *testing.T) {
+func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheSizesShareTheLargeOnesNoLessThanTheSmallOnes(t *testing.T) {
 	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
 
 	for name, want := range map[string]struct{ cpu, memory, dindCPU, dindMemory string }{
 		"mitstack-ci":        {"2000m", "3072Mi", "1400m", "3072Mi"},
 		"mitstack-ci-medium": {"3000m", "5120Mi", "450m", "1024Mi"},
-		"mitstack-ci-large":  {"7000m", "12288Mi", "450m", "1024Mi"},
+		"mitstack-ci-large":  {"4000m", "7168Mi", "3450m", "6144Mi"},
 	} {
 		cpu, memory := jobResources(t, sets[name], "runner")
 		dindCPU, dindMemory := jobResources(t, sets[name], "dind")
@@ -178,6 +179,10 @@ func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheCPUAndMe
 		assert.Zero(t, dindCPU.Cmp(resource.MustParse(want.dindCPU)), "the %s Docker daemon's CPU %s", name, &dindCPU)
 		assert.Zero(t, dindMemory.Cmp(resource.MustParse(want.dindMemory)), "the %s Docker daemon's memory %s", name, &dindMemory)
 	}
+	smallCPU, smallMemory := jobResources(t, sets["mitstack-ci"], "dind")
+	largeCPU, largeMemory := jobResources(t, sets["mitstack-ci-large"], "dind")
+	assert.GreaterOrEqual(t, largeCPU.Cmp(smallCPU), 0, "a large job's Docker daemon gets %s CPU and a small one's %s, so its containers run slower on the larger size", &largeCPU, &smallCPU)
+	assert.GreaterOrEqual(t, largeMemory.Cmp(smallMemory), 0, "a large job's Docker daemon gets %s memory and a small one's %s", &largeMemory, &smallMemory)
 }
 
 func TestWithRunners_GivesTheMediumRunnerRoomForOpenTofuVerifysPeakAboveTheRunnersBaseline(t *testing.T) {
@@ -261,7 +266,7 @@ func TestRunnerRoom_ShortfallsLeadWithEachSizeThatRendersAndNoServerOnSaleHoldsA
 		{"cpx32 measured beside a cx43 Hetzner sells nowhere and a published cx53", pool("cx43"), "", nil, nil,
 			[]string{"cx43 is on sale in none of the pool's locations", "while each scale set's maximum still counts the first listed type that holds its job"}},
 		{"cpx32 measured beside a cx43 and a cx53 Hetzner sells nowhere, so no server on sale holds a large job", pool("cx43", "cx53"),
-			"large jobs wait", []string{"7450m", "13312Mi", "7 whole cores", "cpx32 offers 3550m", "cx43", "cx53"},
+			"large jobs wait", []string{"7450m", "13312Mi", "4 whole cores", "cpx32 offers 3550m", "cx43", "cx53"},
 			[]string{"small jobs wait", "medium jobs wait"},
 			[]string{"cx43 is on sale in none of the pool's locations", "cx53 is on sale in none of the pool's locations"}},
 		{"a cx43 and a cx53 Hetzner sells nowhere beside a dedicated node that holds a large job", withNode, "", nil, nil,
@@ -309,7 +314,7 @@ func TestRunnerRoom_MisfitsNameEachRenderedSizeNoFreshServerOfTheTypesHoldsAndEa
 		want, not []string
 	}{
 		{"a large scale set rendered while a fresh cpx32 holds no large job", testutil.RunnerRoom(6), components.RunnerSizes,
-			[]string{"large jobs fit no fresh server of the node groups' types", "a large job asks 7450m CPU, 13312Mi and 7 whole cores", "cpx32 offers 3550m CPU"},
+			[]string{"large jobs fit no fresh server of the node groups' types", "a large job asks 7450m CPU, 13312Mi and 4 whole cores", "cpx32 offers 3550m CPU"},
 			[]string{"small jobs", "medium jobs"}},
 		{"a listed cx23 that holds no small job beside a cx43 that holds every size", testutil.RunnerRoom(6, testutil.CX23Room, testutil.CX43Room), components.RunnerSizes,
 			[]string{"the node groups' type cx23 offers 1550m CPU, 2700Mi and 1 whole cores beside its DaemonSets", "a small job asks 3400m CPU, 6144Mi and 2 whole cores"},

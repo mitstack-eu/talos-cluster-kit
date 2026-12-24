@@ -150,18 +150,21 @@ func servesManifest(served []Manifest, name string) bool {
 	return slices.ContainsFunc(served, func(m Manifest) bool { return m.Name == name })
 }
 
-// deploymentKind is the top-level line that makes a document a Deployment, which only blanks may follow.
-const deploymentKind = "kind: Deployment"
+func declaresDeployment(doc string) bool { return declaresKind(doc, "Deployment") }
 
-// declaresDeployment reports whether doc holds the kind line of a Deployment, found without decoding the document, since
-// the custom resource definitions beside a Deployment are large and a cluster renders its release on every reconcile.
-func declaresDeployment(doc string) bool {
+func declaresStatefulSet(doc string) bool { return declaresKind(doc, "StatefulSet") }
+
+// declaresKind reports whether doc holds the top-level line of kind, which only blanks may follow, found without decoding
+// the document, since the custom resource definitions beside a Deployment are large and a cluster renders its release on
+// every reconcile.
+func declaresKind(doc, kind string) bool {
+	line := "kind: " + kind
 	for from := 0; ; {
-		at := strings.Index(doc[from:], deploymentKind)
+		at := strings.Index(doc[from:], line)
 		if at < 0 {
 			return false
 		}
-		start, end := from+at, from+at+len(deploymentKind)
+		start, end := from+at, from+at+len(line)
 		rest, _, _ := strings.Cut(doc[end:], "\n")
 		if (start == 0 || doc[start-1] == '\n') && onlyBlanks(rest) {
 			return true
@@ -170,11 +173,11 @@ func declaresDeployment(doc string) bool {
 	}
 }
 
-// deploymentPlaces are the places in docs of the documents that declare a Deployment.
-func deploymentPlaces(docs []string) []int {
+// placesOf are the places in docs of the documents that declares accepts.
+func placesOf(docs []string, declares func(doc string) bool) []int {
 	var places []int
 	for i, doc := range docs {
-		if declaresDeployment(doc) {
+		if declares(doc) {
 			places = append(places, i)
 		}
 	}
@@ -185,11 +188,11 @@ func deploymentPlaces(docs []string) []int {
 // disruption budget for each at the end, beside those that run one copy in each zone.
 func (m spreadManifest) spread(manifest []byte, zones []string) ([]byte, []ZoneSpread, error) {
 	docs := splitDocuments(string(manifest))
-	places := deploymentPlaces(docs)
+	places := placesOf(docs, declaresDeployment)
 	var budgets []string
 	var onePerZone []ZoneSpread
 	for _, d := range m.deployments {
-		i, root, err := deploymentIn(docs, places, d.name)
+		i, root, err := documentIn(docs, places, "Deployment", d.name)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -216,19 +219,19 @@ func (m spreadManifest) spread(manifest []byte, zones []string) ([]byte, []ZoneS
 	return []byte(strings.Join(append(docs, budgets...), "---\n")), onePerZone, nil
 }
 
-// deploymentIn is the place in docs of the Deployment name, looked for at the places that declare a Deployment, and the
-// Deployment decoded.
-func deploymentIn(docs []string, places []int, name string) (int, *yaml.Node, error) {
+// documentIn is the place in docs of the object name of kind, looked for at the places that declare the kind, and the
+// object decoded.
+func documentIn(docs []string, places []int, kind, name string) (int, *yaml.Node, error) {
 	for _, i := range places {
 		var root yaml.Node
 		if err := yaml.Unmarshal([]byte(docs[i]), &root); err != nil {
-			return 0, nil, fmt.Errorf("decoding the manifest for the Deployment %s: %w", name, err)
+			return 0, nil, fmt.Errorf("decoding the manifest for the %s %s: %w", kind, name, err)
 		}
 		if named := mappingValue(mappingValue(root.Content[0], "metadata"), "name"); named != nil && named.Value == name {
 			return i, root.Content[0], nil
 		}
 	}
-	return 0, nil, fmt.Errorf("the manifest holds no Deployment %s", name)
+	return 0, nil, fmt.Errorf("the manifest holds no %s %s", kind, name)
 }
 
 // spread sets the copies, the rollout and the placement of the Deployment built, decoded as root, over zones zones, and
@@ -395,10 +398,10 @@ func setValue(n *yaml.Node, key string, v any) error {
 	return nil
 }
 
-// appendValue adds v at the end of the list under key in the mapping n, which it starts where n holds none.
+// appendValue adds v at the end of the list under key in the mapping n, which it starts where n holds none or a null.
 func appendValue(n *yaml.Node, key string, v any) error {
 	held := mappingValue(n, key)
-	if held == nil {
+	if held == nil || held.Tag == "!!null" {
 		return setValue(n, key, []any{v})
 	}
 	if held.Kind != yaml.SequenceNode {

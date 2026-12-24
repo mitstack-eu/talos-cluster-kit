@@ -23,6 +23,7 @@
 !cmd/process-list/
 !cmd/worker-image/
 !cmd/egress-report/
+!cmd/run-with-lease/
 !packagecache/
 !components/
 !controlplane/

@@ -11225,25 +11225,33 @@ upgrades the same cluster to the change, and its push must pass:
 Keep the branch `$label-before` while a pull request names its commit as
 evidence, then delete it with `git push origin --delete "$label-before"`.
 
-`-pod-security-rules` proves the two rules that keep an app from raising its
-own pods' rights over their server. One is
-[who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level).
-The other is the policy `mitstack-disallow-privileged-pods`. The run reads from
-the commit it builds whether the rules are in it, and that decides which of two
-checks it makes. Both first wait until Argo CD reads every Application Synced and
-Healthy on the newest commit of the cluster's repository.
+`-pod-security-rules` proves two rules of the kit on the cluster. The first lets
+only Argo CD and the cluster's administrator write a namespace's Pod Security
+labels, the labels that say how strict the cluster is with the pods in it, as
+[Who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level)
+describes. The second is `mitstack-disallow-privileged-pods`, a policy that
+Kyverno, the cluster's admission controller, holds each new pod to. It refuses a
+pod that runs privileged, shares its server's processes, memory or network, or
+adds a kernel right other than `NET_BIND_SERVICE`.
+
+The run reads from the commit it builds whether the rules are in it, and that
+decides which of two checks it makes. Both first wait until Argo CD reads every
+Application Synced and Healthy on the newest commit of the cluster's repository.
 
 On a commit without the rules, the run readies the cluster for the update that
 brings them:
 
 1. It leaves an app running in the namespace `scratch-rules-app`, two pods that
-   meet the rules, and records each pod's UID, node and restart count in
-   `~/.cache/scratch-cluster/<label>/rules-app.json`.
-2. It plants a labelled namespace and a pod that break the rules, and runs the
-   commands of
-   [What to check before a running cluster takes the pod-security rules](#what-to-check-before-a-running-cluster-takes-the-pod-security-rules)
-   as this README of your clone gives them. They must name those two and
-   nothing else.
+   meet the rules. It records each pod's UID, node and restart count in
+   `~/.cache/scratch-cluster/<label>/rules-app.json`. The app has a service
+   account of its own, which may change its namespace and create pods in it.
+2. It plants a namespace labelled `pod-security.kubernetes.io/enforce=privileged`
+   and, in it, a pod that shares its server's processes. It then runs the
+   read-only commands under
+   [What to check before a running cluster takes the pod-security rules](#what-to-check-before-a-running-cluster-takes-the-pod-security-rules),
+   as this README of your clone gives them. They print each namespace label that
+   differs from the cluster's repository and each pod the second rule would
+   refuse. They must print those two and nothing else.
 3. It deletes the pod, removes the label and runs the commands again. They must
    print nothing.
 
@@ -11253,19 +11261,27 @@ On a commit with the rules, the run checks them:
    count. A pod that an update replaced or restarted fails the run, which names
    the pod and its node. On a cluster that holds no such app, the run plants it
    and says that it judged no update.
-2. As the app's own account, it asks for another level on the app's namespace and
-   for a privileged pod. Each must be refused with the rule's own message, since
-   a missing right or a failed call to Kyverno refuses too. It also asks for an
-   ordinary label and for a pod that meets the rules, and both must be admitted.
-   All four are dry runs, requests the API server judges and does not carry out.
+2. As the app's service account, it asks for another level on the app's
+   namespace and for a privileged pod. Each must be refused with the rule's own
+   message, since a missing right or a failed call to Kyverno refuses too. It
+   also asks for an ordinary label and for a pod that meets the rules, and both
+   must be admitted. All four are dry runs, requests the API server judges and
+   does not carry out.
 3. It deletes one of the app's pods, and a new one must start.
 4. The README's commands must print nothing, so each namespace holds the labels
    its repository states. The run prints each namespace's level.
 
 To prove the update that brings the rules, run the command twice with one label,
-as for the slow push. Run the block above that pushes `$label-before`, but
-without its last command, the `go run`. It sets `$before` and `$before_image`
-for the first run:
+both times from the clone that holds the change. Use a label whose cluster does
+not exist yet. First run two of the blocks above, each without its last command,
+the `go run`:
+
+1. The block that starts with `WORKSPACE=` loads the keys and sets `$label` and
+   `$tools_image`.
+2. The block that starts with `before=` sets `$before` and `$before_image`.
+   Put the commit of the release before the change in place of its placeholder.
+
+Then build the cluster without the rules, and update it to the change:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit "$before" -tools-image "$before_image" \
@@ -11274,13 +11290,19 @@ for the first run:
   -harbor-on-disk -every-location -telemetry -pod-security-rules)
 ```
 
+The second run must print a line with the words `kept running through the update
+from`. Look for that line and not only for the exit status.
+The run records the app again once it has judged the update, so a rerun after a
+later failure says that it judged no update and can still pass.
+
 Harbor and the Collector are on so that the rules meet their pods too. No
 scratch run can show the cluster autoscaler's pod, for the reason given at
 `-autoscaler` above.
 
-To prove the rules on a fresh cluster too, tear the label down as below. The
-teardown deletes the label's images, so dispatch the CI on your branch again.
-Then run the second command alone.
+To prove the rules on a fresh cluster too, tear the label down as below, which
+also deletes the label's images. Then run the `WORKSPACE=` block again without
+its `go run`, so that the CI pushes the image once more and `$tools_image` names
+it, and run the second command alone.
 
 When you are done, delete everything the run made. The teardown needs the same
 label and keys as the run, so in a new shell set `WORKSPACE` and `label` and

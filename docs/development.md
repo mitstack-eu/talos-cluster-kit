@@ -547,17 +547,6 @@ of its own, so the command below enters its folder from the kit's root:
 cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard|Capture|Tunnel|WorkloadNodes' .
 ```
 
-`cmd/scratch-cluster/podsecurity_test.go` tests the scratch run's
-`-pod-security-rules` check against a small stand-in for the cluster's API,
-which refuses in the words the real rules use. It covers both sides of the
-update that brings the rules, and each way the check must fail. No test runs the
-check against a cluster, so the scratch run is what shows the app that keeps
-running and the README's commands over a real cluster's repository:
-
-```bash
-cd cmd/scratch-cluster && go test -count=1 -run 'Update|Rule|Applications|AccessAs' .
-```
-
 The attack's packet capture, step 8 of the README section linked above, runs
 two pods on one node. A copy is a pod running a block's own code, and its
 token is the service account token it shows the guard. The tunnel pod runs as
@@ -588,6 +577,20 @@ bash.
 | `TestCaptureJob_ReadsTheCopysNodeInterfaceWithRawPacketsAsItsOnlyPower` | The capture Job runs in `kube-system` on the copy's node, in the host's network, as root with every capability dropped but `NET_RAW`, on a read-only root, with the needles mounted | The rendered Job |
 | `TestTunnelPod_RunsAsTheCopyOnItsNodeAndPassesEveryPodPolicyOfTheKitThatJudgesTheAttacksNamespace` | The tunnel pod runs as the copy's account on the chosen node with its token mounted, and the kit's pod policies admit it in the attack's namespace | The rendered pod, judged by the kit's pod policies, which Kyverno, the cluster's admission engine, enforces |
 | `TestTunnelScript_OpensTunnelsCarryingTheCopysTokenUntilItsTimeRunsOut` | The script prints its pod's address, then opens one tunnel after another until its time runs out, each with the token as `Bearer`, to the stand-in's public name, with curl's certificate check left on, and prints when each opened and closed | A fake `curl` |
+
+`cmd/scratch-cluster/podsecurity_test.go` tests another check of the scratch
+run, the one its flag `-pod-security-rules` switches on. The README describes
+that check, and the two rules it proves, under
+[How you prove a component change on a scratch cluster](../README.md#how-you-prove-a-component-change-on-a-scratch-cluster).
+The tests run it against a small stand-in for the cluster's API, which refuses in
+the words the real rules use. They cover a cluster before and after the update
+that brings the rules, and each way the check must fail. No test runs the check
+against a cluster, so the scratch run is what shows that an app keeps running
+through that update:
+
+```bash
+cd cmd/scratch-cluster && go test -count=1 -run 'Update|Rule|Applications|AccessAs|TestRun_' .
+```
 
 The tests from `TestReadSettings_` to `TestSeedObserver_` belong to the operator
 module under `operator/`. They run with `go -C operator test -race ./...`, since

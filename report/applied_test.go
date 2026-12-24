@@ -101,8 +101,24 @@ func TestRead_DeploymentPodsReadsEachUnfinishedPodOfTheDeploymentAloneAndCannotJ
 	require.NoError(t, err)
 	require.NoError(t, webhookErr)
 	assert.True(t, readable, "whether the report gives each pod's readiness")
-	assert.Equal(t, []report.DeploymentPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}, {Zone: "fsn1"}}, controller)
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}, {Zone: "fsn1"}}, controller)
 	assert.False(t, webhookReadable, "whether a report from before it carried a pod's readiness can judge the Deployment")
+}
+
+func TestRead_StatefulSetPodsReadsEachPodOfTheStatefulSetAlone(t *testing.T) {
+	read := report.Read{Body: []byte(`{"nodes": [{"name": "a", "zone": "fsn1", "ready": true}, {"name": "lost", "zone": "hel1", "ready": false}], "pods": [
+		{"namespace": "argocd", "name": "cache-server-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-1", "ownerKind": "StatefulSet", "node": null, "phase": "Pending", "ready": false, "unschedulable": true, "containers": []},
+		{"namespace": "argocd", "name": "cache-server-10", "ownerKind": "StatefulSet", "node": "lost", "phase": "Running", "ready": false, "terminating": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-extra-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-2", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "other", "name": "cache-server-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]}]}`)}
+
+	pods, readable, err := read.StatefulSetPods("argocd", "cache-server")
+
+	require.NoError(t, err)
+	assert.True(t, readable, "whether the report gives each pod's readiness")
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}}, pods)
 }
 
 func TestReport_ADeploymentsPodThatLeavesALostNodeIsGoneAndOneThatLeavesAReadyNodeIsStillOneOfItsPods(t *testing.T) {
@@ -115,5 +131,5 @@ func TestReport_ADeploymentsPodThatLeavesALostNodeIsGoneAndOneThatLeavesAReadyNo
 
 	require.NoError(t, err)
 	assert.True(t, readable, "whether the report gives each pod's readiness")
-	assert.Equal(t, []report.DeploymentPod{{Zone: "fsn1", Ready: true}, {Zone: "nbg1"}}, pods)
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {Zone: "nbg1"}}, pods)
 }

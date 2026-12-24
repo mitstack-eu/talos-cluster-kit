@@ -127,10 +127,11 @@ func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAn
 			want := testutil.Documents(t, rendered[0].Bytes)
 			var changed []string
 			for i, doc := range testutil.Documents(t, placed[0].Bytes) {
-				if reflect.DeepEqual(want[i], doc) {
+				name := testutil.Field(t, doc, "metadata", "name").(string)
+				if name == "harbor-redis-ha-server" || reflect.DeepEqual(want[i], doc) {
 					continue
 				}
-				changed = append(changed, testutil.Field(t, doc, "metadata", "name").(string))
+				changed = append(changed, name)
 				spec := want[i]["spec"].(map[string]any)
 				pod, tolerating := spec, spec["affinity"]
 				if doc["kind"] != "Cluster" {
@@ -151,7 +152,9 @@ func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAn
 }
 
 func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCertificate(t *testing.T) {
-	docs := harborDocs(t, harborInputs())
+	docs := slices.DeleteFunc(harborDocs(t, harborInputs()), func(doc map[string]any) bool {
+		return testutil.Field(t, doc, "metadata", "name") == "harbor-redis-ha-server"
+	})
 
 	var images []string
 	for _, kind := range []string{"Deployment", "StatefulSet"} {
@@ -161,7 +164,7 @@ func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCe
 			}
 		}
 	}
-	require.Len(t, images, 7, "core, portal, jobservice, the registry and its controller, Redis, and the scanner")
+	require.Len(t, images, 6, "core, portal, jobservice, the registry and its controller, and the scanner")
 	for _, image := range images {
 		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.4@sha256:[0-9a-f]{64}$`, image)
 	}
@@ -212,7 +215,7 @@ func TestHarbor_RunsTheTrivyScannerItShipsAsTheDefaultScannerReadingItsSettingsF
 	assert.EqualValues(t, 8080, testutil.Field(t, service, "spec", "ports", "0", "port"))
 	assert.Equal(t, testutil.Field(t, scanner, "spec", "selector", "matchLabels"), testutil.Field(t, service, "spec", "selector"))
 	for _, name := range []string{"SCANNER_REDIS_URL", "SCANNER_STORE_REDIS_URL", "SCANNER_JOB_QUEUE_REDIS_URL"} {
-		assert.Equal(t, "redis://harbor-redis:6379/5?idle_timeout_seconds=30", env[name], name)
+		assert.Equal(t, "redis+sentinel://:@"+harborSentinels+"/harbor/5?idle_timeout_seconds=30", env[name], name)
 	}
 	assert.Empty(t, env["SCANNER_TRIVY_GITHUB_TOKEN"], "the scanner downloads its databases with no GitHub token")
 }

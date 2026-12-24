@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // API is every Hetzner Cloud call the plane makes; each list takes a label selector, and each delete treats a
@@ -240,7 +242,7 @@ const (
 )
 
 // Endpoint is Hetzner's Cloud API, which a block never takes from a request.
-const Endpoint = "https://api.hetzner.cloud/v1"
+const Endpoint = "https://" + components.CloudAPIHost + "/v1"
 
 // Calls holds the two parts of how the adapter reaches Hetzner, both from its block: HTTP sends every call, and
 // PollBackoff says how long to wait before each ask about an action, given how many asks came before it.

@@ -165,7 +165,7 @@ const (
 	routerAddress = "10.0.0.1"
 	// GatewayAddress is the first location's gateway, which the builder's mirror and the etcd bootstrap name.
 	GatewayAddress = "10.0.0.2"
-	defaultRoute   = "0.0.0.0/0"
+	DefaultRoute   = "0.0.0.0/0"
 
 	APIServerPort = 6443
 	httpPort      = 80
@@ -195,6 +195,10 @@ var GatewayAddresses = map[string]string{"fsn1": GatewayAddress, "nbg1": "10.0.0
 // GatewayStandbys are where a successor to the only gateway of a plane in one location joins the network, the one its
 // gateway's own address is not, so it serves there before it takes the gateway address as an alias.
 var GatewayStandbys = [2]string{"10.0.0.240", "10.0.0.241"}
+
+// NodeAddresses fix each location's node, since every worker names them beside the API load balancer and tries them in
+// an order set by their text, which the load balancer's must come first in.
+var NodeAddresses = map[string]string{"nbg1": "10.0.0.97", "hel1": "10.0.0.98", "fsn1": "10.0.0.99"}
 
 func (p Plane) notify(ctx context.Context, format string, args ...any) {
 	if p.Notify != nil {

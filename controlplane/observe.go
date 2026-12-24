@@ -71,7 +71,7 @@ func (p Plane) problems(ctx context.Context, st State, replacements func(context
 		return append(missing, "the gateways cannot be judged: "+err.Error())
 	}
 	missing = append(missing, gateways...)
-	missing = append(missing, st.nodeProblems(p.NodeLocations(), network, firewall)...)
+	missing = append(missing, p.nodeProblems(ctx, st, network, firewall)...)
 	missing = append(missing, replacements(ctx, st, network)...)
 	missing = append(missing, p.loadBalancerProblems(st, network)...)
 	return missing
@@ -151,7 +151,7 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 }
 
 func (p Plane) routeProblem(ctx context.Context, st State, network Network) (string, error) {
-	route, ok := defaultRouteOf(network)
+	route, ok := DefaultRouteOf(network)
 	if !ok {
 		return fmt.Sprintf("network %d has no default route", network.ID), nil
 	}
@@ -189,9 +189,9 @@ func (p Plane) replacementProblem(ctx context.Context, st State, network Network
 	return fmt.Sprintf("every gateway serves from this release's list, and network %d still carries the upgrade's mark", network.ID), nil
 }
 
-func (st State) nodeProblems(locations []string, network Network, firewall Firewall) []string {
+func (p Plane) nodeProblems(ctx context.Context, st State, network Network, firewall Firewall) []string {
 	var missing []string
-	for _, loc := range locations {
+	for _, loc := range p.NodeLocations() {
 		node, ok := st.NodeIn(loc)
 		if !ok {
 			missing = append(missing, "no node in "+loc+" carries this subscription's labels")
@@ -199,6 +199,9 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 		}
 		if node.PrivateIPs[network.ID] == "" {
 			missing = append(missing, fmt.Sprintf("node %d has no address on network %d", node.ID, network.ID))
+		}
+		if problem := p.firstStartProblem(ctx, node); problem != "" {
+			missing = append(missing, problem)
 		}
 		if node.PublicIPv4 != "" {
 			missing = append(missing, fmt.Sprintf("node %d holds the public address %s, and only the gateway may", node.ID, node.PublicIPv4))
@@ -208,6 +211,21 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 		}
 	}
 	return missing
+}
+
+// firstStartProblem names a node Hetzner has never started, which the plane's next call powers on.
+func (p Plane) firstStartProblem(ctx context.Context, node Server) string {
+	if node.Status != ServerOff {
+		return ""
+	}
+	started, err := p.API.ServerStarted(ctx, node.ID)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("node %d in %s is off, and whether Hetzner ever started it cannot be read: %v", node.ID, node.Location, err)
+	case started:
+		return ""
+	}
+	return fmt.Sprintf("node %d in %s has yet to start for the first time and is %s", node.ID, node.Location, p.stateOf(ctx, node))
 }
 
 func (p Plane) loadBalancerProblems(st State, network Network) []string {
@@ -317,10 +335,22 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	for _, g := range st.Servers[RoleGateway] {
 		gateways = append(gateways, fmt.Sprintf("%d in %s", g.ID, g.Location))
 	}
-	route, _ := defaultRouteOf(network)
-	detail := fmt.Sprintf("nodes %s are on network %d behind gateways %s, its default route via %s, and %s",
-		strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach())
+	detail := fmt.Sprintf("%s, nodes %s are on network %d behind gateways %s, and %s",
+		p.routeCover(network), strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), p.ingressReach())
 	return outputs, detail
+}
+
+// routeCover says what moves the default route off a lost gateway, first in the detail, which the platform cuts short.
+func (p Plane) routeCover(network Network) string {
+	route, _ := DefaultRouteOf(network)
+	if p.oneLocation() {
+		return "its default route goes via " + route.Gateway
+	}
+	mover := "the health check"
+	if p.keepsRoute() {
+		mover = "its route keeper"
+	}
+	return mover + " moves its default route, now via " + route.Gateway + ", off a lost gateway"
 }
 
 // ingressReach says which load balancer reaches the nodes and which servers the ingress load balancer targets.

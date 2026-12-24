@@ -12,7 +12,7 @@
 #        TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> INSTALLERS="<platform>=<image> ..." \
 #        NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> FORWARD_LOGS=true|false VERIFY_KUBELETS=true|false \
 #        ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> PROBE_NAMESPACE=<namespace> \
-#        apply-machine-config.sh
+#        API_NODES=<address>,... apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
 # and a release that changes a setting a node takes only at reboot, or a node no installer is pinned for, must stop the
 # zone before any node changes.
@@ -49,6 +49,7 @@ esac
 hold=${HOLD_TAINT:?names the taint that keeps CI jobs off a node until job isolation is proven on it}
 probe_image=${PROBE_IMAGE:?names the image of the isolated job pod that proves a held node}
 probe_namespace=${PROBE_NAMESPACE:?names the namespace of the isolated job pod that proves a held node}
+api_nodes=${API_NODES:?names the addresses the plane builds its control-plane nodes at}
 # Empty names no configuration, so every worker not naming the release is given it.
 worker_config=${WORKER_CONFIG:-}
 # The runtime class each isolated CI job's pod names, which the crun extension gives containerd.
@@ -569,6 +570,7 @@ main() {
     echo "apply-machine-config: every node of $ZONE runs $RELEASE on Talos $TALOS_VERSION and Kubernetes $KUBERNETES_VERSION"
     return
   fi
+  render_flags+=(--api-nodes "$control_planes,$api_nodes")
   while read -r -u 3 name address role config talos held; do
     [ "$address" != - ] || fail "$name lists no internal address to reach its Talos API at"
     [ "$config" = current ] || render "$name" "$address"

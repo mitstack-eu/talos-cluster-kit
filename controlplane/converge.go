@@ -43,7 +43,7 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 		IPRange: NetworkIPRange,
 		Labels:  labels,
 		Subnet:  Subnet{NetworkZone: NetworkZone, IPRange: subnetIPRange},
-		Routes:  []Route{{Destination: defaultRoute, Gateway: GatewayAddress}},
+		Routes:  []Route{{Destination: DefaultRoute, Gateway: GatewayAddress}},
 	})
 	if err != nil {
 		return Network{}, fmt.Errorf("creating the cluster network: %w", err)
@@ -183,7 +183,7 @@ func (p Plane) controlPlaneStep(ctx context.Context, st State, s site) (Step, bo
 		if step, ok, err := p.builtGatewayStep(ctx, st, s); err != nil || ok {
 			return step, ok, err
 		}
-		return p.missingNodeStep(st, s, snap)
+		return p.missingNodeStep(ctx, st, s, snap)
 	case !hasGateway:
 		return p.installStep(st, s), true, nil
 	}
@@ -211,7 +211,7 @@ func (p Plane) controlPlaneStep(ctx context.Context, st State, s site) (Step, bo
 	case gw.Status == ServerOff:
 		return p.onceIdle(ctx, gw, p.powerOnGateway(gw))
 	case imaged:
-		return p.missingNodeStep(st, s, snap)
+		return p.missingNodeStep(ctx, st, s, snap)
 	case hasSnapshot:
 		return Step{}, false, nil
 	case hasServing && serving.Status == ServerOff:
@@ -492,8 +492,18 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 	}
 }
 
-// missingNodeStep creates the node of the first location that has none, one node a call, once the snapshot is available.
-func (p Plane) missingNodeStep(st State, s site, snap Snapshot) (Step, bool, error) {
+// missingNodeStep puts each node on the network and starts it, then creates the node of the first location that has none,
+// one step a call, once the snapshot is available.
+func (p Plane) missingNodeStep(ctx context.Context, st State, s site, snap Snapshot) (Step, bool, error) {
+	for _, loc := range p.NodeLocations() {
+		node, ok := st.NodeIn(loc)
+		if !ok {
+			continue
+		}
+		if step, ok, err := p.firstBootStep(ctx, s.network, node); err != nil || ok {
+			return step, ok, err
+		}
+	}
 	if snap.Status != SnapshotAvailable {
 		return Step{}, false, nil
 	}
@@ -507,8 +517,70 @@ func (p Plane) missingNodeStep(st State, s site, snap Snapshot) (Step, bool, err
 	return Step{}, false, nil
 }
 
-// createNode boots a node from the cluster's own snapshot, with no user data and no public address, named for its
-// location, of the first of ServerTypes Hetzner can order there now whose disk holds the snapshot.
+// firstBootStep attaches a node that is off the network, then powers on one Hetzner has never started.
+func (p Plane) firstBootStep(ctx context.Context, network Network, node Server) (Step, bool, error) {
+	if node.PrivateIPs[network.ID] == "" {
+		return p.onceIdle(ctx, node, Step{"attach the node in " + node.Location + " to the network before its first boot", func(ctx context.Context) error {
+			return p.attachNode(ctx, network, node)
+		}})
+	}
+	if node.Status != ServerOff {
+		return Step{}, false, nil
+	}
+	started, err := p.API.ServerStarted(ctx, node.ID)
+	if err != nil || started {
+		return Step{}, false, err
+	}
+	return p.onceIdle(ctx, node, Step{"power on the node in " + node.Location, func(ctx context.Context) error {
+		return p.API.PowerOnServer(ctx, node.ID)
+	}})
+}
+
+// attachNode joins a node at its fixed address, or at one Hetzner picks when another server or load balancer holds that,
+// as one in a cluster built before the node addresses were fixed may.
+func (p Plane) attachNode(ctx context.Context, network Network, node Server) error {
+	address := NodeAddresses[node.Location]
+	holder, err := p.addressHolder(ctx, network.ID, address)
+	if err != nil {
+		return fmt.Errorf("looking for what holds the address of the node in %s: %w", node.Location, err)
+	}
+	if holder == "" {
+		return p.API.AttachServerToNetwork(ctx, node.ID, network.ID, address)
+	}
+	if err := p.API.AttachServerToNetwork(ctx, node.ID, network.ID, ""); err != nil {
+		return err
+	}
+	p.notify(ctx, "the node in %s joins at an address Hetzner picks, since %s, holds %s", node.Location, holder, address)
+	return nil
+}
+
+// addressHolder names the server or load balancer of the whole project that holds address on the network, and is empty
+// when none does.
+func (p Plane) addressHolder(ctx context.Context, networkID int64, address string) (string, error) {
+	servers, err := p.API.ListServers(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, s := range servers {
+		if s.Holds(networkID, address) {
+			return fmt.Sprintf("server %d, %s", s.ID, s.Name), nil
+		}
+	}
+	lbs, err := p.API.ListLoadBalancers(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, lb := range lbs {
+		if lb.PrivateIPs[networkID] == address {
+			return fmt.Sprintf("load balancer %d, %s", lb.ID, lb.Name), nil
+		}
+	}
+	return "", nil
+}
+
+// createNode creates a node from the cluster's own snapshot, stopped and off the network until it joins at its address,
+// with no user data and no public address, named for its location, of the first of ServerTypes Hetzner can order there
+// now whose disk holds the snapshot.
 func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string) error {
 	serverType, err := (&OrderableTypes{API: p.API}).FirstHolding(ctx, nodeWhat, p.ServerTypes, loc, snap)
 	if err != nil {
@@ -524,8 +596,8 @@ func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string
 		Location:    loc,
 		ImageID:     snap.ID,
 		Labels:      labels,
-		NetworkIDs:  []int64{s.network.ID},
 		FirewallIDs: []int64{s.firewall.ID},
+		Stopped:     true,
 	})
 	if err != nil {
 		return fmt.Errorf("creating the cluster node in %s from snapshot %d: %w", loc, snap.ID, err)

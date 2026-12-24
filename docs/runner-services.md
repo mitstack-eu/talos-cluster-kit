@@ -898,9 +898,9 @@ A failed read of the reports is an error.
 
 The report does not read the two documents of
 [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).
-The answer rests on the install, which alone renders them. It is therefore true
-of a cluster only when its switch never changes after its install, so a block
-that calls this must refuse to change the switch on a running cluster.
+The answer rests on the switch the cluster was installed with, since a rerender
+never adds the documents to a running node. A block that calls this must
+therefore refuse to change the switch on a running cluster.
 
 ### What a job's pod does on Talos
 

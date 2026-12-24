@@ -21,8 +21,8 @@ const crunExtension = "crun"
 // IsolatesJobs is whether every worker runs each CI job in a user namespace of its own, and why not. It answers a Wait
 // while no fresh report reads every worker, since an unread worker is no proof either way.
 //
-// Only an install with the switch on renders the two job isolation documents, which no report reads. So the answer
-// holds for a cluster whose switch never changes after its install, which the block must refuse to change.
+// No report reads the two job isolation documents and a rerender never adds them to a running node, so the answer holds
+// only for a cluster whose block refuses to change the switch after the install.
 func (k *Cluster) IsolatesJobs(ctx context.Context, d contract.Desired) (isolates bool, why string, err error) {
 	runners, err := k.runnersFor(d)
 	if err != nil {

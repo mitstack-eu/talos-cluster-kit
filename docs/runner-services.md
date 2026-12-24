@@ -1043,8 +1043,9 @@ tolerates its NoSchedule taint, so it runs on a control-plane node alone. A
 one-node control plane runs one copy of each. A control plane with a node in
 each of three zones runs three copies of the operator and three of istiod, one
 per zone, since the release runs one copy of each in every zone that may take
-them. Argo CD's application controller stays at the one copy its manifest
-declares, since it is a StatefulSet and the release raises only Deployments.
+them. Argo CD's application controller runs as one copy, which starts on another
+control-plane node when its own is lost, as
+[the README explains](../README.md#the-parts-of-which-one-instance-acts-at-a-time).
 
 When a Deployment's pod template changes, Kubernetes by default starts the new
 pod first and stops the old one only once the new one is ready. On a cluster

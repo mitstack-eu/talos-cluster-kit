@@ -233,9 +233,9 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 					carriedAtBuild = append(carriedAtBuild, m)
 				}
 			}
-			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.ControllersAcrossZones(controlplane.Locations, controlplane.Locations)
+			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.KeepOffControlPlane()
 			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
+			spreadAtBuild, err = spreadAtBuild.ControllersAcrossZones(controlplane.Locations, controlplane.Locations)
 			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(controlplane.Locations)
 			require.NoError(t, err)

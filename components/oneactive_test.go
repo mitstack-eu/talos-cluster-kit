@@ -49,7 +49,6 @@ func oneActive(t *testing.T, set components.Set, pods, controlPlane []string, be
 }
 
 func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHolderAloneRunsItsProgram(t *testing.T) {
-	three := []string{"fsn1", "hel1", "nbg1"}
 	hosted := components.HostingServed()
 	scaled, scaler := autoscalerManifests(t, components.Default(), autoscalerInputs())
 	for _, tc := range []struct {
@@ -58,9 +57,9 @@ func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHol
 		standbys       []standby
 		onControlPlane bool
 	}{
-		{"the parts on the workers of a cluster whose control plane sits in one zone", hosted.Served, oneActive(t, hosted, three, three[:1]),
+		{"the parts on the workers of a cluster whose control plane sits in one zone", hosted.Served, oneActive(t, hosted, threeZones, threeZones[:1]),
 			[]standby{provisionerStandby, sealedSecretsStandby}, false},
-		{"the parts on the control plane of a cluster whose workers sit in one zone", scaler, oneActive(t, scaled, three[:1], three, scaler...),
+		{"the parts on the control plane of a cluster whose workers sit in one zone", scaler, oneActive(t, scaled, threeZones[:1], threeZones, scaler...),
 			[]standby{autoscalerStandby, sealedSecretsStandby}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,7 +77,7 @@ func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHol
 					"the rule that keeps two instances of %s out of one zone", s.deployment)
 				assert.Equal(t, map[string]any{"maxUnavailable": 2, "selector": selector},
 					testutil.Named(t, docs, "PodDisruptionBudget", s.deployment)["spec"], "the disruption budget of %s", s.deployment)
-				recorded := []components.ZoneSpread{{Namespace: s.namespace, Deployment: s.deployment, Zones: three}}
+				recorded := []components.ZoneSpread{{Namespace: s.namespace, Deployment: s.deployment, Zones: threeZones}}
 				if tc.onControlPlane {
 					placedOnTheControlPlaneOnly(t, docs, s.deployment)
 					recorded = nil
@@ -136,10 +135,8 @@ func assertCopiesTheLeaseCommand(t *testing.T, workload, container map[string]an
 	copier := testutil.Item(t, pod, "run-with-lease", "initContainers")
 	assert.Equal(t, testutil.ToolsImage, copier["image"], "the image that carries the lease command")
 	assert.Equal(t, "cp "+installedLeaseCommand+" "+copiedLeaseCommand, joined(t, copier["command"]))
-	mount := map[string]any{"name": "run-with-lease", "mountPath": "/run-with-lease"}
-	assert.Contains(t, copier["volumeMounts"], mount)
-	readOnly := map[string]any{"name": "run-with-lease", "mountPath": "/run-with-lease", "readOnly": true}
-	assert.Contains(t, container["volumeMounts"], readOnly)
+	assert.Contains(t, copier["volumeMounts"], map[string]any{"name": "run-with-lease", "mountPath": "/run-with-lease"})
+	assert.Contains(t, container["volumeMounts"], map[string]any{"name": "run-with-lease", "mountPath": "/run-with-lease", "readOnly": true})
 	assert.NotNil(t, testutil.Item(t, pod, "run-with-lease", "volumes")["emptyDir"], "the volume the command is copied into")
 	assert.NotEmpty(t, testutil.Field(t, copier, "resources", "limits", "memory"), "the memory limit the kit's admission policy asks of each container")
 	security := testutil.Field(t, copier, "securityContext").(map[string]any)
@@ -188,7 +185,6 @@ func TestOneActiveAcrossZones_LeavesAPartOfOneZoneAsBuilt(t *testing.T) {
 
 func TestOneActiveAcrossZones_ArgoCDsControllerMovesToAnotherZoneAndNeverRunsBesideAnother(t *testing.T) {
 	const controller = "argocd-application-controller"
-	three := []string{"fsn1", "hel1", "nbg1"}
 	isolating, err := components.Default().SecretReadersOnControlPlane()
 	require.NoError(t, err)
 	for _, tc := range []struct {
@@ -196,9 +192,9 @@ func TestOneActiveAcrossZones_ArgoCDsControllerMovesToAnotherZoneAndNeverRunsBes
 		set   components.Set
 		zones []string
 	}{
-		{"a cluster of three zones", components.Default(), three},
-		{"a cluster of one zone, so a zone added later swaps no controller", components.Default(), three[:1]},
-		{"a cluster that keeps each reader of Secrets on its control plane", isolating, three},
+		{"a cluster of three zones", components.Default(), threeZones},
+		{"a cluster of one zone, so a zone added later swaps no controller", components.Default(), threeZones[:1]},
+		{"a cluster that keeps each reader of Secrets on its control plane", isolating, threeZones},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			built := testutil.Documents(t, testutil.Manifest(t, "argocd", tc.set.Served).Bytes)
@@ -236,8 +232,7 @@ func TestOneActiveAcrossZones_ArgoCDsControllerMovesToAnotherZoneAndNeverRunsBes
 	}
 }
 
-// leavesALostNodeSoon are the tolerations that let a pod go from a node half a minute after it stops answering, where the
-// API server's default is five minutes.
+// leavesALostNodeSoon are the tolerations of a pod that leaves a silent node after 30 seconds, not the default 300.
 var leavesALostNodeSoon = []any{
 	map[string]any{"key": "node.kubernetes.io/not-ready", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30},
 	map[string]any{"key": "node.kubernetes.io/unreachable", "operator": "Exists", "effect": "NoExecute", "tolerationSeconds": 30},

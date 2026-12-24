@@ -44,8 +44,7 @@ func harborOver(t *testing.T, zones ...string) components.Manifest {
 	return harbor[0]
 }
 
-// assertThreeSpread asserts that workload runs three instances over zones zones, by the one zone rule, which binds and
-// lets no zone take a second while three stand.
+// assertThreeSpread asserts that workload runs three instances over zones zones under one zone rule that binds.
 func assertThreeSpread(t *testing.T, workload map[string]any, zones int) {
 	t.Helper()
 	name := testutil.Field(t, workload, "metadata", "name")

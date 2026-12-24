@@ -33,10 +33,14 @@ const (
 	down, up     = "127.0.0.2", "127.0.0.1"
 )
 
-// hetzner answers for the one network, routed via the gateway that is down, and records each call that changes it.
+// hetzner answers for the one network, routed via the gateway that is down, and records each call that changes it. It
+// stands beside cloudtest's Fake, which takes no gateway on the loopback addresses the keeper dials here.
 type hetzner struct {
 	mu      sync.Mutex
 	gateway string
+	// limited has every call refused for the project's rate limit, and refused counts them.
+	limited bool
+	refused int
 	changes []string
 	tokens  map[string]bool
 	moved   func()
@@ -47,6 +51,12 @@ func (h *hetzner) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	defer h.mu.Unlock()
 	h.tokens[r.Header.Get("Authorization")] = true
 	w.Header().Set("Content-Type", "application/json")
+	if h.limited {
+		h.refused++
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, `{"error": {"code": "rate_limit_exceeded", "message": "limit reached"}}`)
+		return
+	}
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/networks" && r.URL.Query().Get("label_selector") == selector {
 		routes := []map[string]string{}
 		if h.gateway != "" {
@@ -103,9 +113,26 @@ func podBehindGatewaysTo(t *testing.T, cloud *hetzner, host string, log io.Write
 		kubernetes: routekeeper.Kubernetes{URL: api.URL, HTTP: api.Client(), Token: func() (string, error) { return accountToken, nil }},
 		name:       "route-keeper-a",
 		gateways:   routekeeper.Passthrough{Port: port, Roots: roots},
+		limit:      &routekeeper.Pause{Now: time.Now},
 		retry:      func(int) time.Duration { return time.Millisecond },
 		log:        log,
 	}
+}
+
+func TestRun_SendsHetznerOneCallWhenItsRateLimitRefusesThat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	cloud := &hetzner{gateway: up, limited: true, tokens: map[string]bool{}}
+	var log bytes.Buffer
+	keeper := podBehindGatewaysTo(t, cloud, "api.hetzner.cloud", &log)
+
+	code := run(ctx, []string{"--selector", selector, "--gateways", up}, keeper)
+
+	require.Zero(t, code)
+	cloud.mu.Lock()
+	defer cloud.mu.Unlock()
+	assert.Equal(t, 1, cloud.refused, "the calls of four seconds, within the first pause")
+	assert.Contains(t, log.String(), "rate limit")
 }
 
 func TestRun_MovesTheRouteThroughAGatewayThatIsUpWithTheClustersTokenAndLogsNoToken(t *testing.T) {

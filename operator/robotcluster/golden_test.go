@@ -42,8 +42,7 @@ func assertDedicatedServerGolden(t *testing.T, opts ...robotclustertest.Option) 
 	})}, opts...)...)
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := e.SettlePresent()
 	var golden strings.Builder
 	section(&golden, "steps to present", steps.Steps())
 	section(&golden, "created", createdLines(e.Created))
@@ -120,9 +119,8 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 			}))
 			e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-			obs, err := e.Settle()
+			e.SettlePresent()
 
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 			require.Len(t, e.ByRole(controlplane.RoleCloudWorker), tc.wantMembers, "the Cloud pool's members")
 			ingress := e.Cloud.OnlyLoadBalancer(t, e.Plane().RoleSelector(controlplane.RoleIngress))
 			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
@@ -149,8 +147,7 @@ func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallAndLis
 func settledGateway(t *testing.T, opts ...robotclustertest.Option) (*robotclustertest.Env, controlplane.Server) {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly}, opts...)...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	e.SettlePresent()
 	gateways := e.ByRole(controlplane.RoleGateway)
 	require.Len(t, gateways, 1, "the gateways of a cluster in one location")
 	return e, gateways[0]

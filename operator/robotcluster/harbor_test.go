@@ -283,10 +283,9 @@ func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStandReadingTheNod
 	ctx := context.Background()
 	e := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry, countNodeReports(&reads))
 	unbuilt := observeRegistry(t, ctx, e)
-	settled, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", settled.StatusDetail)
+	e.SettlePresent()
 	validate := reqcache.Snapshot(ctx)
-	_, err = e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(validate,
+	_, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(validate,
 		contract.ResourceRef{Name: robotcluster.ResourceCluster, Type: robotcluster.ResourceCluster, Desired: e.Desired()})
 	require.NoError(t, err, "the cluster's observe")
 	afterCluster := reads.Load()

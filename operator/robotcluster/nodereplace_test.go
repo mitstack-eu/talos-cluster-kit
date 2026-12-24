@@ -7,7 +7,6 @@ import (
 	"bytes"
 	"log"
 	"maps"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -82,11 +81,8 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	old, network, nbg1, hel1 := nodeIn(e, "fsn1"), e.Network(), nodeIn(e, "nbg1"), nodeIn(e, "hel1")
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the last answer: %s", settled.Detail)
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	successor := nodeIn(e, "fsn1")
 	assert.NotEqual(t, old.ID, successor.ID, "the node in fsn1 after its replacement")
 	assert.Equal(t, old.Name, successor.Name, "the successor's name")

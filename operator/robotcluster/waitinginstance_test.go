@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -51,16 +52,14 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 				assert.NotEqual(t, old[loc], nodeIn(e, loc).ID, "the node in %s after the upgrade: %s", loc, waits.Detail)
 			}
 			assert.Empty(t, e.Earlier, "the nodes on an earlier machine configuration")
-			assert.True(t, waits.Pending, "the upgrade reads as finished while an instance waits: %s", waits.Detail)
-			require.NotNil(t, waits.Observed(robotcluster.ResourceCluster), "the last answer's observe of the cluster")
-			assert.Contains(t, waits.Observed(robotcluster.ResourceCluster).StatusDetail, waitsInNbg1, "what the cluster says it waits for")
+			waiting := waits.Observed(robotcluster.ResourceCluster)
+			require.NotNil(t, waiting, "the last answer's observe of the cluster")
+			assert.Equal(t, contract.Unknown, waiting.State, "the cluster while an instance waits: %s", waiting.StatusDetail)
+			assert.Contains(t, waiting.StatusDetail, waitsInNbg1, "what the cluster says it waits for")
 
 			e.Boots, e.Replace = "", nil
 			orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e))
-			_, settled := e.Driven("subscribe")
-
-			require.NoError(t, settled.Err(), "the subscribe once nbg1 has a worker")
-			assert.False(t, settled.Pending, "the cluster still waits once nbg1 has a worker: %s", settled.Detail)
+			e.SettlePresent()
 		})
 	}
 }

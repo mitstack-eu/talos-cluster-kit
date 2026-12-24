@@ -390,6 +390,14 @@ func (e *Env) Settle() (contract.Observation, error) {
 	return contract.Observation{}, nil
 }
 
+// SettlePresent is Settle of a cluster that must read present without a refusal.
+func (e *Env) SettlePresent() contract.Observation {
+	e.T.Helper()
+	obs, err := e.Settle()
+	require.NoError(e.T, err, "the subscribes to present: %s", obs.StatusDetail)
+	return obs
+}
+
 // Progress plays what the builders, the install, Argo CD, Robot and the nodes do while the platform waits.
 func (e *Env) Progress() {
 	e.Cloud.Advance(10*time.Minute, 3*time.Minute)

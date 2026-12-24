@@ -61,13 +61,6 @@ func assertThreeSpread(t *testing.T, workload map[string]any, zones int) {
 		map[string]any{"key": components.ZoneLabel, "operator": "Exists"}, "the node rule of %s, since the scheduler skips a zone rule on a node with no zone", name)
 }
 
-// assertLostInstanceReturns asserts that servers starts each instance without waiting for the one before it, since an
-// instance a drain takes would otherwise never return while an earlier one waits for its zone.
-func assertLostInstanceReturns(t *testing.T, servers map[string]any) {
-	t.Helper()
-	assert.Equal(t, "Parallel", testutil.Field(t, servers, "spec", "podManagementPolicy"), "the order %s starts its instances in", testutil.Field(t, servers, "metadata", "name"))
-}
-
 func TestControllersAcrossZones_RunsArgoCDsRedisAsThreeServersBehindThreeProxiesOneOfEachInEveryOneOfThreeZones(t *testing.T) {
 	for name, set := range map[string]components.Set{"a cluster that hosts no platform": components.Default(), "a hosting cluster": components.HostingServed()} {
 		t.Run(name, func(t *testing.T) {
@@ -77,7 +70,7 @@ func TestControllersAcrossZones_RunsArgoCDsRedisAsThreeServersBehindThreeProxies
 			servers, proxies := testutil.Named(t, docs, "StatefulSet", "argocd-redis-ha-server"), testutil.Named(t, docs, "Deployment", "argocd-redis-ha-haproxy")
 			assertThreeSpread(t, servers, 3)
 			assertThreeSpread(t, proxies, 3)
-			assertLostInstanceReturns(t, servers)
+			assert.Equal(t, "Parallel", testutil.Field(t, servers, "spec", "podManagementPolicy"), "a drained server returns while an earlier one waits for its zone")
 			for _, workload := range []map[string]any{servers, proxies} {
 				workloadName := testutil.Field(t, workload, "metadata", "name").(string)
 				budget := testutil.Named(t, docs, "PodDisruptionBudget", workloadName)
@@ -126,11 +119,10 @@ func TestControllersAcrossZones_LeadsArgoCDsCallsToTheProxiesAndTheirsToTheServe
 	for _, tc := range []struct {
 		direction, peer string
 		labels          any
-		ports           []int
 	}{
-		{"ingress", "from", proxyLabels, []int{6379, 26379, 15008}},
-		{"ingress", "from", serverLabels, []int{6379, 26379, 15008}},
-		{"egress", "to", serverLabels, []int{6379, 26379, 15008}},
+		{"ingress", "from", proxyLabels},
+		{"ingress", "from", serverLabels},
+		{"egress", "to", serverLabels},
 	} {
 		var open []int
 		for _, rule := range testutil.Field(t, policy, "spec", tc.direction).([]any) {
@@ -143,7 +135,7 @@ func TestControllersAcrossZones_LeadsArgoCDsCallsToTheProxiesAndTheirsToTheServe
 				}
 			}
 		}
-		for _, port := range tc.ports {
+		for _, port := range []int{6379, 26379, 15008} {
 			assert.Contains(t, open, port, "the ports of the servers' %s for pods labelled %v, of which the mesh takes 15008", tc.direction, tc.labels)
 		}
 	}
@@ -235,25 +227,20 @@ func TestImages_HoldTheRedisAndTheProxyOfThreeZonesByTheirPinnedDigests(t *testi
 }
 
 func TestHarborAcrossZones_RunsHarborsRedisAsThreeServersOneInEveryOneOfThreeZonesUnderABudgetThatKeepsItsMajority(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		zones []string
-	}{
-		{"three zones, one named twice", []string{"nbg1", "fsn1", "hel1", "nbg1"}}, {"two zones", threeZones[:2]}, {"one zone", threeZones[:1]}, {"no known zone", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			manifest := harborOver(t, tc.zones...)
+	for name, zones := range map[string][]string{"three zones, one named twice": {"nbg1", "fsn1", "hel1", "nbg1"}, "two zones": threeZones[:2], "one zone": threeZones[:1], "no known zone": nil} {
+		t.Run(name, func(t *testing.T) {
+			manifest := harborOver(t, zones...)
 
 			docs := testutil.Documents(t, manifest.Bytes)
 			servers := testutil.Named(t, docs, "StatefulSet", "harbor-redis-ha-server")
-			assertLostInstanceReturns(t, servers)
+			assert.Equal(t, "Parallel", testutil.Field(t, servers, "spec", "podManagementPolicy"), "a drained server returns while an earlier one waits for its zone")
 			var spread []components.ZoneSpread
-			switch zones := len(slices.Compact(slices.Sorted(slices.Values(tc.zones)))); zones {
+			switch distinct := len(slices.Compact(slices.Sorted(slices.Values(zones)))); distinct {
 			case 3:
 				spread = []components.ZoneSpread{{Namespace: "harbor", StatefulSet: "harbor-redis-ha-server", Zones: threeZones}}
-				assertThreeSpread(t, servers, zones)
+				assertThreeSpread(t, servers, distinct)
 			case 2:
-				assertThreeSpread(t, servers, zones)
+				assertThreeSpread(t, servers, distinct)
 			default:
 				assert.Equal(t, 3, testutil.Field(t, servers, "spec", "replicas"))
 				assert.Nil(t, testutil.Field(t, servers, "spec", "template", "spec").(map[string]any)["topologySpreadConstraints"], "a zone rule without zones to spread over")

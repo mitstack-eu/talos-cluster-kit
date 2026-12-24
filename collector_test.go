@@ -474,14 +474,17 @@ func TestCollector_ReadsTheLevelAKlogLineOpensWithAndLeavesEachLineWholeAndEvery
 
 // eventsRig is two nodes' cluster copies on one API server, of which first read the events before second started.
 type eventsRig struct {
-	server        *apiServer
-	backend       otlpBackend
-	first, second *followedContainer
+	server                   *apiServer
+	backend                  otlpBackend
+	apiServer, first, second *followedContainer
 }
+
+// openedEventsWatch is what the API server's audit line of an opened watch of the events holds.
+var openedEventsWatch = []string{`"stage":"ResponseStarted"`, `"requestURI":"/apis/events.k8s.io/v1/events?`, `"code":200`}
 
 func startEventsRig(t *testing.T) eventsRig {
 	t.Helper()
-	server := startAPIServer(t)
+	server := startAPIServer(t, auditedWatches...)
 	backend := startOTLPBackend(t, networkAddress(t, server.etcd, "Gateway"))
 	export := testutil.TelemetryExport()
 	export.MetricsEndpoint, export.LogsEndpoint = backend.url+"/otlp/v1/metrics", backend.url+"/otlp/v1/logs"
@@ -495,31 +498,20 @@ func startEventsRig(t *testing.T) eventsRig {
 		collector.await(t, time.Minute, "Everything is ready")
 		return collector
 	}
-	rig := eventsRig{server: server, backend: backend, first: start()}
-	rig.awaitAnEvent(t)
+	rig := eventsRig{server: server, backend: backend, apiServer: followLogs(t, server.etcd+"-apiserver"), first: start()}
+	rig.awaitAnEvent(t, rig.first, 1)
 	rig.second = start()
 	return rig
 }
 
-// awaitAnEvent makes an event each second until a copy ships one, since a watch misses what came before it.
-func (r eventsRig) awaitAnEvent(t *testing.T) {
+// awaitAnEvent makes an event once the API server opened watches watches of them, since a watch misses what came before
+// it, and returns once reader ships that event.
+func (r eventsRig) awaitAnEvent(t *testing.T, reader *followedContainer, watches int) {
 	t.Helper()
-	marker, deadline, again := rand.Text(), time.NewTimer(time.Minute), time.NewTicker(time.Second)
-	defer deadline.Stop()
-	defer again.Stop()
-	for made := 0; ; {
-		select {
-		case <-again.C:
-			made++
-			r.server.admin(t, []byte(shopEvent("Normal", fmt.Sprintf("%s-%d", marker, made))), "create", "-f", "-")
-		case record := <-r.backend.records:
-			if strings.Contains(record.body, marker) {
-				return
-			}
-		case <-deadline.C:
-			require.FailNow(t, "no copy shipped an event in a minute", "the first copy printed:\n%s", r.first.log())
-		}
-	}
+	r.apiServer.awaitLines(t, time.Minute, watches, openedEventsWatch...)
+	marker := rand.Text()
+	r.server.admin(t, []byte(shopEvent("Normal", marker)), "create", "-f", "-")
+	awaitRecord(t, r.backend, reader, marker)
 }
 
 func TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemIsLost(t *testing.T) {
@@ -527,8 +519,9 @@ func TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemI
 
 	testutil.Docker(t, "kill", rig.first.name)
 	<-rig.first.stopped
+	opened := rig.apiServer.printedLines(openedEventsWatch)
 
-	rig.awaitAnEvent(t)
+	rig.awaitAnEvent(t, rig.second, opened+1)
 }
 
 func TestCollector_OfTwoClusterCopiesOneShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {

@@ -514,6 +514,15 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	return s
 }
 
+// auditedWatches are the flags with which the API server prints a line holding ResponseStarted once a watch is open.
+var auditedWatches = []string{"--audit-policy-file", "/keys/audit.yaml", "--audit-log-path", "-"}
+
+const auditPolicy = `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived, ResponseComplete]
+rules: [{level: Metadata, verbs: [watch]}, {level: None}]
+`
+
 // run starts image beside the API server, with argsAround's docker arguments before its "--" and the container's after
 // it, and returns the container's name, which ends in name.
 func (s *apiServer) run(t *testing.T, name, image string, argsAround ...string) string {
@@ -545,7 +554,7 @@ contexts: [{name: check, context: {cluster: check, user: admin}}]
 current-context: check
 `, apiServerPort, token)
 	writeFiles(t, s.keys, map[string][]byte{"ca.crt": ca.Cert, "serving.crt": serving.Cert, "serving.key": serving.Key,
-		"tokens.csv": []byte(token + ",admin,admin,system:masters\n"), "admin.kubeconfig": []byte(kubeconfig)})
+		"tokens.csv": []byte(token + ",admin,admin,system:masters\n"), "admin.kubeconfig": []byte(kubeconfig), "audit.yaml": []byte(auditPolicy)})
 }
 
 func (s *apiServer) adminCommand(stdin []byte, args ...string) *exec.Cmd {

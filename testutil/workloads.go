@@ -108,6 +108,73 @@ func (w Workload) sharesAZone() string {
 	return "its rollout starts a pod while the old ones it replaces still count toward their zones"
 }
 
+// AssertPausesBehindAService fails for each Deployment and StatefulSet of manifests whose pods a Service selects and that
+// stops the moment it is told to, and for each no Service selects that waits for requests it never gets.
+func AssertPausesBehindAService(t *testing.T, manifests []components.Manifest) {
+	t.Helper()
+	var docs []map[string]any
+	for _, m := range manifests {
+		docs = append(docs, Documents(t, m.Bytes)...)
+	}
+	behind := 0
+	for _, w := range Workloads(t, docs) {
+		if w.Kind != "Deployment" && w.Kind != "StatefulSet" {
+			continue
+		}
+		selected := slices.ContainsFunc(docs, w.takesRequestsOf)
+		if selected {
+			behind++
+		}
+		t.Run(w.String(), func(t *testing.T) {
+			assert.Equal(t, selected, w.pauses(t), "a Service selects its pods, and they pause")
+		})
+	}
+	assert.NotZero(t, behind, "the parts behind a Service")
+}
+
+// takesRequestsOf is whether doc is a Service that selects the pods of w.
+func (w Workload) takesRequestsOf(doc map[string]any) bool {
+	metadata, _ := doc["metadata"].(map[string]any)
+	spec, _ := doc["spec"].(map[string]any)
+	selector, _ := spec["selector"].(map[string]any)
+	if doc["kind"] != "Service" || metadata["namespace"] != w.Namespace || len(selector) == 0 {
+		return false
+	}
+	labels := w.PodLabels()
+	for key, value := range selector {
+		if labels[key] != value {
+			return false
+		}
+	}
+	return true
+}
+
+// pauses is whether the pods of w keep serving for ten seconds once told to stop, with ten more to finish what they
+// hold, or run a command of their own before they stop.
+func (w Workload) pauses(t *testing.T) bool {
+	t.Helper()
+	containers, _ := w.Spec()["containers"].([]any)
+	sleeping := 0
+	for _, raw := range containers {
+		container, _ := raw.(map[string]any)
+		lifecycle, _ := container["lifecycle"].(map[string]any)
+		preStop, _ := lifecycle["preStop"].(map[string]any)
+		if preStop["exec"] != nil {
+			return true
+		}
+		if sleep, _ := preStop["sleep"].(map[string]any); sleep["seconds"] == 10 {
+			sleeping++
+		}
+	}
+	if sleeping == 0 {
+		return false
+	}
+	assert.Len(t, containers, sleeping, "the containers that pause")
+	grace, _ := w.Spec()["terminationGracePeriodSeconds"].(int)
+	assert.GreaterOrEqual(t, grace, 20, "the seconds a pod gets to stop, the pause included")
+	return true
+}
+
 // zoneRule is the one of rules, spread constraints or anti-affinity terms, that keeps pods apart by zone, or nil.
 func zoneRule(rules any) map[string]any {
 	listed, _ := rules.([]any)

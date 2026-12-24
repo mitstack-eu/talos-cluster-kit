@@ -251,7 +251,7 @@ func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJ
 func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKeepsEveryCloudServer(t *testing.T) {
 	t.Parallel()
 	e := settledCloudOnly(t)
-	before := cloudServerIDs(e)
+	before, zonesRun := cloudServerActions(e), e.ZonesRun()
 
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
@@ -262,7 +262,8 @@ func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKee
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(dedicatedServer).Name, "the server's Robot name")
-	assert.Subset(t, cloudServerIDs(e), before, "the Cloud servers the pool ran before")
+	assert.Subset(t, cloudServerActions(e), before, "the Cloud servers the pool ran before, each with no further action sent")
+	assert.Equal(t, zonesRun, e.ZonesRun(), "the zones whose rollout Job ran, which reboots a node to upgrade its Talos")
 }
 
 func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTheCrunExtension(t *testing.T) {
@@ -413,7 +414,7 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := addingServer(t)
-			before := cloudServerIDs(e)
+			before := cloudServerActions(e)
 			end(t, e)
 			installs := e.Installed()
 			e.Params[robotcluster.ParamRobotServer] = ""
@@ -443,7 +444,7 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 			assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image servers left")
 			assert.Empty(t, imageServerJobs(e), "the image server Jobs left in main")
 			assert.Equal(t, installs, e.Installed(), "the installs after the Update")
-			assert.Subset(t, cloudServerIDs(e), before, "the Cloud servers the pool ran before")
+			assert.Subset(t, cloudServerActions(e), before, "the Cloud servers the pool ran before, each with no further action sent")
 		})
 	}
 }
@@ -602,14 +603,13 @@ func TestDedicatedWorker_AnUnsubscribeNamingNoServerReleasesTheOneAFailedInstall
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left")
 }
 
-// cloudServerIDs are the IDs of the cluster's nodes, gateways and Cloud workers.
-func cloudServerIDs(e *robotclustertest.Env) []int64 {
-	var ids []int64
+// cloudServerActions are the actions, such as a power off, sent to each of the cluster's nodes, gateways and Cloud workers.
+func cloudServerActions(e *robotclustertest.Env) map[int64][]string {
+	actions := map[int64][]string{}
 	for _, r := range []controlplane.Role{controlplane.RoleNode, controlplane.RoleGateway, controlplane.RoleCloudWorker} {
 		for _, s := range e.ByRole(r) {
-			ids = append(ids, s.ID)
+			actions[s.ID] = e.Cloud.ActionsSent(s.ID)
 		}
 	}
-	slices.Sort(ids)
-	return ids
+	return actions
 }

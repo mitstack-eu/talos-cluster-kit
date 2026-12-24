@@ -22,19 +22,19 @@ import (
 func (k *Cluster) Observers() map[string]handler.Observer {
 	gw := controlplane.GatewayLocation
 	out := map[string]handler.Observer{
-		ResourceNetwork:                          labelledObserver{k: k, kind: "network", list: func(st controlplane.State) []int64 { return controlplane.IDs(st.Networks, networkID) }},
-		ResourceFirewall:                         labelledObserver{k: k, kind: "firewall", list: func(st controlplane.State) []int64 { return controlplane.IDs(st.Firewalls, firewallID) }},
-		Located(ResourceAPILoadBalancer, gw):     labelledObserver{k: k, kind: gw + " API load balancer", list: loadBalancersIn(controlplane.RoleAPI, gw), outputs: loadBalancerOutputs(controlplane.RoleAPI, gw, exposurePrivate)},
-		Located(ResourceIngressLoadBalancer, gw): labelledObserver{k: k, kind: gw + " ingress load balancer", list: loadBalancersIn(controlplane.RoleIngress, gw), outputs: loadBalancerOutputs(controlplane.RoleIngress, gw, exposurePublic)},
-		ResourceRepository:                       clusterrepo.RepositoryObserver{Dial: k.dialRepository, Check: deployKeyCheck},
-		ResourceSeedCommit:                       clusterrepo.SeedObserver{Dial: k.dialRepository},
-		k.cfg.ClusterType:                        operator.ObserverFunc(k.clusterWithRoll),
-		ResourceCloudWorker:                      cloudWorkerObserver{k: k},
-		ResourceDedicatedServer:                  dedicatedServerObserver{robotObserver{k: k, judge: judgeDedicatedServer}},
-		ResourceVSwitch:                          robotObserver{k: k, judge: judgeVSwitch},
-		ResourceRobotFirewall:                    robotObserver{k: k, judge: judgeRobotFirewall},
+		ResourceNetwork:                      labelledObserver{k: k, kind: "network", list: func(st controlplane.State) []int64 { return controlplane.IDs(st.Networks, networkID) }},
+		ResourceFirewall:                     labelledObserver{k: k, kind: "firewall", list: func(st controlplane.State) []int64 { return controlplane.IDs(st.Firewalls, firewallID) }},
+		Located(ResourceAPILoadBalancer, gw): labelledObserver{k: k, kind: gw + " API load balancer", list: loadBalancersIn(controlplane.RoleAPI, gw), outputs: loadBalancerOutputs(controlplane.RoleAPI, gw, exposurePrivate)},
+		ResourceRepository:                   clusterrepo.RepositoryObserver{Dial: k.dialRepository, Check: deployKeyCheck},
+		ResourceSeedCommit:                   clusterrepo.SeedObserver{Dial: k.dialRepository},
+		k.cfg.ClusterType:                    operator.ObserverFunc(k.clusterWithRoll),
+		ResourceCloudWorker:                  cloudWorkerObserver{k: k},
+		ResourceDedicatedServer:              dedicatedServerObserver{robotObserver{k: k, judge: judgeDedicatedServer}},
+		ResourceVSwitch:                      robotObserver{k: k, judge: judgeVSwitch},
+		ResourceRobotFirewall:                robotObserver{k: k, judge: judgeRobotFirewall},
 	}
 	for _, loc := range controlplane.Locations {
+		out[Located(ResourceIngressLoadBalancer, loc)] = labelledObserver{k: k, kind: loc + " ingress load balancer", list: loadBalancersIn(controlplane.RoleIngress, loc), outputs: ingressOutputs(loc)}
 		out[Located(ResourceNode, loc)] = labelledObserver{k: k, kind: loc + " node", list: func(st controlplane.State) []int64 {
 			return controlplane.IDs(controlplane.ServersIn(st.Servers[controlplane.RoleNode], loc), controlplane.ServerID)
 		}}
@@ -555,7 +555,8 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
 // from what Hetzner, Robot and GitHub hold, is empty when none is left so the engine re-drives subscribe only once the
-// step in flight has finished, and returns as wait why the carriage waits on a node report, which no subscribe brings.
+// step in flight has finished, and returns as wait why the carriage or an ingress load balancer waits on a node report,
+// which no subscribe brings.
 func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, repo repoObservation, runners *components.RunnerInputs) (left string, refuses bool, wait string, err error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil || repo.State == clusterrepo.Unknown {
@@ -587,6 +588,7 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {
 		return "", false, "", err
 	}
+	c.plane.IngressTrust = c.ingressTrust
 	s, ok, err := c.nextStep(ctx, network)
 	switch {
 	case errors.As(err, &refused):
@@ -605,7 +607,12 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	if err != nil || left != "" {
 		return left, refuses, "", err
 	}
-	return c.workerImageLeft(ctx, due, r.settled())
+	left, refuses, wait, err = c.workerImageLeft(ctx, due, r.settled())
+	if err != nil || left != "" || wait != "" {
+		return left, refuses, wait, err
+	}
+	wait, err = c.plane.IngressWait(ctx, st)
+	return "", false, wait, err
 }
 
 func (c convergence) rolloutLeft(ctx context.Context, due carriage, network controlplane.Network) (nodeRollout, string, bool, error) {

@@ -3,10 +3,10 @@
 {{- if .ExtraPorts }}
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, TCP
 # {{ .ExtraPorts }} to every outside address and HTTP to the ingress load
-# balancer, and drops every other flow. It records
+# balancers, and drops every other flow. It records
 {{- else }}
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, and HTTP
-# to the ingress load balancer alone, and drops every other flow. It records
+# to the ingress load balancers alone, and drops every other flow. It records
 {{- end }}
 # each DNS and NTP packet and each new flow, serves the image mirror and the
 # served manifests over TLS on the private network, and holds the etcd
@@ -42,7 +42,7 @@ write_files:
           ip saddr {{ .Network }} udp dport 123 accept
           ip saddr {{ .Network }} tcp dport { {{ .EgressPorts }} } accept
 {{- if .Ingress }}
-          ip saddr {{ .Network }} ip daddr {{ .Ingress }} tcp dport 80 accept
+          ip saddr {{ .Network }} ip daddr { {{ .Ingress }} } tcp dport 80 accept
 {{- end }}
         }
       }

@@ -79,8 +79,8 @@ type Inputs struct {
 	// interface until it serves and Hetzner gives it Address as an alias.
 	Standby netip.Addr
 	Network netip.Prefix
-	// Ingress is the ingress load balancer's public address, the one host the nodes reach on port 80; zero for none.
-	Ingress netip.Addr
+	// Ingress are the ingress load balancers' public addresses, the only hosts the nodes reach on port 80; empty for none.
+	Ingress []netip.Addr
 	TLS     TLS
 	// List is what the gateway mirrors and serves, as NewList makes it from the cluster's component set.
 	List List
@@ -120,8 +120,13 @@ func (in Inputs) validate() error {
 	case in.Standby == in.Address:
 		errs = append(errs, fmt.Errorf("standby address %s is the gateway's own address", in.Standby))
 	}
-	if in.Ingress.IsValid() && in.Network.Contains(in.Ingress) {
-		errs = append(errs, fmt.Errorf("ingress address %s is inside network %s", in.Ingress, in.Network))
+	for _, ingress := range in.Ingress {
+		switch {
+		case !ingress.IsValid():
+			errs = append(errs, fmt.Errorf("ingress address %s names no host", ingress))
+		case in.Network.Contains(ingress):
+			errs = append(errs, fmt.Errorf("ingress address %s is inside network %s", ingress, in.Network))
+		}
 	}
 	if err := in.TLS.validate(); err != nil {
 		errs = append(errs, err)
@@ -144,10 +149,7 @@ func (in Inputs) validate() error {
 }
 
 func (in Inputs) templateData() map[string]string {
-	var ingress, standby string
-	if in.Ingress.IsValid() {
-		ingress = in.Ingress.String()
-	}
+	var standby string
 	served, binds := in.Address.String(), in.Address.String()
 	if in.Standby.IsValid() {
 		standby = in.Standby.String()
@@ -162,7 +164,7 @@ func (in Inputs) templateData() map[string]string {
 		"Resolvers":       joinAddrs(nodeconfig.HetznerResolvers),
 		"EgressPorts":     in.egressPorts(),
 		"ExtraPorts":      joinPorts(beyondHTTPS(in.EgressPorts)),
-		"Ingress":         ingress,
+		"Ingress":         joinAddrs(in.Ingress),
 		"CA":              string(in.TLS.CA),
 		"Cert":            string(in.TLS.Cert),
 		"Key":             string(in.TLS.Key),

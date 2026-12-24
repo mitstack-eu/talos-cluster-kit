@@ -224,7 +224,7 @@ func (k *Cluster) cloudOnly(d contract.Desired) bool {
 	return k.cfg.DedicatedServerOptional && d.Params[ParamRobotServer] == ""
 }
 
-// placeApps has the ingress load balancer target every worker the cluster runs apps on, so one stopped worker leaves
+// placeApps has each ingress load balancer target every worker the cluster runs apps on, so one stopped worker leaves
 // another to take the traffic, and hands the Cloud pool to the autoscaler when the operator runs it.
 func (k *Cluster) placeApps(p controlplane.Plane, d contract.Desired) controlplane.Plane {
 	p.Autoscaler = k.autoscalerPool(d)

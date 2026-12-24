@@ -105,6 +105,8 @@ func (c carriage) left(landing map[string]bool, repo string) string {
 // the control plane's release or an earlier one.
 const istiod = "istiod"
 
+const istiodSettle = "istiod runs ready"
+
 var istioNodeAgents = []string{"istio-cni", "ztunnel"}
 
 // istioMove is the Istio images a release pins, istiod's among them, and whether its carriage changes any main holds.
@@ -276,16 +278,21 @@ func istiodImages(running []report.ImageRef, images []components.Image) string {
 	return ""
 }
 
-// istiodApp is istiod's Application as read reports it, or why it cannot be read.
 func istiodApp(read report.Read) (report.Application, string) {
+	return reportedApplication(read, istiod, istiodSettle)
+}
+
+// reportedApplication is component's Application as read reports it, whose settling shows what settled says, or why it
+// cannot be read.
+func reportedApplication(read report.Read, component, settled string) (report.Application, string) {
 	apps, err := read.Applications()
 	if err != nil {
-		return report.Application{}, err.Error() + ", so whether istiod runs ready is unknown"
+		return report.Application{}, err.Error() + ", so whether " + settled + " is unknown"
 	}
-	name := rollout.ApplicationPrefix + istiod
+	name := rollout.ApplicationPrefix + component
 	i := slices.IndexFunc(apps, func(a report.Application) bool { return a.Name == name })
 	if i < 0 {
-		return report.Application{}, "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
+		return report.Application{}, "the newest node report lists no Application " + name + ", so whether " + settled + " is unknown"
 	}
 	return apps[i], ""
 }
@@ -304,12 +311,18 @@ func istiodRevision(read report.Read, head string) string {
 		app.Name, app.Revision, head)
 }
 
-// istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
+// istiodApplication names why istiod's Application has not settled.
 func istiodApplication(read report.Read) string {
 	app, unknown := istiodApp(read)
 	if unknown != "" {
 		return unknown
 	}
+	return unsettledApplication(app, istiodSettle)
+}
+
+// unsettledApplication names why app, whose settling shows what settled says, does not read Synced and Healthy with its
+// last sync Succeeded.
+func unsettledApplication(app report.Application, settled string) string {
 	if app.Sync == "Synced" && app.Health == "Healthy" && app.LastSync == "Succeeded" {
 		return ""
 	}
@@ -317,8 +330,8 @@ func istiodApplication(read report.Read) string {
 	if app.LastSync != "" {
 		lastSync = "its last sync " + app.LastSync
 	}
-	return fmt.Sprintf("the Application %s reads %s and %s with %s, and istiod runs ready once it reads Synced and Healthy with its last sync Succeeded",
-		app.Name, app.Sync, app.Health, lastSync)
+	return fmt.Sprintf("the Application %s reads %s and %s with %s, and %s once it reads Synced and Healthy with its last sync Succeeded",
+		app.Name, app.Sync, app.Health, lastSync, settled)
 }
 
 // heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds

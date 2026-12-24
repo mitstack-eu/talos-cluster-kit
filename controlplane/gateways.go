@@ -914,10 +914,9 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 
 // createGatewayAs creates the gateway, as the successor of a running one when succ is set.
 func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
-	ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-	ingressAddr, err := netip.ParseAddr(ingress.PublicIPv4)
+	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {
-		return fmt.Errorf("the ingress load balancer has no public address: %w", err)
+		return err
 	}
 	list, err := p.gatewayList()
 	if err != nil {
@@ -930,7 +929,7 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 	if succ != nil {
 		standby = netip.MustParseAddr(succ.standby)
 	}
-	rendered, err := p.renderGateway(loc, ingressAddr, p.now(), *p.GatewayCA, list, nil, standby)
+	rendered, err := p.renderGateway(loc, ingress, p.now(), *p.GatewayCA, list, nil, standby)
 	if err != nil {
 		return err
 	}

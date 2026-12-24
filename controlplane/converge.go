@@ -69,14 +69,15 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if !ok {
 		return Step{"create the firewall", func(ctx context.Context) error { return p.createFirewall(ctx) }}, true, nil
 	}
-	for _, lb := range []struct {
-		want    LoadBalancerSpec
-		address string
-	}{
-		{p.apiLoadBalancer(network.ID), apiAddress},
-		{p.ingressLoadBalancer(network.ID), ingressAddress},
-	} {
-		if s, ok := p.loadBalancerStep(st, network, lb.want, lb.address); ok {
+	if s, ok := p.loadBalancerStep(st, network, p.apiLoadBalancer(network.ID), apiAddress); ok {
+		return s, true, nil
+	}
+	ingress, err := p.ingressLoadBalancers(ctx, st, network)
+	if err != nil {
+		return Step{}, false, err
+	}
+	for _, want := range ingress {
+		if s, ok := p.loadBalancerStep(st, network, want, ingressAddresses[want.Location]); ok {
 			return s, true, nil
 		}
 	}
@@ -126,8 +127,6 @@ type site struct {
 	network    Network
 	firewall   Firewall
 	apiAddress string
-	// ingressAddress is the ingress load balancer's public address, which the gateway forwards port 80 to.
-	ingressAddress string
 }
 
 // nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
@@ -362,9 +361,7 @@ func (p Plane) installStep(st State, s site) Step {
 	if len(servers) == 0 && len(snapshots) == 0 {
 		api, _ := st.LoadBalancerIn(RoleAPI, GatewayLocation)
 		s.apiAddress = api.PrivateIPs[s.network.ID]
-		ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-		s.ingressAddress = ingress.PublicIPv4
-		return Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, s) }}
+		return Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, st, s) }}
 	}
 	return Step{"delete the builders and snapshots of a cluster with no gateway", func(ctx context.Context) error {
 		for _, server := range servers {
@@ -557,31 +554,6 @@ func (p Plane) apiLoadBalancer(networkID int64) LoadBalancerSpec {
 	}
 }
 
-// ingressLoadBalancer serves ports 80 and 443 on its public address to the edge NodePorts, with PROXY protocol, of
-// every node, or of every worker when apps run on workers, since the edge runs only where apps do.
-func (p Plane) ingressLoadBalancer(networkID int64) LoadBalancerSpec {
-	spec := LoadBalancerSpec{
-		Name:            p.LocatedName(RoleIngress, GatewayLocation),
-		Type:            loadBalancerType,
-		Location:        GatewayLocation,
-		Labels:          p.Labels(RoleIngress),
-		NetworkID:       networkID,
-		PublicInterface: true,
-		Services: []Service{
-			{ListenPort: httpPort, DestinationPort: httpNodePort, ProxyProtocol: true},
-			{ListenPort: httpsPort, DestinationPort: httpsNodePort, ProxyProtocol: true},
-		},
-		TargetSelector: p.RoleSelector(RoleNode),
-	}
-	if p.AppsOnWorkers {
-		spec.TargetSelector, spec.TargetIPs = "", slices.Clone(p.WorkerAddresses)
-	}
-	if p.IngressTargetsCloudPool {
-		spec.TargetSelector = p.RoleSelector(RoleCloudWorker)
-	}
-	return spec
-}
-
 // loadBalancerStep is the next step the load balancer lacks. It is attached before its public interface is disabled or
 // its private target added, since Hetzner refuses either on a load balancer not yet attached to a network. A label
 // target it should not hold goes only once it holds every address target, and on the Cloud pool once the pool has a
@@ -605,7 +577,7 @@ func (p Plane) loadBalancerStep(st State, network Network, want LoadBalancerSpec
 		}}, true
 	}
 	for _, s := range want.Services {
-		if !slices.ContainsFunc(lb.Services, func(have Service) bool { return have.ListenPort == s.ListenPort }) {
+		if !lb.serves(s.ListenPort) {
 			return Step{fmt.Sprintf("add port %d to the %s", s.ListenPort, what), func(ctx context.Context) error {
 				return p.API.AddLoadBalancerService(ctx, lb.ID, s)
 			}}, true
@@ -640,6 +612,10 @@ func (p Plane) loadBalancerStep(st State, network Network, want LoadBalancerSpec
 func (p Plane) awaitsCloudPool(st State, want LoadBalancerSpec) bool {
 	return p.IngressTargetsCloudPool && want.TargetSelector == p.RoleSelector(RoleCloudWorker) &&
 		len(st.Servers[RoleCloudWorker]) == 0
+}
+
+func (lb LoadBalancer) serves(port int) bool {
+	return slices.ContainsFunc(lb.Services, func(s Service) bool { return s.ListenPort == port })
 }
 
 func targetsEvery(have, want []string) bool {

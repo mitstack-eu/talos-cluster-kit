@@ -261,8 +261,9 @@ func (st State) Duplicates() []string {
 		}
 		add(loc+" node server", IDs(ServersIn(st.Servers[RoleNode], loc), ServerID))
 	}
-	for _, r := range []Role{RoleAPI, RoleIngress} {
-		add(string(r)+" load balancer", IDs(st.LoadBalancers[r], LoadBalancerID))
+	add(string(RoleAPI)+" load balancer", IDs(st.LoadBalancers[RoleAPI], LoadBalancerID))
+	for _, loc := range Locations {
+		add(loc+" "+string(RoleIngress)+" load balancer", IDs(LoadBalancersIn(st.LoadBalancers[RoleIngress], loc), LoadBalancerID))
 	}
 	return out
 }

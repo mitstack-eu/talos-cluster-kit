@@ -8906,8 +8906,8 @@ spec:
   updateStrategy:
     type: RollingUpdate
     rollingUpdate:
-      maxUnavailable: 1
-      maxSurge: 0
+      maxUnavailable: 0
+      maxSurge: 1
   minReadySeconds: 0
   
   template: 
@@ -8933,10 +8933,12 @@ spec:
         - --providers.kubernetesingress
         - --providers.kubernetesingress.allowEmptyServices=true
         - --providers.kubernetesingress.ingressendpoint.publishedservice=traefik/traefik
-        - --entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32
+        - --entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32,10.0.0.242/32,10.0.0.243/32
+        - --entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=10s
         - --entryPoints.websecure.http.tls=true
-        - --entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32
+        - --entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32,10.0.0.242/32,10.0.0.243/32
         - --entryPoints.websecure.transport.respondingTimeouts.readTimeout=15m
+        - --entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=10s
         - --log.level=INFO
         env:
         - name: POD_NAME

@@ -511,7 +511,7 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 	if reading.Problem != "" {
 		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
 		if err != nil {
-			waiting = "which instance waits for a location is unread: " + err.Error()
+			return "", "", err
 		}
 		if waiting != "" {
 			waiting += "; "

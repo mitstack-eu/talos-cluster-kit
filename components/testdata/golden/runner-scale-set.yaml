@@ -191,10 +191,10 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
             limits:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
           volumeMounts:
             - name: dind-externals
@@ -524,10 +524,10 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
             limits:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
           volumeMounts:
             - name: dind-externals

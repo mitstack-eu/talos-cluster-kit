@@ -185,6 +185,23 @@ func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheSizesSha
 	assert.GreaterOrEqual(t, largeMemory.Cmp(smallMemory), 0, "a large job's Docker daemon gets %s memory and a small one's %s", &largeMemory, &smallMemory)
 }
 
+func TestWithRunners_CopiesTheRunnersFilesAtFullSpeedWithinWhatEachSizesJobPodReservesAnywayAndHoldsNoCoreOfItsOwnForIt(t *testing.T) {
+	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
+	require.Len(t, sets, len(components.RunnerSizes), "a scale set for each size")
+
+	for name, set := range sets {
+		cpu, memory := jobResources(t, set, "init-dind-externals")
+		reservedCPU, reservedMemory := jobResources(t, set, "runner")
+		dindCPU, dindMemory := jobResources(t, set, "dind")
+		reservedCPU.Add(dindCPU)
+		reservedMemory.Add(dindMemory)
+		assert.Greater(t, cpu.MilliValue(), int64(components.MilliPerCore), "the copy's CPU %s in %s; cp runs on one core, which a lower limit throttles", &cpu, name)
+		assert.NotZero(t, cpu.MilliValue()%components.MilliPerCore, "the copy's CPU %s in %s; the kubelet would hold whole cores for the copy until the job's pod ends", &cpu, name)
+		assert.LessOrEqual(t, cpu.Cmp(reservedCPU), 0, "the copy's CPU %s in %s, whose runner and Docker daemon reserve %s", &cpu, name, &reservedCPU)
+		assert.LessOrEqual(t, memory.Cmp(reservedMemory), 0, "the copy's memory %s in %s, whose runner and Docker daemon reserve %s", &memory, name, &reservedMemory)
+	}
+}
+
 func TestWithRunners_GivesTheMediumRunnerRoomForOpenTofuVerifysPeakAboveTheRunnersBaseline(t *testing.T) {
 	// The medium size must hold a tofu verify step, whose anonymous memory peaks at 2500MiB.
 	const verifyPeak = 2500 << 20

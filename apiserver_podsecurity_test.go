@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -213,41 +212,6 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 	})
 }
 
-// startKyverno runs the kit's Kyverno admission controller beside the API server, which reaches its webhook there, and
-// returns its container's name.
-func (s *apiServer) startKyverno(t *testing.T) string {
-	t.Helper()
-	const namespace, account = "kyverno", "kyverno-admission-controller"
-	manifest := testutil.Manifest(t, "kyverno", components.Default().Served).Bytes
-	s.admin(t, []byte("{apiVersion: v1, kind: Namespace, metadata: {name: "+namespace+"}}"), "apply", "--server-side", "-f", "-")
-	s.admin(t, manifest, "apply", "--server-side", "--force-conflicts", "-f", "-")
-	// No controller manager runs here to fill Kyverno's aggregated ClusterRole.
-	s.admin(t, nil, "create", "clusterrolebinding", "kyverno-every-right", "--clusterrole=cluster-admin", "--serviceaccount="+namespace+":"+account)
-	deployment := testutil.Named(t, testutil.Documents(t, manifest), "Deployment", account)
-	container := testutil.Item(t, testutil.Field(t, deployment, "spec", "template", "spec"), "kyverno", "containers")
-	name := s.etcd + "-kyverno"
-	args := []string{"run", "-d", "--name", name, "--network", "container:" + s.etcd, "--tmpfs", "/.sigstore:mode=1777",
-		"-v", s.serviceAccount(t, namespace, account) + ":" + serviceAccountDir + ":ro"}
-	for _, env := range []string{"KUBERNETES_SERVICE_HOST=127.0.0.1", "KUBERNETES_SERVICE_PORT=" + apiServerPort, "INIT_CONFIG=kyverno",
-		"METRICS_CONFIG=kyverno-metrics", "KYVERNO_NAMESPACE=" + namespace, "KYVERNO_POD_NAME=kyverno-check", "KYVERNO_SERVICEACCOUNT_NAME=" + account,
-		"KYVERNO_ROLE_NAME=kyverno:admission-controller", "KYVERNO_SVC=kyverno-svc", "KYVERNO_DEPLOYMENT=" + account, "TUF_ROOT=/.sigstore"} {
-		args = append(args, "-e", env)
-	}
-	args = append(args, testutil.Field(t, container, "image").(string))
-	for _, arg := range testutil.Field(t, container, "args").([]any) {
-		args = append(args, arg.(string))
-	}
-	t.Cleanup(func() {
-		if t.Failed() {
-			logs, _ := exec.Command("docker", "logs", "--tail", "40", name).CombinedOutput()
-			t.Logf("Kyverno's log ends:\n%s", logs)
-		}
-		_ = exec.Command("docker", "rm", "-f", name).Run()
-	})
-	testutil.Docker(t, append(args, "--serverIP=127.0.0.1:9443")...)
-	return name
-}
-
 func (s *apiServer) creates(t *testing.T, namespace, account, pod string) (string, error) {
 	t.Helper()
 	return s.asIn(t, namespace, account, nil, sent(pod, "create --dry-run=server -f -")...)
@@ -325,20 +289,6 @@ func onImage(t *testing.T, pod, image string) string {
 		}
 	}
 	return string(jsonOf(t, doc))
-}
-
-// takesTheKitsPolicies applies the default set's policies, which the API server takes only once Kyverno has its
-// webhook's certificate.
-func (s *apiServer) takesTheKitsPolicies(t *testing.T) {
-	t.Helper()
-	policies := documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy")
-	require.Eventually(t, func() bool {
-		out, err := s.adminCommand(policies, "apply", "--server-side", "-f", "-").CombinedOutput()
-		if err != nil {
-			t.Logf("Kyverno takes no policy yet: %s", out)
-		}
-		return err == nil
-	}, 3*time.Minute, 2*time.Second, "the cluster takes the kit's policies")
 }
 
 // denies reports whether the answer is Kyverno's refusal with the policy's own message, because a failed call to its
@@ -452,12 +402,11 @@ func componentWorkloads(t *testing.T) (needs []byte, workloads map[string][]map[
 
 func TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodWithRightsOverItsServer(t *testing.T) {
 	image := pinnedBusybox(t)
-	server := startAPIServer(t)
-	server.startKyverno(t)
+	server := startAdmission(t)
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
 	needs, workloads := componentWorkloads(t)
 	server.admin(t, needs, "apply", "-f", "-")
-	server.takesTheKitsPolicies(t)
+	server.apply(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"))
 	hostPID := podDocument("host-pid", "app-tools", "hostPID: true", compliantContext, image)
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-tools", podSecurityLabel+"enforce=privileged")
 	require.Eventually(t, server.refuses(t, privilegedPodPolicy, "argocd", rollout.ArgoCDController, hostPID), 3*time.Minute, 2*time.Second, "Kyverno judges pods by %s", privilegedPodPolicy)
@@ -494,8 +443,7 @@ func TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodW
 
 func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAndTakesACompliantOneAndOnlyARunnerClusterTakesAJobsPod(t *testing.T) {
 	image := pinnedBusybox(t)
-	server := startAPIServer(t)
-	kyverno := server.startKyverno(t)
+	server := startAdmission(t)
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
 	server.admin(t, nil, "label", "--overwrite", "namespace", "app-shop", podSecurityLabel+"enforce=privileged")
 	before := podDocument("before", "app-shop", "", "{capabilities: {add: [SYS_ADMIN]}}", image)
@@ -505,7 +453,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 	}
 	server.admin(t, []byte(cronJobAddingSysAdmin(image)), "apply", "-f", "-")
 	server.admin(t, jobOf(t, cronJobAddingSysAdmin(image)), "apply", "-f", "-")
-	server.takesTheKitsPolicies(t)
+	server.apply(t, documentsOf(t, components.Default(), "ValidatingAdmissionPolicy", "ValidatingAdmissionPolicyBinding", "ValidatingPolicy"))
 	hostPath := podDocument("host-path", "app-shop", "volumes: [{name: host, hostPath: {path: /srv}}]", compliantContext, image)
 	require.Eventually(t, server.refuses(t, "mitstack-disallow-host-path", "app-shop", "shop", hostPath), 3*time.Minute, 2*time.Second, "Kyverno judges an app's pods")
 	hostPID := podDocument("host-pid", "app-shop", "hostPID: true", compliantContext, image)
@@ -646,7 +594,7 @@ func TestAPIServer_AnAppsNamespaceAtAnyLevelRefusesAPodWithRightsOverItsServerAn
 		assert.True(t, denies(out, privilegedPodPolicy), "the rule's own refusal: %s", out)
 	})
 	t.Run("with Kyverno stopped the API server still refuses an app a change of its namespace's level", func(t *testing.T) {
-		testutil.Docker(t, "stop", kyverno)
+		testutil.Docker(t, "stop", server.etcd+"-kyverno")
 
 		out, err := server.asIn(t, "app-shop", "shop", nil, setLabels("app-shop", podSecurityLabel+"enforce=baseline")...)
 

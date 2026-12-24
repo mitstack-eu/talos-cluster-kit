@@ -38,6 +38,10 @@ spec:
         && oldObject.metadata.?annotations.orValue({}).all(k, k in object.metadata.?annotations.orValue({}))
         && oldObject.metadata.?managedFields.orValue([]).all(m, m.manager == '{{ .Name }}'
         || m in object.metadata.?managedFields.orValue([]))
+        && object.metadata.?managedFields.orValue([]).all(m, m in oldObject.metadata.?managedFields.orValue([])
+        || m.manager == '{{ .Name }}' && m.fieldsV1.all(k, k == 'f:metadata')
+        && m.fieldsV1['f:metadata'].all(k, k == 'f:annotations')
+        && m.fieldsV1['f:metadata']['f:annotations'].all(k, k in ['.', 'f:{{ .Refresh }}']))
       message: the push listener changes nothing on an Application but its refresh annotation
 ---
 apiVersion: admissionregistration.k8s.io/v1

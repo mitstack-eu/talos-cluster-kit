@@ -54,7 +54,14 @@ func follower(env func(string) string, cmd report.Runner, log io.Writer) (*repor
 		return nil, errors.New("SUBSCRIPTION_ID is empty")
 	}
 	return &report.PushFollow{
-		Origin: origin, Subscription: subscription, Cluster: report.KubectlCluster{Run: cmd}, Client: &http.Client{},
+		Origin: origin, Subscription: subscription, Cluster: report.KubectlCluster{Run: cmd}, Client: streamClient(),
 		Silence: report.SignalSilence, Log: log, Now: time.Now,
 	}, nil
+}
+
+// streamClient opens a connection for each stream, since HTTP/2 would open the next one on a connection that went dead.
+func streamClient() *http.Client {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	transport.DisableKeepAlives = true
+	return &http.Client{Transport: transport}
 }

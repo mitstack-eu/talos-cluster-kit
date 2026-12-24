@@ -44,6 +44,12 @@ func settled(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.En
 }
 
 func TestWithOperator_PlaysTheHelpersOfTheOperatorsOwnBlockSoItsDedicatedServerInstalls(t *testing.T) {
+	installDedicatedServer(t)
+}
+
+// installDedicatedServer settles a cluster whose dedicated server is read once and written once.
+func installDedicatedServer(t *testing.T) {
+	t.Helper()
 	const server = 2345678
 	e := robotclustertest.New(t, sub, robotclustertest.WithOperator(robotcluster.Config{Block: "other-robot-cluster", Boundary: "other-boundary"}),
 		robotclustertest.WithParams(map[string]string{robotcluster.ParamRobotServer: fmt.Sprint(server), "controlPlaneSize": "1"}))

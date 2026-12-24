@@ -66,7 +66,7 @@ type storedReport struct {
 }
 
 // standIn answers the calls a scratch cluster makes to the platform: it enrols the run's subscription once, keeps its node
-// reports for the run alone to read back, takes Argo CD's verdicts and refuses every lease.
+// reports for the run alone to read back, takes Argo CD's verdicts and refuses every lease but the telemetry push token's.
 type standIn struct {
 	subscription string
 	run          netip.Addr
@@ -77,6 +77,10 @@ type standIn struct {
 	keep func(token string) error
 	// keepReports holds the reports the stand-in keeps where its next start reads them back; nil keeps none.
 	keepReports func(reports []storedReport) error
+	// pushToken is what the stand-in leases the cluster's Collector and takes pushes under; empty leases and takes none.
+	pushToken string
+	// keepArrivals adds one push's counts to those the next start reads back; nil keeps none.
+	keepArrivals func([]arrival) error
 
 	// reachHold is how long the reach route holds a fetch whose after names the current set.
 	reachHold time.Duration
@@ -86,6 +90,7 @@ type standIn struct {
 	mu           sync.Mutex
 	reports      []storedReport
 	reportTokens map[string]bool
+	arrivals     map[arrivalSecond]arrival
 	hosts        reachHosts
 	// reachChanged is closed, and replaced, each time the reach set may have changed.
 	reachChanged chan struct{}
@@ -99,9 +104,7 @@ func newStandIn(subscription string, run netip.Addr, logf func(format string, ar
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
 	s.mux.HandleFunc("POST /v1/cluster-report-lists", s.takeLists)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
-	s.mux.HandleFunc("POST /v1/cluster-leases", func(w http.ResponseWriter, _ *http.Request) {
-		answer(w, http.StatusForbidden, map[string]string{"error": "a stand-in for the platform answered, and it leases nothing"})
-	})
+	s.mux.HandleFunc("POST /v1/cluster-leases", s.lease)
 	taken := func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxReportBody))
 		w.WriteHeader(http.StatusOK)
@@ -121,9 +124,9 @@ func (s *standIn) serveMailboxes(token string) {
 	s.mux.Handle("DELETE /v1/subscriptions/{subscription}/mailboxes/{id}", boxes)
 }
 
-// keptMailboxToken reads the mailbox token kept in file, minting one readable by the stand-in alone on its first start,
-// so a restart serves the token the run already read.
-func keptMailboxToken(file string) (string, error) {
+// keptToken reads the token kept in file, minting one readable by the stand-in alone on its first start, so a restart
+// serves the token the run or the cluster already read.
+func keptToken(file string) (string, error) {
 	kept, err := os.ReadFile(file)
 	if errors.Is(err, os.ErrNotExist) {
 		token := mintToken()
@@ -134,7 +137,7 @@ func keptMailboxToken(file string) (string, error) {
 	}
 	token := strings.TrimSpace(string(kept))
 	if token == "" {
-		return "", fmt.Errorf("the mailbox token file %s holds no token", file)
+		return "", fmt.Errorf("the token file %s holds no token", file)
 	}
 	return token, nil
 }
@@ -149,10 +152,14 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// ServeHTTP logs each call by its method, its escaped path, its source and its answer, and never a header.
+// ServeHTTP logs each call by its method, its escaped path, its source and its answer, never a header, and leaves out a
+// telemetry push it took, since the run judges the whole log again on each new line.
 func (s *standIn) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	recorded := &statusWriter{ResponseWriter: w, status: http.StatusOK}
 	s.mux.ServeHTTP(recorded, r)
+	if recorded.status == http.StatusOK && strings.HasPrefix(r.URL.Path, pushPath) {
+		return
+	}
 	s.logf("%s %s from %s answered %d", r.Method, r.URL.EscapedPath(), source(r), recorded.status)
 }
 
@@ -413,12 +420,23 @@ func serveStandIn(ctx context.Context, args []string, stderr io.Writer) int {
 	}
 	handler.restore(reports)
 	handler.keepReports = keepReports(reportsFile)
-	mailboxToken, err := keptMailboxToken(filepath.Join(state, mailboxTokenName))
+	mailboxToken, err := keptToken(filepath.Join(state, mailboxTokenName))
 	if err != nil {
 		logf("the stand-in's mailbox token: %v", err)
 		return exitFailed
 	}
 	handler.serveMailboxes(mailboxToken)
+	pushToken, err := keptToken(filepath.Join(state, pushTokenName))
+	if err != nil {
+		logf("the stand-in's push token: %v", err)
+		return exitFailed
+	}
+	arrived, keepArrivals, err := openArrivals(filepath.Join(state, arrivalsName))
+	if err != nil {
+		logf("the stand-in's kept telemetry counts: %v", err)
+		return exitFailed
+	}
+	handler.serveTelemetry(pushToken, arrived, keepArrivals)
 	if reachFile != "" {
 		hangups := make(chan os.Signal, 1)
 		signal.Notify(hangups, syscall.SIGHUP)

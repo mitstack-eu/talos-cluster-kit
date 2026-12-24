@@ -10461,8 +10461,11 @@ Each control-plane node and the server that builds the cluster's image take
 location.
 
 The cluster's own repository is made private, in the GitHub organisation
-`GITHUB_SCRATCH_OWNER` names. Two components are off unless you switch them
-on: Harbor, and the cluster autoscaler with `-autoscaler`. Harbor takes one of
+`GITHUB_SCRATCH_OWNER` names. Three components are off unless you switch them
+on: Harbor, the cluster autoscaler with `-autoscaler`, and the telemetry
+Collector with `-telemetry`, whose checks
+[a section of their own](#how-a-scratch-run-proves-the-clusters-telemetry)
+describes. Harbor takes one of
 two flags, `-harbor` for its layers in a bucket or `-harbor-on-disk` for its
 layers on the cluster's disks, and the run refuses both together. With
 `-harbor-slow-push 90s` beside `-harbor-on-disk`, the run also sends Harbor one
@@ -10569,7 +10572,7 @@ prints the kit's refusal, which opens `refused:project-shared` and lists each
 of those servers, and exits with status 1, so the run is no pass. Tear it down
 as any other.
 
-A change to a component neither flag switches on is judged by Argo CD, the
+A change to a component no flag switches on is judged by Argo CD, the
 tool that applies the cluster's repository to the cluster, as described below.
 Such a change still reaches the cluster, because the cluster is built from the
 commit you name, with every component that commit carries.
@@ -10685,19 +10688,24 @@ carries the label `mitstack.dev/loop=<label>`. A resource of the same name
 without that label stops the run, which names it, since the teardown would
 leave it.
 
-A cluster calls mitstack's platform in four places, and a scratch cluster must
-reach none of them at `https://api.mitstack.dev`:
+A scratch cluster makes these calls to mitstack's platform, and must make none
+of them at `https://api.mitstack.dev`:
 
 - each node's report of its own state;
 - the enrolment, the cluster's first call, which hands it its tokens;
 - Argo CD's webhook, which tells the platform each deployment's outcome;
-- Harbor's key Job, which leases the storage bucket's key.
+- [the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard),
+  the proxy a block's copies call the outside through, and its policy writer,
+  which each fetch the hosts those copies may reach;
+- with `-harbor`, Harbor's key Job, which leases the storage bucket's key;
+- with `-telemetry`, the telemetry lease job, which leases the token the
+  cluster ships its telemetry under.
 
 The run therefore starts a stand-in for the platform before it builds. The
 stand-in is a small server named `<label>-platform`, running this same
 command in its `stand-in` mode. The run hands its address to the kit as the `PlatformURL` field of
 `robotcluster.Config`, in `operator/robotcluster/cluster.go`, and the cluster
-calls that address in all four places. The stand-in's firewall admits SSH from
+makes each of these calls there. The stand-in's firewall admits SSH from
 `MITSTACK_EGRESS_IPV4` alone. It admits HTTP and HTTPS from anywhere, since
 Let's Encrypt checks the server on port 80 before it issues the server's
 certificate. The nodes call it on port 443.
@@ -10722,8 +10730,12 @@ its answer:
   before the cluster does holds the token. The cluster's own enrolment is then
   refused, and so is each report it sends.
 - It takes Argo CD's webhook and keeps nothing from it.
-- It refuses every key lease, so Harbor's key Job never gets the bucket's key
+- It leases one thing, the token the cluster ships its telemetry under. It
+  refuses every other lease, so Harbor's key Job never gets the bucket's key
   on a scratch run.
+- It takes the cluster's telemetry under that token and keeps counts of it, as
+  [How a scratch run proves the cluster's telemetry](#how-a-scratch-run-proves-the-clusters-telemetry)
+  explains.
 - It serves the one-time mailboxes a Robot worker's helper posts each step's
   output to, for `sub_<label>` alone. The run opens them under a token the
   stand-in mints on its first start and keeps in its state directory, which
@@ -10859,7 +10871,8 @@ component held the build, and then fails.
 Without `-harbor`, the components the run switches on ship no check of their
 own, so Argo CD judges them. The run says so, prints each Application with its
 sync and health status, and fails unless Argo CD lists at least one and reads
-every one Synced and Healthy.
+every one Synced and Healthy. With `-telemetry`, the run itself also
+[judges what the Collector sends](#how-a-scratch-run-proves-the-clusters-telemetry).
 
 With `-harbor`, the run judges Harbor's three setup Jobs before any storage
 step. Argo CD runs `mitstack-harbor-bucket-key-sync`, which fetches the
@@ -10888,7 +10901,7 @@ on without storage. The run tags a bucket Scaleway makes with
 refuses the tag, the run deletes the bucket again and fails. It runs Harbor's
 check and prints the check's log whole, a failed check's included. A failed
 check, like a failed Job judgement, makes the run exit non-zero. Since the
-stand-in refuses the key lease, the check's push into the bucket stays
+stand-in refuses the bucket key's lease, the check's push into the bucket stays
 unproven by a scratch run.
 
 `-harbor-on-disk` switches Harbor on as `-harbor` does, and binds no bucket,
@@ -10998,6 +11011,172 @@ When a count is not zero, the teardown fails and keeps
 `~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to
 delete the cluster. Read the error, fix what it names, and run the teardown
 again with the same label until every count reads zero.
+
+### How a scratch run proves the cluster's telemetry
+
+With `-telemetry`, a scratch run shows that log lines and metrics arrive from
+every node, and that an upgrade moves a node to a new way of reading its lines
+without a reboot. Use it for a change to the telemetry Collector, the program
+that ships a cluster's logs and metrics to its store, as
+[How a cluster ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs)
+explains. This section builds on
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster),
+which says how to set up and start a run. The run's side is in
+`cmd/scratch-cluster/telemetry.go`, where `checkTelemetry` starts, and the
+stand-in's side is in `telemetrysink.go` beside it.
+
+A cluster in use ships to a store such as Scaleway Cockpit, Scaleway's service
+for logs and metrics. On a scratch run the stand-in takes the store's place.
+The cluster's lease job leases a push token from it, and the Collector pushes
+to it under that token. That job runs every quarter of an hour, so on a
+cluster that holds no token yet the run starts it at once. The stand-in checks
+the token on every push. It keeps counts alone and never a line's text, and
+shows them only to the address you gave in `MITSTACK_EGRESS_IPV4`.
+
+The Collector runs one pod on every node, called its node copy, which reads
+the log files of the node's containers and the kubelet's metrics. The lines of
+Talos, the nodes' operating system, reach a second Collector pod on the node's
+own network, called the host copy. Talos sends them there because the node's
+configuration sets `machine.logging`. This is what the kit renders today.
+
+The run also knows a second way, in which the node copy reads Talos's files
+under `/var/log` and no host copy runs. The kit does not do this yet. The run
+knows it so that the change which drops the host copy can be proven from its
+own branch, before it merges.
+
+One more Collector pod runs in the whole cluster, called the cluster copy. It
+alone ships the cluster's events, such as a pod that was scheduled, and the
+metrics of the cluster's own state, such as how many pods of a Deployment are
+available. The run calls the second kind cluster metrics. The copy also ships
+[what it scrapes](#what-the-cluster-copy-scrapes).
+
+The run looks for the host copy in what its own kit renders, and judges the
+cluster by that. On either kit, each of these fails it:
+
+- a node runs no ready Collector pod of this kit, told from an earlier kit's by
+  its image and by the hash of its configuration;
+- a node sends no line of Talos's or no container line;
+- a node has sent no kubelet metric since the run started;
+- the cluster runs no ready cluster copy of this kit, told from an earlier
+  kit's in the same way;
+- the cluster copy has sent neither an event nor a cluster metric since both it
+  and the run started;
+- the run asks a node for its `machine.logging` and gets no answer.
+
+On a kit without the host copy, each of these fails it too:
+
+- a host copy, or any other Collector pod, is left on a node's network;
+- a node's configuration still sets `machine.logging`;
+- a node rebooted or went away since the run before the upgrade, the first of the
+  two runs below;
+- a service sent no line although Talos wrote its file after the node copy
+  started, or in the 58 minutes before;
+- the node copy's user cannot open one of Talos's files;
+- the time of a Talos line, its own or else the time it was read, is more than
+  two hours before it arrived, or more than five minutes after;
+- a node sends lines of etcd, cri, containerd, the kernel or the kubelet, and
+  none of that service's lines carries its own time;
+- a node sends lines of etcd, cri, containerd or the kernel, and none of that
+  service's lines names a level.
+
+To prove the change that drops the host copy, start the command twice with the
+same label, both times with `-telemetry` and from a checkout whose
+`cmd/scratch-cluster` knows the flag. The run copies that directory into the
+tree of the commit it builds, so the commit itself need not know it. The first
+time, `-commit` names a commit that renders the host copy, and the second time
+a commit of the change:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -commit <first commit> -tools-image <its tools image> -telemetry)
+(cd cmd/scratch-cluster && go run . -label "$label" -commit <second commit> -tools-image <its tools image> -telemetry)
+```
+
+Leave `-autoscaler` off. The run asks each node for its configuration once. On
+a kit without the host copy, a node the autoscaler adds between that and the
+run's judgement has given no answer, which fails the run.
+
+Each commit needs the tools image built from it. For a commit that is no
+branch's head, push a branch that ends at it, and dispatch the CI workflow on
+that branch as above.
+
+The run on a kit with the host copy saves each node's boot id, a value Linux
+draws anew at each boot, in `~/.cache/scratch-cluster/<label>/boot-ids.json`.
+The run on a kit without it compares each node with that file. When no earlier
+run saved one, it says that it did not check for a reboot, and that fails
+nothing.
+
+The run prints each sender once, by the User-Agent its pushes carry. Then it
+prints one result for each node, one for each Talos service of the node, and
+one each for the node's container logs and kubelet metrics. The last line is
+the cluster copy's:
+
+```text
+scratch-cluster: the sender "OpenTelemetry Collector Contrib/0.163.1 (linux/amd64)" pushed 29 records, the last at 09:02:00.000
+scratch-cluster: node cp-1: host copy no, machine.logging no, boot id boot-1, the same as before the upgrade
+scratch-cluster: node cp-1, service etcd: 7 records, 7 with their own time, 0 with no usable time, 7 with a level
+scratch-cluster: node cp-1, container logs: 5 records
+scratch-cluster: node cp-1, kubelet metrics: 9 points
+scratch-cluster: cluster copy: 2 events, 6 cluster metric points
+```
+
+A sender's result counts the lines, events, kubelet points and cluster metric
+points it pushed since the cluster was made, and leaves out all other metrics.
+The Collector pods of one release share one sender. A node's results count only what arrived since that node's Collector pods
+started, and on a kit with the host copy also since the run started. What an
+earlier pod sent therefore proves nothing about the one that runs now.
+
+On a kit without the host copy, a node's results count only pushes from the
+Collector release its node copy runs. A host copy of an older release that
+ends a moment after the new node copy starts is so left out. When both kits
+pin one release, the last pushes of such a host copy count as the new pod's.
+
+A node copy that reads Talos's files ships the last hour of each as it starts,
+and no older line. The run takes two minutes off that hour, since a line may
+wait that long before it is sent. A service whose file Talos last wrote before
+those 58 minutes is printed with the file's time, and passes.
+
+The run reads `machine.logging` with a Talos identity of its own, which it
+makes for one Job and deletes after it, pass or fail, and when you interrupt
+the run with Ctrl-C. A run that is killed, or whose terminal closes, leaves the
+identity until the teardown deletes the cluster. The run reaches the cluster's
+API through an `ssh -N` process, which such a run leaves behind too, with
+`-telemetry` or without. Find it with `pgrep -af 'ssh -N'` and end it with
+`kill`.
+
+That identity holds Talos's role `os:admin`, since Talos shows a node's
+configuration to no lesser one. The Job prints yes or no for each node and
+nothing else of the configuration. On a kit without the host copy, the run
+starts one more Job for each node. It lists Talos's files by name, time and
+size, and tries to open each as the node copy's user. It prints nothing a file
+holds.
+
+A passing run still leaves these unproven:
+
+- That both the cluster's events and its cluster metrics arrive. The run prints
+  a count of each and fails only when both are zero, since a quiet cluster may
+  have no event to send.
+- What the cluster copy scrapes from Argo CD, OpenBao, the egress guard and the
+  databases. The stand-in counts none of it, so the run passes when it never
+  arrives.
+- That the time on every line is its own. A line whose time the Collector
+  could not read arrives with the time it was read, and the run prints how many
+  carry their own.
+- A real store. The stand-in is reached by its address, so the network policy
+  that admits a store by its DNS name is not used. How a store accepts and
+  labels the records is not seen either.
+- Dedicated servers, the workers of a CI runner pool and the nodes the
+  autoscaler makes, since the run builds none of them.
+- An outage of the store longer than an hour, and the moment Talos starts a
+  new file at 5 MiB.
+- That the Collector blanks out the secrets in a real line, such as a password
+  or a token, since the stand-in keeps no line's text to look at.
+- That a node still sends lines when the run ends. On a kit without the host
+  copy, its lines count from its Collector pod's start, and only its metrics
+  must have come since the run started.
+- That no line was lost. A count shows that lines arrive, not that all did.
+- That the kit's admission policies, the rules that refuse a pod asking for
+  too much, would admit the node copy. They do not apply in `kube-system`, the
+  namespace it runs in.
 
 ### How a scratch run attacks the egress guard
 

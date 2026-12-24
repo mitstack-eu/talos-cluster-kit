@@ -180,14 +180,15 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 			"github":  {"token": in.githubToken, "owner": in.githubOwner},
 		},
 		OwnSecrets: own,
+		Bindings:   telemetryBinding(in),
 	}
 	if !in.harbor || !ingress.address.IsValid() {
 		return d
 	}
 	d.Params["harbor"], d.Params[paramHarborHost] = "true", harborHost(ingress)
 	if !in.harborOnDisk {
-		d.Bindings = map[string]map[string]string{harborRequirement: {
-			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}}
+		d.Bindings[harborRequirement] = map[string]string{
+			"bucket": in.label.harborBucket(), "bucketRegion": scalewayRegion, "bucketEndpoint": scalewayEndpoint}
 	}
 	return d
 }
@@ -307,6 +308,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 		unfinished = errors.Join(unfinished, checkSlowPush(ctx, in, access, harborNamed))
 	}
 	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
+	unfinished = errors.Join(unfinished, checkTelemetry(ctx, in, access))
 	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 }
 

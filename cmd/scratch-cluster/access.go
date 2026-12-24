@@ -21,6 +21,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -144,11 +145,13 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 // openTunnel returns once ssh has its forward listening: ssh retries a jump host whose SSH is not up yet, and prints its
 // local command only after the forward is set up, exiting instead when the forward fails.
 func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, local, apiAddress string) error {
-	a.tunnel = exec.CommandContext(ctx, "ssh", "-N", "-i", keyFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+	a.tunnel = exec.Command("ssh", "-N", "-i", keyFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
 		"-o", "ExitOnForwardFailure=yes", "-o", "ConnectionAttempts="+sshAttempts, "-o", "StrictHostKeyChecking=accept-new",
 		"-o", "UserKnownHostsFile="+knownHosts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady,
 		"-L", local+":"+apiAddress+":6443", "root@"+host)
 	a.tunnel.Stderr = os.Stderr
+	// The terminal's Ctrl-C must not end a tunnel that stands, since the run still deletes what it made in the cluster.
+	a.tunnel.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	stdout, err := a.tunnel.StdoutPipe()
 	if err != nil {
 		return err
@@ -156,8 +159,9 @@ func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, loca
 	if err := a.tunnel.Start(); err != nil {
 		return err
 	}
+	stopWaiting := context.AfterFunc(ctx, func() { _ = a.tunnel.Process.Kill() })
 	line, err := bufio.NewReader(stdout).ReadString('\n')
-	if strings.TrimSpace(line) != tunnelReady {
+	if !stopWaiting() || strings.TrimSpace(line) != tunnelReady {
 		a.close()
 		return fmt.Errorf("ssh to the jump host %s ended before its forward stood: %v", host, err)
 	}

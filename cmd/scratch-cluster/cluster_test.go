@@ -80,7 +80,10 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
 	withAutoscaler, spread, onDisk := scratchInputs(false), scratchInputs(false), scratchInputs(true)
 	withAutoscaler.autoscaler, spread.everyLocation, onDisk.harborOnDisk = true, true, true
+	shipping := scratchInputs(false)
+	shipping.telemetry, shipping.platform = true, "https://198.51.100.20"
 	for name, in := range map[string]inputs{
+		"telemetry on":               shipping,
 		"Harbor on":                  scratchInputs(true),
 		"Harbor on its disks":        onDisk,
 		"Harbor off":                 scratchInputs(false),
@@ -100,6 +103,32 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testi
 			if err != nil && !robotclustertest.Waiting(err) {
 				t.Fatalf("the kit's Ensure on the run's request = %v; want it to build or ask again", err)
 			}
+		})
+	}
+}
+
+func TestScratchCluster_ShipsItsTelemetryToTheStandInOnlyWhenAskedAndBesideHarborsBucket(t *testing.T) {
+	on, beside := scratchInputs(false), scratchInputs(true)
+	for _, in := range []*inputs{&on, &beside} {
+		in.telemetry, in.platform = true, "https://198.51.100.20"
+	}
+	sent := map[string]string{"otlpTokenHeader": pushTokenHeader,
+		"otlpMetricsEndpoint": "https://198.51.100.20/otlp/v1/metrics", "otlpLogsEndpoint": "https://198.51.100.20/otlp/v1/logs"}
+	for name, c := range map[string]struct {
+		in     inputs
+		want   map[string]string
+		bucket string
+	}{
+		"-telemetry":              {in: on, want: sent},
+		"-telemetry and -harbor":  {in: beside, want: sent, bucket: "mit7286-harbor"},
+		"-harbor alone":           {in: scratchInputs(true), bucket: "mit7286-harbor"},
+		"neither ships telemetry": {in: scratchInputs(false)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			d := scratchRequest(c.in, []byte("recipient"), nil, testIngress)
+
+			assert.Equal(t, c.want, d.Bindings["scaleway.cockpit"], "where the cluster ships its telemetry")
+			assert.Equal(t, c.bucket, d.Bindings[harborRequirement]["bucket"], "Harbor's bucket")
 		})
 	}
 }

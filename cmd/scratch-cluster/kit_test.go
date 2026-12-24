@@ -36,10 +36,11 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 	base := []string{"run", ".", "-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
 		"-tools-image", testToolsImage, "-in-commit-tree"}
 	for name, c := range map[string]struct {
-		harbor, harborOnDisk, autoscaler, everyLocation bool
-		egressPorts                                     []int
-		want                                            []string
+		harbor, harborOnDisk, autoscaler, everyLocation, telemetry bool
+		egressPorts                                                []int
+		want                                                       []string
 	}{
+		"telemetry on":                 {telemetry: true, want: append(append([]string{}, base...), "-telemetry")},
 		"neither switched on":          {want: base},
 		"Harbor on":                    {harbor: true, want: append(append([]string{}, base...), "-harbor")},
 		"Harbor on its disks":          {harbor: true, harborOnDisk: true, want: append(append([]string{}, base...), "-harbor-on-disk")},
@@ -50,7 +51,8 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
-				harbor: c.harbor, harborOnDisk: c.harborOnDisk, autoscaler: c.autoscaler, everyLocation: c.everyLocation, gatewayEgressPorts: c.egressPorts}
+				harbor: c.harbor, harborOnDisk: c.harborOnDisk, autoscaler: c.autoscaler, everyLocation: c.everyLocation, gatewayEgressPorts: c.egressPorts,
+				telemetry: c.telemetry}
 
 			got := commitRunArgs(in)
 

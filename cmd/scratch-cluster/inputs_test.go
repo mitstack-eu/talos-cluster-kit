@@ -104,13 +104,15 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	assert.Equal(t, scalewayKeys{access: scratchValues[keyScalewayAccess], secret: scratchValues[keyScalewaySecret]}, got.scaleway,
 		"the Scaleway keys")
 	assert.Equal(t, "203.0.113.7", got.egress.String(), "the address the jump host admits SSH from")
+	assert.WithinDuration(t, time.Now(), got.started, time.Minute, "when the run started")
 }
 
-func TestCLI_TakesTheAutoscalerAndEveryLocationOnlyWhenAsked(t *testing.T) {
+func TestCLI_TakesTheAutoscalerEveryLocationAndTelemetryOnlyWhenAsked(t *testing.T) {
 	for name, c := range map[string]struct {
-		flags                     []string
-		autoscaler, everyLocation bool
+		flags                                []string
+		autoscaler, everyLocation, telemetry bool
 	}{
+		"a run with -telemetry":      {flags: []string{"-telemetry"}, telemetry: true},
 		"a run with -autoscaler":     {flags: []string{"-autoscaler"}, autoscaler: true},
 		"a run with -every-location": {flags: []string{"-every-location"}, everyLocation: true},
 		"a run with neither flag":    {},
@@ -128,6 +130,7 @@ func TestCLI_TakesTheAutoscalerAndEveryLocationOnlyWhenAsked(t *testing.T) {
 			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
 			assert.Equal(t, c.autoscaler, got.autoscaler, "the autoscaler after cli(%v)", c.flags)
 			assert.Equal(t, c.everyLocation, got.everyLocation, "a worker in every location after cli(%v)", c.flags)
+			assert.Equal(t, c.telemetry, got.telemetry, "telemetry after cli(%v)", c.flags)
 		})
 	}
 }

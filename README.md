@@ -408,11 +408,18 @@ all of these hold in the same report:
 - The missing location has no Ready worker that takes the kit's pods.
 - Argo CD reads no other object of the component as unhealthy. A component with
   several Deployments may have one instance of each waiting for that location.
-- The component's instances do not vote. OpenBao's members and the databases
-  Harbor keeps its data in need a majority, so with one missing the next node
-  could stop them all. The kit declares this in the `Votes` field of a
+- The component's instances do not elect the one that writes, as OpenBao's
+  members and the databases Harbor keeps its data in do. With one of those
+  missing, the next node to change could cost OpenBao its majority, or a
+  database its newest writes. The kit declares this in the `Votes` field of a
   component's `components.Manifest`, and the status then says why no node
   changes.
+- The missing location is not the zone that just rolled out, unless the
+  component already waited as that rollout started. A rollout whose workers do
+  not come back would otherwise move on to the next zone.
+
+The Application `cluster` applies the component Applications and takes the
+worst of their health. The gate judges it by its other objects.
 
 The cluster's status says what waits, as in "location nbg1 has no Ready worker,
 so one of the three instances of kyverno waits for it; the instances in the
@@ -427,6 +434,8 @@ The gate holds in every case it cannot judge:
 - The report left out the list of the component's objects, which it does when
   its body would pass its size limit.
 - A Ready worker reads no zone yet.
+- The pod of a lost node is still listed beside the one that replaces it. It
+  goes once Kubernetes removes the node.
 - A burst worker, which takes no kit pod, stands in the missing location, since
   the gate counts it as a worker.
 
@@ -436,7 +445,7 @@ passes no waiting instance. `noderollout.NamesWaiting` writes the sentence.
 
 One step of an Update still waits for every instance. A new Istio release goes
 out in two halves, and the second follows only once istiod's Application reads
-Healthy.
+Healthy. The status names the location an istiod instance waits for.
 
 A zone's Job can complete with a node of the zone still behind, for example when
 a node came back on its old release. The block then runs the zone again, and

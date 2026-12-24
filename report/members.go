@@ -149,7 +149,7 @@ type DeploymentPod struct {
 	Ready, WaitsForNode bool
 }
 
-// DeploymentPods reads each pod of the Deployment, finished ones too, and false when r gives any without its readiness.
+// DeploymentPods reads each pod of the Deployment that has not finished, and false when r gives any without its readiness.
 func (r Read) DeploymentPods(namespace, name string) ([]DeploymentPod, bool, error) {
 	m, err := r.members()
 	if err != nil {
@@ -162,7 +162,7 @@ func (r Read) DeploymentPods(namespace, name string) ([]DeploymentPod, bool, err
 	var out []DeploymentPod
 	for _, p := range m.Pods {
 		suffix, ok := strings.CutPrefix(p.Name, name+"-")
-		if !ok || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != "ReplicaSet" || !replicaSuffix.MatchString(suffix) {
+		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != "ReplicaSet" || !replicaSuffix.MatchString(suffix) {
 			continue
 		}
 		if p.Ready == nil {

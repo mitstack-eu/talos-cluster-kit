@@ -141,7 +141,7 @@ func (p Plane) istiodNodes(nodes []string) []string {
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless
 // AppsOnWorkers taints them, each worker outside Hetzner Cloud, empty where the plane names no location for it, and each
-// running Cloud pool worker but a burst member, since a node counted that a pod may not use would leave a replica Pending.
+// running one of poolWorkers but a burst member, since a node counted that a pod may not use would leave a replica Pending.
 func (p Plane) podNodes(poolWorkers []Server) []string {
 	var nodes []string
 	if !p.AppsOnWorkers {

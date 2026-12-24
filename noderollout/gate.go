@@ -1,6 +1,7 @@
 package noderollout
 
-// The gate after a zone holds the next zone until what served as the zone started serves again.
+// The gate after a zone holds the next zone until what served as the zone started serves again, but for an instance that
+// waits for a location with no worker.
 
 import (
 	"bytes"
@@ -27,6 +28,8 @@ const (
 // that read Healthy, the OpenBao members that read unsealed, and the etcd members that read healthy.
 type Baseline struct {
 	Healthy, Unsealed, Etcd []string
+	// Zone is the zone whose rollout started then, empty on the rollout an earlier release gave every zone at once.
+	Zone string
 	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
 	// of such a cluster may list members it cannot reach.
 	WithoutOpenBao bool
@@ -90,6 +93,7 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 		var doc struct {
 			Kind     string `yaml:"kind"`
 			Metadata struct {
+				Name        string            `yaml:"name"`
 				Annotations map[string]string `yaml:"annotations"`
 			} `yaml:"metadata"`
 		}
@@ -104,6 +108,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 			continue
 		}
 		var b Baseline
+		// JobName ends in the zone, after a digest that holds no dash.
+		_, b.Zone, _ = strings.Cut(strings.TrimPrefix(doc.Metadata.Name, jobNamePrefix), "-")
 		for annotation, names := range map[string]*[]string{HealthyAnnotation: &b.Healthy, UnsealedAnnotation: &b.Unsealed, EtcdAnnotation: &b.Etcd} {
 			recorded, ok := doc.Metadata.Annotations[annotation]
 			if !ok {
@@ -118,11 +124,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 	}
 }
 
-// Gate names the first check read fails after the zone b was recorded for, and is empty once every etcd member and
-// every OpenBao member read serving, none of those b names gone, every kit component Application reads Healthy and
-// Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it. It judges no
-// OpenBao member of a cluster b records running none, and passes a component held up only by the one of its three
-// instances that waits for a location with no worker.
+// Gate names the first of its etcd, OpenBao and Application checks that read fails after the zone b was recorded for,
+// and is empty once all that served then serves again, but for an instance that waits for a location with no worker.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -144,24 +147,13 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	awaited, err := awaitedLocations(b.Components, read)
+	why, err := b.passWaiting(apps, read)
 	if err != nil {
 		return "", err
 	}
-	var voting []string
-	for i, app := range apps {
-		m := slices.IndexFunc(b.Components, func(m components.Manifest) bool { return app.Name == rollout.ApplicationPrefix+m.Name })
-		switch {
-		case m < 0 || app.Health == healthy:
-		case b.Components[m].Votes:
-			voting = append(voting, b.Components[m].Name)
-		case awaited[b.Components[m].Name] != "":
-			apps[i].Health = healthy
-		}
-	}
 	failed := applicationsBack(b.Healthy, apps)
-	if len(voting) > 0 {
-		failed += fmt.Sprintf("; the instances of %s vote, and one more away could cost them their majority, so no node changes until each serves", listed(voting))
+	if failed != "" {
+		failed += why
 	}
 	return failed, nil
 }

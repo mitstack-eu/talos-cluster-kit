@@ -288,9 +288,8 @@ func stopsBeforeItStarts(manifest, name string) bool {
 
 const requiredToSchedule = "requiredDuringSchedulingIgnoredDuringExecution"
 
-// placeByZone places no two copies in one zone, so the copy of a lost zone waits and returns there by itself, and shares
-// zones evenly only where these are fewer than the copies. Its rule binds the new pod alone, unlike an anti-affinity,
-// so the pod starts beside one of an earlier release in the zone a cluster shrinks to.
+// placeByZone places no two copies in one zone unless the zones are fewer than the copies, by a rule that binds the new
+// pod alone, so the copy of a lost zone waits and returns there by itself.
 func (d spreadDeployment) placeByZone(pod, affinity *yaml.Node, selector map[string]any, zones, copies int) error {
 	if err := requireZoneLabel(affinity); err != nil {
 		return err
@@ -311,7 +310,8 @@ func (d spreadDeployment) placeByZone(pod, affinity *yaml.Node, selector map[str
 	if err := appendValue(pod, "topologySpreadConstraints", constraint); err != nil {
 		return err
 	}
-	// The hold lifts only once the zone's node rollout has run, and that rollout waits for every copy to serve.
+	// The hold lifts only once the zone's node rollout has run, and the gate counts a held worker as a worker, so a copy
+	// barred from it would hold that rollout.
 	return appendValue(pod, "tolerations", map[string]any{"key": JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"})
 }
 

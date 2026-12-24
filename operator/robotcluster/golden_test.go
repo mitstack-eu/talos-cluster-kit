@@ -42,8 +42,7 @@ func assertDedicatedServerGolden(t *testing.T, opts ...robotclustertest.Option) 
 	})}, opts...)...)
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	obs := settledPresent(e)
 	var golden strings.Builder
 	section(&golden, "steps to present", steps.Steps())
 	section(&golden, "created", createdLines(e.Created))

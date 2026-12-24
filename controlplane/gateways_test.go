@@ -98,6 +98,15 @@ func (h *harness) relabelGateways(list string) {
 	}
 }
 
+// builtFromAnEarlierList is a built cluster, set up by opts, whose gateways, with the ids it returns, await an Update.
+func builtFromAnEarlierList(t *testing.T, opts ...func(*harness)) (*harness, []int64) {
+	t.Helper()
+	h := newHarness(t, opts...)
+	h.built()
+	h.relabelGateways("an-earlier-list")
+	return h, h.gatewayIDs()
+}
+
 func (h *harness) gatewayLeaf(gw controlplane.Server) *x509.Certificate {
 	h.t.Helper()
 	part := gatewayParts(h.t, h.cloud.UserData[gw.ID])[0]
@@ -399,10 +408,7 @@ func TestPlane_UpgradeReplacesOneLocationsGatewayAtATimeAtItsAddressAndNoNodeAnd
 }
 
 func TestPlane_AnUpgradeWhoseReplacementsServeOnlyInTheLastReportBeforeTheirDeadlineEndsWithinGatewayUpgradeBound(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
-	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
-	h.relabelGateways("an-earlier-list")
+	h, old := builtFromAnEarlierList(t, withReports)
 	h.servesAfter = gateway.Deadline - reportEvery
 	h.now = h.now.Add(h.servesAfter)
 	began := h.now
@@ -467,9 +473,7 @@ func TestPlane_UpgradeWaitsOnAReplacementNoReportReadsServingAndNeitherReplacesT
 }
 
 func TestPlane_UpgradeWaitsOnAReplacementNoReportNamesAndNamesTheReportThatMissedIt(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
-	h.relabelGateways("an-earlier-list")
+	h, _ := builtFromAnEarlierList(t, withReports)
 	h.unread = []string{controlplane.GatewayAddress}
 
 	h.beginUpgrade()
@@ -499,10 +503,7 @@ func TestPlane_UpgradeDeletesNoGatewayWhileASecondEarlierListGatewayDoesNotServe
 		{"with no reading", func(h *harness) { h.unread = []string{controlplane.GatewayAddresses["hel1"]} }, "has no reading"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
-			gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
-			h.relabelGateways("an-earlier-list")
+			h, gateways := builtFromAnEarlierList(t, withReports)
 			h.failing = []string{controlplane.GatewayAddresses["nbg1"]}
 			tc.down(h)
 			installEvents := len(h.events)
@@ -563,9 +564,7 @@ func TestPlane_UpgradeReplacesTheEarlierListGatewayThatDoesNotServeBeforeAnyThat
 }
 
 func TestPlane_UpgradeDeletesAGatewayOnlyOnReadingsReceivedAfterItsReplacementBegan(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
-	h.relabelGateways("an-earlier-list")
+	h, _ := builtFromAnEarlierList(t, withReports)
 	installEvents := len(h.events)
 
 	h.upgrade(func() {})
@@ -589,9 +588,7 @@ func TestPlane_UpgradeDeletesAGatewayOnlyOnReadingsReceivedAfterItsReplacementBe
 }
 
 func TestPlane_UpgradeBeginsAGatewaysReplacementAgainWhenAnEarlierOneBeganForAnotherList(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
-	h.relabelGateways("an-earlier-list")
+	h, _ := builtFromAnEarlierList(t, withReports)
 	abandoned := h.now.Add(-6 * time.Hour)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
 		require.NoError(t, h.cloud.SetServerLabels(context.Background(), gw.ID, controlplane.BeginRemoval(gw, abandoned, "an-abandoned-list")))
@@ -636,10 +633,7 @@ func TestPlane_MovesTheDefaultRouteOnlyToAGatewayAReportReadsServing(t *testing.
 func TestPlane_APinBumpReplacesNoGatewayWithoutAnUpgrade(t *testing.T) {
 	for _, plane := range planesInOneAndThreeLocations {
 		t.Run(plane.name, func(t *testing.T) {
-			h := newHarness(t, plane.option)
-			h.built()
-			gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
-			h.relabelGateways("an-earlier-list")
+			h, gateways := builtFromAnEarlierList(t, plane.option)
 
 			for range 20 {
 				require.NoError(t, h.converge())
@@ -1243,9 +1237,7 @@ func TestPlane_ReadsAFailedGatewayUnhealthyNamingItAndTheReplacementUnderWay(t *
 }
 
 func TestPlane_LeavesAGatewayOfAnEarlierListDownAfterItsPowerOnToAnUpgradeAndNamesThatRemedy(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
-	h.relabelGateways("an-earlier-list")
+	h, _ := builtFromAnEarlierList(t, withReports)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 	gatewayFailures[1].fail(h, gw)
 

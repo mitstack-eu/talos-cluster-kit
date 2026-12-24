@@ -41,8 +41,7 @@ func cloudOnly(e *robotclustertest.Env) {
 func settledCloudOnly(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+	settledPresent(e)
 	return e
 }
 
@@ -107,9 +106,8 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 		ClusterType: runnerCluster,
 	}))
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Contains(t, e.Created, contract.CreatedResource{Name: runnerCluster, Type: runnerCluster, Identity: map[string]string{"subscriptionId": cloudOnlySub}},
 		"the cluster the subscribe reports")
 	for _, c := range e.Created {
@@ -166,9 +164,8 @@ func TestCloudOnlyCluster_CreatesAPoolWorkerBackUpToTheMinimumOnceOneIsDeletedOu
 	require.Len(t, gone, 1)
 
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe after the delete: %s", obs.StatusDetail)
 	back := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, back, 1, "the pool's workers back at its minimum")
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
@@ -305,8 +302,7 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1", "cloudPoolMin": "1", "cloudPoolMax": "1",
 	}), func(e *robotclustertest.Env) { e.Config.DedicatedServerOptional = true })
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
-	_, err := e.Settle()
-	require.NoError(t, err)
+	settledPresent(e)
 	e.Params[robotcluster.ParamRobotServer] = ""
 	requests := len(e.Robot.Requests())
 
@@ -326,9 +322,8 @@ func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsApplie
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	root, err := url.Parse(e.RootAddress())
 	require.NoError(t, err, "the root Application's address")
 	assert.Equal(t, "https", root.Scheme, "the scheme a cluster without hosting reads its repository over")
@@ -352,9 +347,8 @@ func TestCloudOnlyCluster_UpgradeMovesEveryComponentApplicationAtTheSSHAddressTo
 	}
 	before := len(e.GitHub.Landed(e.Repo()))
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the upgrade's subscribe: %s", obs.StatusDetail)
 	var moves [][]string
 	for _, commit := range e.GitHub.Landed(e.Repo())[before:] {
 		if moved := slices.DeleteFunc(slices.Clone(commit), func(file string) bool { _, ok := held[file]; return !ok }); len(moved) > 0 {

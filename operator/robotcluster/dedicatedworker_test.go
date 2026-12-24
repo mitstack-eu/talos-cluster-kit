@@ -257,9 +257,8 @@ func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTh
 	t.Parallel()
 	e := newDedicated(t, withRunners(isolatingPool))
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Contains(t, strings.Join(imageServerBuild(t, e), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
 		"the image server's build")
@@ -336,8 +335,7 @@ func sendUpdate(e *robotclustertest.Env, job string) error {
 func addingServer(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly}, opts...)...)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe of the Cloud pool: %s", obs.StatusDetail)
+	settledPresent(e)
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
 	require.NoError(t, sendUpdate(e, "job_add"), "the Update that names the server")
@@ -455,14 +453,13 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedAlthoughItsWriteReadFailed(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	obs, err := e.Settle()
-	require.NoError(t, err, "the install: %s", obs.StatusDetail)
+	settledPresent(e)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
 	e.Params[robotcluster.ParamRobotServer] = ""
 
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 	e.Progress()
-	_, err = e.Settle()
+	_, err := e.Settle()
 
 	refusedAs(t, err, "dedicated-server-removed")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
@@ -522,9 +519,8 @@ func TestDedicatedWorker_AnUpdateNamingTheServerAgainStartsItsInstallOver(t *tes
 
 			require.NoError(t, sendUpdate(e, "job_again"), "the Update that names the server again")
 			e.Progress()
-			obs, err := e.Settle()
+			settledPresent(e)
 
-			require.NoError(t, err, "the subscribes after the Update: %s", obs.StatusDetail)
 			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
 			assert.Equal(t, 2, e.Reads(), "the hardware reads")
 			assert.Equal(t, tc.installs, e.Installed(), "the installs")
@@ -562,14 +558,12 @@ func TestDedicatedWorker_AnotherServerIsRefusedWhileTheClusterHoldsOneAndTakenOn
 
 	e.Params[robotcluster.ParamRobotServer] = ""
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
-	obs, err := e.Settle()
-	require.NoError(t, err, "the release: %s", obs.StatusDetail)
+	settledPresent(e)
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(otherServer)
 	require.NoError(t, sendUpdate(e, "job_other_again"), "the Update that names the other server")
 	e.Progress()
-	obs, err = e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the other server's install: %s", obs.StatusDetail)
 	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the released server's Robot name")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(otherServer).Name, "the other server's Robot name")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")

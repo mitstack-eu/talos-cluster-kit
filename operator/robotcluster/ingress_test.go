@@ -115,21 +115,17 @@ func TestUpgrade_FinishesWhileOneIngressLoadBalancersPublicInterfaceIsOffAndPubl
 			off := ingressIn(e, loc).ID
 			require.NoError(t, e.Cloud.DisableLoadBalancerPublicInterface(t.Context(), off))
 			replaced := func() bool {
-				return len(gatewayRows(e)) == len(controlplane.Locations) &&
-					!slices.ContainsFunc(gatewayRows(e), func(row string) bool { return strings.Contains(row, "an-earlier-list") })
+				return len(gatewayRows(e)) == 3 && !strings.Contains(fmt.Sprint(gatewayRows(e)), "an-earlier-list")
 			}
 
 			_, last := e.DrivenUntil("upgrade", replaced)
 			during := e.Observe()
 			e.Cloud.LoadBalancers[off].PublicInterface = true
-			final := e.SettleHooks(nil)
-			after := e.Observe()
+			after := settledPresent(e)
 
 			require.NoError(t, last.Err(), "the upgrade while the interface is off")
 			require.True(t, replaced(), "the gateways after the upgrade: %v", gatewayRows(e))
 			assert.Contains(t, during.StatusDetail, fmt.Sprintf("load balancer %d's public interface is off", off), "what the cluster reads while the interface is off")
-			assert.NoError(t, final.Err(), "the settle once the interface is on")
-			assert.Equal(t, contract.Present, after.State, "the cluster once the interface is on: %s", after.StatusDetail)
 			assert.JSONEq(t, before, after.Outputs["publicIpByLocation"], "publicIpByLocation")
 			assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
 		})

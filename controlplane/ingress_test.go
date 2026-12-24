@@ -507,11 +507,8 @@ func TestPlane_AnUpdateAtTheLoadBalancerLimitBuildsALostGatewayAgainAndReplacesN
 func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAndKeepsEveryAddress(t *testing.T) {
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {
-			h := newHarness(t, hosting, withReports)
-			h.built()
+			h, earlier := builtFromAnEarlierList(t, hosting, withReports)
 			published, off := h.publicIPs(), h.ingressIn(loc).ID
-			h.relabelGateways("an-earlier-list")
-			earlier := h.gatewayIDs()
 			require.NoError(t, h.cloud.DisableLoadBalancerPublicInterface(context.Background(), off))
 			onlyTheInterface := fmt.Sprintf("load balancer %d's public interface is off, want on", off)
 
@@ -537,10 +534,7 @@ func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAnd
 func TestPlane_AnUpdateRemovesNoGatewayWhileAnIngressLoadBalancerHoldsNoAddress(t *testing.T) {
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {
-			h := newHarness(t, hosting, withReports)
-			h.built()
-			h.relabelGateways("an-earlier-list")
-			earlier := h.gatewayIDs()
+			h, earlier := builtFromAnEarlierList(t, hosting, withReports)
 			h.cloud.LoadBalancers[h.ingressIn(loc).ID].AssignedPublicIPv4 = ""
 
 			h.plane.Upgrading = true

@@ -217,66 +217,87 @@ func TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClust
 	}
 }
 
-// zoneSpread is a Deployment the release runs as copies in distinct zones, under the update strategy it is replaced by.
+// zoneSpread is a Deployment the release runs as one copy in each of zones zones, under the update strategy it is replaced by.
 type zoneSpread struct {
 	manifest, namespace, deployment string
-	copies                          int
-	strategy                        map[string]any
-	// evenly is a spread that still places every copy where the zones are fewer than the copies.
-	evenly bool
+	// strategy is the manifest's own where the release keeps it, and nil where the release stops a copy before the next starts.
+	strategy map[string]any
+	// neverBelowThree is a Deployment that runs three copies over two zones too, placed evenly.
+	neverBelowThree bool
+	zones           int
 }
 
 var (
-	oneAtATime = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
 	// The plugin keeps its manifest's Recreate strategy, since the operator does not support its rolling update.
 	recreate = map[string]any{"type": "Recreate"}
 	// Kyverno's chart replaces at most 40% of the copies at once, which of three is one.
 	kyvernoChart = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 1, "maxUnavailable": "40%"}}
 )
 
-var defaultControllers = []zoneSpread{
-	{"argocd", "argocd", "argocd-server", 2, oneAtATime, false},
-	{"argocd", "argocd", "argocd-repo-server", 2, oneAtATime, false},
-	{"argocd", "argocd", "argocd-applicationset-controller", 2, oneAtATime, false},
-	{"kyverno", "kyverno", "kyverno-admission-controller", 3, kyvernoChart, true},
-	{"kyverno", "kyverno", "kyverno-background-controller", 2, oneAtATime, false},
-	{"kyverno", "kyverno", "kyverno-cleanup-controller", 2, oneAtATime, false},
-	{"kyverno", "kyverno", "kyverno-reports-controller", 2, oneAtATime, false},
-	{"cloudnative-pg", "cnpg-system", "cloudnative-pg", 2, oneAtATime, false},
+// stoppingFirst is a rollout that stops at most away copies before it starts the next.
+func stoppingFirst(away int) map[string]any {
+	return map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": away}}
 }
 
-var hostingControllers = []zoneSpread{
-	{"cert-manager", "cert-manager", "cert-manager", 2, oneAtATime, false},
-	{"cert-manager", "cert-manager", "cert-manager-cainjector", 2, oneAtATime, false},
-	{"cert-manager", "cert-manager", "cert-manager-webhook", 2, oneAtATime, false},
-	{"trust-manager", "cert-manager", "trust-manager", 2, oneAtATime, false},
-	{"external-secrets", "external-secrets", "external-secrets", 2, oneAtATime, false},
-	{"external-secrets", "external-secrets", "external-secrets-webhook", 2, oneAtATime, false},
-	{"plugin-barman-cloud", "cnpg-system", "plugin-barman-cloud", 2, recreate, false},
+// over is controllers, each spread over zones zones.
+func over(zones int, controllers ...zoneSpread) []zoneSpread {
+	spread := slices.Clone(controllers)
+	for i := range spread {
+		spread[i].zones = zones
+	}
+	return spread
 }
+
+var defaultControllers = []zoneSpread{
+	{manifest: "argocd", namespace: "argocd", deployment: "argocd-server"},
+	{manifest: "argocd", namespace: "argocd", deployment: "argocd-repo-server"},
+	{manifest: "argocd", namespace: "argocd", deployment: "argocd-applicationset-controller"},
+	{manifest: "kyverno", namespace: "kyverno", deployment: "kyverno-admission-controller", strategy: kyvernoChart, neverBelowThree: true},
+	{manifest: "kyverno", namespace: "kyverno", deployment: "kyverno-background-controller"},
+	{manifest: "kyverno", namespace: "kyverno", deployment: "kyverno-cleanup-controller"},
+	{manifest: "kyverno", namespace: "kyverno", deployment: "kyverno-reports-controller"},
+	{manifest: "cloudnative-pg", namespace: "cnpg-system", deployment: "cloudnative-pg"},
+	{manifest: "mitstack-mesh-probe", namespace: "mitstack-mesh-probe", deployment: "mitstack-mesh-probe"},
+}
+
+var hostingControllers = slices.Concat(defaultControllers, []zoneSpread{
+	{manifest: "cert-manager", namespace: "cert-manager", deployment: "cert-manager"},
+	{manifest: "cert-manager", namespace: "cert-manager", deployment: "cert-manager-cainjector"},
+	{manifest: "cert-manager", namespace: "cert-manager", deployment: "cert-manager-webhook"},
+	{manifest: "trust-manager", namespace: "cert-manager", deployment: "trust-manager"},
+	{manifest: "external-secrets", namespace: "external-secrets", deployment: "external-secrets"},
+	{manifest: "external-secrets", namespace: "external-secrets", deployment: "external-secrets-webhook"},
+	{manifest: "plugin-barman-cloud", namespace: "cnpg-system", deployment: "plugin-barman-cloud", strategy: recreate},
+	{manifest: "mitstack-egress-guard", namespace: "mitstack-egress", deployment: "mitstack-egress-guard"},
+})
 
 var (
 	// The approver runs on the control-plane nodes alone, so their zones spread it.
-	certApprover = zoneSpread{"kubelet-serving-cert-approver", "kube-system", "kubelet-serving-cert-approver", 2, oneAtATime, false}
+	certApprover = zoneSpread{manifest: "kubelet-serving-cert-approver", namespace: "kube-system", deployment: "kubelet-serving-cert-approver"}
 	// Cilium's operator runs on every node, so the zones of workers and control-plane nodes together spread it.
-	ciliumOperator = zoneSpread{"cilium", "kube-system", "cilium-operator", 2, oneAtATime, false}
+	ciliumOperator = zoneSpread{manifest: "cilium", namespace: "kube-system", deployment: "cilium-operator"}
+	istiodSpread   = zoneSpread{manifest: "istiod", namespace: "istio-system", deployment: "istiod"}
 )
 
-func TestControllersAcrossZones_RunsCopiesInDistinctZonesUnderADisruptionBudgetOfOneAndLeavesOneZoneAsBuilt(t *testing.T) {
+func TestControllersAcrossZones_RunsOneCopyInEachZoneUpToThreeUnderABudgetThatKeepsOneServingAndLeavesOneZoneAsBuilt(t *testing.T) {
 	three := []string{"fsn1", "nbg1", "hel1"}
-	hosting := slices.Concat(defaultControllers, hostingControllers)
 	for _, tc := range []struct {
 		name               string
 		set                components.Set
 		pods, controlPlane []string
 		spreads            []zoneSpread
 	}{
-		{"a hosting cluster with workers and control-plane nodes in three zones", components.HostingServed(), three, three, append(slices.Clone(hosting), certApprover, ciliumOperator)},
-		{"a hosting cluster with workers in two zones, one named twice", components.HostingServed(), []string{"nbg1", "fsn1", "nbg1"}, three, append(slices.Clone(hosting), certApprover, ciliumOperator)},
-		{"a cluster that hosts no platform", components.Default(), three, three, append(slices.Clone(defaultControllers), certApprover, ciliumOperator)},
-		{"a cluster whose workers sit in one zone below a control plane in three", components.HostingServed(), []string{"hel1", "hel1"}, three, []zoneSpread{certApprover, ciliumOperator}},
-		{"a cluster whose workers sit in two zones below one control-plane node", components.HostingServed(), []string{"fsn1", "nbg1"}, []string{"fsn1"}, append(slices.Clone(hosting), ciliumOperator)},
-		{"a cluster whose worker sits in another zone than its one control-plane node", components.HostingServed(), []string{"nbg1"}, []string{"fsn1"}, []zoneSpread{ciliumOperator}},
+		{"a hosting cluster with workers and control-plane nodes in three zones", components.HostingServed(), three, three,
+			over(3, append(slices.Clone(hostingControllers), certApprover, ciliumOperator)...)},
+		{"a hosting cluster with workers in two zones, one named twice, below a control plane in three", components.HostingServed(), []string{"nbg1", "fsn1", "nbg1"}, three,
+			append(over(2, hostingControllers...), over(3, certApprover, ciliumOperator)...)},
+		{"a hosting cluster with workers in two zones and one whose zone is unknown", components.HostingServed(), []string{"nbg1", "", "fsn1"}, []string{"fsn1"},
+			over(2, append(slices.Clone(hostingControllers), ciliumOperator)...)},
+		{"a hosting cluster with workers in four zones", components.HostingServed(), append(slices.Clone(three), "ash"), []string{"fsn1"},
+			over(3, append(slices.Clone(hostingControllers), ciliumOperator)...)},
+		{"a cluster that hosts no platform", components.Default(), three, three, over(3, append(slices.Clone(defaultControllers), certApprover, ciliumOperator)...)},
+		{"a cluster whose workers sit in one zone below a control plane in three", components.HostingServed(), []string{"hel1", "hel1"}, three, over(3, certApprover, ciliumOperator)},
+		{"a cluster whose worker sits in another zone than its one control-plane node", components.HostingServed(), []string{"nbg1"}, []string{"fsn1"}, over(2, ciliumOperator)},
 		{"a cluster of one node", components.HostingServed(), []string{"hel1"}, []string{"hel1"}, nil},
 		{"a cluster that names no zone", components.HostingServed(), nil, nil, nil},
 	} {
@@ -310,8 +331,15 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 		selector := testutil.Field(t, before, "spec", "selector")
 		pod := testutil.Field(t, after, "spec", "template", "spec").(map[string]any)
 
-		assert.Equal(t, c.copies, testutil.Field(t, after, "spec", "replicas"), "the copies of %s", c.deployment)
-		assert.Equal(t, c.strategy, testutil.Field(t, after, "spec", "strategy"), "the update strategy of %s", c.deployment)
+		copies, strategy := c.zones, c.strategy
+		if c.neverBelowThree {
+			copies = 3
+		}
+		if strategy == nil {
+			strategy = stoppingFirst(c.zones - 1)
+		}
+		assert.Equal(t, copies, testutil.Field(t, after, "spec", "replicas"), "the copies of %s over %d zones", c.deployment, c.zones)
+		assert.Equal(t, strategy, testutil.Field(t, after, "spec", "strategy"), "the update strategy of %s over %d zones", c.deployment, c.zones)
 		nodeRule := withZoneLabel(t, testutil.Field(t, before, "spec", "template", "spec"))
 		if c.deployment == ciliumOperator.deployment {
 			// The labeller reaches the API server over a pod network that starts with Cilium's operator.
@@ -321,17 +349,21 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 		}
 		assert.Equal(t, nodeRule, testutil.Field(t, pod, "affinity", "nodeAffinity"),
 			"the node rule of %s, which keeps it off burst members and off a node with no zone yet, which Cilium's operator alone may still take", c.deployment)
-		if c.evenly {
-			assert.Equal(t, []any{map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
-				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}}, pod["topologySpreadConstraints"],
-				"the zone spread of %s, which counts neither a tainted control-plane node's zone nor a lost one", c.deployment)
+		if c.neverBelowThree {
+			rule := map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
+				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}
+			if c.zones == 3 {
+				rule["minDomains"] = 3
+			}
+			assert.Equal(t, []any{rule}, pod["topologySpreadConstraints"],
+				"the zone spread of %s, which on three zones keeps the copy of a lost one waiting and on two counts neither a tainted control-plane node's zone nor a lost one", c.deployment)
 		} else {
 			assert.Equal(t, []any{map[string]any{"labelSelector": selector, "topologyKey": "topology.kubernetes.io/zone"}},
 				testutil.Field(t, pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"), "the zone rule of %s", c.deployment)
 		}
 		budget := testutil.Named(t, spreadDocs, "PodDisruptionBudget", c.deployment)
 		assert.Equal(t, c.namespace, testutil.Field(t, budget, "metadata", "namespace"), "the namespace of %s's disruption budget", c.deployment)
-		assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "the disruption budget of %s", c.deployment)
+		assert.Equal(t, map[string]any{"maxUnavailable": c.zones - 1, "selector": selector}, budget["spec"], "the disruption budget of %s over %d zones, which keeps one copy serving", c.deployment, c.zones)
 		assert.Equal(t, testutil.Field(t, before, "spec", "template", "spec", "containers"), pod["containers"], "the containers of %s as built", c.deployment)
 		builtDocs, spreadDocs = withoutDeployment(builtDocs, c.deployment), withoutDeployment(spreadDocs, c.deployment)
 	}
@@ -364,10 +396,12 @@ func TestControllersAcrossZones_RefusesASetThatLacksAControllerItMustSpread(t *t
 	}{
 		{"the default set without its CloudNativePG operator", components.Default(), "cloudnative-pg"},
 		{"the default set without Kyverno", components.Default(), "kyverno"},
+		{"the default set without the mesh probe's target", components.Default(), "mitstack-mesh-probe"},
 		{"the hosting set without Argo CD", components.HostingServed(), "argocd"},
 		{"the hosting set without the approver of the kubelets' certificates", components.HostingServed(), "kubelet-serving-cert-approver"},
 		{"the hosting set, which serves cert-manager, without its Barman Cloud plugin", components.HostingServed(), "plugin-barman-cloud"},
 		{"the hosting set, which serves cert-manager, without External Secrets", components.HostingServed(), "external-secrets"},
+		{"the hosting set, which serves cert-manager, without the egress guard", components.HostingServed(), "mitstack-egress-guard"},
 		{"the hosting set, which serves cert-manager, without trust-manager", components.HostingServed(), "trust-manager"},
 		{"the hosting set, which serves trust-manager, without cert-manager", components.HostingServed(), "cert-manager"},
 	} {
@@ -496,24 +530,53 @@ func TestSets_ElectALeaderInEachControllerOfWhichOneCopyAloneMayAct(t *testing.T
 	assert.Equal(t, "true", testutil.Field(t, params, "data", "applicationsetcontroller.enable.leader.election"), "the leader election of Argo CD's ApplicationSet controller")
 }
 
-func TestIstiodAcrossNodes_RunsTwoCopiesUnderADisruptionBudgetOfOneWhereTwoNodesMayTakeThemAndOneCopyElse(t *testing.T) {
+func TestIstiodAcrossNodes_RunsOneCopyInEachZoneUpToThreeUnderABudgetThatKeepsOneServing(t *testing.T) {
+	built := components.HostingServed()
+	for _, tc := range []struct {
+		name  string
+		nodes []string
+		zones int
+	}{
+		{"nodes in three zones", []string{"fsn1", "nbg1", "hel1"}, 3},
+		{"nodes in three zones, two of them in one", []string{"fsn1", "nbg1", "fsn1", "hel1"}, 3},
+		{"nodes in two zones", []string{"fsn1", "nbg1"}, 2},
+		{"nodes in two zones and one whose zone is unknown", []string{"", "fsn1", "nbg1"}, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			set, err := built.IstiodAcrossNodes(tc.nodes)
+
+			require.NoError(t, err)
+			for _, m := range built.Served {
+				got := testutil.Manifest(t, m.Name, set.Served)
+				if m.Name == "istiod" {
+					assertSpread(t, over(tc.zones, istiodSpread), m, got)
+				} else {
+					assert.Equal(t, m, got, "the %s manifest as built", m.Name)
+				}
+			}
+		})
+	}
+}
+
+func TestIstiodAcrossNodes_RunsTwoCopiesOnTwoNodesThatSpanNoTwoKnownZonesAndOneCopyWithNoBudgetOnOneNode(t *testing.T) {
 	built := components.HostingServed()
 	for _, tc := range []struct {
 		name    string
-		nodes   int
+		nodes   []string
 		spreads bool
 	}{
-		{"a cluster that counts no node keeps the set as built", 0, false},
-		{"one node that may take istiod keeps one copy and no budget, since a second on that node outlives no loss of it", 1, false},
-		{"two nodes that may take istiod run two copies under a budget letting one go at a time", 2, true},
-		{"three nodes that may take istiod run the same two copies under the same budget", 3, true},
+		{"a cluster that counts no node keeps the set as built", nil, false},
+		{"one node that may take istiod keeps one copy and no budget, since a second on that node outlives no loss of it", []string{"fsn1"}, false},
+		{"two nodes in one zone run two copies under a budget letting one go at a time", []string{"fsn1", "fsn1"}, true},
+		{"three nodes in one zone run the same two copies under the same budget", []string{"fsn1", "fsn1", "fsn1"}, true},
+		{"a node beside one whose zone is unknown runs a copy on each", []string{"", "fsn1"}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			set, err := built.IstiodAcrossNodes(tc.nodes)
 
 			require.NoError(t, err)
 			if !tc.spreads {
-				assert.Equal(t, built, set, "the set of a cluster where %d nodes may take istiod", tc.nodes)
+				assert.Equal(t, built, set, "the set of a cluster where nodes in %q may take istiod", tc.nodes)
 				return
 			}
 			builtDocs := testutil.Documents(t, testutil.Manifest(t, "istiod", built.Served).Bytes)
@@ -521,7 +584,7 @@ func TestIstiodAcrossNodes_RunsTwoCopiesUnderADisruptionBudgetOfOneWhereTwoNodes
 			before := testutil.Named(t, builtDocs, "Deployment", "istiod")
 			after := testutil.Named(t, docs, "Deployment", "istiod")
 			selector := testutil.Field(t, before, "spec", "selector")
-			assert.Equal(t, 2, testutil.Field(t, after, "spec", "replicas"), "istiod's copies over %d nodes", tc.nodes)
+			assert.Equal(t, 2, testutil.Field(t, after, "spec", "replicas"), "istiod's copies over nodes in %q", tc.nodes)
 			assert.Equal(t, map[string]any{"rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}, testutil.Field(t, after, "spec", "strategy"),
 				"a rollout that replaces one copy at a time, so a node needs room for one copy and never for a surge beside it")
 			spec := testutil.Field(t, before, "spec").(map[string]any)
@@ -529,7 +592,7 @@ func TestIstiodAcrossNodes_RunsTwoCopiesUnderADisruptionBudgetOfOneWhereTwoNodes
 			assert.Equal(t, before, after, "istiod's Deployment as built but for its copies and its rollout")
 			budget := testutil.Named(t, docs, "PodDisruptionBudget", "istiod")
 			assert.Equal(t, "istio-system", testutil.Field(t, budget, "metadata", "namespace"), "the namespace of istiod's disruption budget")
-			assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "istiod's disruption budget over %d nodes", tc.nodes)
+			assert.Equal(t, map[string]any{"maxUnavailable": 1, "selector": selector}, budget["spec"], "istiod's disruption budget over nodes in %q", tc.nodes)
 			assert.Equal(t, withoutDeployment(builtDocs, "istiod"), withoutDeployment(withoutKind(docs, "PodDisruptionBudget"), "istiod"),
 				"every other document of istiod as built")
 			for _, m := range built.Served {
@@ -545,7 +608,7 @@ func TestIstiodAcrossNodes_RefusesASetWithoutIstiod(t *testing.T) {
 	set := components.Default()
 	set.Served = slices.DeleteFunc(slices.Clone(set.Served), func(m components.Manifest) bool { return m.Name == "istiod" })
 
-	_, err := set.IstiodAcrossNodes(2)
+	_, err := set.IstiodAcrossNodes([]string{"fsn1", "nbg1"})
 
 	assert.ErrorContains(t, err, "istiod", "the budget of a set that serves no istiod")
 }

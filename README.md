@@ -1913,6 +1913,8 @@ answers, in location order:
 - **The keeper changes only the route it judged.** With the lock held, it reads
   the network again. When an upgrade or another keeper has moved the route
   meanwhile, it leaves the route there.
+- **A failed read of the network says nothing about a gateway.** The keeper logs
+  it, changes nothing, and does not count it as a failed check.
 - **It never moves the route back by itself.** A route whose gateway answers
   stays, whoever set it.
 - **A missing route counts as a failing one.** Hetzner refuses a second default
@@ -1929,7 +1931,7 @@ Four cases add to the keeper's minute:
 - Something else moved the route shortly before. A keeper reads the network
   every two minutes, so it can watch the earlier gateway for that long.
 - Hetzner refuses a call because the project's hourly limit is spent. The
-  keeper then sends nothing for 10 seconds, twice as long after each further
+  keeper then sends no API call for 10 seconds, twice as long after each further
   refusal up to 10 minutes, or until the time Hetzner gives when that is sooner.
   A refusal between a move's delete and its add leaves the cluster without a
   default route for that pause.

@@ -513,6 +513,47 @@ func TestPlane_AnUpdateOpensEveryIngressLoadBalancerOfAClusterThatHostsNoPlatfor
 	h.requireOpen(first)
 }
 
+// atWorkersRepair is hel1's ingress load balancer as the one step that repairs a lost worker finds it.
+func (h *harness) atWorkersRepair() controlplane.LoadBalancer {
+	h.t.Helper()
+	var found []controlplane.LoadBalancer
+	h.plane.WorkerStep = func(context.Context) (controlplane.Step, bool, error) {
+		return controlplane.Step{What: "repair the lost worker", Run: func(context.Context) error {
+			found = append(found, h.ingressIn("hel1"))
+			return nil
+		}}, len(found) == 0, nil
+	}
+	require.NoError(h.t, h.converge())
+	require.Len(h.t, found, 1, "the repairs of the lost worker")
+	return found[0]
+}
+
+func TestPlane_AnIngressLoadBalancerLeftHalfMadeIsFinishedOnceTheLostWorkersAreRepaired(t *testing.T) {
+	for name, ports := range map[string]int{"with no port": 0, "with port 80 alone": 1, "with both ports and no target": 2} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, hosting, withReports, appsOnWorkers)
+			h.built()
+			lb := h.cloud.LoadBalancers[h.ingressIn("hel1").ID]
+			lb.Services, lb.TargetIPs = lb.Services[:ports:ports], nil
+			half := h.ingressIn("hel1")
+
+			atRepair := h.atWorkersRepair()
+			require.NoError(t, h.converge())
+
+			assert.Equal(t, half, atRepair, "the load balancer when the lost worker is repaired")
+			h.requireOpen(h.loadBalancer(controlplane.RoleIngress))
+		})
+	}
+}
+
+func TestPlane_AnOpenIngressLoadBalancerTakesANewWorkerBeforeALostOneIsRepaired(t *testing.T) {
+	h := newHarness(t, hosting, withReports, appsOnWorkers)
+	h.built()
+	h.plane.WorkerAddresses = []string{workerAddress, "10.0.1.3"}
+
+	assert.Equal(t, h.plane.WorkerAddresses, h.atWorkersRepair().TargetIPs, "the load balancer's targets when the lost worker is repaired")
+}
+
 func TestPlane_AnIngressLoadBalancerMissingAWebPortIsAProblemUntilItIsAdded(t *testing.T) {
 	h := newHarness(t)
 	h.built()

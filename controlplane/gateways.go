@@ -139,8 +139,27 @@ func (p Plane) gatewayList() (gateway.List, error) {
 	return list, nil
 }
 
-// gatewayMark is the KeyGatewayList label of a gateway the plane builds from list, which a stale gateway lacks.
-func (p Plane) gatewayMark(list gateway.List) string { return list.Mark(p.GatewayEgressPorts) }
+// everyIngressMark ends the KeyGatewayList label of a gateway that forwards port 80 to each location's ingress load
+// balancer, so an upgrade replaces one built when the cluster had the first alone.
+const everyIngressMark = ".each-lb"
+
+// gatewayMark is the KeyGatewayList label of a gateway an upgrade leaves in place, which a stale gateway lacks.
+func (p Plane) gatewayMark(list gateway.List) string {
+	return p.markKnowing(list, len(p.NodeLocations()))
+}
+
+// markKnowing is the KeyGatewayList label of a gateway built from list that knows as many load balancers as ingress.
+func (p Plane) markKnowing(list gateway.List, ingress int) string {
+	mark := list.Mark(p.GatewayEgressPorts)
+	if ingress > 1 {
+		mark += everyIngressMark
+	}
+	return mark
+}
+
+func knowsEveryIngress(gw Server) bool {
+	return strings.HasSuffix(gw.Labels[KeyGatewayList], everyIngressMark)
+}
 
 // zoneStep creates the gateway of a location that has none, once nodes run from a node report since the loss, attaches
 // each gateway at its address, and takes the record of a loss off once the location has its gateway again.
@@ -933,7 +952,7 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 	if err != nil {
 		return err
 	}
-	spec, err := p.gatewaySpec(ctx, &OrderableTypes{API: p.API}, loc, rendered, s, p.gatewayMark(list))
+	spec, err := p.gatewaySpec(ctx, &OrderableTypes{API: p.API}, loc, rendered, s, p.markKnowing(list, len(ingress)))
 	if err != nil {
 		return err
 	}

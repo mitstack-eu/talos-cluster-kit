@@ -72,16 +72,18 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if s, ok := p.loadBalancerStep(st, network, p.apiLoadBalancer(network.ID), apiAddress); ok {
 		return s, true, nil
 	}
-	ingress, err := p.ingressLoadBalancers(ctx, st, network)
+	ingress, unread, err := p.ingressLoadBalancers(ctx, st, network)
 	if err != nil {
 		return Step{}, false, err
 	}
-	for _, want := range ingress {
-		if s, ok := p.loadBalancerStep(st, network, want, ingressAddresses[want.Location]); ok {
-			return s, true, nil
-		}
+	s := site{network: network, firewall: firewall}
+	if step, ok, err := p.ingressStep(ctx, st, s, ingress); err != nil || ok {
+		return step, ok, err
 	}
-	return p.nodeStep(ctx, st, site{network: network, firewall: firewall})
+	if step, ok, err := p.nodeStep(ctx, st, s); err != nil || ok {
+		return step, ok, err
+	}
+	return Step{}, false, unread
 }
 
 // upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.

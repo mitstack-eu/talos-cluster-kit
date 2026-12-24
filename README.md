@@ -118,11 +118,12 @@ it serves to the nodes, which the kit release pins. Those images include the
 tools image each kit release publishes under its own tag, so an upgrade onto any
 new kit release replaces each gateway. `gateway.List.Mark` gives the gateway's
 `mitstack.dev/gateway-list` label from that list and the ports. With no port
-beyond 443 the label is the list's digest alone, so a block that leaves
-`GatewayEgressPorts` unset adds nothing to it. A change of the ports beyond
-443 changes the label. The block's next upgrade brings a running cluster to
-the kit release the block pins, and it replaces each gateway with one that
-forwards the new ports.
+beyond 443 it gives the list's digest alone, so a block that leaves
+`GatewayEgressPorts` unset adds nothing to it. The label of a gateway that
+forwards port 80 to an ingress load balancer in each of several locations also
+ends in `.each-lb`. A change of the ports beyond 443 changes the label. The
+block's next upgrade brings a running cluster to the kit release the block pins,
+and it replaces each gateway with one that forwards the new ports.
 
 A Cloud cluster renders once with an empty `Node`, because every node boots
 from one snapshot and takes its name from Hetzner's metadata service. A
@@ -1706,8 +1707,9 @@ still serves each request, and the report still reads each app's answer.
 A cluster built by a release that kept one ingress load balancer has it in
 `fsn1`. That cluster keeps running as it is until its next Update, which adds
 the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
-address, its ports and its targets throughout. A cluster with one node keeps one
-ingress load balancer.
+address, its ports and its targets throughout. A gateway lost before that Update
+is built again for the one load balancer, and the Update replaces it like the
+others. A cluster with one node keeps one ingress load balancer.
 
 A load balancer that sends visitors to a Traefik that does not trust it would
 have its header dropped, and every app would see the load balancer's address as
@@ -1735,8 +1737,11 @@ An Update that stops between two steps reads the cluster again on its next call
 and carries on from there. While the proof is missing, `Plane.Problems` names no
 empty load balancer. `Plane.IngressWait` says which one waits and why, and the
 module reports the cluster as `Unknown` with that text until the proof arrives.
-A plane that hosts no platform runs no Traefik, so its Update opens each new
-load balancer at once.
+When reading the proof fails, the plane still takes every other step first, such
+as building a lost gateway again, and then returns that failure. The default
+route leaves a gateway that stopped serving before the plane adds a load
+balancer, so a refusal by Hetzner does not cut the nodes off. A plane that hosts
+no platform runs no Traefik, so its Update opens each new load balancer at once.
 
 A block on `operator/robotcluster` declares one resource for each load balancer
 in its manifest: `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and
@@ -7038,10 +7043,10 @@ then names an image the cluster cannot pull. The block commits after that.
 
 `Plane.GatewaysAwaitRelease` tells the block whether the cluster has yet to
 take the release. It reads true while some location's gateway was built from
-an earlier list or other egress ports, so its `mitstack.dev/gateway-list` label
-differs from the one `gateway.List.Mark` gives this release. It also reads true for a cluster with no network and
-for one built with a single gateway, since neither has taken the release. A
-location that lost its gateway awaits nothing, since the plane builds its next
+an earlier list, for other egress ports or for fewer ingress load balancers, so
+its `mitstack.dev/gateway-list` label differs from the one this release gives a
+gateway. It also reads true for a cluster with no network and for one built with
+a single gateway, since neither has taken the release. A location that lost its gateway awaits nothing, since the plane builds its next
 gateway from this release's list. Once it reads false, the carriage waits only
 on a gateway of this list that is missing or does not serve yet, such as one
 that fails its probe. `GatewaysServeRelease` holds only while

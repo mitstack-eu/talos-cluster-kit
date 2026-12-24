@@ -173,7 +173,7 @@ const (
 	APIServerPort = 6443
 	httpPort      = 80
 	httpsPort     = 443
-	// The public load balancer forwards to the NodePorts the edge listens on, which ADR 0076 fixes.
+	// The public load balancers forward to the NodePorts the edge listens on, which ADR 0076 fixes.
 	httpNodePort  = 30080
 	httpsNodePort = 30081
 
@@ -205,7 +205,7 @@ func (p Plane) notify(ctx context.Context, format string, args ...any) {
 	}
 }
 
-// The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's.
+// Each load balancer joins the network at a fixed address, so none takes a gateway's.
 const apiAddress = "10.0.0.3"
 
 // The builders and the serving server join at fixed addresses high in the subnet, so the serving server knows the

@@ -1,7 +1,8 @@
 image:
   repository: library/traefik
   tag: v3.7.13@sha256:24841fe2de7304c149343d877d2923b4c8800a38ba015dea9174c23b20e344a0
-# One pod on every node, so each location's load balancer reaches a local Traefik and the Service keeps the client's address.
+# One pod on every node that takes apps, so a node a load balancer sends to answers from its own Traefik and the Service
+# keeps the client's address.
 deployment:
   kind: DaemonSet
   podLabels:
@@ -9,7 +10,8 @@ deployment:
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
-    # A node's new Traefik serves before its old one stops, since the only load balancer of a cluster may send it visitors.
+    # A node's new Traefik serves before its old one stops, since a load balancer may send that node visitors and
+    # externalTrafficPolicy Local gives them no other pod.
     maxSurge: 1
     maxUnavailable: 0
 # The one place the ingress load balancers' private addresses are written, in the order of the cluster's locations, the

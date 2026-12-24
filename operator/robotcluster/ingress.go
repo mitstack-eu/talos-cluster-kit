@@ -22,8 +22,7 @@ const (
 )
 
 // ingressTrust names why the newest node report does not yet prove that every Traefik trusts each ingress load
-// balancer, and is empty once it does. Argo CD reads a DaemonSet Healthy only once each node runs its current pod, so
-// Traefik's Application, settled at a revision that trusts them, covers every one.
+// balancer, and is empty once it does.
 func (c convergence) ingressTrust(ctx context.Context) (string, error) {
 	if c.plane.ReadReport == nil {
 		return "no node report is read", nil
@@ -39,6 +38,7 @@ func (c convergence) ingressTrust(ctx context.Context) (string, error) {
 	if unknown != "" {
 		return unknown, nil
 	}
+	// Argo CD reads a DaemonSet Healthy only once each node runs its current pod, so a settled Traefik covers every one.
 	if reason := unsettledApplication(app, traefikSettle); reason != "" {
 		return reason, nil
 	}
@@ -48,8 +48,8 @@ func (c convergence) ingressTrust(ctx context.Context) (string, error) {
 	return c.revisionTrust(ctx, *read, app)
 }
 
-// revisionTrust names why the revision Traefik's Application synced is no proof: read predates it, or its Traefik
-// trusts fewer senders than the cluster has ingress load balancers.
+// revisionTrust names why the revision Traefik's Application synced is no proof, such as a report no newer than its
+// commit or a Traefik that leaves an ingress load balancer's address untrusted.
 func (c convergence) revisionTrust(ctx context.Context, read report.Read, app report.Application) (string, error) {
 	gh := c.req.gh
 	committed, err := gh.Client.CommittedAt(ctx, gh.Repo.FullName(), app.Revision)
@@ -86,11 +86,12 @@ func joined(addresses []netip.Addr) string {
 	return strings.Join(out, ", ")
 }
 
-// ingressOutputs gives a port scan the address of loc's ingress load balancer, which should answer once it serves.
+// ingressOutputs gives a port scan the address of loc's ingress load balancer, which should answer from its first port
+// on, whether or not a target stands behind it.
 func ingressOutputs(loc string) func(controlplane.State) map[string]string {
 	return func(st controlplane.State) map[string]string {
 		exposure := exposurePrivate
-		if _, open := st.IngressAddresses()[loc]; open {
+		if lb, _ := st.LoadBalancerIn(controlplane.RoleIngress, loc); loc == controlplane.GatewayLocation || len(lb.Services) > 0 {
 			exposure = exposurePublic
 		}
 		return loadBalancerOutputs(controlplane.RoleIngress, loc, exposure)(st)

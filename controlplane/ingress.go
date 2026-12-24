@@ -1,6 +1,7 @@
 package controlplane
 
-// The ingress load balancers: one in each location, each empty until every Traefik trusts it.
+// The ingress load balancers, one in each location, where one added beside the first of a running hosting cluster stays
+// empty until Traefik is proven to trust it.
 
 import (
 	"context"
@@ -28,7 +29,7 @@ func ingressAddressByLocation() map[string]string {
 }
 
 // ingressLocations are where the plane keeps an ingress load balancer: each of its locations, but only the first of a
-// cluster an earlier release built with one, until an Update replaces the gateways, which hold each one's address.
+// cluster with a single gateway or of one an earlier release built with one load balancer, until an upgrade begins.
 func (p Plane) ingressLocations(st State, network Network) ([]string, error) {
 	locations := p.NodeLocations()
 	if !st.HasServers() {
@@ -37,47 +38,65 @@ func (p Plane) ingressLocations(st State, network Network) ([]string, error) {
 	if st.SingleGateway() {
 		return []string{GatewayLocation}, nil
 	}
-	if slices.ContainsFunc(st.LoadBalancers[RoleIngress], func(lb LoadBalancer) bool { return lb.Location != GatewayLocation }) {
+	if slices.ContainsFunc(st.LoadBalancers[RoleIngress], func(lb LoadBalancer) bool { return lb.Location != GatewayLocation }) ||
+		slices.ContainsFunc(st.Servers[RoleGateway], knowsEveryIngress) {
 		return locations, nil
 	}
 	r, err := p.replacement(st, network)
 	if err != nil {
 		return nil, err
 	}
-	if !r.active && len(r.stale) == len(locations) {
+	if !r.active {
 		return []string{GatewayLocation}, nil
 	}
 	return locations, nil
 }
 
 // ingressLoadBalancers are the ones the plane keeps, each without a service or target while it is closed and Traefik's
-// trust is unproven.
-func (p Plane) ingressLoadBalancers(ctx context.Context, st State, network Network) ([]LoadBalancerSpec, error) {
+// trust is unproven. unread is why that proof could not be read, which leaves every other step free to run.
+func (p Plane) ingressLoadBalancers(ctx context.Context, st State, network Network) (wants []LoadBalancerSpec, unread, err error) {
 	locations, err := p.ingressLocations(st, network)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	gap := ""
+	trusted := true
 	if slices.ContainsFunc(locations, func(loc string) bool { return p.ingressClosed(st, loc) }) {
-		if gap, err = p.ingressTrustGap(ctx); err != nil {
-			return nil, err
-		}
+		var gap string
+		gap, unread = p.ingressTrustGap(ctx)
+		trusted = gap == "" && unread == nil
 	}
-	var out []LoadBalancerSpec
 	for _, loc := range locations {
 		want := p.ingressLoadBalancer(network.ID, loc)
-		if gap != "" && p.ingressClosed(st, loc) {
+		if !trusted && p.ingressClosed(st, loc) {
 			want.Services, want.TargetSelector, want.TargetIPs = nil, "", nil
 		}
-		out = append(out, want)
+		wants = append(wants, want)
 	}
-	return out, nil
+	return wants, unread, nil
+}
+
+// ingressStep is the first change the ingress load balancers need. The default route leaves a lost gateway before one is
+// added beside the first, so a load balancer Hetzner refuses never holds the nodes off the internet.
+func (p Plane) ingressStep(ctx context.Context, st State, s site, wants []LoadBalancerSpec) (Step, bool, error) {
+	for _, want := range wants {
+		step, ok := p.loadBalancerStep(st, s.network, want, ingressAddresses[want.Location])
+		if !ok {
+			continue
+		}
+		if want.Location != GatewayLocation && len(st.Servers[RoleNode]) > 0 {
+			if route, due, err := p.routeStep(ctx, st, s); err != nil || due {
+				return route, due, err
+			}
+		}
+		return step, true, nil
+	}
+	return Step{}, false, nil
 }
 
 // ingressClosed is whether loc's ingress load balancer may send no visitor before Traefik is proven to trust it, since
-// Traefik drops the PROXY header of a sender it does not trust. The first one, which Traefik always trusted, one that
-// serves, and one of a cluster with no server or no Traefik of the kit's wait on no proof.
+// Traefik drops the PROXY header of a sender it does not trust.
 func (p Plane) ingressClosed(st State, loc string) bool {
+	// Traefik always trusted the first one, and a cluster with no server yet has no visitor to misname.
 	if p.Hosting == nil || loc == GatewayLocation || !st.HasServers() {
 		return false
 	}
@@ -192,8 +211,16 @@ func (p Plane) ingressReach(st State) string {
 	if p.AppsOnWorkers && (len(p.WorkerAddresses) > 0 || !p.IngressTargetsCloudPool) {
 		targets = append(targets, "the workers at "+strings.Join(p.WorkerAddresses, ", "))
 	}
-	if len(targets) == 0 {
-		return "an API load balancer in " + GatewayLocation + " and an ingress load balancer in " + open + " reach them"
+	closed := slices.DeleteFunc(slices.Clone(Locations), func(loc string) bool {
+		_, ok := st.LoadBalancerIn(RoleIngress, loc)
+		return !ok || !p.ingressClosed(st, loc)
+	})
+	waiting := ""
+	if len(closed) > 0 {
+		waiting = " while the ones in " + strings.Join(closed, ", ") + " take no visitor until an Update brings the Traefik that trusts them"
 	}
-	return "an API load balancer in " + GatewayLocation + " reaches them, and its ingress load balancer in " + open + " " + strings.Join(targets, " and ")
+	if len(targets) == 0 {
+		return "an API load balancer in " + GatewayLocation + " and an ingress load balancer in " + open + " reach them" + waiting
+	}
+	return "an API load balancer in " + GatewayLocation + " reaches them, and its ingress load balancer in " + open + " " + strings.Join(targets, " and ") + waiting
 }

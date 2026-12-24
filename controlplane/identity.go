@@ -22,7 +22,7 @@ const (
 	KeyRole            = "mitstack.dev/role"
 	KeyEnrolmentSHA256 = "mitstack.dev/enrolment-sha256"
 	KeyIssuerBucket    = "mitstack.dev/issuer-bucket"
-	// KeyGatewayList is the mark of the pinned list and egress ports a gateway was built from, as gateway.List.Mark gives it.
+	// KeyGatewayList is the mark of the pinned list, egress ports and ingress load balancers a gateway was built from.
 	KeyGatewayList = "mitstack.dev/gateway-list"
 	// KeyGatewaySucceeds is the id of the gateway a successor is built to take the address of.
 	KeyGatewaySucceeds = "mitstack.dev/gateway-succeeds"

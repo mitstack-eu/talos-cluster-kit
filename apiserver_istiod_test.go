@@ -426,6 +426,48 @@ func TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideThe
 	}
 }
 
+func TestAPIServer_EachRedisKeepsOneServerInEachOfThreeZonesAndADrainBesideALostZoneTakesArgoCDsServerAndNeverHarborsMajority(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	m.applySpread(t, nodeZones...)
+	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "arn:cloud:registry"}, "sub-0123", testutil.ToolsImage, "https://platform.example.com")
+	require.NoError(t, err)
+	harbor, err = components.HarborAcrossZones(harbor, nodeZones)
+	require.NoError(t, err)
+	m.applyPods(t, slices.DeleteFunc(testutil.Documents(t, harbor[0].Bytes), func(doc map[string]any) bool {
+		return !strings.HasPrefix(testutil.Field(t, doc, "metadata", "name").(string), "harbor-redis-ha")
+	}))
+	selections := map[string]string{"argocd": "app=redis-ha,release=argocd", "harbor": "app=redis-ha,release=harbor"}
+	serveOn := func(namespace string, want ...string) func() bool {
+		return func() bool {
+			on := servingOn(m.pods(t, "-n", namespace, "-l", selections[namespace]))
+			return slices.Equal(slices.Sorted(maps.Values(on)), want)
+		}
+	}
+	for namespace := range selections {
+		m.await(t, serveOn(namespace, "worker-1", "worker-2", "worker-3"), "one Redis server of "+namespace+" in each zone")
+	}
+
+	m.lose(t, "worker-3", "cp-3")
+	for namespace := range selections {
+		m.await(t, serveOn(namespace, "worker-1", "worker-2"), "the two Redis servers of "+namespace+" in the zones left")
+	}
+
+	drain := []string{"drain", "worker-2", "--delete-emptydir-data", "--force", "--timeout=20s"}
+	out, err := m.adminCommand(nil, append(drain, "--pod-selector="+selections["harbor"])...).CombinedOutput()
+	require.Error(t, err, "a drain that would leave one Sentinel of Harbor's Redis:\n%s", out)
+	assert.Contains(t, string(out), "disruption budget")
+	assert.True(t, serveOn("harbor", "worker-1", "worker-2")(), "Harbor's two servers serve on")
+	out, err = m.adminCommand(nil, append(drain, "--pod-selector="+selections["argocd"])...).CombinedOutput()
+	require.NoError(t, err, "a drain of Argo CD's Redis server while another zone is lost:\n%s\n%s", out, m.logs())
+
+	m.admin(t, nil, "uncordon", "worker-2")
+	m.comeBack(t, "worker-3", "cp-3")
+	for namespace := range selections {
+		m.await(t, serveOn(namespace, "worker-1", "worker-2", "worker-3"), "one Redis server of "+namespace+" in each zone again")
+	}
+}
+
 func TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone(t *testing.T) {
 	m := startMeshNodes(t, "fsn1", "fsn1", "nbg1", "hel1")
 	m.applyIstiod(t, "fsn1", "fsn1", "nbg1", "hel1")
@@ -475,6 +517,11 @@ func (m *meshNodes) applySpread(t *testing.T, workerZones ...string) map[string]
 		docs = append(docs, rendered...)
 		for _, budget := range testutil.Kind(rendered, "PodDisruptionBudget") {
 			name := testutil.Field(t, budget, "metadata", "name").(string)
+			if slices.ContainsFunc(testutil.Kind(rendered, "StatefulSet"), func(doc map[string]any) bool {
+				return testutil.Field(t, doc, "metadata", "name") == name
+			}) {
+				continue
+			}
 			m.namespaces[name] = testutil.Field(t, budget, "metadata", "namespace").(string)
 			asked[name] = testutil.Field(t, testutil.Named(t, rendered, "Deployment", name), "spec", "replicas").(int)
 		}

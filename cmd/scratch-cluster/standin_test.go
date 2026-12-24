@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
@@ -124,6 +125,46 @@ func TestStandIn_TakesEachReportAndHandsTheNewestFiftyBackToTheRunAlone(t *testi
 	assert.JSONEq(t, `{"n":1}`, string(listed.Reports[0].Body), "the oldest report kept")
 	assert.JSONEq(t, `{"n":50}`, string(listed.Reports[49].Body), "the newest report")
 	assert.Equal(t, received, listed.Reports[49].ReceivedAt)
+}
+
+type countingWriter struct {
+	http.ResponseWriter
+	sent int
+}
+
+func (w *countingWriter) Write(b []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(b)
+	w.sent += n
+	return n, err
+}
+
+func TestStandIn_SendsTheKitsReaderItsReportsCompressed(t *testing.T) {
+	report, err := os.ReadFile("../../report/testdata/golden/healthy-body.json")
+	require.NoError(t, err)
+	s := newLoggedStandIn()
+	s.run = netip.MustParseAddr("127.0.0.1")
+	s.restore(slices.Repeat([]storedReport{{ReceivedAt: time.Date(2026, 12, 8, 9, 0, 0, 0, time.UTC), Body: report}}, keptReports))
+	sent := make(chan int, 1)
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		counted := &countingWriter{ResponseWriter: w}
+		s.ServeHTTP(counted, r)
+		sent <- counted.sent
+	}))
+	t.Cleanup(server.Close)
+	system := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = system })
+	trusting := system.(*http.Transport).Clone()
+	trusting.TLSClientConfig = server.Client().Transport.(*http.Transport).TLSClientConfig.Clone()
+	http.DefaultTransport = trusting
+	in := scratchInputs(false)
+	in.platform = server.URL
+
+	read, err := robotcluster.PlatformReports{}.NodeReports(scratchContext(context.Background(), in), contract.Desired{}, "sub_mit7286")
+
+	require.NoError(t, err)
+	require.Len(t, read, keptReports)
+	assert.JSONEq(t, string(report), string(read[keptReports-1].Body), "the kit reads each report as the cluster sent it")
+	assert.Less(t, <-sent, keptReports*len(report)/2, "the bytes the stand-in sends for the reports")
 }
 
 func TestStandIn_RefusesAReportThatIsNoJSON(t *testing.T) {

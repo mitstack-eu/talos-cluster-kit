@@ -24,7 +24,7 @@
       "apiVersion": "networking.k8s.io/v1",
       "kind": "Ingress",
       "metadata": {"name": "annotated", "namespace": "app-shop", "annotations": {"kubernetes.io/ingress.class": "traefik"}},
-      "spec": {"rules": [{"host": "old.shop.example"}]},
+      "spec": {"rules": [{"host": "old.shop.example"}, {"host": "*.old.shop.example"}, {"host": "old.shop.example"}]},
       "status": {"loadBalancer": {}}
     },
     {
@@ -38,7 +38,7 @@
       "apiVersion": "networking.k8s.io/v1",
       "kind": "Ingress",
       "metadata": {"name": "classless", "namespace": "app-pg"},
-      "spec": {"rules": [{"host": "none.example"}]},
+      "spec": {"rules": [{"http": {"paths": []}}]},
       "status": {}
     }
   ]

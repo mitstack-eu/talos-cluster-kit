@@ -115,7 +115,8 @@ var spreadManifests = []spreadManifest{
 func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, error) {
 	served := slices.Clone(s.Served)
 	for _, m := range spreadManifests {
-		zones := s.nodesFor(m).zones(podZones, controlPlaneZones)
+		nodes := s.nodesFor(m)
+		zones := nodes.zones(podZones, controlPlaneZones)
 		if len(zones) < fewestSpreadZones || m.servedWith != "" && !servesManifest(served, m.servedWith) {
 			continue
 		}
@@ -123,11 +124,14 @@ func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, 
 		if i < 0 {
 			return Set{}, fmt.Errorf("the set serves no %s manifest to spread over the zones %v", m.name, zones)
 		}
-		spread, err := m.spread(served[i].Bytes, len(zones))
+		spread, onePerZone, err := m.spread(served[i].Bytes, zones)
 		if err != nil {
 			return Set{}, fmt.Errorf("spreading %s over the zones %v: %w", m.name, zones, err)
 		}
 		served[i].Bytes = spread
+		if nodes == appNodes {
+			served[i].Spread = onePerZone
+		}
 	}
 	s.Served = served
 	return s, nil
@@ -177,31 +181,39 @@ func deploymentPlaces(docs []string) []int {
 	return places
 }
 
-// spread is manifest with each Deployment of m rewritten for a cluster of zones zones, every other document as it was,
-// and a disruption budget for each at the end.
-func (m spreadManifest) spread(manifest []byte, zones int) ([]byte, error) {
+// spread is manifest with each Deployment of m rewritten for a cluster of zones, every other document as it was, and a
+// disruption budget for each at the end, beside those that run one copy in each zone.
+func (m spreadManifest) spread(manifest []byte, zones []string) ([]byte, []ZoneSpread, error) {
 	docs := splitDocuments(string(manifest))
 	places := deploymentPlaces(docs)
 	var budgets []string
+	var onePerZone []ZoneSpread
 	for _, d := range m.deployments {
 		i, root, err := deploymentIn(docs, places, d.name)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		budget, err := d.spread(root, zones)
+		var built deployment
+		if err := root.Decode(&built); err != nil {
+			return nil, nil, fmt.Errorf("the Deployment %s: decoding: %w", d.name, err)
+		}
+		copies, budget, err := d.spread(built, root, len(zones))
 		if err != nil {
-			return nil, fmt.Errorf("the Deployment %s: %w", d.name, err)
+			return nil, nil, fmt.Errorf("the Deployment %s: %w", d.name, err)
 		}
 		spread, err := marshal(root)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		docs[i] = string(spread)
 		budgets = append(budgets, string(budget))
+		if copies == len(zones) {
+			onePerZone = append(onePerZone, ZoneSpread{Namespace: built.Metadata.Namespace, Deployment: d.name, Zones: zones})
+		}
 	}
 	last := len(docs) - 1
 	docs[last] = strings.TrimRight(docs[last], "\n") + "\n"
-	return []byte(strings.Join(append(docs, budgets...), "---\n")), nil
+	return []byte(strings.Join(append(docs, budgets...), "---\n")), onePerZone, nil
 }
 
 // deploymentIn is the place in docs of the Deployment name, looked for at the places that declare a Deployment, and the
@@ -219,38 +231,34 @@ func deploymentIn(docs []string, places []int, name string) (int, *yaml.Node, er
 	return 0, nil, fmt.Errorf("the manifest holds no Deployment %s", name)
 }
 
-// spread sets the copies, the rollout and the placement of the decoded Deployment root over zones zones, and returns its
-// disruption budget.
-func (d spreadDeployment) spread(root *yaml.Node, zones int) ([]byte, error) {
-	var built deployment
-	if err := root.Decode(&built); err != nil {
-		return nil, fmt.Errorf("decoding: %w", err)
-	}
+// spread sets the copies, the rollout and the placement of the Deployment built, decoded as root, over zones zones, and
+// returns how many copies it runs and its disruption budget.
+func (d spreadDeployment) spread(built deployment, root *yaml.Node, zones int) (copies int, budget []byte, err error) {
 	if len(built.Spec.Selector) == 0 {
-		return nil, errors.New("it selects no pods")
+		return 0, nil, errors.New("it selects no pods")
 	}
 	spec, pod := mappingValue(root, "spec"), podTemplateSpec(root)
 	if pod == nil {
-		return nil, errors.New("it holds no pod template")
+		return 0, nil, errors.New("it holds no pod template")
 	}
 	// Of one copy a zone all but one may be away, since the copy of a lost zone waits there and would otherwise use up the
 	// room a rollout or a drain in another zone needs.
-	copies := min(zones, mostCopies)
+	copies = min(zones, mostCopies)
 	away := copies - 1
 	if copies < d.fewestCopies {
 		copies, away = d.fewestCopies, 1
 	}
 	if err := setValue(spec, "replicas", copies); err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if !d.keepsRollout {
 		if err := stopBeforeStart(spec, away); err != nil {
-			return nil, err
+			return 0, nil, err
 		}
 	}
 	affinity, err := mappingUnder(pod, "affinity")
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
 	if d.beforeZones {
 		err = placeBeforeZones(affinity, built.Spec.Selector)
@@ -258,9 +266,10 @@ func (d spreadDeployment) spread(root *yaml.Node, zones int) ([]byte, error) {
 		err = d.placeByZone(pod, affinity, built.Spec.Selector, zones, copies)
 	}
 	if err != nil {
-		return nil, err
+		return 0, nil, err
 	}
-	return disruptionBudget(built, away)
+	budget, err = disruptionBudget(built, away)
+	return copies, budget, err
 }
 
 // stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, with at most away copies

@@ -343,7 +343,8 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"kit-placeholder-bucket", in.Bucket,
 		"kit-placeholder-subscription", subscription,
 	).Replace(chart)
-	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...)}}, nil
+	// Harbor keeps its data in a PostgreSQL cluster, whose instances elect the one that writes.
+	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Bytes: append(setup, "\n---\n"+chart...), Votes: true}}, nil
 }
 
 // keyLeases are the lease containers of the key Job's scheduled run and of a sync's run, which leases the bucket's key

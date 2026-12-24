@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -119,6 +121,7 @@ type reportedPod struct {
 	Node          *string `json:"node"`
 	Phase         string  `json:"phase"`
 	OwnerKind     *string `json:"ownerKind"`
+	Ready         *bool   `json:"ready"`
 	Unschedulable bool    `json:"unschedulable"`
 	Containers    []struct {
 		Message string `json:"message"`
@@ -136,6 +139,43 @@ func (p reportedPod) clustersOwn() bool {
 }
 
 func (p reportedPod) finished() bool { return p.Phase == "Succeeded" || p.Phase == "Failed" }
+
+var replicaSuffix = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]{5}$`)
+
+// DeploymentPod is a pod of a Deployment: the zone of its node, empty when it has none or the node names none, whether
+// it reads Ready, and whether it waits for a node, on which none of its containers ever started.
+type DeploymentPod struct {
+	Zone                string
+	Ready, WaitsForNode bool
+}
+
+// DeploymentPods reads each pod of the Deployment, finished ones too, and false when r gives any without its readiness.
+func (r Read) DeploymentPods(namespace, name string) ([]DeploymentPod, bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, false, err
+	}
+	zones := map[string]string{}
+	for _, n := range m.Nodes {
+		zones[n.Name] = n.Zone
+	}
+	var out []DeploymentPod
+	for _, p := range m.Pods {
+		suffix, ok := strings.CutPrefix(p.Name, name+"-")
+		if !ok || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != "ReplicaSet" || !replicaSuffix.MatchString(suffix) {
+			continue
+		}
+		if p.Ready == nil {
+			return nil, false, nil
+		}
+		pod := DeploymentPod{Ready: *p.Ready, WaitsForNode: p.Phase == "Pending" && p.Unschedulable && p.Node == nil && len(p.Containers) == 0}
+		if p.Node != nil {
+			pod.Zone = zones[*p.Node]
+		}
+		out = append(out, pod)
+	}
+	return out, true, nil
+}
 
 // WorkloadPods names, by node, each pod as namespace/name that has not finished and is not the cluster's own.
 func (r Read) WorkloadPods() (map[string][]string, error) {

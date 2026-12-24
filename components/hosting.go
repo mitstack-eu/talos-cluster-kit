@@ -154,7 +154,7 @@ func Hosting(in HostingInputs) (Set, error) {
 func HostingServed() Set {
 	set := Default()
 	set.Served = append(slices.Clone(set.Served),
-		Manifest{Name: OpenBaoName, Path: "components/openbao/openbao.yaml", Bytes: openBaoManifest},
+		Manifest{Name: OpenBaoName, Path: "components/openbao/openbao.yaml", Bytes: openBaoManifest, Votes: true},
 		Manifest{Name: "cert-manager", Path: "components/cert-manager/cert-manager.yaml", Bytes: certManagerManifest},
 		Manifest{Name: "trust-manager", Path: "components/trust-manager/trust-manager.yaml", Bytes: trustManagerManifest},
 		Manifest{Name: "external-secrets", Path: "components/external-secrets/external-secrets.yaml", Bytes: externalSecretsManifest},

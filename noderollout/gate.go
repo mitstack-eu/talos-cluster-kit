@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
@@ -29,6 +30,9 @@ type Baseline struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
 	// of such a cluster may list members it cannot reach.
 	WithoutOpenBao bool
+	// Components is the release the cluster runs, whose spread components may each wait for a location with no worker;
+	// with none given the gate holds for each that waits.
+	Components []components.Manifest
 }
 
 // ReadBaseline records what read finds serving as a zone starts, so the gate after the zone tells what it took down.
@@ -117,7 +121,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 // Gate names the first check read fails after the zone b was recorded for, and is empty once every etcd member and
 // every OpenBao member read serving, none of those b names gone, every kit component Application reads Healthy and
 // Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it. It judges no
-// OpenBao member of a cluster b records running none.
+// OpenBao member of a cluster b records running none, and passes a component held up only by the one of its three
+// instances that waits for a location with no worker.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -139,7 +144,26 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return applicationsBack(b.Healthy, apps), nil
+	awaited, err := awaitedLocations(b.Components, read)
+	if err != nil {
+		return "", err
+	}
+	var voting []string
+	for i, app := range apps {
+		m := slices.IndexFunc(b.Components, func(m components.Manifest) bool { return app.Name == rollout.ApplicationPrefix+m.Name })
+		switch {
+		case m < 0 || app.Health == healthy:
+		case b.Components[m].Votes:
+			voting = append(voting, b.Components[m].Name)
+		case awaited[b.Components[m].Name] != "":
+			apps[i].Health = healthy
+		}
+	}
+	failed := applicationsBack(b.Healthy, apps)
+	if len(voting) > 0 {
+		failed += fmt.Sprintf("; the instances of %s vote, and one more away could cost them their majority, so no node changes until each serves", listed(voting))
+	}
+	return failed, nil
 }
 
 // membersBack names each member read lists not serving, or each of was it no longer lists, and fails a set read lists
@@ -177,20 +201,20 @@ func membersBack(set string, was []string, members []report.Member, state string
 // applicationsBack names each kit component Application not Healthy and Synced, or each of healthy no longer Healthy.
 func applicationsBack(healthyAtStart []string, apps []report.Application) string {
 	health := map[string]string{}
-	components := 0
+	kitComponents := 0
 	var off []string
 	for _, app := range apps {
 		health[app.Name] = app.Health
 		if !strings.HasPrefix(app.Name, rollout.ApplicationPrefix) {
 			continue
 		}
-		components++
+		kitComponents++
 		if app.Health != healthy || app.Sync != synced {
 			off = append(off, fmt.Sprintf("%s (%s, %s)", app.Name, app.Health, app.Sync))
 		}
 	}
 	switch {
-	case components == 0:
+	case kitComponents == 0:
 		return "the node report lists no kit component Application"
 	case len(off) > 0:
 		return "the kit component Application " + strings.Join(off, ", ") + " does not read Healthy and Synced"

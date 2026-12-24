@@ -352,9 +352,10 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
   platform runs it, one whose request sets the `hostsPlatform` param to `true`.
 - Every kit component Application, the one the `rollout` package gives each
   component, whose name starts `component-`, reads Healthy and Synced, and the
-  report lists at least one.
-- Every Application that read Healthy as the zone started still reads Healthy.
-  One that was already Degraded holds no zone.
+  report lists at least one. One of three instances may
+  [wait for a location with no worker](#when-the-gate-passes-a-waiting-instance).
+- Every Application that read Healthy as the zone started still reads Healthy,
+  with the same exception. One that was already Degraded holds no zone.
 
 A reading that lists none of a set fails the gate, naming the set, since a set
 judged by no member would pass whatever runs. So does a report that lists no
@@ -386,6 +387,56 @@ such a report would change its nodes and then hold the next zone on a check the
 rollout cannot make pass. The block reads that refusal as a wait. The cluster's
 status names the zone and the failed check, no Job is written, and each later
 call reads the gate again.
+
+#### When the gate passes a waiting instance
+
+Most kit components run three instances, one per zone. When a location has no
+worker, the instance that belongs there waits, and Argo CD reads the component
+Progressing. That is when an Update is needed most, so the gate goes on while
+all of these hold in the same report:
+
+- The Application reads Synced, and either Progressing, or Degraded only
+  because the Deployment exceeded its progress deadline, in Argo CD's own
+  words. Kubernetes sets that deadline at ten minutes unless a Deployment names
+  another.
+- The waiting Deployment is one the kit spreads as three instances, one per
+  zone. With two, the next node to change may run the only one that serves.
+- One instance of it waits for a node: Pending, not scheduled and with no
+  container started. An instance that was placed and crashes, cannot pull its
+  image or fails its readiness check holds the zone.
+- Its other instances all read Ready, one in each of the other two locations.
+- The missing location has no Ready worker that takes the kit's pods.
+- Argo CD reads no other object of the component as unhealthy. A component with
+  several Deployments may have one instance of each waiting for that location.
+- The component's instances do not vote. OpenBao's members and the databases
+  Harbor keeps its data in need a majority, so with one missing the next node
+  could stop them all. The kit declares this in the `Votes` field of a
+  component's `components.Manifest`, and the status then says why no node
+  changes.
+
+The cluster's status says what waits, as in "location nbg1 has no Ready worker,
+so one of the three instances of kyverno waits for it; the instances in the
+other locations serve". The node-by-node upgrade ends, but the Update reads as
+finished only once the instance runs. It starts by itself when the location has
+a worker again.
+
+The gate holds in every case it cannot judge:
+
+- The report carries no `ready` for one of the Deployment's pods, as a report
+  from an earlier kit release does.
+- The report left out the list of the component's objects, which it does when
+  its body would pass its size limit.
+- A Ready worker reads no zone yet.
+- A burst worker, which takes no kit pod, stands in the missing location, since
+  the gate counts it as a worker.
+
+A block passes the release's manifests in the `Components` field of the
+`noderollout.Rollout` and of the `noderollout.Baseline`. Without them the gate
+passes no waiting instance. `noderollout.NamesWaiting` writes the sentence.
+
+One step of an Update still waits for every instance. A new Istio release goes
+out in two halves, and the second follows only once istiod's Application reads
+Healthy.
 
 A zone's Job can complete with a node of the zone still behind, for example when
 a node came back on its old release. The block then runs the zone again, and
@@ -2461,9 +2512,12 @@ returns.
 
 A pool that scales itself can reach the same state with no zone down. The
 release assumes its steady members stand evenly over the pool's locations, and
-does not read where they are. If one of two locations is sold out when the pool
-starts and both members land in the other, every second replica waits as
-Pending until a worker stands in the second location.
+does not read where they are. If one of the locations is sold out when the pool
+starts and its member lands in another, the replica of that location waits as
+Pending until a worker stands there. Over three zones an Update
+[goes on meanwhile](#when-the-gate-passes-a-waiting-instance). Over two zones
+its node upgrade waits, since the next node may run the only replica that
+serves.
 
 The spread reaches a cluster through its release alone. The
 [gateways](#how-the-gateways-are-kept) are one server in each location that
@@ -3579,7 +3633,7 @@ change `report/scripts/report.sh`.
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `ready`, whether it reads Ready, for a pod of a ReplicaSet alone, which is how a Deployment runs its pods, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |

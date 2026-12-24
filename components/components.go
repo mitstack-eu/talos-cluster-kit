@@ -46,6 +46,17 @@ type Manifest struct {
 	Bytes []byte
 	// LiveFields are the fields of Bytes that a writer in the cluster keeps once Argo CD has created their object.
 	LiveFields []LiveField
+	// Votes is whether the component's instances need a majority of themselves to serve, so none may stop while another is
+	// away.
+	Votes bool
+	// Spread is each Deployment of Bytes the release runs as one instance in each zone of the workers.
+	Spread []ZoneSpread
+}
+
+// ZoneSpread is a Deployment that runs one instance in each of Zones, which are sorted.
+type ZoneSpread struct {
+	Namespace, Deployment string
+	Zones                 []string
 }
 
 // LiveField is the field at JSONPointer of the object of Kind, in Group, named Name in Namespace.

@@ -64,6 +64,35 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 	}
 }
 
+func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgents(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := lacksWorkerInNbg1(t)
+	e.Instances = []string{"istiod"}
+	earlier := istioMinors(t, pinned, -1)
+	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
+	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+	reportAMinuteOn(e)
+	e.EnsureOrWait("the subscribe that commits istiod")
+	passAMinute(e)
+	reportAMinuteOn(e)
+
+	obs := e.Observe()
+
+	assert.Contains(t, obs.StatusDetail, "Istio's node agents", "what the cluster says it holds")
+	assert.Contains(t, obs.StatusDetail, "location nbg1 has no Ready worker, so one of the three instances of istiod waits for it", "why")
+}
+
+func TestObserve_NamesTheComponentThatDoesNotServeOnAReportWhosePodsCouldNotBeRead(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t)
+	e.AppHealth = map[string]string{"component-kyverno": "Progressing"}
+	e.EditReport = func(body map[string]any) { body["pods"] = map[string]any{"exitStatus": 124, "stderr": "timed out"} }
+	reportAMinuteOn(e)
+
+	assert.Contains(t, e.Observe().StatusDetail, "component-kyverno")
+}
+
 func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {
 	t.Parallel()
 	inNbg1 := func(role controlplane.Role) func(e *robotclustertest.Env) []controlplane.Server {

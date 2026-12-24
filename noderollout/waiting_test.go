@@ -15,7 +15,7 @@ import (
 )
 
 // nbg1Lost is a node report of a cluster whose only worker in nbg1 is gone, so one instance of kyverno's Deployment
-// background waits, each object apart by a line so a case replaces the part it is about.
+// background waits.
 const nbg1Lost = `{"etcd": {"members": [{"hostname": "cp", "healthy": true}]}, "openbao": {"members": [{"name": "openbao-0", "initialized": true, "sealed": false}]},
 "nodes": [
   {"name": "cp", "zone": "nbg1", "ready": true, "taints": [{"key": "node-role.kubernetes.io/control-plane"}]},
@@ -43,29 +43,44 @@ func kyverno(votes bool, zones ...string) []components.Manifest {
 		Spread: []components.ZoneSpread{{Namespace: "kyverno", Deployment: "background", Zones: zones}}}}
 }
 
-// gated is the check the gate names on nbg1Lost with each odd part of edits replaced by the one after it, and the
-// sentence that names the instances that wait.
-func gated(t *testing.T, release []components.Manifest, edits ...string) (failed, sentence string) {
+// edited is nbg1Lost with each odd part of edits replaced by the one after it.
+func edited(t *testing.T, edits ...string) report.Read {
 	t.Helper()
 	body := nbg1Lost
 	for i := 0; i < len(edits); i += 2 {
 		require.Contains(t, body, edits[i], "the part of the report the case replaces")
 		body = strings.Replace(body, edits[i], edits[i+1], 1)
 	}
-	read := report.Read{Body: []byte(body)}
-	failed, err := noderollout.Baseline{Healthy: []string{"component-argocd", "component-kyverno"}, Unsealed: []string{"openbao-0"},
-		Etcd: []string{"cp"}, Components: release}.Gate(read)
+	return report.Read{Body: []byte(body)}
+}
+
+// began is what read serving as a zone of release started, with healthy the Applications that read Healthy.
+func began(release []components.Manifest, healthy ...string) noderollout.Baseline {
+	return noderollout.Baseline{Healthy: healthy, Unsealed: []string{"openbao-0"}, Etcd: []string{"cp"}, Components: release}
+}
+
+// gated is the check the gate names on nbg1Lost edited, and the sentence that names the instances that wait.
+func gated(t *testing.T, release []components.Manifest, edits ...string) (failed, sentence string) {
+	t.Helper()
+	read := edited(t, edits...)
+	failed, err := began(release, "component-argocd", "component-kyverno").Gate(read)
 	require.NoError(t, err)
 	sentence, err = noderollout.NamesWaiting(release, read)
 	require.NoError(t, err)
 	return failed, sentence
 }
 
+// afterPods is where nbg1Lost's list of pods ends.
+const afterPods = `}],
+"argocd"`
+
 func TestGate_PassesAComponentOneOfWhoseThreeInstancesWaitsForALocationWithNoWorkerAndNamesBoth(t *testing.T) {
 	for name, edits := range map[string][]string{
 		"while Argo CD reads it Progressing": nil,
 		"once the wait outlasted the Deployment's progress deadline": {appState, `"health": "Degraded", "sync": "Synced"`,
 			rolling, `"health": "Degraded", "message": "Deployment \"background\" exceeded its progress deadline"`},
+		"beside an evicted pod Kubernetes still lists": {afterPods, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
+			"node": "w-fsn1", "phase": "Failed", "ready": false, "containers": []` + afterPods},
 	} {
 		t.Run(name, func(t *testing.T) {
 			failed, sentence := gated(t, kyverno(false, "fsn1", "hel1", "nbg1"), edits...)
@@ -77,8 +92,6 @@ func TestGate_PassesAComponentOneOfWhoseThreeInstancesWaitsForALocationWithNoWor
 }
 
 func TestGate_HoldsAComponentThatReadsNotHealthyForAnyOtherReason(t *testing.T) {
-	const beside = `}],
-"argocd"`
 	for name, edits := range map[string][]string{
 		"another location's instance is not Ready":              {inHel1, strings.Replace(inHel1, "true", "false", 1)},
 		"another location's instance is gone":                   {`background-7d9f8c6b5-bbbbb`, `other-7d9f8c6b5-bbbbb`},
@@ -87,9 +100,11 @@ func TestGate_HoldsAComponentThatReadsNotHealthyForAnyOtherReason(t *testing.T) 
 		"the instance was placed and crashes":                   {waiting, `"node": "w-nbg1", "phase": "Running", "ready": false, "containers": [{"name": "main", "state": "waiting", "reason": "CrashLoopBackOff"}]`},
 		"the instance was placed and cannot pull its image":     {waiting, `"node": "w-nbg1", "phase": "Pending", "ready": false, "containers": [{"name": "main", "state": "waiting", "reason": "ImagePullBackOff"}]`},
 		"the instance was placed and fails its readiness check": {waiting, `"node": "w-nbg1", "phase": "Running", "ready": false, "containers": [{"name": "main", "state": "running"}]`},
-		"a second instance crashes beside the one that waits": {beside, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
-			"node": "w-fsn1", "phase": "Running", "ready": false, "containers": [{"name": "main"}]` + beside},
+		"a second instance crashes beside the one that waits": {afterPods, `}, {"namespace": "kyverno", "name": "background-7d9f8c6b5-ddddd", "ownerKind": "ReplicaSet",
+			"node": "w-fsn1", "phase": "Running", "ready": false, "containers": [{"name": "main"}]` + afterPods},
 		"a second instance waits":                       {inHel1, waiting},
+		"no instance waits and two share a location":    {waiting, strings.Replace(inHel1, "w-hel1", "w-fsn1", 1)},
+		"nothing explains why it is Degraded":           {appState, `"health": "Degraded", "sync": "Synced"`},
 		"the report gives no readiness":                 {`"ready": false, "containers": []`, `"containers": []`},
 		"another object is unhealthy":                   {`"name": "background", "health": "Healthy"`, `"name": "background", "health": "Degraded"`},
 		"a Deployment that takes no location each does": {rolling + "}", rolling + `}, {"kind": "Deployment", "namespace": "kyverno", "name": "admission", "health": "Progressing"}`},
@@ -118,8 +133,54 @@ func TestGate_HoldsAComponentWhoseInstancesVoteAndSaysWhy(t *testing.T) {
 	failed, sentence := gated(t, kyverno(true, "fsn1", "hel1", "nbg1"))
 
 	assert.Contains(t, failed, "component-kyverno (Progressing, Synced) does not read Healthy and Synced")
-	assert.Contains(t, failed, "the instances of kyverno vote, and one more away could cost them their majority, so no node changes until each serves")
+	assert.Contains(t, failed, "the instances of kyverno elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves")
 	assert.Empty(t, sentence)
+}
+
+func TestGate_HoldsAComponentThatWaitsForTheZoneItServedInAsThatZonesRolloutStarted(t *testing.T) {
+	for name, tc := range map[string]struct {
+		zone    string
+		healthy []string
+		failed  string
+	}{
+		"which read Healthy then": {"nbg1", []string{"component-argocd", "component-kyverno"},
+			"the kit component Application component-kyverno (Progressing, Synced) does not read Healthy and Synced; kyverno served as the rollout of zone nbg1 started, and that zone has no Ready worker since"},
+		"which waited already":        {"nbg1", []string{"component-argocd"}, ""},
+		"when another zone rolls out": {"fsn1", []string{"component-argocd", "component-kyverno"}, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := began(kyverno(false, "fsn1", "hel1", "nbg1"), tc.healthy...)
+			b.Zone = tc.zone
+
+			failed, err := b.Gate(edited(t))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.failed, failed, "the check the gate fails")
+		})
+	}
+}
+
+func TestGate_JudgesTheApplicationThatAppliesTheWaitingComponentByItsOtherObjects(t *testing.T) {
+	const last = `{"name": "component-argocd"`
+	parent := func(objects string) string {
+		return `{"name": "cluster", "health": "Progressing", "sync": "Synced"` + objects + `}, ` + last
+	}
+	const waits = `{"kind": "Application", "namespace": "argocd", "name": "component-kyverno", "health": "Progressing"}`
+	for name, tc := range map[string]struct{ objects, failed string }{
+		"which all serve": {objects: `, "resources": [` + waits + `, {"kind": "Application", "namespace": "argocd", "name": "component-argocd", "health": "Healthy"}]`},
+		"one of which does not": {objects: `, "resources": [` + waits + `, {"kind": "Application", "namespace": "argocd", "name": "shop", "health": "Degraded"}]`,
+			failed: "the Application cluster (Progressing) read Healthy as the zone started and does not now"},
+		"which the report leaves out": {failed: "the Application cluster (Progressing) read Healthy as the zone started and does not now"},
+		"none of which explains why it is not Healthy": {objects: `, "resources": []`,
+			failed: "the Application cluster (Progressing) read Healthy as the zone started and does not now"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			failed, err := began(kyverno(false, "fsn1", "hel1", "nbg1"), "cluster", "component-argocd", "component-kyverno").Gate(edited(t, last, parent(tc.objects)))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.failed, failed, "the check the gate fails")
+		})
+	}
 }
 
 func TestNamesWaiting_NamesEachComponentThatWaitsForTheLocation(t *testing.T) {

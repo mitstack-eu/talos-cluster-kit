@@ -228,8 +228,7 @@ func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndTheNextSubscribeLeave
 	assert.Empty(t, e.Helpers(), "helpers standing after the failed record")
 	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs")
 	e.Robot.Settle()
-	_, err := e.Settle()
-	require.NoError(t, err, "the subscribes after Robot applied the firewall the clean-up wrote")
+	e.SettlePresent()
 
 	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerHelper, "the helper the network records")
 	assertNothingLeft(t, e, hel1Server)
@@ -274,9 +273,8 @@ func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSu
 	}
 	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
 
-	obs, err := e.Settle()
+	e.SettlePresent()
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
 	assert.NotContains(t, e.Cloud.Servers, own, "the helper a lost call of this subscription left")
 	assert.Contains(t, e.Cloud.Servers, other, "another subscription's helper")
 	assert.Len(t, helperFirewalls(e), 1, "helper firewalls, another subscription's alone")

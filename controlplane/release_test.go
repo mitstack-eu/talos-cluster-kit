@@ -239,7 +239,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			require.NoError(t, err)
 			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(controlplane.Locations)
 			require.NoError(t, err)
-			carriedAtBuild = spreadAtBuild.Served
+			carriedAtBuild = oneActiveOver(t, spreadAtBuild, controlplane.Locations, controlplane.Locations...)
 
 			release, err := plane.Release(h.read())
 
@@ -613,7 +613,16 @@ func spreadOver(t *testing.T, set components.Set, name string, zones ...string) 
 	t.Helper()
 	spread, err := set.ControllersAcrossZones(zones, controlplane.Locations)
 	require.NoError(t, err)
-	return testutil.Manifest(t, name, spread.Served)
+	return testutil.Manifest(t, name, oneActiveOver(t, spread, controlplane.Locations, zones...))
+}
+
+// oneActiveOver is every manifest of set and beside once each part of which one instance alone may act runs over zones, or
+// over controlPlane where it is placed there.
+func oneActiveOver(t *testing.T, set components.Set, controlPlane []string, zones ...string) []components.Manifest {
+	t.Helper()
+	set, beside, err := set.OneActiveAcrossZones(zones, controlPlane, nil, tools.Image)
+	require.NoError(t, err)
+	return slices.Concat(set.Served, set.Inline, beside)
 }
 
 // workerIn places the plane's worker outside Hetzner Cloud in location.
@@ -667,7 +676,7 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			release := h.releaseOf(plane)
 
 			for _, m := range set.Served {
-				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud", "mitstack-egress-guard", "mitstack-mesh-probe"}, m.Name) {
+				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud", "mitstack-egress-guard", "mitstack-mesh-probe", "local-path-provisioner", "sealed-secrets"}, m.Name) {
 					assert.Equal(t, spreadOver(t, set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
 						"the %s manifest of a cluster whose pods may run in %v", m.Name, tc.zones)
 				}
@@ -683,7 +692,9 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	require.NoError(t, err)
 	kept, err := components.Default().KeepOffControlPlane()
 	require.NoError(t, err)
-	_, controller, err := components.Default().SealedSecretsOnControlPlane()
+	set, controller, err := components.Default().SealedSecretsOnControlPlane()
+	require.NoError(t, err)
+	_, controller, err = set.OneActiveAcrossZones(nil, controlplane.Locations, controller, tools.Image)
 	require.NoError(t, err)
 
 	plane.AwaitsWorker = true
@@ -691,8 +702,8 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	plane.AwaitsWorker = false
 	running := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "argocd", components.Default().Served), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
-	assert.Equal(t, testutil.Manifest(t, "argocd", kept.Served), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
+	assert.Equal(t, testutil.Manifest(t, "argocd", oneActiveOver(t, components.Default(), controlplane.Locations)), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
+	assert.Equal(t, testutil.Manifest(t, "argocd", oneActiveOver(t, kept, controlplane.Locations)), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
 	assert.False(t, plane.SealsCloudToken(), "a plane with no autoscaler and its worker installed seals no token")
 	assert.Equal(t, controller, []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
 	assert.NotContains(t, manifestNames(running.Components), "sealed-secrets", "the controller once the worker is installed")
@@ -1174,6 +1185,30 @@ func oneNodeRunnersPlane(h *harness) {
 	h.plane.Size, h.plane.Runners = 1, runnerInputs()
 	h.plane.Autoscaler = &components.AutoscalerPool{Min: 2, Max: 20, ServerTypes: []string{controlplane.DefaultServerType},
 		Locations: controlplane.Locations, IdleMinutes: 15}
+}
+
+func TestRelease_RunsTheAutoscalerAndTheUnsealerOfItsTokenOnEachControlPlaneNode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		size int
+	}{
+		{"one node", 1},
+		{"three nodes in three locations", 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, oneNodeRunnersPlane, func(h *harness) { h.plane.Size = tc.size })
+			h.built()
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+
+			release := h.releaseOf(plane)
+
+			for name, deployment := range map[string]string{components.AutoscalerName: components.AutoscalerName, "sealed-secrets": "sealed-secrets-controller"} {
+				docs := testutil.Documents(t, testutil.Manifest(t, name, release.Components).Bytes)
+				assert.Equal(t, tc.size, testutil.Field(t, testutil.Named(t, docs, "Deployment", deployment), "spec", "replicas"), "the instances of %s", deployment)
+			}
+		})
+	}
 }
 
 // isolatingJobs needs the runners set first.

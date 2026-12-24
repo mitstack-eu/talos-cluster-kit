@@ -62,6 +62,7 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
+	w.Header().Set("Content-Type", "application/json")
 	if pod, ok := strings.CutPrefix(r.URL.Path, "/api/v1/namespaces/parts/pods/"); ok {
 		if !s.pods[pod] {
 			refuse(w, http.StatusNotFound, "NotFound")
@@ -143,7 +144,8 @@ func (s *leaseServer) start(t *testing.T, name, script string, change func(*sett
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		code, err := set.run(&rest.Config{Host: s.URL}, i.signals)
+		// The stand-in reads JSON, where the client would send protobuf.
+		code, err := set.run(&rest.Config{Host: s.URL, ContentConfig: rest.ContentConfig{ContentType: "application/json"}}, i.signals)
 		if err != nil {
 			t.Logf("%s ended: %v", name, err)
 		}

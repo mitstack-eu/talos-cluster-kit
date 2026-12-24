@@ -53,7 +53,7 @@ func (p Plane) ingressLocations(st State, network Network) ([]string, error) {
 }
 
 // ingressLoadBalancers are the ones the plane keeps, each without a service or target while it is closed and Traefik's
-// trust is unproven. unread is why that proof could not be read, which leaves every other step free to run.
+// trust is unproven, with unread as why that proof could not be read.
 func (p Plane) ingressLoadBalancers(ctx context.Context, st State, network Network) (wants []LoadBalancerSpec, unread, err error) {
 	locations, err := p.ingressLocations(st, network)
 	if err != nil {
@@ -75,14 +75,14 @@ func (p Plane) ingressLoadBalancers(ctx context.Context, st State, network Netwo
 	return wants, unread, nil
 }
 
-// ingressStep is the first change the ingress load balancers need. The default route leaves a lost gateway before one is
-// added beside the first, so a load balancer Hetzner refuses never holds the nodes off the internet.
+// ingressStep is the first change the ingress load balancers need.
 func (p Plane) ingressStep(ctx context.Context, st State, s site, wants []LoadBalancerSpec) (Step, bool, error) {
 	for _, want := range wants {
 		step, ok := p.loadBalancerStep(st, s.network, want, ingressAddresses[want.Location])
 		if !ok {
 			continue
 		}
+		// The route leaves a lost gateway first, so a load balancer Hetzner refuses never holds the nodes off the internet.
 		if want.Location != GatewayLocation && len(st.Servers[RoleNode]) > 0 {
 			if route, due, err := p.routeStep(ctx, st, s); err != nil || due {
 				return route, due, err

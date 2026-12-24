@@ -1644,17 +1644,17 @@ workers with the apps, and so does Argo CD once the release lands. Each member
 mounts the certificate cert-manager issues, so the members start only once a
 worker has joined and runs cert-manager.
 
-Traefik runs where apps run, so `AppsOnWorkers` also moves the ingress load
-balancer's targets. Off, it targets the nodes by their label. On, it targets
-each address in `WorkerAddresses` and no control-plane node, so the nodes
-that hold etcd and the Kubernetes API take no internet traffic. A worker
+Traefik runs where apps run, so `AppsOnWorkers` also moves the targets of every
+ingress load balancer. Off, each targets the nodes by their label. On, each
+targets every address in `WorkerAddresses` and no control-plane node, so the
+nodes that hold etcd and the Kubernetes API take no internet traffic. A worker
 address must sit in a vSwitch subnet of the network, as Hetzner's [load
 balancer FAQ](https://docs.hetzner.com/networking/load-balancers/faq/) requires
 of a private target. The plane adds the target only once the block has
-coupled that subnet, and removes any control-plane target the load balancer
+coupled that subnet, and removes any control-plane target a load balancer
 holds.
 
-`IngressTargetsCloudPool` points the ingress load balancer at the Cloud
+`IngressTargetsCloudPool` points every ingress load balancer at the Cloud
 pool's workers by their label instead of at the control-plane nodes. Hetzner
 lets a load balancer reach a Cloud server by label over the private network,
 so these workers need no vSwitch subnet. A cluster with no worker outside
@@ -1668,7 +1668,7 @@ ingress then sends traffic to the dedicated server and to the pool's workers,
 so it still has a worker to send traffic to while any one of them is stopped.
 
 While the pool has no worker and the plane names no worker address, the plane
-reports a problem, and it keeps any control-plane target the load balancer
+reports a problem, and it keeps any control-plane target a load balancer
 holds until a worker joins. An empty pool is no problem when the plane also
 names a worker address, since that worker still takes the traffic. It also reports
 a problem when `IngressTargetsCloudPool` is set without `AppsOnWorkers`, since
@@ -1707,9 +1707,10 @@ still serves each request, and the report still reads each app's answer.
 A cluster built by a release that kept one ingress load balancer has it in
 `fsn1`. That cluster keeps running as it is until its next Update, which adds
 the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
-address, its ports and its targets throughout. A gateway lost before that Update
-is built again for the one load balancer, and the Update replaces it like the
-others. A cluster with one node keeps one ingress load balancer.
+address, its ports and its targets throughout. When a gateway is lost before that
+Update, the plane builds a new one that forwards port 80 to the address in
+`fsn1` alone, and the Update later replaces it together with the other gateways.
+A cluster with one node keeps one ingress load balancer.
 
 A load balancer that sends visitors to a Traefik that does not trust it would
 have its header dropped, and every app would see the load balancer's address as
@@ -1724,9 +1725,10 @@ the visitor's. The Update therefore opens the new ones last:
    it is told to stop.
 4. `Plane.IngressTrust`, which the block sets, reads the proof that every
    Traefik runs that release. The module `operator/robotcluster` takes it from
-   the newest node report. That report must be made after the commit Traefik's
-   Application synced, that commit's Traefik must trust every address, and the
-   Application must read `Synced` and `Healthy` with its last sync `Succeeded`.
+   the newest node report, which names the commit Traefik's Application last
+   synced. The proof holds once three things are true. The report was made after
+   that commit, the Traefik in that commit trusts every address, and the
+   Application reads `Synced` and `Healthy` with its last sync `Succeeded`.
    Argo CD reads a DaemonSet as healthy only once each node runs its current
    pod, so the proof covers every node.
 5. The plane adds ports 80 and 443 and then the targets.
@@ -1737,11 +1739,17 @@ An Update that stops between two steps reads the cluster again on its next call
 and carries on from there. While the proof is missing, `Plane.Problems` names no
 empty load balancer. `Plane.IngressWait` says which one waits and why, and the
 module reports the cluster as `Unknown` with that text until the proof arrives.
-When reading the proof fails, the plane still takes every other step first, such
-as building a lost gateway again, and then returns that failure. The default
-route leaves a gateway that stopped serving before the plane adds a load
-balancer, so a refusal by Hetzner does not cut the nodes off. A plane that hosts
-no platform runs no Traefik, so its Update opens each new load balancer at once.
+When reading the proof fails, the module still takes every other step first,
+such as building a lost gateway or putting back a dedicated server's setting, and
+then returns that failure. A plane that hosts no platform runs no Traefik, so its
+Update opens each new load balancer at once.
+
+Hetzner can refuse a new load balancer, for example when the project has reached
+its limit. The Update then stops at that step with Hetzner's reason, and the
+plane builds no lost server again until Hetzner accepts it. Before it asks for
+the load balancer, the plane points the nodes' default route away from a gateway
+that stopped serving and at one that serves, so the nodes keep their way to the
+internet.
 
 A block on `operator/robotcluster` declares one resource for each load balancer
 in its manifest: `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and
@@ -1816,8 +1824,8 @@ validates, cert-manager fetches the challenge itself from the app's public
 hostname on port 80. That fetch leaves through the gateway, which forwards
 port 80 to the ingress load balancers' public addresses alone, unless the block
 names port 80 among the outbound ports it opens. Hetzner fixes a
-server's user data when it creates the server, so only a cluster built on
-v0.27.0 or later has a gateway that forwards port 80 at all. The Cilium policy `mitstack-hosting-flows`
+server's user data when it creates the server, so a gateway built before
+v0.27.0 forwards port 80 only once an Update has replaced it. The Cilium policy `mitstack-hosting-flows`
 in `components/hosting/flows.yaml` lets every pod in the `cert-manager`
 namespace look names up through Cilium's DNS proxy. It also lets those pods
 reach `acme-v02.api.letsencrypt.org` on 443. On 80 they reach any name they

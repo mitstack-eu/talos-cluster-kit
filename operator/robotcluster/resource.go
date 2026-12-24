@@ -333,7 +333,11 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		if err != nil {
 			return nil, err
 		}
-		return nil, refusal(c.buildWorkerImage(ctx, due, rolled))
+		if err := refusal(c.buildWorkerImage(ctx, due, rolled)); err != nil {
+			return nil, err
+		}
+		_, err = c.plane.IngressWait(ctx, c.state)
+		return nil, err
 	}
 	err = refusal(s.Take(ctx, k.cfg.Block, req.subID))
 	return req.ownSecrets(), err

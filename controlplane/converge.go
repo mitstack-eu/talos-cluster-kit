@@ -72,7 +72,8 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if s, ok := p.loadBalancerStep(st, network, p.apiLoadBalancer(network.ID), apiAddress); ok {
 		return s, true, nil
 	}
-	ingress, unread, err := p.ingressLoadBalancers(ctx, st, network)
+	// A trust that cannot be read holds no step but the opening, and IngressWait names it once a block has none left.
+	ingress, _, err := p.ingressLoadBalancers(ctx, st, network)
 	if err != nil {
 		return Step{}, false, err
 	}
@@ -80,10 +81,7 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if step, ok, err := p.ingressStep(ctx, st, s, ingress); err != nil || ok {
 		return step, ok, err
 	}
-	if step, ok, err := p.nodeStep(ctx, st, s); err != nil || ok {
-		return step, ok, err
-	}
-	return Step{}, false, unread
+	return p.nodeStep(ctx, st, s)
 }
 
 // upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.

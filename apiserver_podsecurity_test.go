@@ -333,7 +333,7 @@ func (s *apiServer) refuses(t *testing.T, policy, namespace, account, pod string
 	}
 }
 
-// componentNamespaces are the namespaces of the components the kit installs that need no right over a server.
+// componentNamespaces are the kit's component namespaces that the privileged pod rule judges.
 var componentNamespaces = []string{"traefik", "cert-manager", "openbao", "external-secrets", "harbor", "local-path-storage"}
 
 // componentWorkloads are each controller the kit installs in a component namespace, the pod each one makes, and the

@@ -2661,10 +2661,11 @@ Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
 
 A pod that breaks several rules may be refused with only some of them named.
-Kyverno puts policies that skip different namespaces in separate webhooks, as
-`groupBySelectors` in its
+Kyverno gives a policy with a match condition a webhook of its own, and puts
+the other policies in separate webhooks when they skip different namespaces, as
+`buildWebhookRules` in its
 [`validating.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/controllers/webhook/validating.go)
-does, and the API server passes on the refusal of one webhook. The next attempt
+does. The API server passes on the refusal of one webhook. The next attempt
 names a rule that is still broken.
 
 Every Kyverno policy the kit ships is a `ValidatingPolicy`, an
@@ -2691,13 +2692,15 @@ so the object would stay.
 
 Some Kyverno policies judge an update of the object itself, and others only the
 update that adds a debug container to a pod. Each of the first kind therefore
-lets one update through, in the match condition
+lets the garbage collector's update through.
+`mitstack-disallow-privileged-pods` does so in its variable `unchanged`, since
+it judges an update only when the pod's `spec` changes. Each of the others lets
+through that one update alone, in the match condition
 `not-the-update-that-finishes-a-deletion`. The object must carry its deletion
 time before and after that update, and its `spec` must stay exactly as it was.
 `mitstack-require-app-label` also needs the same labels, and
-`mitstack-require-mesh` the same annotations, since they read them. Every other update is judged as
-usual, even while the object is being deleted, and refused if it breaks the
-rule.
+`mitstack-require-mesh` the same annotations, since they read them. A change
+that breaks a rule is refused as usual, even while the object is being deleted.
 
 For example, take a PeerAuthentication with one port set to `PERMISSIVE`, which
 lets that port take a call with no workload identity. When you delete the
@@ -2711,8 +2714,10 @@ pods, and it points the plain spelling `object.metadata` at the pod template,
 which carries no deletion time. It leaves the other two spellings pointing at
 the controller itself, which carries one.
 
-The kit also ships three policies of Kubernetes' own kind,
+The kit also ships four policies of Kubernetes' own kind,
 `ValidatingAdmissionPolicy`, and none of them needs the condition.
+`mitstack-pod-security-labels` compares a namespace's Pod Security labels before
+and after an update, so an update that only takes a finalizer off passes.
 `mitstack-report-finished-job-ttl` and `mitstack-lease-finished-job-ttl` judge
 only the requests of one service account each, which is never the garbage
 collector's. `mitstack-admission-probe-dry-run-only` guards a namespace that
@@ -2815,14 +2820,14 @@ address for one part of it. A Kyverno policy whose resource rule names `pods`
 never sees that update, because a rule that names a resource leaves out its
 subresources.
 
-The first policy of the registry rule, the digest rule or the privileged pod
-rule names only `pods` in its resource rule. Kyverno copies such a pod policy
-onto the pod template of the controllers that make pods, and calls this copy
-autogen. It therefore refuses a Deployment, StatefulSet, DaemonSet, Job or
-CronJob at its creation. A ReplicaSet passes, and only its pods are refused,
-because `resourceFilters` in Kyverno's own configuration leaves every
-ReplicaSet out of admission. Kyverno copies a policy only when `CanAutoGen` in
-its
+The registry rule, the digest rule and the privileged pod rule have two
+policies each, and the first names only `pods` in its resource rule. Kyverno
+copies such a pod policy onto the pod template of the controllers that make
+pods, and calls this copy autogen. It therefore refuses a Deployment,
+StatefulSet, DaemonSet, Job or CronJob at its creation. A ReplicaSet passes,
+and only its pods are refused, because `resourceFilters` in Kyverno's own
+configuration leaves every ReplicaSet out of admission. Kyverno copies a policy
+only when `CanAutoGen` in its
 [`support.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/autogen/support.go)
 accepts the rule. Kyverno v1.19.1, the release the kit ran before v1.20.0,
 accepted only a rule whose one resource is `pods`. Had the first policy also
@@ -6551,19 +6556,19 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder takes 29,929 bytes, 29,941
-when its apps run on workers, 30,553 on a cluster that hosts the platform and
-30,565 when it does both. The lease job, its empty Secret and the address of
-its served right over finished Jobs add about 350 bytes, or about 430 on a
+that signer list and the seeds' keys, the builder takes 30,089 bytes, 30,101
+when its apps run on workers, 30,717 on a cluster that hosts the platform and
+30,729 when it does both. The lease job, its empty Secret and the address of
+its served right over finished Jobs add about 350 bytes, or about 450 on a
 cluster that hosts the platform, so the largest builder, on a cluster that does
-both, takes 30,997, which leaves 747 bytes before the 1,024-byte reserve.
+both, takes 31,177, which leaves 567 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
-server. The serving server carries the policy, and takes about 10,400 bytes,
-or about 30,975 on a cluster that hosts the platform. Test processes have read
-that second size at 30,971 to 30,983 bytes, so it leaves at least 1,785 of
+server. The serving server carries the policy, and takes about 10,550 bytes,
+or about 31,160 on a cluster that hosts the platform. Test processes have read
+that second size at 31,159 to 31,167 bytes, so it leaves at least 1,601 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 27,200 and 27,900 bytes. Those two sizes move by up to
+builder takes about 27,300 and 28,000 bytes. Those two sizes move by up to
 about 200 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 
@@ -7324,10 +7329,11 @@ run the check again. The check reads only, and changes nothing on the cluster:
 ```
 
 A cluster that is ready prints nothing. The check reads the skipped namespaces
-from two policies the cluster holds before the Update, since the pod rule is
-not there yet. The pod rule skips every namespace `mitstack-require-app-label`
-skips, and `mitstack-runners` where `mitstack-disallow-host-path` skips it,
-which is on a cluster with runner services.
+from two policies the cluster holds before the Update, in the order the command
+names them, since the pod rule is not there yet. The pod rule skips every
+namespace `mitstack-require-app-label` skips, and `mitstack-runners` where
+`mitstack-disallow-host-path` skips it, which is on a cluster with runner
+services.
 
 The check leaves out each finished pod, each Deployment's ReplicaSets and each
 CronJob's Jobs, because Kubernetes keeps those for a while after you put the

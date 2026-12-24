@@ -6655,10 +6655,10 @@ The listener makes up for the ways a signal can be missed:
 
 | What happens | What the listener does |
 |---|---|
-| The stream ends, as it does when the token expires after ten minutes | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
-| The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and opens the next one |
-| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes. A commit that lands between two streams in that time can wait for the timed read |
-| A refresh fails for one of the Applications | It still refreshes the others, and keeps the signal as not applied, so the next stream sends it again. With no last signal to name, it refreshes every Application on the next stream instead. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
+| The stream ends, as it does when the ten-minute token it was opened with expires | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
+| The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and its connection, which may be dead, and opens the next one on a new connection |
+| It opens a stream with no last signal to name, or the platform sent nothing, not even a keepalive, for over a day | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes. A commit that lands between two streams in that time can wait for the timed read |
+| A refresh fails for one of the Applications | It still refreshes the others, then ends the stream without counting the signal as applied, so the platform sends it again on the next one. With no last signal to name, it refreshes every Application on the next stream instead. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
 
 The timed read stays as the backstop for a signal that never arrives.
 `components/render/argocd-values.yaml` states it as 120 seconds, plus up to 60
@@ -6677,10 +6677,12 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 Argo CD applies the policy a sync wave before the Role, so the account never
 holds the right to patch without the rule that limits it.
 
-The robot cluster module reports each change it commits to the cluster
-repository, through block-kit's `events.ReportCommit`. It does not report the
-files it seeds the repository with, its key files, or the `.snyk` file it takes
-out. When the platform refuses a report, the module logs that and carries on,
+The stream names only commits that somebody reported to the platform. The Go
+module in `operator/robotcluster`, which builds and updates a cluster, reports
+each change it commits to the cluster repository, through block-kit's
+`events.ReportCommit`. It does not report the files it seeds the repository
+with, the encrypted keys it stores there, or its removal of an old `.snyk`
+file. When the platform refuses a report, the module logs that and carries on,
 since the commit has landed and the timed read finds it.
 
 ### Where OpenBao keeps its data

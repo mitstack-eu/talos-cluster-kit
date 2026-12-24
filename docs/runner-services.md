@@ -214,6 +214,13 @@ image into a shared volume, `npmrc` writes the npm configuration that names the 
 describes. The Docker daemon and these three therefore run in the shared pool,
 beside the node's other pods.
 
+Every job waits for the copy `init-dind-externals` makes, so the copy may use
+1500m of CPU, more than its single process can fill and less than the runner
+and the Docker daemon reserve together at every size. It asks for no whole
+number of cores, because the kubelet would keep those for it until the pod
+ends, as `removeStaleState` in `pkg/kubelet/cm/cpumanager/cpu_manager.go` of
+Kubernetes v1.37.1 decides.
+
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
 the daemon's own container. That work therefore never gets the runner
@@ -1398,18 +1405,15 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
-On a runner cluster, a pod ARC made carries the annotation's rules. Its packet
-filter listed the rules for `-i docker0` and for `-i br-+`, and the counter of
-the `br-+` redirect counted a request a container sent from a custom network.
+A pod ARC made carries the annotation's rules. On 24 December 2026 a job on a
+live runner cluster read its pod's packet filter, which listed the rules for
+`-i docker0` and for `-i br-+`. The counter of the `br-+` redirect counted a
+request a container sent from a custom network. The same reading listed both
+rules `docker-bridge-bypass` adds, as
+[How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+describes, ahead of `-j ISTIO_OUTPUT`.
 
-Two points are open.
-
-1. The rules `docker-bridge-bypass` adds, as
-   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
-   describes, have not been read on a pod ARC made. They were measured on a
-   test cluster, on copies of the kit's job pod made by hand that carried the
-   annotation.
-2. The `Connection reset by peer` of case f has no known cause.
+The `Connection reset by peer` of case f still has no known cause.
 
 ### How a job's containers find each other by name
 
@@ -1514,8 +1518,7 @@ same rules Istio wrote. On the test cluster, the `dind` container's
 `iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
 `docker-bridge-bypass` runs with a read-only root filesystem and only the
 Linux permission `NET_ADMIN`, which lets a container change the pod's network
-rules, and asks for 100m of CPU and 128Mi of memory, as the pod's other init
-containers do.
+rules, and asks for 100m of CPU and 128Mi of memory, as `npmrc` does.
 
 The rules match IPv4 packets alone. The kit sets no Docker `ipv6` option, so
 the default bridge and every network a job creates without `--ipv6` carry IPv4

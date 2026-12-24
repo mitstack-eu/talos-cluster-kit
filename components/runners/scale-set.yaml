@@ -212,11 +212,11 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: {{ $.InitSize.CPU }}
-              memory: {{ $.InitSize.Memory }}
+              cpu: {{ $.CopySize.CPU }}
+              memory: {{ $.CopySize.Memory }}
             limits:
-              cpu: {{ $.InitSize.CPU }}
-              memory: {{ $.InitSize.Memory }}
+              cpu: {{ $.CopySize.CPU }}
+              memory: {{ $.CopySize.Memory }}
           volumeMounts:
             - name: dind-externals
               mountPath: /home/runner/tmpDir

@@ -80,8 +80,8 @@ type RunnerRoom struct {
 // jobPod is what the scheduler reserves for a job pod of the size: its runner beside the dind sidecar, or an init
 // container while it runs, whichever asks more.
 func (s RunnerSize) jobPod() (milliCPU, memory int64) {
-	runner, dind, init := quantities(s.runner), quantities(s.dind), quantities(jobInitSize)
-	return max(runner.milliCPU+dind.milliCPU, init.milliCPU), max(runner.memory+dind.memory, init.memory)
+	runner, dind, init, copying := quantities(s.runner), quantities(s.dind), quantities(jobInitSize), quantities(jobCopySize)
+	return max(runner.milliCPU+dind.milliCPU, init.milliCPU, copying.milliCPU), max(runner.memory+dind.memory, init.memory, copying.memory)
 }
 
 func (s RunnerSize) wholeCores() int64 { return quantities(s.runner).milliCPU / MilliPerCore }

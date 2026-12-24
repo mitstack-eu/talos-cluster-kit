@@ -33,8 +33,7 @@ const (
 	down, up     = "127.0.0.2", "127.0.0.1"
 )
 
-// hetzner answers for the one network, routed via the gateway that is down, and records each call that changes it. It
-// stands beside cloudtest's Fake, which takes no gateway on the loopback addresses the keeper dials here.
+// hetzner answers for the one network and records each change, since cloudtest's Fake takes no gateway on loopback.
 type hetzner struct {
 	mu      sync.Mutex
 	gateway string

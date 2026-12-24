@@ -23,8 +23,7 @@ const (
 	PushListener = "mitstack-push-listener"
 	// SignalsAudience is the audience, beside the platform's origin, of each token that opens the signal stream.
 	SignalsAudience = "cluster-signals"
-	// SignalSilence is how long an open stream may carry nothing, three of the keepalives the platform sends every 15
-	// seconds.
+	// SignalSilence is how long an open stream may carry nothing, three of the platform's 15-second keepalives.
 	SignalSilence = 45 * time.Second
 	// The platform keeps a signal for a day, so an id from a stream last heard before that may have missed one.
 	signalsKept = 24 * time.Hour
@@ -35,16 +34,13 @@ const (
 	refreshAnnotation   = "argocd.argoproj.io/refresh"
 )
 
-// errSilent ends a stream whose connection died without either end closing it.
 var errSilent = errors.New("the signal stream fell silent")
 
 // PushCluster is what the push listener does in the cluster.
 type PushCluster interface {
-	// Token mints a token of account in namespace for audiences, lasting lifetime.
 	Token(ctx context.Context, namespace, account string, audiences []string, lifetime time.Duration) (string, error)
 	// Applications is the repository URLs each Application reads by its name, without those already asked for a refresh.
 	Applications(ctx context.Context) (map[string][]string, error)
-	// Refresh asks Argo CD to read the repositories of the named Applications again.
 	Refresh(ctx context.Context, names []string) error
 }
 
@@ -64,14 +60,12 @@ type PushFollow struct {
 	heardAt time.Time
 }
 
-// commitSignal is one event of the stream.
 type commitSignal struct {
 	id, event, data string
 }
 
-// Step opens the stream once and applies each signal until the stream ends, first refreshing every Application when no
-// id tells the platform what to replay. An id moves on only once its signal is applied, so the next stream repeats a
-// refresh that failed.
+// Step applies the signals of one stream, after a refresh of every Application when no id says what to replay. An id
+// moves on only once its signal is applied, so the next stream repeats a refresh that failed.
 func (f *PushFollow) Step(ctx context.Context) error {
 	if f.Now().Sub(f.heardAt) > signalsKept {
 		f.lastID = ""
@@ -174,7 +168,6 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 	return nil, fmt.Errorf("the signal stream answered %d", resp.StatusCode)
 }
 
-// refresh asks for a refresh of each Application that reads repository, an owner/name, or of every one when it is empty.
 func (f *PushFollow) refresh(ctx context.Context, repository string) error {
 	ctx, cancel := context.WithTimeout(ctx, clusterCallLimit)
 	defer cancel()
@@ -203,7 +196,6 @@ func repositoryURL(repository string) *regexp.Regexp {
 		regexp.QuoteMeta(repository) + `(\.git)?$`)
 }
 
-// read takes one field line of an event stream, a comment line among them having no name.
 func (s *commitSignal) read(line string) {
 	name, value, _ := strings.Cut(line, ":")
 	value = strings.TrimPrefix(value, " ")

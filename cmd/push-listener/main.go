@@ -1,14 +1,12 @@
-// Command push-listener has the cluster's Argo CD read a repository as soon as the platform tells of a commit to it.
+// Command push-listener has the cluster's Argo CD read a repository as soon as the platform names a commit to it, which
+// Argo CD's timed read finds only minutes later. The platform opens no connection into a cluster, so it opens one out.
 //
-// Usage: push-listener
-//
-// It reads MITSTACK_PLATFORM_ORIGIN and SUBSCRIPTION_ID, holds the cluster's one stream to the platform open, and runs
-// until it is stopped. It exists because Argo CD's timed read finds a commit only minutes after it landed, and the
-// platform opens no connection into a cluster to tell it sooner.
+// Usage: MITSTACK_PLATFORM_ORIGIN=<https origin> SUBSCRIPTION_ID=<subscription> push-listener
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,9 +20,8 @@ import (
 )
 
 const (
-	exitFailed = 1
-	exitUsage  = 2
-	retry      = 10 * time.Second
+	exitUsage = 2
+	retry     = 10 * time.Second
 )
 
 func main() {
@@ -43,10 +40,7 @@ func run(ctx context.Context, args []string, env func(string) string, cmd report
 		_, _ = fmt.Fprintf(stderr, "push-listener: %v\n", err)
 		return exitUsage
 	}
-	if err := f.Run(ctx, retry); err != nil && ctx.Err() == nil {
-		_, _ = fmt.Fprintf(stderr, "push-listener: %v\n", err)
-		return exitFailed
-	}
+	_ = f.Run(ctx, retry)
 	return 0
 }
 
@@ -57,7 +51,7 @@ func follower(env func(string) string, cmd report.Runner, log io.Writer) (*repor
 	}
 	subscription := env("SUBSCRIPTION_ID")
 	if subscription == "" {
-		return nil, fmt.Errorf("SUBSCRIPTION_ID is empty")
+		return nil, errors.New("SUBSCRIPTION_ID is empty")
 	}
 	return &report.PushFollow{
 		Origin: origin, Subscription: subscription, Cluster: report.KubectlCluster{Run: cmd}, Client: &http.Client{},

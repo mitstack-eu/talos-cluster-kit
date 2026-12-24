@@ -413,11 +413,9 @@ that state, so the gate goes on while all of these hold in the same report:
   members, Harbor's database and Harbor's Redis do. With one of those missing,
   the next node to change could cost OpenBao or Harbor's Redis its majority, or
   the database its newest writes. The kit declares this in the `Votes` field of
-  a component's `components.Manifest`. The status then names the object that is
-  not Healthy, the location without a worker, and what to do.
-- Argo CD's Redis is let through, though its servers elect one too. It holds
-  only what Argo CD can build again, so losing it costs less than an Update that
-  never ends.
+  a component's `components.Manifest`. Argo CD's Redis declares no vote, though
+  its servers elect one too. It holds only what Argo CD can build again, so
+  losing it costs less than an Update that never ends.
 - The missing location is not the zone that just rolled out, unless the
   component already waited as that rollout started. A rollout whose workers do
   not come back would otherwise move on to the next zone.
@@ -427,7 +425,9 @@ worst of their health. The gate judges it by its other objects.
 
 The cluster's status says what waits, as in "location nbg1 has no Ready worker,
 so one of the three instances of kyverno waits for it; the instances in the
-other locations serve". The node-by-node upgrade ends, but the Update reads as
+other locations serve". When the gate holds the zone instead, the status names
+the object that is not Healthy, the location without a worker and what to do.
+The node-by-node upgrade ends, but the Update reads as
 finished only once the instance runs. It starts by itself when the location has
 a worker again.
 
@@ -2448,8 +2448,10 @@ one Service `barman-cloud`.
 ### The parts of which one instance acts at a time
 
 Two instances of some programs must not act at once, and those programs hold
-no election of their own. The kit starts each of them through `run-with-lease`,
-a small program of its own in `cmd/run-with-lease`. It waits until its pod
+no election of their own. They are Sealed Secrets, the local path provisioner,
+the cluster autoscaler's three helpers and Argo CD's application controller.
+The kit starts each of them through `run-with-lease`, a small program of its
+own in `cmd/run-with-lease`. It waits until its pod
 holds a Lease, starts the part's program, and passes stop signals and the exit
 code on. When it cannot renew the Lease, it stops the program before another
 instance may take the Lease over. It reads the clock for that, so it also stops
@@ -2555,7 +2557,7 @@ table counts:
 
 | Node | Counts when | Why |
 |---|---|---|
-| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
+| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver, the cluster autoscaler and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
 | A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
 | A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | The plane names its location in `Plane.WorkerLocations` | Hetzner Cloud keeps no record of the server, so the plane cannot read where it stands |
 
@@ -5348,7 +5350,7 @@ and the scraped series have a gap for that time, so an alert that fires on a
 missing series can fire once during that upgrade.
 
 Releases up to v0.269.0 run the cluster copy as a Deployment of one replica. The
-upgrade from one of them deletes that Deployment beside the new DaemonSet. Both
+upgrade from one of them creates the DaemonSet and deletes that Deployment. Both
 may send the same event or sample while the old pod still runs.
 
 A cluster with runner services leases its runner GitHub token the same

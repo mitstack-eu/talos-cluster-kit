@@ -87,10 +87,10 @@ func TestRead_NodeVersionsReadsEachNodesZoneTalosAndKubeletVersionsReleaseAndTai
 	assert.Equal(t, []report.NodeVersion{
 		{Name: "poc-talos4-cp1", Zone: "fsn1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
 			MachineConfig: "sha256:5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c5f0c", Serving: true,
-			Taints: []string{"node-role.kubernetes.io/control-plane"}},
+			Taints: []string{"node-role.kubernetes.io/control-plane"}, Extensions: []string{}},
 		{Name: "poc-talos4-cp2", Zone: "nbg1", TalosVersion: "v1.14.4", KubeletVersion: "v1.37.1",
-			MachineConfig: "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", Serving: true},
-		{Name: "poc-talos4-cp3", TalosVersion: "v1.14.3", KubeletVersion: "v1.37.1", Taints: []string{"node.kubernetes.io/unschedulable", "mitstack.dev/pool"}},
+			MachineConfig: "sha256:9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e9a1e", Serving: true, Extensions: []string{}},
+		{Name: "poc-talos4-cp3", TalosVersion: "v1.14.3", KubeletVersion: "v1.37.1", Taints: []string{"node.kubernetes.io/unschedulable", "mitstack.dev/pool"}, Extensions: []string{}},
 	}, got)
 }
 

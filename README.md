@@ -1754,7 +1754,9 @@ built again before then knows only the addresses that stand, so the Update
 replaces it once more afterwards. If it fails first, the plane replaces it like
 any failed gateway. A block that runs workers of its own sets
 `Plane.WorkerStep`, a function that returns their next step, and the plane takes
-that step before it asks for a load balancer.
+that step before it asks for a load balancer. A load balancer that stands and
+lacks a port or every target waits for the same steps. One that is open takes a
+new worker as a target at once.
 
 A block on `operator/robotcluster` declares one resource for each load balancer:
 `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and

@@ -85,6 +85,21 @@ func (p Plane) ingressStep(st State, network Network, wants []LoadBalancerSpec) 
 	return Step{}, false
 }
 
+// ingressAfterWorkers is whether a running cluster repairs its nodes and workers before it creates or finishes loc's
+// ingress load balancer, since Hetzner can refuse one and no address is published before it is open.
+func (p Plane) ingressAfterWorkers(st State, loc string) bool {
+	if loc == GatewayLocation || len(st.Servers[RoleNode]) == 0 {
+		return false
+	}
+	lb, _ := st.LoadBalancerIn(RoleIngress, loc)
+	// While the first worker awaits its install no load balancer has a target, and there is no worker to repair.
+	return !lb.servesWeb() || !lb.targetsAny() && !p.AwaitsWorker
+}
+
+func (lb LoadBalancer) servesWeb() bool { return lb.serves(httpPort) && lb.serves(httpsPort) }
+
+func (lb LoadBalancer) targetsAny() bool { return len(lb.TargetSelectors)+len(lb.TargetIPs) > 0 }
+
 // onceEveryIngressStands holds the replacement of gateways while an ingress load balancer they must know is missing.
 func (p Plane) onceEveryIngressStands(next gatewayStep) gatewayStep {
 	return func(ctx context.Context, st State, s site) (Step, bool, error) {
@@ -194,8 +209,7 @@ func (p Plane) ingressPublicAddresses(st State, network Network) ([]netip.Addr, 
 func (st State) openIngressLocations() []string {
 	return slices.DeleteFunc(slices.Clone(Locations), func(loc string) bool {
 		lb, _ := st.LoadBalancerIn(RoleIngress, loc)
-		open := lb.serves(httpPort) && lb.serves(httpsPort) && len(lb.TargetSelectors)+len(lb.TargetIPs) > 0
-		return loc != GatewayLocation && !open
+		return loc != GatewayLocation && !(lb.servesWeb() && lb.targetsAny())
 	})
 }
 

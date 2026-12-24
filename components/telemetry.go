@@ -20,9 +20,10 @@ import (
 const (
 	TelemetryName        = "mitstack-telemetry"
 	telemetryOTLPService = TelemetryName + "-otlp"
-	// TelemetryNamespace is where the Collector's cluster copy runs, inside the mesh.
+	// TelemetryNamespace is where the Collector's cluster copies run, inside the mesh.
 	TelemetryNamespace = "mitstack-telemetry"
-	// telemetryClusterCopy names the one Collector copy that scrapes the cluster's metrics listeners, and its account.
+	// telemetryClusterCopy names the Collector copy that scrapes the metrics listeners on its node, its account, and the
+	// Lease under which one of them reads the cluster's events and metrics.
 	telemetryClusterCopy = TelemetryName + "-cluster"
 	// telemetryOTLPPort is the Collector's default port for OTLP over HTTP.
 	telemetryOTLPPort = "4318"
@@ -170,7 +171,7 @@ var telemetryCollector = tmpl.Must("the telemetry Collector", telemetryTemplate)
 // TelemetryCollector renders the Collector that pushes the cluster's events, metrics and pod logs, each node's Talos
 // service and kernel lines, and the metrics, logs and, when e keeps traces, the spans its pods push to it, to e, tagged
 // with subscription, and scrapes Argo CD's application controller and each OpenBao member, egress guard pod and
-// CloudNativePG instance from its cluster copy, whose namespace and token Secret come with the lease job.
+// CloudNativePG instance from the cluster copy on its node, whose namespace and token Secret come with the lease job.
 func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manifest, error) {
 	if e.IsZero() {
 		return nil, nil
@@ -185,7 +186,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"LogsEndpoint":          e.LogsEndpoint,
 		"TracesEndpoint":        e.TracesEndpoint,
 		"TokenHeader":           e.TokenHeader,
-		"OpenBaoMembers":        s.openBaoMembers(),
+		"OpenBaoAddress":        s.openBaoAddress(),
 		"EgressGuard":           s.egressGuard(),
 		"CollectionInterval":    telemetryCollectionInterval,
 		"KeptMetrics":           keptMetricsPattern(),
@@ -220,6 +221,16 @@ func (s Set) egressGuard() map[string]string {
 		return nil
 	}
 	return map[string]string{"Namespace": EgressGuardNamespace, "Name": EgressGuardName, "MetricsPort": strconv.Itoa(EgressGuardMetricsPort)}
+}
+
+// openBaoAddress is what a scrape job makes an OpenBao member's name into to reach it, whose doubled $ the Collector
+// reads as one, or empty for a set without OpenBao.
+func (s Set) openBaoAddress() string {
+	members := s.openBaoMembers()
+	if len(members) == 0 {
+		return ""
+	}
+	return "$$1" + strings.TrimPrefix(members[0]["Host"], members[0]["Pod"])
 }
 
 // openBaoMembers is the pod and host of each OpenBao member the set runs, or none for a set without OpenBao.

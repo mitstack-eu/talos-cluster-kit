@@ -4356,7 +4356,7 @@ line:
 - **A line that names more than one time:** a line of JSON can hold `ts`, `time`
   and `timestamp`, each as text, in seconds or in milliseconds. The record takes
   the first of them, in that order, that lies inside the last hour. One that
-  reads as a date before the year 2000, as a plain count does, is no time.
+  reads as a date before the year 2000, as a small count does, is no time.
 - **A line of JSON with no time inside the last hour:** left out only when it
   names a time and every time it names is older. Otherwise, as when it names no
   time or one still to come, it carries the time it was read, and its own level
@@ -11155,7 +11155,7 @@ lease. To run it, put `-harbor-on-disk` in place of `-harbor`
 in the `go run` line above. The cluster comes from the commit that `-commit`
 names, and the `cmd/scratch-cluster` that builds it comes from your clone. So
 your clone must have the flag, and that commit may be older than it. A kit before
-0.269.0 has no `mitstack-openbao-engine-settle`. With a Harbor flag, a run that
+0.270.0 has no `mitstack-openbao-engine-settle`. With a Harbor flag, a run that
 builds a cluster from such a commit fails at step 3 of the engine's check with
 `holds no Job`, and still makes the checks that follow.
 
@@ -11278,15 +11278,14 @@ the token on every push. It keeps counts alone and never a line's text, and
 shows them only to the address you gave in `MITSTACK_EGRESS_IPV4`.
 
 The Collector runs one pod on every node, called its node copy, which reads
-the log files of the node's containers and the kubelet's metrics. The lines of
-Talos, the nodes' operating system, reach a second Collector pod on the node's
-own network, called the host copy. Talos sends them there because the node's
-configuration sets `machine.logging`. This is what the kit renders today.
+the log files of the node's containers and the kubelet's metrics. It also reads
+the lines of Talos, the nodes' operating system, from Talos's files under
+`/var/log`.
 
-The run also knows a second way, in which the node copy reads Talos's files
-under `/var/log` and no host copy runs. The kit does not do this yet. The run
-knows it so that the change which drops the host copy can be proven from its
-own branch, before it merges.
+The run also knows the way of an earlier kit, whose lines of Talos reach a
+second Collector pod on the node's own network, called the host copy. Talos
+sends them there because the node's configuration sets `machine.logging`. The
+run knows both ways, so it can prove an upgrade from such a kit.
 
 One more Collector pod runs in the whole cluster, called the cluster copy. It
 alone ships the cluster's events, such as a pod that was scheduled, and the
@@ -11297,8 +11296,9 @@ available. The run calls the second kind cluster metrics. The copy also ships
 The run looks for the host copy in what its own kit renders, and judges the
 cluster by that. On either kit, each of these fails it:
 
-- a node runs no ready Collector pod of this kit, told from an earlier kit's by
-  its image and by the hash of its configuration;
+- a node runs no ready node copy of this kit or, on a kit with the host copy, no
+  ready host copy of it, each told from an earlier kit's by its image and by the
+  hash of its configuration;
 - a node sends no line of Talos's or no container line;
 - a node has sent no kubelet metric since the run started;
 - the cluster runs no ready cluster copy of this kit, told from an earlier
@@ -11315,7 +11315,7 @@ On a kit without the host copy, each of these fails it too:
   two runs below;
 - a service sent no line although Talos wrote its file after the node copy
   started, or in the 58 minutes before;
-- the node copy's user cannot open one of Talos's files;
+- the node copy's user cannot open one of Talos's files that is not empty;
 - the time of a Talos line, its own or else the time it was read, is more than
   two hours before it arrived, or more than five minutes after;
 - a node sends lines of etcd, cri, containerd, the kernel or the kubelet, and
@@ -11323,12 +11323,12 @@ On a kit without the host copy, each of these fails it too:
 - a node sends lines of etcd, cri, containerd or the kernel, and none of that
   service's lines names a level.
 
-To prove the change that drops the host copy, start the command twice with the
-same label, both times with `-telemetry` and from a checkout whose
+To prove the upgrade from a kit with the host copy, start the command twice with
+the same label, both times with `-telemetry` and from a checkout whose
 `cmd/scratch-cluster` knows the flag. The run copies that directory into the
 tree of the commit it builds, so the commit itself need not know it. The first
 time, `-commit` names a commit that renders the host copy, and the second time
-a commit of the change:
+one that does not:
 
 ```bash
 (cd cmd/scratch-cluster && go run . -label "$label" -commit <first commit> -tools-image <its tools image> -telemetry)
@@ -11365,9 +11365,10 @@ scratch-cluster: cluster copy: 2 events, 6 cluster metric points
 
 A sender's result counts the lines, events, kubelet points and cluster metric
 points it pushed since the cluster was made, and leaves out all other metrics.
-The Collector pods of one release share one sender. A node's results count only what arrived since that node's Collector pods
-started, and on a kit with the host copy also since the run started. What an
-earlier pod sent therefore proves nothing about the one that runs now.
+The Collector pods of one release share one sender. A node's results count only
+what arrived since that node's Collector pods started, and on a kit with the host
+copy also since the run started. What an earlier pod sent therefore proves
+nothing about the one that runs now.
 
 On a kit without the host copy, a node's results count only pushes from the
 Collector release its node copy runs. A host copy of an older release that
@@ -11375,9 +11376,11 @@ ends a moment after the new node copy starts is so left out. When both kits
 pin one release, the last pushes of such a host copy count as the new pod's.
 
 A node copy that reads Talos's files ships the last hour of each as it starts,
-and no older line. The run takes two minutes off that hour, since a line may
-wait that long before it is sent. A service whose file Talos last wrote before
-those 58 minutes is printed with the file's time, and passes.
+and leaves out a line whose time is older. A line that names no time can ship
+whatever its age, as [What the Collector reads](#what-the-collector-reads) says.
+The run takes two minutes off that hour, since a line may wait that long before
+it is sent. A service that sent no line, and whose file Talos last wrote before
+those 58 minutes, is printed with the file's time and passes.
 
 The run reads `machine.logging` with a Talos identity of its own, which it
 makes for one Job and deletes after it, pass or fail, and when you interrupt
@@ -11403,8 +11406,8 @@ A passing run still leaves these unproven:
   databases. The stand-in counts none of it, so the run passes when it never
   arrives.
 - That the time on every line is its own. A line whose time the Collector
-  could not read arrives with the time it was read, and the run prints how many
-  carry their own.
+  could not read arrives with the time it was read. The run prints how many
+  carry their own for each Talos service alone, and not for the containers.
 - A real store. The stand-in is reached by its address, so the network policy
   that admits a store by its DNS name is not used. How a store accepts and
   labels the records is not seen either.

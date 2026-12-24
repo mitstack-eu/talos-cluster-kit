@@ -341,11 +341,8 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
 	workers, after := cloudWorkers(e), e.Cloud.Resources()
 	for loc, lb := range ingress {
-		retargeted := ingressIn(e, loc)
-		assert.Equal(t, append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
-			"the label targets of the ingress load balancer in %s, which gain the Cloud pool's workers", loc)
-		retargeted.TargetSelectors = lb.TargetSelectors
-		assert.Equal(t, lb, retargeted, "the ingress load balancer in %s apart from its label targets", loc)
+		lb.TargetSelectors = append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker))
+		assert.Equal(t, lb, ingressIn(e, loc), "the ingress load balancer in %s, which gains the Cloud pool's workers and changes in nothing else", loc)
 		delete(before, lb.ID)
 		delete(after, lb.ID)
 	}
@@ -510,18 +507,17 @@ func TestObserve_ACloudWorkerMemberReadsPresentWhileItsServerStandsAndAbsentOnce
 	e.Driven("upgrade")
 	observer, observed := e.Cluster.Observers()[robotcluster.ResourceCloudWorker]
 	require.True(t, observed, "the cluster declares an observer for the cloud-worker entry")
-	member := contract.ResourceRef{Name: robotcluster.MemberName("fsn1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
-	other := contract.ResourceRef{Name: robotcluster.MemberName("nbg1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
+	reading := func(slot string) contract.Observation {
+		obs, err := observer.ObserveResource(t.Context(), contract.ResourceRef{Name: robotcluster.MemberName(slot), Type: robotcluster.TypeServer, Desired: e.Desired()})
+		require.NoError(t, err, slot)
+		return obs
+	}
 
-	standing, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
+	standing := reading("fsn1-1")
 	fsn1 := controlplane.ServersIn(cloudWorkers(e), "fsn1")
 	require.Len(t, fsn1, 1)
 	require.NoError(t, e.Cloud.DeleteServer(t.Context(), fsn1[0].ID))
-	gone, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
-	kept, err := observer.ObserveResource(t.Context(), other)
-	require.NoError(t, err)
+	gone, kept := reading("fsn1-1"), reading("nbg1-1")
 
 	assert.Equal(t, contract.Present, standing.State, "the fsn1 member while its server stands: %s", standing.StatusDetail)
 	assert.Equal(t, contract.Absent, gone.State, "the fsn1 member once its server is deleted: %s", gone.StatusDetail)

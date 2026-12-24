@@ -321,10 +321,7 @@ func TestSubscribe_RefusesAHostingClusterWithoutARecipientItCanEncryptTo(t *test
 func TestObserve_AHostingClustersRepositoryIsPresentOnlyWithBothDeployKeysAtTheirAccess(t *testing.T) {
 	t.Parallel()
 	observe := func(e *robotclustertest.Env) contract.Observation {
-		obs, err := e.Cluster.Observers()[robotcluster.ResourceRepository].ObserveResource(t.Context(),
-			contract.ResourceRef{Name: robotcluster.ResourceRepository, Desired: e.Desired()})
-		require.NoError(t, err)
-		return obs
+		return robotReading(t, e, robotcluster.ResourceRepository)
 	}
 	marked := func(e *robotclustertest.Env) {
 		e.GitHub.Mark(e.Repo(), clusterrepo.Mark(robotclustertest.Block, hel1Sub)...)

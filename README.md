@@ -6623,8 +6623,8 @@ each manifest object once, so a cluster gains the wiring at its build alone.
 
 ### How Argo CD hears of a commit at once
 
-Argo CD reads each repository on a timer, so left alone it finds a commit two
-to three minutes after the commit landed. The push listener shortens that to
+Argo CD reads each repository on a timer, so left alone it finds a commit up to
+three minutes after the commit landed. The push listener shortens that to
 seconds. It is one pod that asks Argo CD to read a repository as soon as the
 platform names a commit to it. Every cluster this kit builds runs it, as the
 Deployment `mitstack-push-listener` in `mitstack-node`.
@@ -6651,14 +6651,14 @@ it never turns a `hard` refresh that somebody asked for into a normal one. When
 Argo CD is still reading for an earlier refresh as a commit lands, that commit
 can wait for the timed read, as it can with Argo CD's own webhook.
 
-A lost connection costs no signal within a day:
+The listener makes up for the ways a signal can be missed:
 
 | What happens | What the listener does |
 |---|---|
 | The stream ends, as it does when the token expires after ten minutes | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
 | The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and opens the next one |
-| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes |
-| A refresh fails for one of the Applications | It still refreshes the others, and keeps the signal as not applied, so the next stream sends it again. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
+| It opens a stream with no last signal to name, or last heard from the platform over a day ago | It refreshes every Application, since it cannot know what it missed. After a restart it holds no last signal until the first commit is named, so until then it does this on each new stream, at most once in three minutes. A commit that lands between two streams in that time can wait for the timed read |
+| A refresh fails for one of the Applications | It still refreshes the others, and keeps the signal as not applied, so the next stream sends it again. With no last signal to name, it refreshes every Application on the next stream instead. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
 
 The timed read stays as the backstop for a signal that never arrives.
 `components/render/argocd-values.yaml` states it as 120 seconds, plus up to 60
@@ -6677,10 +6677,11 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 Argo CD applies the policy a sync wave before the Role, so the account never
 holds the right to patch without the rule that limits it.
 
-The robot cluster module reports each commit it makes to the cluster
-repository, through block-kit's `events.ReportCommit`. When the platform
-refuses a report, the module logs that and carries on, since the commit has
-landed and the timed read finds it.
+The robot cluster module reports each change it commits to the cluster
+repository, through block-kit's `events.ReportCommit`. It does not report the
+files it seeds the repository with, its key files, or the `.snyk` file it takes
+out. When the platform refuses a report, the module logs that and carries on,
+since the commit has landed and the timed read finds it.
 
 ### Where OpenBao keeps its data
 

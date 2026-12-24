@@ -252,7 +252,7 @@ func rendered(t *testing.T, docs []map[string]any, kind, name string) bool {
 	return slices.ContainsFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "name") == name })
 }
 
-// With a bucket bound, Harbor's render matches the golden file byte for byte.
+// With a bucket bound, Harbor's render is the golden file and then its Redis as rendered, byte for byte.
 func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing.T) {
 	in := harborInputs()
 	in.Pushers = harborPushers
@@ -261,7 +261,11 @@ func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing
 
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests Harbor renders")
-	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", manifests[0].Bytes)
+	redis, err := os.ReadFile("harbor/redis.yaml")
+	require.NoError(t, err)
+	chart, ends := strings.CutSuffix(string(manifests[0].Bytes), "\n---\n"+string(redis))
+	require.True(t, ends, "Harbor's manifests end with those of its Redis as rendered")
+	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", []byte(chart))
 }
 
 // With no bucket bound, Harbor keeps its layers on one local-path volume claim, so one registry copy holds the claim

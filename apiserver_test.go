@@ -199,6 +199,84 @@ func TestAPIServer_OnlyTheLeaseJobMayReadOrPatchThePushTokenSecretUnderTheRender
 	}
 }
 
+// Each part's instances run as its own service account, with a program that prints in place of the part's, since two of
+// them share the API server's network here.
+func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakesOverOnceItDiesUnderTheRenderedRBAC(t *testing.T) {
+	server := startAPIServer(t)
+	three := []string{"fsn1", "hel1", "nbg1"}
+	set, autoscaler := renderAutoscaler(t)
+	set, autoscaler, err := set.OneActiveAcrossZones(three, three, autoscaler, testutil.ToolsImage)
+	require.NoError(t, err)
+	manifests := slices.Concat(set.Served, set.Inline, autoscaler)
+	var leases []string
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName} {
+		rendered := testutil.Manifest(t, name, manifests).Bytes
+		server.admin(t, builtInObjects(t, rendered), "apply", "--server-side", "-f", "-")
+		for _, deployment := range testutil.Kind(testutil.Documents(t, rendered), "Deployment") {
+			pod := testutil.Field(t, deployment, "spec", "template", "spec")
+			for _, container := range testutil.Field(t, pod, "containers").([]any) {
+				words, _ := container.(map[string]any)["command"].([]any)
+				if len(words) == 0 || !strings.HasSuffix(words[0].(string), "/run-with-lease") {
+					continue
+				}
+				line := command(t, container)
+				lease := line[slices.Index(line, "--lease")+1]
+				leases = append(leases, lease)
+				replaced := ""
+				if i := slices.Index(line, "--replaces"); i >= 0 {
+					replaced = line[i+1]
+				}
+				t.Run(lease, func(t *testing.T) {
+					t.Parallel()
+					server.takeTurns(t, testutil.Field(t, pod, "serviceAccountName").(string), lease, replaced)
+				})
+			}
+		}
+	}
+	assert.Len(t, leases, 6, "the Leases the parts hold: %v", leases)
+}
+
+// takeTurns runs two instances under lease as account, the first beside a pod named replaced where it names one, and
+// checks that one at a time runs its program.
+func (s *apiServer) takeTurns(t *testing.T, account, lease, replaced string) {
+	t.Helper()
+	const runs = "the program runs"
+	namespace, name, _ := strings.Cut(lease, "/")
+	start := func(instance string) *followedContainer {
+		container := s.etcd + "-" + name + "-" + instance
+		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
+		line := []string{"run-with-lease", "--lease", lease}
+		if replaced != "" {
+			line = append(line, "--replaces", replaced)
+		}
+		followed := followOutput(t, s.asInCommand(t, namespace, account, []string{"--name", container, "-e", "POD_NAME=" + instance, "-e", "POD_IP=127.0.0.1"},
+			append(line, "--", "bash", "-c", "echo '"+runs+"'; exec sleep infinity")...))
+		followed.name = container
+		return followed
+	}
+	idle := func(instance *followedContainer, why string) {
+		require.Never(t, func() bool { return instance.printedLines([]string{runs}) > 0 }, 10*time.Second, time.Second, why)
+	}
+	if replaced != "" {
+		s.admin(t, []byte(fmt.Sprintf(`{apiVersion: v1, kind: Pod, metadata: {name: %s, namespace: %s},
+ spec: {serviceAccountName: %s, automountServiceAccountToken: false, containers: [{name: app, image: registry.k8s.io/pause:3.10}]}}`,
+			replaced, namespace, account)), "create", "-f", "-")
+	}
+	first := start("first")
+	if replaced != "" {
+		first.await(t, time.Minute, "waiting for the pod "+namespace+"/"+replaced+" to be gone")
+		idle(first, "the program waits for the pod that runs it without the Lease")
+		s.admin(t, nil, "delete", "pod", replaced, "-n", namespace, "--grace-period=0", "--force")
+	}
+	first.await(t, time.Minute, runs)
+
+	second := start("second")
+	idle(second, "a second instance's program waits while the first holds the Lease")
+	testutil.Docker(t, "kill", first.name)
+
+	second.await(t, 90*time.Second, runs)
+}
+
 // talosNodeRequests lets each node create certificate signing requests, as Talos binds the role on every cluster.
 const talosNodeRequests = `{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRoleBinding, metadata: {name: system-bootstrap-node-bootstrapper},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:node-bootstrapper"},

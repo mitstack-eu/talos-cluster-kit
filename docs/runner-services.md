@@ -513,7 +513,8 @@ scheduler's configuration on each control-plane node.
 
 That configuration covers every pod of the cluster. Copies of a service that
 must stand apart still do, and a preference to stand apart still counts for
-more than filling a server. Two unrelated services may share a node more often.
+more than filling a server. A preference for a kind of node counts for more than
+either. Two unrelated services may share a node more often.
 
 An Update brings both parts to a running cluster. The node rollout applies the
 scheduler's configuration to one control-plane node at a time without a
@@ -960,6 +961,12 @@ error that says the answer is not known yet, and never false:
 - the report lists no node
 - the report lists a worker without its extensions, as an earlier kit release
   does
+
+A block that reads the answer while it subscribes or updates passes the wait on,
+so that subscribe or Update stays open until the answer is known. When the
+Update replaces the workers, it stays open until the last one is replaced. A
+worker whose server is gone counts as it last read, until its Node object is
+deleted and a newer report has arrived.
 
 The report does not show the two documents of
 [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on),

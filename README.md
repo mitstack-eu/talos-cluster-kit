@@ -8847,11 +8847,14 @@ adds the `cluster-autoscaler` component:
      counts a server it has ordered from the moment of the order. When too
      few processors are left for a large type, it still orders a smaller one
      that fits. Whichever of the two limits comes first holds the pool.
-     Lowering the ceiling stops new orders and deletes no server, so the
-     pool comes under it as idle workers go. A node beside the pool that
-     leaves the cluster gives the pool its processors until it is back. So
-     does an ordered server that has not joined within 15 minutes, until the
-     autoscaler deletes it.
+     A lowered ceiling stops new orders, and the pool comes under it as idle
+     workers go. When it leaves a listed type no room beside `cloudPoolMin`
+     steady servers of the largest type, that type loses its burst group.
+     The retirer then deletes that group's workers one at a time, each once
+     its jobs have ended. A node beside the pool that leaves the cluster
+     gives the pool its processors until it is back. So does an ordered
+     server that has not joined within 15 minutes, until the autoscaler
+     deletes it.
    - `--startup-taint`, given once for each, names the two taints a new
      worker carries until it can take pods. A taint is a mark on a node that
      keeps off every pod that does not tolerate it. The first is

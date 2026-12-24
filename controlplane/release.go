@@ -163,8 +163,8 @@ func podZones(nodes []string) []string {
 	return slices.DeleteFunc(slices.Clone(nodes), func(location string) bool { return location == "" })
 }
 
-// The gateways serve the set without an address, since one tools image is built for every cluster. Traefik takes one
-// address to write on an Ingress, so it names the first load balancer's, which every cluster holds for its whole life.
+// publishingIngress names the first load balancer's address, which every cluster has, since Traefik writes only one on
+// an Ingress and the gateways' set, built from one tools image for every cluster, holds none.
 func publishingIngress(set components.Set, st State) (components.Set, error) {
 	if !set.RunsTraefik() {
 		return set, nil

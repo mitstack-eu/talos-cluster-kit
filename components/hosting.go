@@ -185,8 +185,8 @@ const (
 )
 
 // IngressLoadBalancerAddresses are the private addresses the ingress load balancers join the cluster's network at, in
-// the order of its locations, read from Traefik's render, since the gateway serves that file's bytes and the addresses
-// are written there once.
+// the order of its locations, read from Traefik's render, since the gateway serves that file's bytes and a second list
+// could disagree with it.
 var IngressLoadBalancerAddresses = mustTrustedProxySenders(traefikManifest)
 
 var (

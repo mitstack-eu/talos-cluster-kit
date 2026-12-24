@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -222,8 +223,8 @@ func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Netwo
 	if p.IngressTargetsCloudPool && !p.AppsOnWorkers {
 		missing = append(missing, "the ingress load balancer targets the Cloud pool's workers, but apps also run on the control-plane nodes")
 	}
-	ingress, err := p.ingressLoadBalancers(ctx, st, network)
-	if err != nil {
+	ingress, unread, err := p.ingressLoadBalancers(ctx, st, network)
+	if err = errors.Join(err, unread); err != nil {
 		missing = append(missing, "the ingress load balancers cannot be judged: "+err.Error())
 	}
 	for _, want := range append([]LoadBalancerSpec{p.apiLoadBalancer(network.ID)}, ingress...) {

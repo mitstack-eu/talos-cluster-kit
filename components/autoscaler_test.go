@@ -265,19 +265,19 @@ func TestAutoscaler_EveryTypeInEveryLocationIsASteadyGroupItFallsBackThroughInTh
 		"then the next when Hetzner cannot sell it, the autoscaler skipping a group it backs off")
 }
 
-func TestAutoscaler_ACeilingOnThePoolsProcessorsLimitsTheWholeClustersWithTheOtherNodesAddedAndNoCeilingSetsNoLimit(t *testing.T) {
+func TestAutoscaler_ACeilingOnThePoolsProcessorsLimitsTheWholeClustersWithTheOtherNodesAddedAndLeavesTheSteadyMembersTheirsAndNoCeilingSetsNoLimit(t *testing.T) {
 	args := func(in components.AutoscalerInputs) []string {
 		_, manifests := autoscalerManifests(t, components.Default(), in)
 		return autoscalerArgs(t, manifestDocs(t, manifests))
 	}
 	capped := autoscalerInputs()
-	capped.Pool.MaxProcessors, capped.Pool.OtherProcessors = 80, 28
+	capped.Pool.MaxProcessors, capped.Pool.OtherProcessors, capped.Pool.TypeProcessors = 80, 28, map[string]int{"cx43": 8, "cpx32": 4}
 
-	uncapped := args(autoscalerInputs())
+	uncapped := strings.Join(args(autoscalerInputs()), "\n")
 
-	assert.NotContains(t, strings.Join(uncapped, " "), "--cores-total", "the flags of a pool with no ceiling")
-	assert.ElementsMatch(t, append(uncapped, "--cores-total=0:108"), args(capped),
-		"the pool's 80 processors and the 28 of the nodes beside it, which the autoscaler counts too, beside every flag of a pool with no ceiling")
+	assert.NotContains(t, uncapped, "--cores-total", "the flags of a pool with no ceiling")
+	assert.ElementsMatch(t, append(strings.Split(strings.NewReplacer("0:18:cx43", "0:8:cx43", "0:18:cpx32", "0:16:cpx32").Replace(uncapped), "\n"), "--cores-total=0:108"), args(capped),
+		"the pool's 80 processors and the 28 of the nodes beside it, which the autoscaler counts too, each burst group leaving room for two steady cx43s, and every other flag as with no ceiling")
 }
 
 func TestAutoscaler_ASetServingACiliumThatNamesAnotherTaintMakesThatTaintTheStartupTaint(t *testing.T) {

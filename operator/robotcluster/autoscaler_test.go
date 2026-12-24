@@ -447,6 +447,17 @@ func TestAutoscaler_APoolTypeTheAutoscalerCannotUseIsRefusedBeforeAnyChangeNamin
 		assert.NotContains(t, refused.Detail, "cx43", "a type whose minimum fits is not named")
 		assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
 	})
+	t.Run("a type a job size needs that never fits beside the pool's minimum of a type too small for it", func(t *testing.T) {
+		t.Parallel()
+		e := robotclustertest.New(t, cloudOnlySub, cloudOnly, withRunners(sharedPool), cloudPoolOf("cpx32,cx43", 4), withParam("cloudPoolMaxProcessors", "11"))
+
+		err := e.Ensure()
+
+		refused := refusedAs(t, err, "processor-ceiling-too-low")
+		assert.Contains(t, refused.Detail, "1 cpx32 and the cx43 a large job needs have 12 processors")
+		assert.NotContains(t, refused.Detail, "small job", "a size every type holds is not named")
+		assert.Empty(t, e.Cloud.ServerSpecs, "no server is created")
+	})
 }
 
 func TestPool_ACeilingOnProcessorsIsRefusedOnAClusterWhoseAutoscalerIsOffSinceNothingWouldKeepIt(t *testing.T) {
@@ -478,13 +489,15 @@ func coresTotal(e *robotclustertest.Env) string {
 func TestConfig_RunnersUnderAProcessorCeilingRunAsManyJobsAsItHoldsAndTheAutoscalerKeepsItBesideTheControlPlane(t *testing.T) {
 	t.Parallel()
 	e := settledRunners(t, cloudPoolOf("cx43,cx53", 20), withParam("cloudPoolMaxProcessors", "80"))
+	node := e.Cloud.Servers[nodeIn(e, "fsn1").ID]
 
+	node.ServerType, node.Processors = "cx32", 4
 	e.ReportNodes()
 	obs := e.Observe()
 
 	assert.Equal(t, "0:84", coresTotal(e), "the pool's 80 processors and the 4 of the one cx33 control-plane node")
 	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20, "mitstack-ci-large": 10}, scaleSetMaxima(t, e), "what ten cx43s hold")
-	require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
+	require.Equal(t, contract.Present, obs.State, "a node whose type Hetzner stopped publishing keeps the processors it has: %s", obs.StatusDetail)
 	assert.True(t, strings.HasPrefix(obs.StatusDetail, "runners at once: small 20, medium 20 and large 10 within 80 Cloud processors, on 10 cx43 "), obs.StatusDetail)
 }
 
@@ -536,22 +549,17 @@ func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause)
 }
 
-// orderOf orders a burst worker of serverType the way the autoscaler does.
-func orderOf(e *robotclustertest.Env, serverType string) {
-	e.T.Helper()
-	s := orderAsTheAutoscaler(e, e.Plane().Name(controlplane.Role("burst-"+serverType+"-fsn1")), workerImage(e))
-	e.Cloud.Servers[s.ID].ServerType = serverType
-}
-
 func TestAutoscaler_APoolAtItsProcessorCeilingWhilePodsWaitReadsUnhealthyAndOneWithRoomForAServerDoesNot(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t, withParam("cloudPoolMaxProcessors", "14"), cloudPoolOf("cpx42,cpx32", 6))
-	orderOf(e, "cpx42")
+	e := settledAutoscaled(t, withParam("cloudPoolMaxProcessors", "14"))
+	unpublished := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx41-fsn1"), workerImage(e))
+	e.Cloud.Servers[unpublished.ID].ServerType, e.Cloud.Servers[unpublished.ID].Processors = "cpx41", 8
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
 	reportAMinuteOn(e)
 	roomy := e.Observe()
 
-	orderOf(e, "cpx32")
+	published := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), workerImage(e))
+	e.Cloud.Servers[published.ID].ServerType = "cpx32"
 	reportAMinuteOn(e)
 	full := e.Observe()
 

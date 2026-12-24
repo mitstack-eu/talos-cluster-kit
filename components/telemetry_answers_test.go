@@ -198,6 +198,35 @@ func TestTelemetryRules_AScheduledRunThatFailedFiresAnAlertNamingItsCronJobUntil
 	}
 }
 
+// A data point carries its namespace and no workload's name, so a rule tells a workload by a namespace that holds no other of its kind.
+func TestTelemetryRules_ReadTheReadyCountOfOpenBaoAndOfTheClusterCopyInNamespacesThatHoldNoOtherWorkloadOfThatKind(t *testing.T) {
+	set := components.HostingServed()
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+	for _, m := range slices.Concat(set.Served, set.Inline) {
+		docs = append(docs, testutil.Documents(t, m.Bytes)...)
+	}
+	group := readRuleGroup(t, "metrics/cluster.yaml")
+
+	for _, tc := range []struct{ alert, kind, workload, desired, ready string }{
+		{"OpenBaoUnreachable", "StatefulSet", "openbao", "k8s_statefulset_desired_pods", "k8s_statefulset_ready_pods"},
+		{"ClusterWatchIncomplete", "DaemonSet", "mitstack-telemetry-cluster", "k8s_daemonset_desired_scheduled_nodes", "k8s_daemonset_ready_nodes"},
+	} {
+		namespace := testutil.Field(t, testutil.Named(t, docs, tc.kind, tc.workload), "metadata", "namespace")
+		var beside []any
+		for _, doc := range testutil.Kind(docs, tc.kind) {
+			if testutil.Field(t, doc, "metadata", "namespace") == namespace {
+				beside = append(beside, testutil.Field(t, doc, "metadata", "name"))
+			}
+		}
+		assert.Equal(t, []any{tc.workload}, beside, "each %s in %s", tc.kind, namespace)
+		i := slices.IndexFunc(group.Rules, func(r rule) bool { return r.Alert == tc.alert })
+		require.GreaterOrEqual(t, i, 0, "the alert %s", tc.alert)
+		for _, metric := range []string{tc.desired, tc.ready} {
+			assert.Contains(t, group.Rules[i].Expr, fmt.Sprintf(`%s{k8s_namespace_name="%s"}`, metric, namespace), "what %s reads", tc.alert)
+		}
+	}
+}
+
 func TestTelemetryRules_ABurstOfTunnelsTheEgressGuardRefusesFiresAnAlertNamingItsClusterAndReasonPastOneThreshold(t *testing.T) {
 	group := readRuleGroup(t, "metrics/egress-guard.yaml")
 

@@ -1099,6 +1099,7 @@ commit, and the first test in the table proves it.
 | `TestPass_AddsTheRouteOnTheNextPassWhenItsAddFailedAfterItsDelete` | An add that fails after its delete is made on the next check | The same |
 | `TestPass_KeepsTheRouteAnOperatorSetsAsTheKeeperIsAboutToChangeIt` | A route set between the keeper's judgement and its change stays | The same |
 | `TestPass_ChangesNothingWithoutAGatewayThatAnswersOrTheOneNetworkOfTheCluster` | With no gateway that answers, or with no or two networks under the cluster's labels, the keeper changes nothing | The same |
+| `TestPass_NeitherMovesTheRouteNorCountsTowardsAMoveOnAFailedReadOfHetzner` | A read of the network that fails is returned as the error the keeper logs. It changes nothing, not even with the lock held, and does not count towards the three failed checks | The same |
 | `TestHold_KeepsOneHolderUntilItLeavesTheLeaseUnrenewedForItsLengthOnTheOthersOwnClock` | One keeper holds the Lease until it leaves it unrenewed for its length, whatever the other's clock reads | A stand-in for the Kubernetes API |
 | `TestPassthrough_AGatewayAnswersOnlyWhenItPassesItsPortOnToHetznersCloudAPI` | A gateway counts as answering only when the server behind its port proves by its certificate to be Hetzner's | A TLS server of the test's own |
 | `TestRun_MovesTheRouteThroughAGatewayThatIsUpWithTheClustersTokenAndLogsNoToken` | `route-keeper` makes two changes, the old route's delete and the new one's add, and logs neither token | Stand-ins for both APIs |

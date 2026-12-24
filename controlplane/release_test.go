@@ -981,7 +981,7 @@ func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithT
 			h.built()
 			digest, err := h.plane.GatewayListDigest()
 			require.NoError(t, err)
-			h.relabelGateways(digest)
+			h.relabelGateways(digest + ".each-lb")
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 

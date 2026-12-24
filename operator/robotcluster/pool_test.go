@@ -477,7 +477,10 @@ func TestUpgrade_ReadsTheClusterUnknownUntilANodeReportAfterTheWorkersCreationNa
 	e := subscribedOnHel1(t)
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 	e.Unenrolled = true
-	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the ingress load balancer at the Cloud pool")
+	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the first ingress load balancer at the Cloud pool")
+	for _, loc := range controlplane.Locations[1:] {
+		require.NoError(t, e.Post("subscribe").Err(), "the subscribe that points the ingress load balancer in %s at the Cloud pool", loc)
+	}
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe that creates the workers")
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe the settle check re-drives once the workers stand")
 	e.Progress()

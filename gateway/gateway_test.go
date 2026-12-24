@@ -78,10 +78,12 @@ func TestList_MarkChangesOnlyWithTheListOrTheEgressPortsBeyondHTTPS(t *testing.T
 
 	opened := list.Mark([]int{80, 443})
 
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443, 443}} {
-		assert.Equal(t, list.Digest(), list.Mark(ports), "a gateway forwarding %s keeps the list's own mark", name)
+	unset := list.Mark(nil)
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443, 443}} {
+		assert.Equal(t, unset, list.Mark(ports), "a gateway forwarding %s keeps the mark of one with no port set", name)
 	}
-	assert.NotEqual(t, list.Digest(), opened, "opening port 80 marks the gateway stale")
+	assert.NotEqual(t, list.Digest(), unset, "a gateway marked with the list's digest alone passes no call on to Hetzner's API, so it is stale")
+	assert.NotEqual(t, unset, opened, "opening port 80 marks the gateway stale")
 	assert.Equal(t, opened, list.Mark([]int{443, 80, 80}), "the same ports reordered or repeated keep the mark")
 	assert.NotEqual(t, opened, list.Mark([]int{80, 443, 8080}), "adding 8080 marks the gateway stale")
 	assert.NotEqual(t, opened, other.Mark([]int{80, 443}), "another list with the same ports marks the gateway stale")
@@ -246,6 +248,21 @@ func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndThe
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "bind 10.0.0.2 10.0.0.240\n", "the TLS server's addresses")
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/mitstack-gateway/Caddyfile"), "  default_sni 10.0.0.2\n", "a call dialled at the standby names no server, so Caddy would seek a certificate for the standby")
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept", "the mirror's rule")
+}
+
+func TestRender_PassesTheCloudAPIPortOfEachOfItsAddressesToHetznersCloudAPIAloneFromTheClustersNetworkAlone(t *testing.T) {
+	socket := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-cloud-api.socket")
+	rules := writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf")
+
+	assert.Equal(t, []string{"ListenStream=10.0.0.2:8443", "ListenStream=10.0.0.240:8443"},
+		regexp.MustCompile(`(?m)^ListenStream=.*$`).FindAllString(socket, -1), "the addresses the gateway listens at")
+	assert.Contains(t, socket, "\nFreeBind=true\n", "the socket listens before the network has given the gateway its address")
+	assert.Equal(t, []string{"ip saddr 10.0.0.0/16 ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 8443 accept"},
+		regexp.MustCompile(`(?m)\S.*\b8443\b.*$`).FindAllString(rules, -1), "the firewall's rules naming the port")
+	assert.Equal(t, "/usr/lib/systemd/systemd-socket-proxyd api.hetzner.cloud:443", unit(t, "mitstack-cloud-api.service")["ExecStart"],
+		"the proxy is given a name, which it looks up for each connection")
+	enabled := enabledUnits(t, standbyInputs(t))
+	assert.Less(t, slices.Index(enabled, any("nftables")), slices.Index(enabled, any("mitstack-cloud-api.socket")), "the port opens once the firewall stands")
 }
 
 func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork(t *testing.T) {

@@ -984,20 +984,62 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 	assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with the same ports")
 }
 
-func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithTheListsDigest(t *testing.T) {
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
+func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGateway(t *testing.T) {
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, withReports)
 			h.built()
-			digest, err := h.plane.GatewayListDigest()
-			require.NoError(t, err)
-			h.relabelGateways(digest)
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
 			h.upgrade(func() {})
 
 			assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with %v", ports)
+		})
+	}
+}
+
+func TestPlane_AnUpgradeReplacesOnceEachGatewayBuiltBeforeItPassedCallsOnToHetznersCloudAPI(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	digest, err := h.plane.GatewayListDigest()
+	require.NoError(t, err)
+	h.relabelGateways(digest)
+	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+
+	h.upgrade(func() {})
+	replaced := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h.upgrade(func() {})
+
+	for _, id := range replaced {
+		assert.NotContains(t, old, id, "a gateway that passes no call on")
+	}
+	assert.Equal(t, replaced, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after a second upgrade")
+}
+
+func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGatewayStand(t *testing.T) {
+	autoscaled := func(h *harness) { h.plane.Autoscaler = autoscaledPool() }
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+		want bool
+		says string
+	}{
+		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its route keeper moves its default route, now via 10.0.0.2, off a lost gateway"},
+		{"three locations without it", nil, false, "the health check moves its default route, now via 10.0.0.2, off a lost gateway"},
+		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
+			false, "the health check moves its default route, now via 10.0.0.2, off a lost gateway"},
+		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "its default route goes via 10.0.0.2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
+			h.built()
+
+			release := h.releaseOf(h.plane)
+			_, detail := h.plane.Outputs(h.read())
+
+			assert.Equal(t, tc.want, slices.Contains(manifestNames(release.Components), components.RouteKeeperName), "the release holds the keeper")
+			assert.Contains(t, detail[:min(len(detail), 200)], tc.says, "the start of the detail, which the platform cuts short")
 		})
 	}
 }

@@ -85,6 +85,9 @@ func (e *Env) PostWith(operation string, extra map[string]any) Answer {
 	if len(e.Own) > 0 {
 		body["ownSecrets"] = maps.Clone(e.Own)
 	}
+	if e.EventsCallback != nil {
+		body["eventsCallback"] = e.EventsCallback
+	}
 	maps.Copy(body, extra)
 	obo, err := webhook.MintOBO(p.signer.Private, p.signer.Kid, webhook.OBOClaims{Audience: p.manifest.ID(), OrgID: validateOrg, AppID: validateApp,
 		SubscriptionID: e.Sub}, time.Hour, time.Now())

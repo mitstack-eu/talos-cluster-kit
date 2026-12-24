@@ -178,9 +178,9 @@ const (
 )
 
 // Commit is one write that moved a main: its message, the paths it wrote or changed with their content, the ones it
-// took out, and what OnCommit noted as it landed.
+// took out, what OnCommit noted as it landed, and its SHA when it moved the ref through the git routes.
 type Commit struct {
-	Message           string
+	Message, SHA      string
 	Written, TakenOut []string
 	Content           map[string]string
 	Noted             []string

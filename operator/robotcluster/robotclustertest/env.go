@@ -185,6 +185,8 @@ type Env struct {
 	Hooks handler.Config
 	// Replace is what an upgrade Post sends names to replace, as the platform's replacement sends it.
 	Replace []string
+	// EventsCallback, when set, is the url and token each Post hands the operator to reach the platform with.
+	EventsCallback map[string]string
 	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
 	ArgoBehind bool
 
@@ -1418,7 +1420,9 @@ func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) 
 	f.Config.Handler.ServeHTTP(rec, r)
 	if r.Method == http.MethodPatch && rec.Code == http.StatusOK {
 		gh.stamp(f.Head(), gh.now())
-		gh.landed(repo, commitOf(f.Message("main"), files, f.Main()))
+		moved := commitOf(f.Message("main"), files, f.Main())
+		moved.SHA = f.Head()
+		gh.landed(repo, moved)
 		maps.DeleteFunc(gh.files, func(path, _ string) bool { return strings.HasPrefix(path, repo+"/contents/") })
 		for path, content := range f.Main() {
 			gh.files[repo+"/contents/"+path] = content

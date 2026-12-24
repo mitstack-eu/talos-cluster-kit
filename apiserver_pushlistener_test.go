@@ -1,0 +1,129 @@
+//go:build apiserver
+
+// The push listener's account asks Argo CD for a normal refresh and changes nothing else in the cluster.
+package talosclusterkit
+
+import (
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+)
+
+const (
+	listenerPolicy = "ValidatingAdmissionPolicy '" + listenerAccount + "'"
+	normalRefresh  = `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"normal"}}}`
+	specChange     = `{"spec":{"source":{"path":"elsewhere"}}}`
+)
+
+// argoServer is an API server that holds Argo CD's own resource types and one Application of each name in argocd, and
+// what else rendered holds.
+func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServer {
+	t.Helper()
+	release := jobsRelease(t)
+	server := startAPIServer(t)
+	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes) {
+		if doc["kind"] == "CustomResourceDefinition" {
+			server.admin(t, jsonOf(t, doc), "create", "-f", "-")
+		}
+	}
+	server.admin(t, nil, "wait", "--for=condition=Established", "crd/applications.argoproj.io", "--timeout=30s")
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	for _, name := range applications {
+		server.admin(t, jsonOf(t, map[string]any{"apiVersion": "argoproj.io/v1alpha1", "kind": "Application",
+			"metadata": map[string]any{"name": name, "namespace": "argocd", "labels": map[string]any{"kept": "yes"}, "annotations": map[string]any{"kept": "yes"},
+				"finalizers": []any{"resources-finalizer.argocd.argoproj.io"}},
+			"spec": map[string]any{"project": "default", "destination": map[string]any{"name": "in-cluster", "namespace": "argocd"},
+				"source": map[string]any{"repoURL": "https://github.com/acme/cluster", "path": "cluster", "targetRevision": "main"}}}), "create", "-f", "-")
+	}
+	return server
+}
+
+func (s *apiServer) patchApplication(t *testing.T, name, body string) (string, error) {
+	t.Helper()
+	return s.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "patch", "applications.argoproj.io", name, "-n", "argocd", "--type", "merge", "-p", body)
+}
+
+func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOtherChangeToAnApplication(t *testing.T) {
+	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-node-report"), "asked", "refused")
+
+	out, err := server.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "annotate", "applications.argoproj.io", "asked",
+		"argocd.argoproj.io/refresh=normal", "--namespace", "argocd", "--field-manager", listenerAccount)
+
+	require.NoError(t, err, "a normal refresh printed:\n%s", out)
+	asked := string(server.admin(t, nil, "get", "applications.argoproj.io", "asked", "-n", "argocd", "-o", `jsonpath={.metadata.annotations}`))
+	assert.JSONEq(t, `{"argocd.argoproj.io/refresh":"normal","kept":"yes"}`, asked)
+
+	refresh := func(rest string) string {
+		return `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"normal"` + rest
+	}
+	for name, body := range map[string]string{
+		"the spec":                              specChange,
+		"the spec beside the refresh":           refresh(`}},"spec":{"project":"other"}}`),
+		"a hard refresh":                        `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"hard"}}}`,
+		"no annotation at all":                  `{"metadata":{"annotations":null}}`,
+		"another annotation beside the refresh": refresh(`,"argocd.argoproj.io/sync-options":"Prune=true"}}}`),
+		"another annotation's value":            refresh(`,"kept":"no"}}}`),
+		"another annotation taken off":          refresh(`,"kept":null}}}`),
+		"a label":                               refresh(`},"labels":{"kept":"no"}}}`),
+		"the finalizers":                        refresh(`},"finalizers":null}}`),
+		"an owner":                              refresh(`},"ownerReferences":[{"apiVersion":"v1","kind":"ConfigMap","name":"any","uid":"1"}]}}`),
+		"the record of who set each field":      refresh(`},"managedFields":[{}]}}`),
+		"a sync operation":                      refresh(`}},"operation":{"sync":{"revision":"main"}}}`),
+		"the status":                            refresh(`}},"status":{"sync":{"status":"Synced"}}}`),
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := server.patchApplication(t, "refused", body)
+
+			require.Error(t, err, "changing %s printed:\n%s", name, out)
+			assert.Contains(t, out, listenerPolicy, "the admission policy's refusal")
+		})
+	}
+	for name, request := range map[string][]string{
+		"create an Application":                {"auth", "can-i", "create", "applications.argoproj.io", "-n", "argocd"},
+		"delete an Application":                {"delete", "applications.argoproj.io", "refused", "-n", "argocd"},
+		"read a Secret beside them":            {"get", "secrets", "-n", "argocd"},
+		"read a Secret of its own namespace":   {"get", "secrets", "-n", "mitstack-node"},
+		"list the Applications elsewhere":      {"get", "applications.argoproj.io", "-n", "mitstack-node"},
+		"mint the node report's token":         {"create", "token", reportAccount, "-n", "mitstack-node"},
+		"change a project of the Applications": {"annotate", "appprojects.argoproj.io", "default", "kept=no", "-n", "argocd"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, err := server.asIn(t, "mitstack-node", listenerAccount, nil, append([]string{"kubectl"}, request...)...)
+
+			require.Error(t, err, "%s printed:\n%s", name, out)
+			assert.Regexp(t, `is forbidden|^no\n`, out, "the rendered RBAC's refusal")
+		})
+	}
+	out, err = server.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "create", "token", listenerAccount, "-n", "mitstack-node", "--duration", "10m", "--audience", "cluster-signals")
+	require.NoError(t, err, "minting its own token printed:\n%s", out)
+}
+
+func TestAPIServer_ThePushListenersManifestAppliedObjectByObjectInFileOrderLetsNoSpecChangeThroughOnceItsRoleLands(t *testing.T) {
+	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-cluster-tokens"), "cluster")
+	landed := false
+
+	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", jobsRelease(t)).Bytes) {
+		if testutil.Field(t, doc, "metadata", "name") != listenerAccount || doc["kind"] == "CiliumNetworkPolicy" {
+			continue
+		}
+		server.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+		if landed = landed || doc["kind"] == "Role" && testutil.Field(t, doc, "metadata", "namespace") == "argocd"; !landed {
+			continue
+		}
+		out, err := server.patchApplication(t, "cluster", specChange)
+		require.Error(t, err, "a spec change once the %v landed printed:\n%s", doc["kind"], out)
+	}
+
+	require.True(t, landed, "the listener's right over Applications is a Role in argocd")
+	assert.EventuallyWithT(t, func(c *assert.CollectT) {
+		out, err := server.patchApplication(t, "cluster", normalRefresh)
+		assert.NoError(c, err, "a normal refresh once the whole manifest landed printed:\n%s", out)
+	}, 30*time.Second, time.Second)
+	out, err := server.patchApplication(t, "cluster", specChange)
+	require.Error(t, err, "a spec change once the right was granted printed:\n%s", out)
+	assert.Contains(t, out, listenerPolicy)
+}

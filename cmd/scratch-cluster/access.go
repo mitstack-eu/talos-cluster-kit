@@ -473,26 +473,28 @@ func (a *access) runJob(ctx context.Context, namespace, name string, job map[str
 	return log, errors.Join(watched, read)
 }
 
+const applicationsPath = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"
+
+type applicationStatus struct {
+	Sync   struct{ Status, Revision string }
+	Health struct{ Status string }
+}
+
+func (s applicationStatus) wellAndSynced() bool {
+	return s.Sync.Status == "Synced" && s.Health.Status == "Healthy"
+}
+
 type applicationList struct {
 	Items []struct {
-		Metadata struct {
-			Name string `json:"name"`
-		} `json:"metadata"`
-		Status struct {
-			Sync struct {
-				Status string `json:"status"`
-			} `json:"sync"`
-			Health struct {
-				Status string `json:"status"`
-			} `json:"health"`
-		} `json:"status"`
-	} `json:"items"`
+		Metadata struct{ Name string }
+		Status   applicationStatus
+	}
 }
 
 // checkApplications judges a component that ships no check by Argo CD reading each Application Synced and Healthy.
 func checkApplications(ctx context.Context, a *access) error {
 	var apps applicationList
-	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", &apps); err != nil {
+	if err := a.get(ctx, applicationsPath, &apps); err != nil {
 		return err
 	}
 	lines, err := judgeApplications(apps)
@@ -512,7 +514,7 @@ func judgeApplications(apps applicationList) ([]string, error) {
 	var off []string
 	for _, app := range apps.Items {
 		lines = append(lines, fmt.Sprintf("Argo CD reads %s %s and %s", app.Metadata.Name, app.Status.Sync.Status, app.Status.Health.Status))
-		if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
+		if !app.Status.wellAndSynced() {
 			off = append(off, app.Metadata.Name)
 		}
 	}

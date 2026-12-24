@@ -61,18 +61,21 @@ func checkPodSecurityRules(ctx context.Context, in inputs, a *access) error {
 	if !in.podSecurityRules {
 		return nil
 	}
-	rendered, err := rulesRendered(components.Default())
+	return podSecurityCheck{in: in, api: a,
+		head:     func(ctx context.Context) (string, error) { return repositoryHead(ctx, in) },
+		findings: func(ctx context.Context) (string, error) { return runUpdateCheck(ctx, in) }}.run(ctx, components.Default())
+}
+
+func (c podSecurityCheck) run(ctx context.Context, set components.Set) error {
+	rendered, err := rulesRendered(set)
 	if err != nil {
 		return err
 	}
-	c := podSecurityCheck{in: in, api: a,
-		head:     func(ctx context.Context) (string, error) { return repositoryHead(ctx, in) },
-		findings: func(ctx context.Context) (string, error) { return runUpdateCheck(ctx, in) }}
 	if rendered {
-		say("the commit %s carries the pod-security rules, so the run checks them on the cluster", in.commit)
+		say("the commit %s carries the pod-security rules, so the run checks them on the cluster", c.in.commit)
 		return c.afterUpdate(ctx)
 	}
-	say("the commit %s carries no pod-security rules, so the run readies the cluster for the update that brings them", in.commit)
+	say("the commit %s carries no pod-security rules, so the run readies the cluster for the update that brings them", c.in.commit)
 	return c.beforeUpdate(ctx)
 }
 
@@ -435,12 +438,7 @@ func awaitApplications(ctx context.Context, a *access, head func(context.Context
 	ctx, cancel := context.WithTimeout(ctx, 2*checkJobWait)
 	defer cancel()
 	for {
-		var apps struct {
-			Items []struct {
-				Metadata struct{ Name string }
-				Status   applicationStatus
-			}
-		}
+		var apps applicationList
 		if err := a.get(ctx, applicationsPath, &apps); err != nil {
 			return err
 		}
@@ -507,6 +505,9 @@ func updateCheck(readme []byte) (string, error) {
 
 // keepUpdateCheck writes the check from the README beside the run's keys, since the commit the run builds may predate it.
 func keepUpdateCheck(root string, in inputs) error {
+	if !in.podSecurityRules {
+		return nil
+	}
 	readme, err := os.ReadFile(filepath.Join(root, "README.md"))
 	if err != nil {
 		return err

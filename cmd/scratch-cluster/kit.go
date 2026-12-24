@@ -73,10 +73,8 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
-	if in.podSecurityRules {
-		if err := keepUpdateCheck(root, in); err != nil {
-			return err
-		}
+	if err := keepUpdateCheck(root, in); err != nil {
+		return err
 	}
 	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
 	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), commitRunArgs(in)...)

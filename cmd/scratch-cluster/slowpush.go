@@ -60,17 +60,6 @@ func repositoryHead(ctx context.Context, in inputs) (string, error) {
 	return head.SHA, err
 }
 
-const applicationsPath = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"
-
-type applicationStatus struct {
-	Sync   struct{ Status, Revision string }
-	Health struct{ Status string }
-}
-
-func (s applicationStatus) wellAndSynced() bool {
-	return s.Sync.Status == "Synced" && s.Health.Status == "Healthy"
-}
-
 // awaitApplication reads the head again on each event, since the cluster's own Jobs commit to the repository too.
 func awaitApplication(ctx context.Context, a *access, name string, head func(context.Context) (string, error)) error {
 	return a.watch(ctx, applicationsPath, "Application "+name, name, checkJobWait, func(object json.RawMessage) (bool, error) {

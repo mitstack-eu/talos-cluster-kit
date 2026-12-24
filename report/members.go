@@ -246,8 +246,8 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 // NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
 // machine configuration names, whether it serves, the keys of its taints, whether it runs the control plane, whether
 // its API server verifies kubelets, what its API server pod runs with, nil when the node runs none or the report read
-// no pods, and the Talos extensions it runs, nil when the report's kit read none; a field the report leaves out reads
-// empty.
+// no pods, and the Talos extensions its labels name, nil when the report's kit read none; a field the report leaves out
+// reads empty.
 type NodeVersion struct {
 	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
 	Serving, ControlPlane, VerifiesKubelets                 bool

@@ -899,11 +899,11 @@ yet, and never false:
 
 The report does not read the two documents of
 [What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on).
-The answer rests on the switch the cluster was installed with, since a rerender
-never adds the documents to a running node. A block that calls this must
-therefore refuse to change the switch on a running cluster. Without that
-refusal, a worker that was upgraded after the switch was turned on carries crun
-but not the documents, and the call answers true for it.
+The call reads the switch as it stands now and assumes the cluster was installed
+with that value, since a rerender never adds the documents to a running node. A
+block that calls this must therefore refuse to change the switch on a running
+cluster. Without that refusal, a worker that was upgraded after the switch was
+turned on carries crun but not the documents, and the call answers true for it.
 
 ### What a job's pod does on Talos
 

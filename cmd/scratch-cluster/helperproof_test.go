@@ -129,6 +129,7 @@ func TestScratch_ADedicatedServersReadRunsFromAHelperAndAnAbandonedStepLeavesNot
 		assert.False(t, failed.Left.Booted, "the clean-up's own reset landed, so none is owed")
 		assert.Equal(t, resets+1, len(fake.FirewallsAtReset(proofServer)), "the clean-up's one reset")
 
+		fake.Settle()
 		require.NoError(t, halfway.Abandon(ctx, target, failed.Left), "the second Abandon, with what the first left")
 		t.Logf("the second Abandon succeeded; resets since the first: %d", len(fake.FirewallsAtReset(proofServer))-resets-1)
 		assert.Equal(t, resets+1, len(fake.FirewallsAtReset(proofServer)), "no second reset")
@@ -370,13 +371,15 @@ func assertHelperFirewall(ctx context.Context, t *testing.T, hc *hcloud.Client, 
 		"no inbound rule, and outbound only the rescue system's SSH port and the mailbox's port, at exact addresses")
 }
 
-// begin calls Begin again after the fake Robot applies each change it answered *robot.Settling for, as later calls would.
+// begin calls Begin until it stops answering *robot.Settling, and has the fake Robot apply its changes after each call, as
+// the real one does in the minutes before the platform calls again.
 func begin(ctx context.Context, fake *robottest.Fake, helper robot.Helper, target robot.Target) (p robot.Pending, err error) {
 	for range 4 {
-		if p, err = helper.Begin(ctx, target, robotworker.ReadArgs()...); !errors.As(err, new(*robot.Settling)) {
+		p, err = helper.Begin(ctx, target, robotworker.ReadArgs()...)
+		fake.Settle()
+		if !errors.As(err, new(*robot.Settling)) {
 			return p, err
 		}
-		fake.Settle()
 	}
 	return p, err
 }

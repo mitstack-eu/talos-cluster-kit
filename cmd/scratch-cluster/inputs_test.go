@@ -213,6 +213,36 @@ func TestCLI_RefusesASlowPushWithNoHarborOrNoTimeToLast(t *testing.T) {
 	}
 }
 
+func TestCLI_TakesThePoolsServerTypesAndRefusesAListTheKitRefusesBeforeTheRunStarts(t *testing.T) {
+	for name, c := range map[string]struct {
+		types, says string
+		code        int
+	}{
+		"a dedicated-vCPU type after a shared one": {types: "cpx32,ccx23", code: exitOK},
+		"dedicated-vCPU types alone":               {types: "ccx23", code: exitRefused, says: `-pool-server-types: cloudPoolServerTypes: "ccx23" lists no type with shared vCPUs`},
+		"a type the pool does not take":            {types: "cpx32,cax21", code: exitRefused, says: `-pool-server-types: cloudPoolServerTypes: "cax21"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			var started []string
+			args := []string{"-label", "mit7286", "-tools-image", testToolsImage, "-autoscaler", "-pool-server-types", c.types}
+
+			code := cli(args, envWithout(), &stderr, func(_ context.Context, in inputs) error {
+				started = append(started, in.poolServerTypes)
+				return nil
+			})
+
+			assert.Equal(t, c.code, code, "the exit code; stderr: %s", stderr.String())
+			assert.Contains(t, stderr.String(), c.says, "the refusal names the flag and the type")
+			if c.code == exitOK {
+				assert.Equal(t, []string{c.types}, started, "the pool types the run starts with")
+			} else {
+				assert.Empty(t, started, "the run started")
+			}
+		})
+	}
+}
+
 func TestCLI_TakesTheGatewayEgressPortsOnlyWhenAsked(t *testing.T) {
 	for name, c := range map[string]struct {
 		flags []string

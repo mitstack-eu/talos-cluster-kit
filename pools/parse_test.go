@@ -2,6 +2,7 @@ package pools_test
 
 import (
 	"maps"
+	"strings"
 	"testing"
 	"time"
 
@@ -67,6 +68,15 @@ func TestParse_ACloudPoolOfSizeZeroIsValid(t *testing.T) {
 	assert.Equal(t, []string{"fsn1", "nbg1"}, got.Cloud.Locations, "the pool keeps its locations")
 }
 
+func TestParse_TheCloudPoolTakesEveryControlPlaneTypeAndEachDedicatedVCPUTypeAfterThemInTheOrderGiven(t *testing.T) {
+	listed := []string{"cx23", "cpx22", "cx33", "cx43", "cx53", "cpx32", "cpx42", "cpx52", "cpx62", "ccx13", "ccx23", "ccx33", "ccx43", "ccx53", "ccx63"}
+
+	got, err := pools.Parse(params(map[string]string{"cloudPoolServerTypes": strings.Join(listed, ",")}))
+
+	require.NoError(t, err)
+	assert.Equal(t, listed, got.Cloud.ServerTypes, "the pool's types in order of preference")
+}
+
 func TestParse_RefusesEachInvalidPoolNamingTheInput(t *testing.T) {
 	cases := []struct {
 		name string
@@ -76,7 +86,8 @@ func TestParse_RefusesEachInvalidPoolNamingTheInput(t *testing.T) {
 		{"a location Hetzner does not offer", map[string]string{"cloudPoolLocations": "fsn1, ams3"}, `cloudPoolLocations: "ams3"`},
 		{"a location listed twice", map[string]string{"cloudPoolLocations": "fsn1, fsn1"}, `cloudPoolLocations: "fsn1" is listed twice`},
 		{"no location", map[string]string{"cloudPoolLocations": ""}, "cloudPoolLocations: a Cloud pool needs at least one location"},
-		{"a server type the platform does not allow", map[string]string{"cloudPoolServerTypes": "cx43, ccx13"}, `cloudPoolServerTypes: "ccx13"`},
+		{"a server type outside the pool's list after two it takes", map[string]string{"cloudPoolServerTypes": "cx43, ccx23, cax21"}, `cloudPoolServerTypes: "cax21"`},
+		{"only server types with dedicated vCPUs", map[string]string{"cloudPoolServerTypes": "ccx13, ccx23"}, `cloudPoolServerTypes: "ccx13, ccx23" lists no type with shared vCPUs, and the pool needs one`},
 		{"no server type", map[string]string{"cloudPoolServerTypes": ""}, "cloudPoolServerTypes: a Cloud pool needs at least one server type"},
 		{"a negative minimum", map[string]string{"cloudPoolMin": "-1"}, `cloudPoolMin: "-1"`},
 		{"a negative maximum", map[string]string{"cloudPoolMax": "-2"}, `cloudPoolMax: "-2"`},

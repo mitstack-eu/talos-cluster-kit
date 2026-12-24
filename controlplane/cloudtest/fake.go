@@ -368,6 +368,9 @@ var serverTypes = []controlplane.ServerType{
 	{Name: "cpx22", DiskGB: 80, Cores: 2, MemoryGB: 4}, {Name: "cpx32", DiskGB: 160, Cores: 4, MemoryGB: 8},
 	{Name: "cpx42", DiskGB: 320, Cores: 8, MemoryGB: 16}, {Name: "cpx52", DiskGB: 480, Cores: 12, MemoryGB: 24},
 	{Name: "cpx62", DiskGB: 640, Cores: 16, MemoryGB: 32},
+	{Name: "ccx13", DiskGB: 80, Cores: 2, MemoryGB: 8}, {Name: "ccx23", DiskGB: 160, Cores: 4, MemoryGB: 16},
+	{Name: "ccx33", DiskGB: 240, Cores: 8, MemoryGB: 32}, {Name: "ccx43", DiskGB: 360, Cores: 16, MemoryGB: 64},
+	{Name: "ccx53", DiskGB: 600, Cores: 32, MemoryGB: 128}, {Name: "ccx63", DiskGB: 960, Cores: 48, MemoryGB: 192},
 }
 
 // diskOf is the disk of the server type name in GB, and false for a type the project does not sell.

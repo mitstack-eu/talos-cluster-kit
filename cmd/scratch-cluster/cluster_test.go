@@ -248,10 +248,14 @@ func TestScratchRequest_SwitchesHarborOnOnlyOnceTheIngressLoadBalancerHasAnAddre
 func TestScratchCluster_RunsTheAutoscalerOnAPoolThatMayGrowByOneServerOnlyWhenItIsOn(t *testing.T) {
 	on := scratchInputs(false)
 	on.autoscaler = true
+	named := on
+	named.poolServerTypes = "cpx32,ccx23"
 	for name, c := range map[string]struct {
 		in   inputs
 		want *components.AutoscalerPool
 	}{
+		"the autoscaler on orders the types the run names, in their order": {in: named,
+			want: &components.AutoscalerPool{Min: 1, Max: 2, ServerTypes: []string{"cpx32", "ccx23"}, Locations: []string{poolLocation}, IdleMinutes: 15}},
 		"the autoscaler on keeps one worker and may order a second": {in: on,
 			want: &components.AutoscalerPool{Min: 1, Max: 2, ServerTypes: []string{poolServerType}, Locations: []string{poolLocation}, IdleMinutes: 15}},
 		"the autoscaler off runs none": {in: scratchInputs(false)},

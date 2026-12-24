@@ -70,6 +70,15 @@ func TestCommitRunArgs_PassesTheSlowPushBesideItsHarbor(t *testing.T) {
 	assert.Equal(t, []string{"-in-commit-tree", "-harbor-on-disk", "-harbor-slow-push", "1m30s"}, got[len(got)-4:], "commitRunArgs(%+v)", in)
 }
 
+func TestCommitRunArgs_PassesThePoolsServerTypesTheRunNames(t *testing.T) {
+	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+		autoscaler: true, poolServerTypes: "cpx32,ccx23"}
+
+	got := commitRunArgs(in)
+
+	assert.Equal(t, []string{"-in-commit-tree", "-autoscaler", "-pool-server-types", "cpx32,ccx23"}, got[len(got)-4:], "commitRunArgs(%+v)", in)
+}
+
 func TestPinToolsImage_RefusesASourceWithNoImageLine(t *testing.T) {
 	_, err := pinToolsImage([]byte("package tools\n"), testToolsImage)
 

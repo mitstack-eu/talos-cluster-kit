@@ -65,10 +65,10 @@ const (
 	rankedAt  = 1796770000
 )
 
-// rankedPool is a pool that prefers a type Hetzner often sells out of, with burst groups above its minimum.
+// rankedPool prefers a type Hetzner often sells out of, lists a dedicated-vCPU one last and has burst groups.
 func rankedPool() *components.AutoscalerInputs {
 	return &components.AutoscalerInputs{
-		Pool:       components.AutoscalerPool{Min: 1, Max: 20, ServerTypes: []string{"cx43", "cpx32", "cx53", "cpx42"}, Locations: []string{"fsn1", "nbg1", "hel1"}, IdleMinutes: 15},
+		Pool:       components.AutoscalerPool{Min: 1, Max: 20, ServerTypes: []string{"cx43", "cpx32", "cx53", "cpx42", "ccx23"}, Locations: []string{"fsn1", "nbg1", "hel1"}, IdleMinutes: 15},
 		NamePrefix: "shop-sub-0123", SnapshotLabels: "mitstack.dev/role=worker-image", Network: "4711", Firewall: "4712",
 		ServerLabels: map[string]string{"mitstack.dev/role": "cloud-worker"}, Region: "eu-central",
 	}
@@ -77,7 +77,7 @@ func rankedPool() *components.AutoscalerInputs {
 // stock is Hetzner's list of server types: each "<type> in <location>" available but those unsold names, and none missing names.
 func stock(unsold []string, missing ...string) string {
 	var types []string
-	for _, name := range []string{"cx43", "cpx32", "cx53", "cpx42", "ccx23"} {
+	for _, name := range []string{"cx43", "cpx32", "cx53", "cpx42", "ccx23", "cpx62"} {
 		var locations []string
 		for _, loc := range []string{"fsn1", "nbg1", "hel1", "sin"} {
 			if at := name + " in " + loc; !slices.Contains(missing, at) {
@@ -124,17 +124,17 @@ func count(calls []string, prefix string) int {
 }
 
 func TestRankGroups_RanksEachGroupHetznerSellsNoneOfLastOfItsKindAndWritesThePoolsOrderWhenItCannotReadTheStock(t *testing.T) {
-	unsold := []string{"cx43 in fsn1", "cx43 in nbg1", "cx43 in hel1", "cx53 in fsn1", "cx53 in nbg1", "cx53 in hel1"}
+	unsold := []string{"cx43 in fsn1", "cx43 in nbg1", "cx43 in hel1", "cpx32 in fsn1", "cpx32 in nbg1", "cpx32 in hel1", "cx53 in fsn1", "cx53 in nbg1", "cx53 in hel1", "cpx42 in fsn1", "cpx42 in nbg1", "cpx42 in hel1"}
 	fallback := "; the autoscaler tries the groups in the pool's order"
 	for name, tc := range map[string]struct {
 		env         []string
 		order, says string
 	}{
-		"Hetzner sells no cx43 and no cx53 anywhere": {[]string{"FAKE_STOCK=" + stock(unsold)},
-			order("cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cpx42-fsn1", "cpx42-nbg1", "cpx42-hel1", "cx43-fsn1", "cx43-nbg1", "cx43-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1"),
-			"Hetzner sells none of cx43 in fsn1, cx43 in hel1, cx43 in nbg1, cx53 in fsn1, cx53 in hel1, cx53 in nbg1, so their groups rank last"},
+		"Hetzner sells no shared type anywhere, so the dedicated-vCPU type leads": {[]string{"FAKE_STOCK=" + stock(unsold)},
+			order("ccx23-fsn1", "ccx23-nbg1", "ccx23-hel1", "cx43-fsn1", "cx43-nbg1", "cx43-hel1", "cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1", "cpx42-fsn1", "cpx42-nbg1", "cpx42-hel1"),
+			"Hetzner sells none of cpx32 in fsn1, cpx32 in hel1, cpx32 in nbg1, cpx42 in fsn1, cpx42 in hel1, cpx42 in nbg1, cx43 in fsn1, cx43 in hel1, cx43 in nbg1, cx53 in fsn1, cx53 in hel1, cx53 in nbg1, so their groups rank last"},
 		"Hetzner sells no cx43 in fsn1 and lists no cpx42 in hel1": {[]string{"FAKE_STOCK=" + stock(unsold[:1], "cpx42 in hel1")},
-			order("cx43-nbg1", "cx43-hel1", "cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1", "cpx42-fsn1", "cpx42-nbg1", "cx43-fsn1", "cpx42-hel1"),
+			order("cx43-nbg1", "cx43-hel1", "cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1", "cpx42-fsn1", "cpx42-nbg1", "ccx23-fsn1", "ccx23-nbg1", "ccx23-hel1", "cx43-fsn1", "cpx42-hel1"),
 			"Hetzner sells none of cpx42 in hel1, cx43 in fsn1, so"},
 		"Hetzner sells each type everywhere":   {[]string{"FAKE_STOCK=" + stock(nil)}, rendered(t), "Hetzner sells each of the pool's types in each of its locations"},
 		"Hetzner cannot be reached":            {[]string{"FAKE_CURL_EXIT=7", "FAKE_STOCK=" + stock(unsold)}, rendered(t), "cannot reach Hetzner" + fallback},
@@ -165,7 +165,7 @@ func TestRankGroups_WritesAChangedOrderAloneAgainAtOnceWhenTheConfigMapChangesAn
 	}{
 		"the ConfigMap holds the order already": {[]string{"FAKE_LIVE=" + rendered(t)}, 1, 0, 1, "", ""},
 		"Argo CD puts the rendered order back": {[]string{"FAKE_STOCK=" + stock([]string{"cx43 in fsn1"}), "FAKE_REVERTED=" + rendered(t)}, 1, 2, 1,
-			order("cx43-nbg1", "cx43-hel1", "cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1", "cpx42-fsn1", "cpx42-nbg1", "cpx42-hel1", "cx43-fsn1"), ""},
+			order("cx43-nbg1", "cx43-hel1", "cpx32-fsn1", "cpx32-nbg1", "cpx32-hel1", "cx53-fsn1", "cx53-nbg1", "cx53-hel1", "cpx42-fsn1", "cpx42-nbg1", "cpx42-hel1", "ccx23-fsn1", "ccx23-nbg1", "ccx23-hel1", "cx43-fsn1"), ""},
 		"the API server ends the watch twice":   {[]string{"FAKE_WATCH_EXITS=0 0 1"}, 1, 1, 3, rendered(t), "the watch of the ConfigMap cluster-autoscaler-priority-expander ended with status 1"},
 		"the read of the ConfigMap is refused":  {[]string{"FAKE_GET_EXIT=1"}, 1, 0, 1, "", "cannot read the order of the ConfigMap cluster-autoscaler-priority-expander"},
 		"the write to the ConfigMap is refused": {[]string{"FAKE_PATCH_EXIT=1"}, 1, 1, 1, "", "cannot write the order to the ConfigMap cluster-autoscaler-priority-expander"},

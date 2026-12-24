@@ -1,7 +1,6 @@
 package robotcluster_test
 
-// The Cloud pool grows a worker from the worker image for each pod that waits, up to its maximum, and drains and deletes a
-// worker idle past its window down to its minimum.
+// The Cloud pool grows a worker for each pod that waits, up to its maximum, and deletes each idle one down to its minimum.
 
 import (
 	"cmp"

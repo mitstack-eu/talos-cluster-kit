@@ -26,6 +26,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
@@ -794,6 +795,7 @@ func scheduledRequest(t *testing.T, spec map[string]any) podRequest {
 var serverSizes = map[string]podRequest{
 	"cx23": {2000, 4 << 30}, "cpx22": {2000, 4 << 30}, "cx33": {4000, 8 << 30}, "cpx32": {4000, 8 << 30},
 	"cx43": {8000, 16 << 30}, "cpx42": {8000, 16 << 30}, "cpx52": {12000, 24 << 30}, "cx53": {16000, 32 << 30}, "cpx62": {16000, 32 << 30},
+	"ccx13": {2000, 8 << 30}, "ccx23": {4000, 16 << 30}, "ccx33": {8000, 32 << 30}, "ccx43": {16000, 64 << 30}, "ccx53": {32000, 128 << 30}, "ccx63": {48000, 192 << 30},
 }
 
 // workerAllocatable is what a Talos worker of the type server offers its pods: its published size less the system
@@ -910,10 +912,10 @@ func TestManifests_EachSizesRunnerJobFitsOnItsSmallestServerTypeBesideEveryDaemo
 func TestManifests_EachServerTypeThePoolMayOrderHoldsASmallRunnerJobBesideItsDaemonSetsOrTheRunnerRoomNamesItShort(t *testing.T) {
 	sum, each := burstDaemonSets(t)
 	job := scheduledRequest(t, runnerPod(t, "mitstack-ci").spec)
-	require.NotEmpty(t, controlplane.ServerTypes)
+	require.NotEmpty(t, pools.ServerTypes)
 
-	for _, name := range controlplane.ServerTypes {
-		require.Contains(t, serverSizes, name, "controlplane.ServerTypes lists a type whose size the fit test does not know")
+	for _, name := range pools.ServerTypes {
+		require.Contains(t, serverSizes, name, "pools.ServerTypes lists a type whose size the fit test does not know")
 		offered := workerAllocatable(name)
 		need := job.plus(sum)
 		if need.milliCPU <= offered.milliCPU && need.memory <= offered.memory {

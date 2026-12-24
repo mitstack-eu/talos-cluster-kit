@@ -49,18 +49,19 @@ func TestPlane_LeavesOneWorkerImageLabelledForTheSubscriptionAndNoWorkerBuilder(
 	assert.Equal(t, "fsn1", h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).Location, "the worker builder's location")
 }
 
-func TestPlane_UnderTheAutoscalerBuildsTheWorkerImageOnThePoolTypeWithTheSmallestDisk(t *testing.T) {
+func TestPlane_UnderTheAutoscalerBuildsTheWorkerImageOnThePoolsSharedTypeWithTheSmallestDiskAndNoOtherServerOnADedicatedVCPUType(t *testing.T) {
 	h := newHarness(t, func(h *harness) {
-		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32", "cx23", "cx33"},
+		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx42", "cx43", "ccx13"},
 			Locations: []string{"fsn1"}, IdleMinutes: 15}
 	})
 
-	require.NoError(t, h.converge())
+	h.built()
 
-	assert.Equal(t, "cx23", h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).ServerType,
-		"Hetzner boots a snapshot only on a type whose disk holds it, so the image is taken from the pool's smallest disk")
-	assert.Equal(t, controlplane.DefaultServerType, h.cloud.SpecFor(t, controlplane.RoleBuilder).ServerType,
-		"the control plane's image keeps the control plane's type")
+	assert.Equal(t, "cx43", h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).ServerType,
+		"Hetzner boots a snapshot only on a type whose disk holds it, so the image is taken from the smallest disk of the pool's shared types")
+	for role, want := range map[controlplane.Role]string{controlplane.RoleNode: "cx33", controlplane.RoleBuilder: "cx33", controlplane.RoleGateway: "cx23"} {
+		assert.Equal(t, want, h.cloud.SpecFor(t, role).ServerType, "the %s keeps the control plane's own types", role)
+	}
 }
 
 func TestPlane_TheWorkerImageHoldsNoneOfTheClustersCAKeysAndItsUserDataFitsHetznersLimit(t *testing.T) {
@@ -476,9 +477,9 @@ func TestCreateWorkerBuilder_TakesThePoolTypeWithTheSmallestDiskHetznerSellsWhen
 		"the worker builder's type and location, though Hetzner sold cx23 when the order was made")
 }
 
-func TestCreateWorkerBuilder_OrdersNothingAndIsRetriedWhenHetznerSellsNoPoolTypeInAnyPoolLocation(t *testing.T) {
+func TestCreateWorkerBuilder_OrdersNothingAndIsRetriedWhenHetznerSellsNoSharedPoolTypeInAnyPoolLocation(t *testing.T) {
 	h := newHarness(t, func(h *harness) {
-		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32", "cx23"},
+		h.plane.Autoscaler = &components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32", "cx23", "ccx13"},
 			Locations: []string{"fsn1", "nbg1"}, IdleMinutes: 15}
 	})
 	h.built()

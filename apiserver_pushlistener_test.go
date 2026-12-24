@@ -4,6 +4,8 @@
 package talosclusterkit
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -44,7 +46,8 @@ func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServe
 
 func (s *apiServer) patchApplication(t *testing.T, name, body string) (string, error) {
 	t.Helper()
-	return s.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "patch", "applications.argoproj.io", name, "-n", "argocd", "--type", "merge", "-p", body)
+	return s.asIn(t, "mitstack-node", listenerAccount, nil, "kubectl", "patch", "applications.argoproj.io", name, "-n", "argocd",
+		"--field-manager", listenerAccount, "--type", "merge", "-p", body)
 }
 
 func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOtherChangeToAnApplication(t *testing.T) {
@@ -56,9 +59,29 @@ func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOth
 	require.NoError(t, err, "a normal refresh printed:\n%s", out)
 	asked := string(server.admin(t, nil, "get", "applications.argoproj.io", "asked", "-n", "argocd", "-o", `jsonpath={.metadata.annotations}`))
 	assert.JSONEq(t, `{"argocd.argoproj.io/refresh":"normal","kept":"yes"}`, asked)
+	server.admin(t, nil, "annotate", "applications.argoproj.io", "asked", "argocd.argoproj.io/refresh-", "-n", "argocd")
+	out, err = server.patchApplication(t, "asked", normalRefresh)
+	require.NoError(t, err, "a refresh once Argo CD took the last one off printed:\n%s", out)
 
 	refresh := func(rest string) string {
 		return `{"metadata":{"annotations":{"argocd.argoproj.io/refresh":"normal"` + rest
+	}
+	for name, claim := range map[string]struct{ manager, fields string }{
+		"the spec in another's name":                     {"another", `{"f:spec":{"f:source":{"f:path":{}}}}`},
+		"the spec in its own name":                       {listenerAccount, `{"f:spec":{"f:source":{"f:path":{}}}}`},
+		"a label in its own name":                        {listenerAccount, `{"f:metadata":{"f:labels":{"f:kept":{}}}}`},
+		"another annotation than the refresh as its own": {listenerAccount, `{"f:metadata":{"f:annotations":{"f:kept":{}}}}`},
+	} {
+		t.Run("a record that claims "+name, func(t *testing.T) {
+			held := strings.TrimSpace(string(server.admin(t, nil, "get", "applications.argoproj.io", "refused", "-n", "argocd", "--show-managed-fields", "-o", `jsonpath={.metadata.managedFields}`)))
+			require.True(t, strings.HasSuffix(held, "}]"), "the record of who set each field reads %s", held)
+
+			out, err := server.patchApplication(t, "refused", refresh(fmt.Sprintf(`},"managedFields":%s,{"manager":%q,"operation":"Apply",`+
+				`"apiVersion":"argoproj.io/v1alpha1","fieldsType":"FieldsV1","fieldsV1":%s}]}}`, strings.TrimSuffix(held, "]"), claim.manager, claim.fields)))
+
+			require.Error(t, err, "claiming %s printed:\n%s", name, out)
+			assert.Contains(t, out, listenerPolicy, "the admission policy's refusal")
+		})
 	}
 	for name, body := range map[string]string{
 		"the spec":                              specChange,

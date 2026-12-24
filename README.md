@@ -10677,7 +10677,7 @@ each one missing, before it makes anything. It never prints a key's value.
 |---|---|
 | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
 | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
-| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
+| `GITHUB_SCRATCH_TOKEN` | A token with the scopes `repo`, `delete_repo` and `read:org` in that organisation, and `read:packages` and `delete:packages` in the kit's own, whose package holds the run's tools image |
 | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
 | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
@@ -10696,9 +10696,9 @@ organisation already holds a repository of that name without both topics, the
 command refuses, since the kit would write into it. Every other repository in
 the organisation is left alone, and the teardown deletes only the repository
 carrying both topics.
-The token's `delete_repo` and `delete:packages` scopes still reach every
-repository and package of the organisation, so an organisation that holds
-real work trusts the command's own filters alone.
+The token's `delete_repo` scope still reaches every repository of the
+organisation, and its `delete:packages` scope every package of the kit's own.
+An organisation that holds real work trusts the command's own filters alone.
 
 The nodes run the kit's tools image, the container holding the kit's own setup
 programs. The kit names that image by its digest, a hash of its exact content,
@@ -10714,10 +10714,10 @@ access to the kit can dispatch it, so a fork's pull request never pushes one.
 
 The command takes that image as `-tools-image` and refuses any other: another
 run's tag, another commit's, one named without its digest, or one outside the
-`talos-cluster-kit-tools` package of the organisation `GITHUB_SCRATCH_OWNER`
-names, since the teardown deletes the run's version there alone. The CI pushes
-to the kit's own organisation, so the command takes its image only while
-`GITHUB_SCRATCH_OWNER` names that organisation. The nodes pull the image with
+kit's own `talos-cluster-kit-tools` package, since the CI pushes there and the
+teardown deletes the run's version there alone. The command reads that package
+from `tools.Image`, the one place the kit names its tools image, so
+`GITHUB_SCRATCH_OWNER` may name any organisation. The nodes pull the image with
 no login, so the command also refuses one it cannot read with none.
 
 Work from the kit's root in a bash shell that has `go`, `git`, `gh`, `docker`
@@ -11332,8 +11332,8 @@ more on each.
    | Key | What it holds |
    |---|---|
    | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
-   | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in, which must be the kit's own |
-   | `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
+   | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
+   | `GITHUB_SCRATCH_TOKEN` | A token with the scopes `repo`, `delete_repo` and `read:org` in that organisation, and `read:packages` and `delete:packages` in the kit's own, whose package holds the run's tools image |
    | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
    | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
    | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from. The jump host is the small server through which the run reaches the cluster's API |

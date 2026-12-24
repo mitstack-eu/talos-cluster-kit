@@ -7,13 +7,20 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"strings"
+
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
-const toolsPackage = "talos-cluster-kit-tools"
+// toolsRepository is where the kit's CI pushes the tools image, which need not be the organisation that holds the
+// cluster's repository.
+var toolsRepository, _, _ = strings.Cut(tools.Image, ":")
+
+var toolsOwner, toolsPackage = path.Base(path.Dir(toolsRepository)), path.Base(toolsRepository)
 
 var imageLine = regexp.MustCompile(`(?m)^const Image = ".*"$`)
 
@@ -138,15 +145,14 @@ func checkoutCommit(ctx context.Context, root string, in inputs) (string, error)
 	return tree, err
 }
 
-// checkToolsImage refuses any image but the run's own tag for the commit in the owner's package, named by its digest,
+// checkToolsImage refuses any image but the run's own tag for the commit in the kit's package, named by its digest,
 // since the run's teardown deletes only that tag there.
 func (in inputs) checkToolsImage() error {
-	want := "ghcr.io/" + strings.ToLower(in.githubOwner) + "/" + toolsPackage + ":" + in.label.toolsTag(in.commit)
+	want := toolsRepository + ":" + in.label.toolsTag(in.commit)
 	tagged, digest, found := strings.Cut(in.toolsImage, "@")
 	if !found || tagged != want || !digestPattern.MatchString(digest) {
 		return refuse("-tools-image %s is not %s@sha256:<digest>, the image the kit's CI pushes for the commit %s under the "+
-			"run's label in the package of the organisation %s names, where the run's teardown deletes it",
-			in.toolsImage, want, in.commit, keyGitHubOwner)
+			"run's label in the kit's own package, where the run's teardown deletes it", in.toolsImage, want, in.commit)
 	}
 	return nil
 }

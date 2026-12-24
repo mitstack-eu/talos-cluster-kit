@@ -1723,8 +1723,9 @@ the visitor's. The Update therefore opens the new ones last:
    Argo CD rolls it out. Traefik starts the new pod on a node before it stops
    the old one, and the old one still takes new requests for ten seconds after
    it is told to stop.
-4. `Plane.IngressTrust`, which the block sets, reads the proof that every
-   Traefik runs that release. The module `operator/robotcluster` takes it from
+4. `Plane.IngressTrust`, a function the block sets, returns what is still missing
+   from the proof that every Traefik runs that release, or an empty text once
+   nothing is. The module `operator/robotcluster` takes it from
    the newest node report, which names the commit Traefik's Application last
    synced. The proof holds once three things are true. The report was made after
    that commit, the Traefik in that commit trusts every address, and the
@@ -1748,8 +1749,12 @@ Hetzner can refuse a new load balancer, for example when the project has reached
 its limit. The plane therefore asks for one only when no other step is left, so
 a lost node, gateway or worker is built again first, and the Update then ends
 with Hetzner's reason. The Update replaces no gateway until every load balancer
-stands, since a new gateway has to know all three addresses. A block runs its
-own workers' steps ahead of the load balancers through `Plane.WorkerStep`.
+stands, since a new gateway has to know all three addresses. A lost gateway
+built again before then knows only the addresses that stand, so the Update
+replaces it once more afterwards. If it fails first, the plane replaces it like
+any failed gateway. A block that runs workers of its own sets
+`Plane.WorkerStep`, a function that returns their next step, and the plane takes
+that step before it asks for a load balancer.
 
 A block on `operator/robotcluster` declares one resource for each load balancer:
 `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and

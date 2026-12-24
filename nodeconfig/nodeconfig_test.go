@@ -1260,6 +1260,61 @@ func TestRerender_RefusesARunningConfigurationItCannotReadBackWholeNamingWhatItC
 	}
 }
 
+// fillsServers is the scheduler's profile of a cluster that runs CI jobs.
+var fillsServers = map[string]any{"profiles": []any{map[string]any{
+	"schedulerName": "default-scheduler",
+	"pluginConfig": []any{map[string]any{"name": "NodeResourcesFit", "args": map[string]any{"scoringStrategy": map[string]any{
+		"type":      "MostAllocated",
+		"resources": []any{map[string]any{"name": "cpu", "weight": 1}, map[string]any{"name": "memory", "weight": 1}},
+	}}}},
+	"plugins": map[string]any{"score": map[string]any{"enabled": []any{
+		map[string]any{"name": "NodeAffinity", "weight": 1000},
+		map[string]any{"name": "InterPodAffinity", "weight": 100},
+	}}},
+}}}
+
+func TestRenderAndRerender_GiveOnlyTheControlPlaneOfAClusterThatRunsCIJobsASchedulerThatFillsServers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ciJobs  bool
+		cluster func(*testing.T) nodeconfig.Cluster
+		render  func(nodeconfig.Cluster) ([]byte, error)
+		want    []any
+	}{
+		{"a Cloud control-plane node of a cluster that runs CI jobs fills servers", true, cloudCluster, controlPlane(nodeconfig.Node{}), []any{fillsServers}},
+		{"a dedicated control-plane node of a cluster that runs CI jobs fills servers", true, robotCluster, controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), []any{fillsServers}},
+		{"a control-plane node of a cluster that runs no CI job keeps Kubernetes's own spreading", false, cloudCluster, controlPlane(nodeconfig.Node{}), []any{map[string]any{}}},
+		{"a worker of a cluster that runs CI jobs runs no scheduler", true, cloudCluster, worker(nodeconfig.Node{}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := tc.cluster(t)
+			cluster.RunsCIJobs = tc.ciJobs
+
+			rendered, err := tc.render(cluster)
+			require.NoError(t, err)
+			running := editDocuments(t, rendered, func(doc map[string]any) {
+				if doc["kind"] == "KubeSchedulerConfig" {
+					doc["config"] = map[string]any{}
+				}
+			})
+			rerendered, err := nodeconfig.Rerender(running, release)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, schedulerSettings(t, rendered), "a new node's scheduler")
+			assert.Equal(t, tc.want, schedulerSettings(t, rerendered), "the scheduler of a node that ran on Kubernetes's own spreading")
+		})
+	}
+}
+
+func schedulerSettings(t *testing.T, config []byte) []any {
+	t.Helper()
+	var settings []any
+	for _, doc := range testutil.Kind(testutil.Documents(t, config), "KubeSchedulerConfig") {
+		settings = append(settings, doc["config"])
+	}
+	return settings
+}
+
 // withDocument adds doc to a multi-document configuration.
 func withDocument(t *testing.T, config []byte, doc map[string]any) []byte {
 	t.Helper()

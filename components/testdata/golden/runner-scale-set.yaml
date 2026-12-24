@@ -145,12 +145,36 @@ spec:
     metadata:
       labels:
         mitstack.dev/app: mitstack-runners
+        mitstack.dev/runner-job: "true"
       annotations:
         istio.io/reroute-virtual-interfaces: "docker0,br-+"
     # A job that escapes its pod reaches its node, so a job never runs on the control plane beside the runner token.
+    # Of the servers with room, it prefers a dedicated one, which meets both weighted terms, to a steady Cloud server,
+    # which meets one, to a burst one, and of a kind the server that runs most jobs, so an idle burst server can go.
     spec:
       affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    mitstack.dev/runner-job: "true"
         nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+                  - key: mitstack.dev/steady
+                    operator: DoesNotExist
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
@@ -451,12 +475,36 @@ spec:
     metadata:
       labels:
         mitstack.dev/app: mitstack-runners
+        mitstack.dev/runner-job: "true"
       annotations:
         istio.io/reroute-virtual-interfaces: "docker0,br-+"
     # A job that escapes its pod reaches its node, so a job never runs on the control plane beside the runner token.
+    # Of the servers with room, it prefers a dedicated one, which meets both weighted terms, to a steady Cloud server,
+    # which meets one, to a burst one, and of a kind the server that runs most jobs, so an idle burst server can go.
     spec:
       affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    mitstack.dev/runner-job: "true"
         nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+                  - key: mitstack.dev/steady
+                    operator: DoesNotExist
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:

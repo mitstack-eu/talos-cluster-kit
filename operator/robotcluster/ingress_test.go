@@ -104,7 +104,7 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 	assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
 }
 
-func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBalancersPublicInterfaceStaysOffAndIsNamed(t *testing.T) {
+func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBalancersPublicInterfaceStaysOffAndIsNamedButNotWithoutItsAddress(t *testing.T) {
 	t.Parallel()
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {
@@ -127,6 +127,9 @@ func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBal
 			assert.True(t, publishesIngressAddress(e), "each Ingress still names the first load balancer's address")
 			require.NotNil(t, obs.Unhealthy, "the failure the status names")
 			assert.Contains(t, obs.Unhealthy.Detail, fmt.Sprintf("load balancer %d in %s", off, loc), "the load balancer the status names")
+			e.Cloud.LoadBalancers[off].AssignedPublicIPv4 = ""
+			held := e.Post("validate")
+			assert.True(t, held.Pending, "the settle check once Hetzner returns no address for it: %s", held.Detail)
 		})
 	}
 }

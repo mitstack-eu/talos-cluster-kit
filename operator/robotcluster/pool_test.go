@@ -334,11 +334,8 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	}
 	withCloudPool("cpx32,cx43", "fsn1,nbg1", 2)(e)
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
 	workers, after := cloudWorkers(e), e.Cloud.Resources()
 	for loc, lb := range ingress {
 		lb.TargetSelectors = append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker))

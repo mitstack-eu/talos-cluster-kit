@@ -546,6 +546,29 @@ func TestPlane_TheAPILoadBalancersPublicInterfaceHoldsTheUpdateAndTheRolloutWhil
 	assert.Equal(t, want, h.plane.RolloutBlockers(context.Background(), h.read()), "what keeps the rollout from starting")
 }
 
+func TestPlane_AnIngressLoadBalancerHoldsTheUpdateAndTheRolloutOnlyOnceItHasNoAddressWhetherItsPublicInterfaceIsOnOrOff(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		for _, on := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s with its interface on %t", loc, on), func(t *testing.T) {
+				h := newHarness(t, withReports)
+				h.built()
+				lb := h.cloud.LoadBalancers[h.ingressIn(loc).ID]
+				lb.PublicInterface = on
+				want := []string{fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, loc)}
+
+				problems, blockers := h.plane.Problems(context.Background(), h.read()), h.plane.RolloutBlockers(context.Background(), h.read())
+				lb.AssignedPublicIPv4 = ""
+				problemsWithout, blockersWithout := h.plane.Problems(context.Background(), h.read()), h.plane.RolloutBlockers(context.Background(), h.read())
+
+				assert.Empty(t, problems, "the problems while it has an address")
+				assert.Empty(t, blockers, "what keeps the rollout from starting while it has an address")
+				assert.Equal(t, want, problemsWithout, "the problems without an address")
+				assert.Equal(t, want, blockersWithout, "what keeps the rollout from starting without an address")
+			})
+		}
+	}
+}
+
 func TestPlane_AnUpdateRemovesNoGatewayWhileAnIngressLoadBalancerHoldsNoAddress(t *testing.T) {
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {

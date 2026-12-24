@@ -1302,10 +1302,8 @@ func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServ
 	e := standingCluster(t)
 	verifying := behindReadingKubelets(t, e, nil)
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, slices.Concat(controlplane.Locations, controlplane.Locations), e.ZonesRun(),
 		"each zone takes the release, then each zone's control-plane node the kubelet authority once every kubelet reads verified")
 	assert.Len(t, verifying, len(e.ByRole(controlplane.RoleNode)), "the control-plane nodes whose API server verifies kubelets: %v", verifying)
@@ -1320,10 +1318,8 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedNami
 	stuck := map[string]bool{worker: true}
 	verifying := behindReadingKubelets(t, e, stuck)
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
 	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")

@@ -4,6 +4,7 @@ package robotcluster_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -299,9 +300,10 @@ func TestUpgrade_GivesAHostingClusterHoldingTheLegacyHostingFilesEachComponentsA
 	assert.NotNil(t, e.Argo.Object(hostingFlows), "the hosting flows the cluster's API serves")
 }
 
-func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithTheNewAddress(t *testing.T) {
+func TestSubscribe_CommitsATraefikThatTrustsTheIngressLoadBalancersAloneAndOnceALostOneIsRebuiltOneWithTheNewAddress(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the subscribe")
 	lost := ingressLoadBalancer(e)
 	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), lost.ID))
 
@@ -311,27 +313,33 @@ func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithThe
 	assert.Contains(t, without.StatusDetail, "no ingress load balancer in "+controlplane.GatewayLocation, "what the observe names without it")
 	require.NotEqual(t, lost.AssignedPublicIPv4, ingressLoadBalancer(e).AssignedPublicIPv4, "the replacement load balancer's address")
 	assert.True(t, publishesIngressAddress(e), "Traefik's manifest on main names the replacement's address")
-}
-
-func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheIngressLoadBalancersAlsoOnceALostOneIsRebuilt(t *testing.T) {
-	t.Parallel()
-	e := hostingOnHel1(t)
-	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the subscribe")
-	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
-
-	presentThroughHooks(t, e)
-
 	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the rebuild")
 }
 
-func TestSubscribe_FailsNamingAnIngressLoadBalancerThatStandsWithoutAPublicAddress(t *testing.T) {
+func TestSubscribe_WaitsNamingAnIngressLoadBalancerWithoutAPublicAddressAndWritesNothingUntilTheAddressIsBack(t *testing.T) {
 	t.Parallel()
-	e := hostingOnHel1(t)
-	e.Cloud.LoadBalancers[ingressLoadBalancer(e).ID].AssignedPublicIPv4 = ""
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			t.Parallel()
+			e := hostingOnHel1(t)
+			lb := e.Cloud.LoadBalancers[ingressIn(e, loc).ID]
+			address, before := lb.AssignedPublicIPv4, e.Changes()
+			lb.AssignedPublicIPv4 = ""
 
-	err := e.Post("subscribe").Err()
+			waiting := []robotclustertest.Answer{e.Post("subscribe"), e.Post("validate"), e.Post("subscribe")}
+			after := e.Changes()
+			lb.AssignedPublicIPv4 = address
 
-	assert.ErrorContains(t, err, "the ingress load balancer in "+controlplane.GatewayLocation, "what a subscribe that cannot carry the release answers")
+			for _, answer := range waiting {
+				assert.True(t, answer.Pending && answer.Err() == nil, "the %s waits while the address is missing: %s", answer.Op, answer.Detail)
+				require.NotNil(t, answer.Observed(robotcluster.ResourceCluster), "the %s's observe of the cluster", answer.Op)
+				assert.Contains(t, answer.Observed(robotcluster.ResourceCluster).StatusDetail,
+					fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, loc), "what the %s waits for", answer.Op)
+			}
+			assert.Equal(t, before, after, "the writes to Hetzner and the repository while the address is missing")
+			presentThroughHooks(t, e)
+		})
+	}
 }
 
 func TestUpgrade_ReadsTheClusterUnknownUntilTheNodeReportReadsTheReleaseBack(t *testing.T) {

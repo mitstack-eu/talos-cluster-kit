@@ -405,7 +405,7 @@ all of these hold in the same report:
   container started. An instance that was placed and crashes, cannot pull its
   image or fails its readiness check holds the zone.
 - Its other instances all read Ready, one in each of the other two locations.
-- The missing location has no Ready worker that takes the kit's pods.
+- The missing location has no Ready worker of any kind.
 - Argo CD reads no other object of the component as unhealthy. A component with
   several Deployments may have one instance of each waiting for that location.
 - The component's instances do not elect the one that writes, as OpenBao's
@@ -430,18 +430,29 @@ a worker again.
 **An Update waits while a powered-off worker is still listed.** Before it asks
 the gate, the block reads every node the report lists, and one that reads not
 Ready holds the rollout of every zone. The status names it, as in "the newest
-node report reads node X not Ready". Power the worker on, or delete its server
-in Hetzner. On a cluster that runs the autoscaler, the retirer then
-[deletes its Node object](#how-the-cluster-autoscaler-scales-a-cloud-pool), and
-the Update goes on. The retirer deletes no server by itself while it is the
-location's only worker, so this Update waits until someone acts.
+node report reads node X not Ready". There are two ways on:
+
+- Power the worker on. The Update goes on once its node reads Ready.
+- Delete the server of a Cloud worker in Hetzner. On a cluster that runs the
+  autoscaler, the retirer then
+  [deletes the Node object](#how-the-cluster-autoscaler-scales-a-cloud-pool),
+  and the Update goes on. Without the autoscaler the Update creates the worker
+  again, and goes on once the new one reads Ready.
+
+The retirer deletes no server by itself while it is the location's only worker,
+so this Update waits until someone acts.
 
 A location that is down as a whole holds an Update too. Its etcd member, and on
 a cluster that hosts the platform its OpenBao member, do not serve, and the
 gate wants every listed member to.
 
-Tests on simulated providers show the gate passing and holding as this section
-says. Nobody has read it on a live cluster yet.
+Harbor's database runs one instance in each location and elects the one that
+writes. While Harbor is switched on, a location without a worker therefore holds
+an Update.
+
+Tests on simulated providers show an Update going on past an instance that
+waits, and tests on written node reports show when the gate holds. Nobody has
+read either on a live cluster yet.
 
 The gate holds in every case it cannot judge:
 
@@ -451,7 +462,7 @@ The gate holds in every case it cannot judge:
   its body would pass its size limit.
 - A Ready worker reads no zone yet.
 - Kubernetes has not replaced the instance of a lost worker yet. It does so
-  about five minutes after the worker stops answering. From then on the gate
+  about six minutes after the worker stops answering. From then on the gate
   reads past the old instance, which stays listed as terminating until the node
   answers or is removed.
 - A burst worker, which takes no kit pod, stands in the missing location, since
@@ -2522,15 +2533,15 @@ component as Progressing until the zone returns.
 
 Over three zones, two replicas carry on, and the cluster can still be worked
 on. A rollout replaces the two one after another. A drain of a node in a second
-zone goes through and leaves one replica serving. The Barman Cloud plugin is
-the exception to the first. Kubernetes starts none of its new replicas until
+zone goes through and leaves one replica serving. The Barman Cloud plugin
+cannot roll out in that state. Kubernetes starts none of its new replicas until
 every old one has ended, and the old one on the lost node cannot report that it
 has. A new version of the plugin therefore waits until that node returns or
 its Node object is deleted.
 
-Over two zones, one replica carries on. The budget then
-counts that replica as the one it allows, and refuses to evict the replica
-that is left. A drain of that replica's node waits, as
+Over two zones, one replica carries on. The budget allows one replica to be
+away, and the one that cannot start already is, so it refuses to evict the
+replica that is left. A drain of that replica's node waits, as
 [the drain's own section](#how-the-drain-waits-on-a-disruption-budget)
 describes, and a Cloud worker's replacement gives up after about an hour. It
 then refuses with the class `worker-drain-failed` and keeps the old server.

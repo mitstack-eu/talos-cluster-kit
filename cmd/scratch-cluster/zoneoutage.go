@@ -303,7 +303,11 @@ type entrance struct {
 }
 
 func (e entrance) known() string {
-	return fmt.Sprintf("%s, %s and %s", e.address, e.address6, e.names)
+	address := "no address"
+	if e.address.IsValid() {
+		address = e.address.String()
+	}
+	return address + ", " + e.address6 + " and " + e.names
 }
 
 func (z *zoneOutage) entrances(ctx context.Context) ([]entrance, error) {
@@ -466,6 +470,9 @@ func (z *zoneOutage) measureEntrance(ctx context.Context) {
 	if err == nil {
 		err = askAgain(ctx, z.times.entranceOff)
 	}
+	if err == nil {
+		z.readKept(ctx, taken, "while it was off")
+	}
 	backAt := time.Now()
 	if err := errors.Join(err, z.switchOn(ctx)); err != nil {
 		z.results.notTaken(what, err.Error())
@@ -491,22 +498,24 @@ func (z *zoneOutage) measureEntrance(ctx context.Context) {
 		z.results.reading("the entrance in %s answered over %s %s after it was switched on again", taken.location, port.scheme,
 			seconds(back.Sub(backAt)))
 	}
-	after, err := z.entrances(ctx)
-	if err != nil {
-		z.results.notTaken("the addresses of the entrance that was taken out", err.Error())
-		return
+	z.readKept(ctx, taken, "once it was on again")
+}
+
+// readKept fails the run on an entrance that no longer holds what visitors know it by, since an Update publishes the
+// address Hetzner reads back, also while the public side is off.
+func (z *zoneOutage) readKept(ctx context.Context, taken entrance, when string) {
+	found, err := z.entrances(ctx)
+	i := slices.IndexFunc(found, func(e entrance) bool { return e.id == taken.id })
+	switch {
+	case err != nil:
+		z.results.notTaken("the address of the entrance in "+taken.location+" "+when, err.Error())
+	case i < 0:
+		z.results.failed("the entrance in %s was gone %s", taken.location, when)
+	case found[i].known() != taken.known():
+		z.results.failed("the entrance in %s had %s and %s reads %s", taken.location, taken.known(), when, found[i].known())
+	default:
+		z.results.reading("the entrance in %s kept %s %s", taken.location, taken.known(), when)
 	}
-	for _, e := range after {
-		if e.id == taken.id && e.known() == taken.known() {
-			z.results.reading("the entrance in %s kept %s", taken.location, taken.known())
-			return
-		}
-		if e.id == taken.id {
-			z.results.failed("the entrance in %s had %s and came back with %s", taken.location, taken.known(), e.known())
-			return
-		}
-	}
-	z.results.failed("the entrance in %s was gone after it was switched on again", taken.location)
 }
 
 // measureOutage switches location off, reads what goes on without it, switches it on again, and reports whether the

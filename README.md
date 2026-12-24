@@ -11505,7 +11505,7 @@ The run with `-zone-outage-check` takes its readings in this order:
    Deployment and StatefulSet that asks for three instances.
 3. It switches off the public side of one entrance for two minutes and
    switches it on again. It prints how long the entrance still let visitors in,
-   and whether it kept its addresses.
+   and compares its addresses before, during and after.
 4. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
    of `hel1`. Each outage lasts at least three minutes and at most twelve. The
    next location goes only once every node is Ready and the kit reads the
@@ -11530,7 +11530,7 @@ says which findings fail the run.
 | The page or the API silent for the last three reads of an outage | A shorter silence, with its time and length |
 | No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
 | A part of three without a ready instance in each location after the update | The same count during an outage and after it |
-| An entrance that comes back with another address, or not at all | An outbound route, or a single active instance, that does not move |
+| An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | An outbound route, or a single active instance, that does not move |
 | A cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
 
 The run with `-way-back-check` first deletes the entrances outside `fsn1`. It

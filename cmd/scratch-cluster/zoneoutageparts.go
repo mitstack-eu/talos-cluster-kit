@@ -303,7 +303,8 @@ func (z *zoneOutage) follow(ctx context.Context, path string, seen func(kubeObje
 	})
 }
 
-// until tries again a moment after each failure, and returns the last one once ctx ends.
+// until tries again a moment after each failure, since no signal comes from an API whose control-plane node went off, and
+// returns the last failure once ctx ends.
 func (z *zoneOutage) until(ctx context.Context, try func(context.Context) error) error {
 	for {
 		err := try(ctx)
@@ -757,6 +758,7 @@ func (o *outage) readRoute(ctx context.Context) {
 		o.z.results.reading("the outbound route leads through %s, outside %s, so it had nothing to move from", o.route, o.location)
 		return
 	}
+	// Hetzner sends no signal when a network's route changes, so the route is read again until it differs.
 	for askAgain(ctx, o.z.times.routeEvery) == nil {
 		now, err := o.z.routeGateway(ctx)
 		if err == nil && now.IsValid() && now != o.route {

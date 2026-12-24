@@ -1039,7 +1039,7 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGa
 		want bool
 		says string
 	}{
-		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "a route keeper guards its way out, nodes "},
+		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its release carries a route keeper, nodes "},
 		{"three locations without it", nil, false, "health checks guard its way out, nodes "},
 		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
 			false, "health checks guard its way out, nodes "},

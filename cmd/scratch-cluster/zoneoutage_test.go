@@ -379,8 +379,36 @@ func TestZoneOutage_TakesNoReadingOnAClusterThatDidNotStand(t *testing.T) {
 	assert.Empty(t, w.changes(), "what the check switched")
 }
 
+func TestSwitchOn_ClearsARecordWhosePartsAreAllOnWithoutAskingHetznerToSwitchThemOn(t *testing.T) {
+	w := newOutageWorld(t)
+	w.refusals = map[string]int{"poweron node-nbg1": -1, "enable_public_interface nbg1": -1}
+	z := w.check(t)
+	z.times.recoverMost = 500 * time.Millisecond
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12, 404}}))
+
+	err := z.switchOn(t.Context())
+
+	assert.NoError(t, err, "every part is on or gone, and Hetzner refuses to switch one on")
+	assert.Empty(t, w.changes(), "what was switched")
+	assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
+}
+
+func TestSwitchOn_WaitsForASwitchOffUnderWayBeforeItReadsWhatIsOn(t *testing.T) {
+	w := newOutageWorld(t)
+	w.goingOff = []int64{2, 12}
+	z := w.check(t)
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2}, Entrances: []int64{12}}))
+
+	err := z.switchOn(t.Context())
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{"poweron node-nbg1", "enable_public_interface nbg1"}, w.changes(), "what was switched on")
+	assert.Empty(t, w.goingOff, "the parts whose switch-off the run did not wait for")
+}
+
 func TestZoneOutageStart_SwitchesOnWhatAKilledRunLeftOff(t *testing.T) {
 	w := newOutageWorld(t)
+	w.servers[2].on, w.entrances[12].on = false, false
 	z := w.check(t)
 	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2, 404}, Entrances: []int64{12}}))
 

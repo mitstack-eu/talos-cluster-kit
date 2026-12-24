@@ -64,6 +64,8 @@ type outageWorld struct {
 	broken map[string]bool
 	// refusals is how often Hetzner still refuses an action, named as calls names it; a negative number never ends.
 	refusals map[string]int
+	// goingOff are the servers and entrances that read on until the action that switches them off ends.
+	goingOff []int64
 	// renamed is the reverse name an entrance comes back with, when set.
 	renamed string
 	lines   []string
@@ -206,7 +208,47 @@ func selected(labels map[string]string, selector string) bool {
 	return true
 }
 
-var hetznerCall = regexp.MustCompile(`^/v1/(servers|load_balancers)/(\d+)(?:/actions/(\w+))?$`)
+var (
+	hetznerCall = regexp.MustCompile(`^/v1/(servers|load_balancers)/(\d+)(?:/actions/(\w+))?$`)
+	// underWay is the list of the actions of one server or entrance, asked for those still running.
+	underWay = regexp.MustCompile(`^/v1/(?:servers|load_balancers)/(\d+)/actions$`)
+)
+
+// switchOffActions plus the id of a server or entrance is the id of the action that switches it off.
+const switchOffActions = 1000
+
+func (s *worldServer) hetzner(id int64) object {
+	status := hcloud.ServerStatusOff
+	if s.on {
+		status = hcloud.ServerStatusRunning
+	}
+	return object{"id": id, "name": s.name, "labels": s.labels, "status": status, "location": object{"name": s.location},
+		"private_net": []any{object{"network": 4, "ip": s.gateway}}}
+}
+
+func (w *outageWorld) hetznerEntrance(id int64, e *worldEntrance) object {
+	address := e.address
+	if !e.on && w.broken["an address goes with the public side"] {
+		address = ""
+	}
+	return object{"id": id, "name": e.location, "labels": e.labels, "location": object{"name": e.location},
+		"public_net": object{"enabled": e.on, "ipv4": object{"ip": address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}}
+}
+
+// endSwitchOff ends action when it is the one that switches a part in goingOff off, and takes w.mu as held.
+func (w *outageWorld) endSwitchOff(action int64) {
+	id := action - switchOffActions
+	if !slices.Contains(w.goingOff, id) {
+		return
+	}
+	if s := w.servers[id]; s != nil {
+		s.on = false
+	}
+	if e := w.entrances[id]; e != nil {
+		e.on = false
+	}
+	w.goingOff = slices.DeleteFunc(w.goingOff, func(other int64) bool { return other == id })
+}
 
 func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
@@ -221,8 +263,7 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 		var items []any
 		for id, s := range w.servers {
 			if selected(s.labels, selector) {
-				items = append(items, object{"id": id, "name": s.name, "labels": s.labels, "location": object{"name": s.location},
-					"private_net": []any{object{"network": 4, "ip": s.gateway}}})
+				items = append(items, s.hetzner(id))
 			}
 		}
 		list("servers", items)
@@ -230,13 +271,8 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case "/v1/load_balancers":
 		var items []any
 		for id, e := range w.entrances {
-			address := e.address
-			if !e.on && w.broken["an address goes with the public side"] {
-				address = ""
-			}
 			if selected(e.labels, selector) && (e.on || !w.broken["an entrance goes with the public side"]) {
-				items = append(items, object{"id": id, "name": e.location, "labels": e.labels, "location": object{"name": e.location},
-					"public_net": object{"enabled": e.on, "ipv4": object{"ip": address, "dns_ptr": e.name}, "ipv6": object{"ip": "2001:db8::" + strconv.FormatInt(id, 10)}}})
+				items = append(items, w.hetznerEntrance(id, e))
 			}
 		}
 		list("load_balancers", items)
@@ -247,10 +283,19 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case "/v1/actions":
 		var done []any
 		for _, id := range r.URL.Query()["id"] {
-			number, _ := strconv.Atoi(id)
+			number, _ := strconv.ParseInt(id, 10, 64)
+			w.endSwitchOff(number)
 			done = append(done, object{"id": number, "status": "success", "progress": 100})
 		}
 		list("actions", done)
+		return
+	}
+	if asked := underWay.FindStringSubmatch(r.URL.Path); asked != nil {
+		running := []any{}
+		if id, _ := strconv.ParseInt(asked[1], 10, 64); slices.Contains(w.goingOff, id) {
+			running = append(running, object{"id": switchOffActions + id, "status": "running", "progress": 50})
+		}
+		list("actions", running)
 		return
 	}
 	call := hetznerCall.FindStringSubmatch(r.URL.Path)
@@ -270,6 +315,12 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 		return left != 0
 	}
 	switch {
+	case server != nil && r.Method == http.MethodGet:
+		_ = json.NewEncoder(rw).Encode(object{"server": server.hetzner(id)})
+		return
+	case entrance != nil && r.Method == http.MethodGet:
+		_ = json.NewEncoder(rw).Encode(object{"load_balancer": w.hetznerEntrance(id, entrance)})
+		return
 	case server != nil && refused(server.name), entrance != nil && refused(entrance.location):
 		return
 	case call[1] == "servers" && server != nil:

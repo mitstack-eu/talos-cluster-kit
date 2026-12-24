@@ -16,6 +16,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 var started = noderollout.Baseline{
@@ -305,6 +306,88 @@ func TestGate_JudgesTheApplicationThatAppliesTheWaitingComponentByItsOtherObject
 
 			require.NoError(t, err)
 			assert.Equal(t, tc.failed, failed, "the check the gate fails")
+		})
+	}
+}
+
+// threeZoneRelease is the kit's own release of Argo CD, OpenBao and Harbor over three zones.
+func threeZoneRelease(t *testing.T) []components.Manifest {
+	t.Helper()
+	three := []string{"fsn1", "hel1", "nbg1"}
+	set, err := components.HostingServed().ControllersAcrossZones(three, three)
+	require.NoError(t, err)
+	harbor, err := set.Harbor(&components.HarborInputs{Host: "registry.example.com"}, "sub_0123456789ab", testutil.ToolsImage, "https://api.mitstack.dev")
+	require.NoError(t, err)
+	harbor, err = components.HarborAcrossZones(harbor, three)
+	require.NoError(t, err)
+	return append([]components.Manifest{testutil.Manifest(t, "argocd", set.Served), testutil.Manifest(t, components.OpenBaoName, set.Served)}, harbor...)
+}
+
+// reportOf is nbg1Lost with component in kyverno's place, one instance of each of its objects, named <Kind> <name>,
+// waiting for nbg1.
+func reportOf(component string, objects ...string) report.Read {
+	var pods, resources []string
+	for _, object := range objects {
+		kind, name, _ := strings.Cut(object, " ")
+		owner, instances := "ReplicaSet", []string{name + "-7d9f8c6b5-aaaaa", name + "-7d9f8c6b5-bbbbb", name + "-7d9f8c6b5-ccccc"}
+		if kind != "Deployment" {
+			owner, instances = kind, []string{name + "-0", name + "-1", name + "-2"}
+		}
+		for i, placed := range []string{strings.Replace(inHel1, "w-hel1", "w-fsn1", 1), inHel1, waiting} {
+			pods = append(pods, fmt.Sprintf(`{"namespace": %q, "name": %q, "ownerKind": %q, %s}`, component, instances[i], owner, placed))
+		}
+		resources = append(resources, fmt.Sprintf(`{"kind": %q, "namespace": %q, "name": %q, "health": "Progressing"}`, kind, component, name))
+	}
+	nodes, _, _ := strings.Cut(nbg1Lost, `"pods"`)
+	return report.Read{Body: fmt.Appendf(nil, `%s"pods": [%s], "argocd": {"applications": [{"name": "component-%s", "health": "Progressing", "sync": "Synced", "resources": [%s]}]}}`,
+		nodes, strings.Join(pods, ","), component, strings.Join(resources, ","))}
+}
+
+func TestGate_PassesArgoCDsRedisThatWaitsForALocationWithNoWorkerSinceArgoCDRebuildsWhatItHolds(t *testing.T) {
+	release := threeZoneRelease(t)
+	for name, objects := range map[string][]string{
+		"one of its servers":                    {"StatefulSet argocd-redis-ha-server"},
+		"one of its proxies":                    {"Deployment argocd-redis-ha-haproxy"},
+		"one of each, beside Argo CD's own API": {"StatefulSet argocd-redis-ha-server", "Deployment argocd-redis-ha-haproxy", "Deployment argocd-server"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := reportOf("argocd", objects...)
+
+			failed, err := began(release, "component-argocd").Gate(read)
+			require.NoError(t, err)
+			sentence, err := noderollout.NamesWaiting(release, read)
+			require.NoError(t, err)
+
+			assert.Empty(t, failed, "the check the gate fails")
+			assert.Equal(t, "location nbg1 has no Ready worker, so one of the three instances of argocd waits for it; the instances in the other locations serve", sentence)
+		})
+	}
+}
+
+func TestGate_HoldsWhileAPartOfWhoseInstancesOneWritesWaitsAndSaysWhichPartWhichLocationAndWhatToDo(t *testing.T) {
+	release := threeZoneRelease(t)
+	for name, tc := range map[string]struct{ component, object, named string }{
+		"Harbor's Redis":    {components.HarborName, "StatefulSet harbor-redis-ha-server", "StatefulSet harbor/harbor-redis-ha-server"},
+		"Harbor's database": {components.HarborName, "Cluster harbor-database", "Cluster harbor/harbor-database"},
+		"OpenBao":           {components.OpenBaoName, "StatefulSet openbao", "StatefulSet openbao/openbao"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := reportOf(tc.component, tc.object)
+			staffed := report.Read{Body: []byte(strings.Replace(string(read.Body), hel1Node, `{"name": "w-nbg1", "zone": "nbg1", "ready": true}, `+hel1Node, 1))}
+
+			failed, err := began(release, "component-"+tc.component).Gate(read)
+			require.NoError(t, err)
+			sentence, err := noderollout.NamesWaiting(release, read)
+			require.NoError(t, err)
+			withWorker, err := began(release, "component-"+tc.component).Gate(staffed)
+			require.NoError(t, err)
+
+			assert.Contains(t, failed, "the instances of "+tc.component+" elect the one that writes, and one more away risks their majority or their data, so no node changes until each serves")
+			assert.Contains(t, failed, tc.named+" does not read Healthy", "which part waits")
+			assert.Contains(t, failed, "location nbg1 has no Ready worker, so power its server on or add a worker there", "which location lacks a worker, and what to do")
+			assert.Empty(t, sentence, "a sentence that says the Update goes on")
+			assert.Contains(t, withWorker, tc.named+" does not read Healthy", "which part is unhealthy where each location has a worker")
+			assert.NotContains(t, withWorker, "location", "a location blamed that has a worker")
 		})
 	}
 }

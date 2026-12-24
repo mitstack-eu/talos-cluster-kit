@@ -325,6 +325,9 @@ func TestControllersAcrossZones_RunsOneCopyInEachZoneUpToThreeUnderABudgetThatKe
 func assertSpread(t *testing.T, controllers []zoneSpread, built, spread components.Manifest) {
 	t.Helper()
 	builtDocs, spreadDocs := testutil.Documents(t, built.Bytes), testutil.Documents(t, spread.Bytes)
+	if built.Name == "argocd" && controllers[0].zones == 3 {
+		builtDocs, spreadDocs = withoutRedisServers(t, builtDocs), withoutRedisServers(t, spreadDocs)
+	}
 	require.Len(t, testutil.Kind(spreadDocs, "PodDisruptionBudget"), len(controllers), "the disruption budgets of %s", built.Name)
 	for _, c := range controllers {
 		before := testutil.Named(t, builtDocs, "Deployment", c.deployment)
@@ -375,6 +378,15 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 		builtDocs, spreadDocs = withoutDeployment(builtDocs, c.deployment), withoutDeployment(spreadDocs, c.deployment)
 	}
 	assert.Equal(t, builtDocs, withoutKind(spreadDocs, "PodDisruptionBudget"), "every other document of %s as built", built.Name)
+}
+
+// withoutRedisServers is docs without the server Argo CD's Redis runs in one zone and those it runs in three.
+func withoutRedisServers(t *testing.T, docs []map[string]any) []map[string]any {
+	t.Helper()
+	return slices.DeleteFunc(slices.Clone(docs), func(doc map[string]any) bool {
+		name, _ := testutil.Field(t, doc, "metadata", "name").(string)
+		return strings.HasPrefix(name, "argocd-redis-ha") || name == "argocd-redis" && doc["kind"] == "Deployment" || name == "argocd-redis-health-configmap"
+	})
 }
 
 // withZoneLabel is the node rule of pod with a zone label required too, since the scheduler skips a zone rule on a node
@@ -466,7 +478,7 @@ func TestControllersAcrossZones_RecordsTheZonesOfEachDeploymentThatRunsOneInstan
 		got := map[string][]string{}
 		for _, m := range set.Served {
 			for _, s := range m.Spread {
-				got[m.Name+" "+s.Namespace+"/"+s.Deployment] = s.Zones
+				got[m.Name+" "+s.Namespace+"/"+s.Deployment+s.StatefulSet] = s.Zones
 			}
 		}
 		return got
@@ -484,7 +496,8 @@ func TestControllersAcrossZones_RecordsTheZonesOfEachDeploymentThatRunsOneInstan
 
 	spread, err := components.HostingServed().ControllersAcrossZones([]string{"nbg1", "fsn1", "hel1", "nbg1"}, three)
 	require.NoError(t, err)
-	assert.Equal(t, over(three, append(slices.Clone(hostingControllers), istiodSpread)...), recorded(spread.IstiodAcrossNodes(three)),
+	redis := []zoneSpread{{manifest: "argocd", namespace: "argocd", deployment: "argocd-redis-ha-server"}, {manifest: "argocd", namespace: "argocd", deployment: "argocd-redis-ha-haproxy"}}
+	assert.Equal(t, over(three, append(append(slices.Clone(hostingControllers), istiodSpread), redis...)...), recorded(spread.IstiodAcrossNodes(three)),
 		"three zones, without the parts that run on control-plane nodes too")
 	assert.Equal(t, over(three[:2], hostingControllers...), recorded(components.HostingServed().ControllersAcrossZones(three[:2], three)),
 		"two zones, without Kyverno's admission controller, which runs three instances there")
@@ -509,7 +522,7 @@ func TestManifests_DeclareAsVotingEachComponentWhoseInstancesNeedAMajority(t *te
 		}
 	}
 
-	assert.ElementsMatch(t, []string{components.OpenBaoName, components.HarborName}, votes, "OpenBao's Raft members and the PostgreSQL instances Harbor keeps its data in")
+	assert.ElementsMatch(t, []string{components.OpenBaoName, components.HarborName}, votes, "OpenBao's Raft members, and the PostgreSQL and Redis instances Harbor keeps its data in")
 }
 
 func TestSplitDocuments_SplitsAtEachWholeLineOfThreeDashesAndBlanks(t *testing.T) {

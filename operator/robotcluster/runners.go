@@ -17,9 +17,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
-// staleSweepBound is how old the newest full report may be before the check reads the sweep as stopped, three report
+// staleReportBound is how old the newest full report may be before the block reads the reports as stopped, three report
 // runs, so one late or failed run alone reads no problem.
-const staleSweepBound = 3 * report.Interval
+const staleReportBound = 3 * report.Interval
 
 // stuckRunnerBound is how long a runner may read busy with no pod before the check names it, since the sweep removes no
 // busy runner and GitHub documents no time within which it fails the job of a runner that went away.
@@ -60,9 +60,9 @@ func (k *Cluster) RunnersProblem(ctx context.Context, d contract.Desired) string
 	if err != nil {
 		return "the newest node report's runners member is not the runner sweep's JSON"
 	}
-	if k.cfg.Now().Sub(newest.ReceivedAt) > staleSweepBound {
+	if k.cfg.Now().Sub(newest.ReceivedAt) > staleReportBound {
 		return fmt.Sprintf("the newest node report that read everything was received at %s, more than %d minutes ago, so the runner sweep has not reported since",
-			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleSweepBound/time.Minute))
+			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleReportBound/time.Minute))
 	}
 	if len(sweeps) == 0 {
 		return "the newest node report carries no runner sweep, though the cluster runs the scale sets " + strings.Join(runners.ScaleSetNames(), ", ")

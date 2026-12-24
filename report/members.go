@@ -68,6 +68,7 @@ type node struct {
 	VerifiesKubelets bool            `json:"verifiesKubelets"`
 	KubeletServing   *kubeletServing `json:"kubeletServing"`
 	APIServer        *APIServer      `json:"apiServer"`
+	Extensions       []string        `json:"extensions"`
 }
 
 // APIServer is what a node's kube-apiserver mirror pod runs with: the value of service-account-extend-token-expiration,
@@ -244,12 +245,13 @@ func (r Read) Nodes(names []string) ([]Member, error) {
 
 // NodeVersion is what a node report read of one node: its zone, the Talos and kubelet versions it runs, the release its
 // machine configuration names, whether it serves, the keys of its taints, whether it runs the control plane, whether
-// its API server verifies kubelets and what its API server pod runs with, nil when the node runs none or the report read
-// no pods; a field the report leaves out reads empty.
+// its API server verifies kubelets, what its API server pod runs with, nil when the node runs none or the report read
+// no pods, and the Talos extensions it runs, nil when the report's kit read none; a field the report leaves out reads
+// empty.
 type NodeVersion struct {
 	Name, Zone, TalosVersion, KubeletVersion, MachineConfig string
 	Serving, ControlPlane, VerifiesKubelets                 bool
-	Taints                                                  []string
+	Taints, Extensions                                      []string
 	APIServer                                               *APIServer
 }
 
@@ -267,7 +269,7 @@ func (r Read) NodeVersions() ([]NodeVersion, error) {
 		}
 		out = append(out, NodeVersion{Name: n.Name, Zone: n.Zone, TalosVersion: n.TalosVersion, KubeletVersion: n.KubeletVersion,
 			MachineConfig: n.MachineConfig, Serving: n.serving(), Taints: taints, ControlPlane: n.ControlPlane, VerifiesKubelets: n.VerifiesKubelets,
-			APIServer: n.APIServer})
+			APIServer: n.APIServer, Extensions: n.Extensions})
 	}
 	return out, nil
 }

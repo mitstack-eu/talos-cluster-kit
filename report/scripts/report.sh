@@ -1534,7 +1534,8 @@ body() {
         controlPlane: (.metadata.labels // {} | has("node-role.kubernetes.io/control-plane")),
         verifiesKubelets: ((.metadata.annotations["mitstack.dev/verifies-kubelets"] // "") == "true"),
         kubeletServing: (.metadata.name as $name | [$kubelets[] | select(.name == $name) | .kubeletServing] | first // null),
-        apiServer: ($api_servers[.metadata.name] // null)
+        apiServer: ($api_servers[.metadata.name] // null),
+        extensions: [.metadata.labels // {} | keys[] | select(startswith("extensions.talos.dev/")) | ltrimstr("extensions.talos.dev/")]
       }],
       etcd: etcd,
       systemVolumes: beside($volumes_status; $volumes_err;

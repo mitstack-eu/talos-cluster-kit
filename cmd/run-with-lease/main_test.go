@@ -44,13 +44,15 @@ type leaseServer struct {
 	watching int
 	// podRequests counts the requests for pods, answered or refused.
 	podRequests int
-	// answer, once set, answers every request in the server's place.
+	podAnswer   http.HandlerFunc
+	// answer, once set, answers every request for the Lease in the server's place.
 	answer http.HandlerFunc
 }
 
 func newLeaseServer(t *testing.T) *leaseServer {
 	t.Helper()
 	s := &leaseServer{podGone: make(chan struct{})}
+	s.podAnswer = s.answerPods
 	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	return s
@@ -62,9 +64,7 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := s.answer
 	if strings.HasPrefix(r.URL.Path, podsPath) {
 		s.podRequests++
-		if answer == nil {
-			answer = s.answerPods
-		}
+		answer = s.podAnswer
 	}
 	if answer != nil {
 		s.mu.Unlock()
@@ -269,7 +269,7 @@ func TestRun_TheWaitingInstanceStartsItsProgramOnlyOnceTheActiveOnesHasEndedAndW
 	eventually(t, j.holds("second-started"), "the second instance takes over")
 
 	assert.Equal(t, []string{"first-started", "first-stopping", "first-ended", "second-started"}, j.lines())
-	assert.Less(t, time.Since(told), quick.lease, "the first instance gives the lease up once its program has ended")
+	assert.Less(t, time.Since(told), quick.lease/2, "the first instance gives the lease up once its program has ended")
 }
 
 func TestRun_AnInstanceThatCannotRenewKillsItsProgramAndThatProgramsChildrenBeforeTheLeaseExpires(t *testing.T) {
@@ -457,11 +457,11 @@ func TestRun_TakesNoErrorForThePodItReplacesBeingGone(t *testing.T) {
 	eventually(t, func() bool { _, watching := server.askedForPods(); return watching }, "the new instance watches the old pod")
 
 	asked, _ := server.askedForPods()
-	server.change(func() { server.answer = unavailable })
+	server.change(func() { server.podAnswer = unavailable })
 	server.CloseClientConnections()
 	eventually(t, func() bool { again, _ := server.askedForPods(); return again > asked }, "the new instance asks for the old pod again")
 	never(t, j.holds("new-started"), "an error says nothing about the old pod")
-	server.change(func() { server.pod, server.answer = "", nil })
+	server.change(func() { server.pod, server.podAnswer = "", server.answerPods })
 
 	eventually(t, j.holds("new-started"), "the new instance learns that the old pod went while its watch was closed")
 }

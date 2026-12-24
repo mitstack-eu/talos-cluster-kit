@@ -6,7 +6,7 @@
 # or the handshake fails and nothing when no call reaches the kubelet, what the command of each node's kube-apiserver
 # mirror pod sets service-account-extend-token-expiration to and whether it sets kubelet-certificate-authority, Argo CD's health
 # of each Application and each object it applied, what each Argo CD route answers a caller without a session, Argo CD's
-# Services, Ingresses and pod images, every Ingress with its class and the addresses its status holds, CloudNativePG's
+# Services, Ingresses and pod images, every Ingress with its class, the hostnames its rules name and the addresses its status holds, CloudNativePG's
 # objects with each cluster's primary, archiving and last backup, each instance pod's role label and readiness, whether
 # it is the primary and whether its WAL receiver streams as its instance manager answers, the plugins it finds and each ObjectStore's recovery windows,
 # each CronJob a block labels with its last success and newest failure since, every pod's node, phase,
@@ -1300,10 +1300,12 @@ body() {
         | {name: .metadata.name, createdAt: .metadata.creationTimestamp, generation: .metadata.generation,
           observedGeneration: .status.observedGeneration}
           + if $synced.status == "True" then {synced: true, syncedAt: $synced.lastUpdateTime} else {synced: false, syncedAt: null} end]};
-    # Of an Ingress's status only each address leaves the cluster, and its class is cut, so its size has a bound.
+    # Of an Ingress's status only each address leaves the cluster, and its class is cut and its hosts are not, since
+    # Kubernetes bounds a host's length and no annotation's.
     def ingress: {
       namespace: .metadata.namespace, name: .metadata.name,
       class: (.spec.ingressClassName // .metadata.annotations["kubernetes.io/ingress.class"] // null | at_most_256),
+      hosts: ([.spec.rules[]?.host // empty] | unique),
       status: {loadBalancer: {ingress: [.status.loadBalancer.ingress[]? | {ip, hostname} | with_entries(select(.value != null))]}}
     };
     def ingresses(read): beside($ingresses_status; $ingresses_err; "kubectl exited 0, and its output is not the Ingresses this report reads";

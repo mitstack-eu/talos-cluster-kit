@@ -1095,7 +1095,7 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 		"Argo CD's Services": {"argocd.services", "", []any{map[string]any{"name": "argocd-server", "type": "ClusterIP"},
 			map[string]any{"name": "argocd-repo-server", "type": "ClusterIP"}}},
 		"Argo CD's Ingresses": {"argocd.ingresses", "", []any{map[string]any{"name": "argocd-server"}}},
-		"every Ingress in every namespace with its class and the addresses its status holds, and one of a class Traefik does not serve with none": {
+		"every Ingress in every namespace with its class, each hostname its rules name once, wildcards too, and the addresses its status holds, and one of a class Traefik does not serve with none": {
 			"ingresses", "", readJSON(t, "testdata", "golden", "ingresses.json")},
 		"Argo CD's pods with their images": {"kubernetes", "", map[string]any{"argocdPods": []any{map[string]any{
 			"name": "argocd-server-5d9c7b8f4-x2x7q", "containers": []any{map[string]any{

@@ -23,8 +23,8 @@ const (
 // keepAlive drops the connection to a gateway that went silent within about fifteen seconds.
 var keepAlive = net.KeepAliveConfig{Enable: true, Idle: 5 * time.Second, Interval: 5 * time.Second, Count: 2}
 
-// Passthrough is the port on which each gateway passes connections on to Hetzner's Cloud API. TLS runs end to end, so
-// a gateway sees no token, and nil Roots are the system's.
+// Passthrough reaches Hetzner's Cloud API through a gateway's port with TLS end to end, so the gateway sees no token, and
+// nil Roots are the system's.
 type Passthrough struct {
 	Port  int
 	Roots *x509.CertPool
@@ -62,7 +62,7 @@ func (p Passthrough) Client(gateway netip.Addr) *http.Client {
 			return p.dialer().DialContext(ctx, network, p.address(gateway))
 		},
 		TLSClientConfig: p.tls(),
-		// Each move makes its own client, so no connection may outlive its call.
+		// Each read and move makes its own client, so no connection may outlive its call.
 		DisableKeepAlives: true,
 	}}
 }

@@ -45,8 +45,10 @@ each location is the cluster's only server with one: it forwards the nodes'
 DNS, NTP and HTTPS, each further port its block opens, and HTTP to the
 cluster's ingress load balancer. It
 records that traffic, and serves the image mirror and the
-larger manifests over TLS on the private network. The table names the parts in
-the order a block uses them.
+larger manifests over TLS on the private network. One more port there reaches
+Hetzner's Cloud API alone, for
+[the part that moves the default route](#what-moves-the-default-route-off-a-lost-gateway).
+The table names the parts in the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
@@ -1874,7 +1876,10 @@ block's tests can share.
 
 A cluster with a gateway in each location loses its way out when the gateway
 its default route names is lost, until the route names another. Two parts move
-it, and `Outputs` says in its detail which one covers the cluster:
+it. The detail `Outputs` gives opens with the one that covers the cluster, either
+"a route keeper guards its way out" or "health checks guard its way out". It
+names the keeper only once every gateway is built from this release's list,
+since an earlier one may lack the port the keeper calls through:
 
 | Part | Where it runs | When it acts |
 |---|---|---|

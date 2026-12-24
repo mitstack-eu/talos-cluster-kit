@@ -213,7 +213,7 @@ func (p Plane) nodeProblems(ctx context.Context, st State, network Network, fire
 	return missing
 }
 
-// firstStartProblem names a node Hetzner has never started, which the plane's next call powers on.
+// firstStartProblem names a node Hetzner has never started, which the plane has yet to power on.
 func (p Plane) firstStartProblem(ctx context.Context, node Server) string {
 	if node.Status != ServerOff {
 		return ""
@@ -335,22 +335,22 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	for _, g := range st.Servers[RoleGateway] {
 		gateways = append(gateways, fmt.Sprintf("%d in %s", g.ID, g.Location))
 	}
-	detail := fmt.Sprintf("%s, nodes %s are on network %d behind gateways %s, and %s",
-		p.routeCover(network), strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), p.ingressReach())
+	route, _ := DefaultRouteOf(network)
+	detail := fmt.Sprintf("%snodes %s are on network %d behind gateways %s, its default route via %s, and %s",
+		p.routeCover(st), strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach())
 	return outputs, detail
 }
 
-// routeCover says what moves the default route off a lost gateway, first in the detail, which the platform cuts short.
-func (p Plane) routeCover(network Network) string {
-	route, _ := DefaultRouteOf(network)
-	if p.oneLocation() {
-		return "its default route goes via " + route.Gateway
+// routeCover opens the detail, which the platform cuts short, with what moves the default route off a lost gateway.
+func (p Plane) routeCover(st State) string {
+	if p.oneLocation() || st.SingleGateway() {
+		return ""
 	}
-	mover := "the health check"
-	if p.keepsRoute() {
-		mover = "its route keeper"
+	// A gateway built from an earlier list may lack the port the keeper calls through.
+	if awaits, err := p.GatewaysAwaitRelease(st); p.keepsRoute() && err == nil && !awaits {
+		return "a route keeper guards its way out, "
 	}
-	return mover + " moves its default route, now via " + route.Gateway + ", off a lost gateway"
+	return "health checks guard its way out, "
 }
 
 // ingressReach says which load balancer reaches the nodes and which servers the ingress load balancer targets.

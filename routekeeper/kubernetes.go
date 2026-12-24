@@ -35,7 +35,7 @@ func (k Kubernetes) SecretItem(ctx context.Context, namespace, name, item string
 	return string(secret.Data[item]), nil
 }
 
-// call sends in as JSON unless it is nil, decodes a 2xx answer into out, and returns the status of any answer.
+// call leaves an answer of 300 or above to its caller, since a missing Lease or a conflicting write is no failure.
 func (k Kubernetes) call(ctx context.Context, method, path string, in, out any) (int, error) {
 	token, err := k.Token()
 	if err != nil {

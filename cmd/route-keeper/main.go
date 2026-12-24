@@ -165,7 +165,7 @@ func (p pod) cloudThrough(ctx context.Context, gateway netip.Addr) (routekeeper.
 	}), nil
 }
 
-// keep passes again when the connection it holds through the route's gateway ends, and after a pause while passes fail.
+// keep holds a connection through the route's gateway between passes, so its loss is seen without waiting out a minute.
 func (p pod) keep(ctx context.Context, keeper *routekeeper.Keeper) {
 	failed, said := 0, ""
 	for ctx.Err() == nil {

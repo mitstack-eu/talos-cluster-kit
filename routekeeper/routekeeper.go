@@ -30,8 +30,8 @@ type Cloud interface {
 	DeleteRoute(ctx context.Context, networkID int64, r controlplane.Route) error
 }
 
-// Keeper keeps the default route of the one network Selector finds on a gateway that answers. It moves the route to
-// one of Gateways alone, and leaves it wherever another hand set it while that gateway answers.
+// Keeper moves the default route of the one network Selector finds only once its gateway stops answering, and then only
+// to one of Gateways.
 type Keeper struct {
 	Selector string
 	Gateways []netip.Addr
@@ -45,7 +45,7 @@ type Keeper struct {
 	Log  io.Writer
 
 	networkID int64
-	// route is the default route as last read, zero when the network had none.
+	// route is the default route as last read or added, zero when the network had none.
 	route    controlplane.Route
 	readAt   time.Time
 	failures int
@@ -53,8 +53,8 @@ type Keeper struct {
 
 var errNoRoute = errors.New("the network has no default route")
 
-// Pass checks the default route once, moves it when it is the third pass in a row to find it failing, and returns the
-// gateway the route goes via.
+// Pass checks the default route once, moves it on each failing pass from the third in a row, and returns the gateway it
+// goes via.
 func (k *Keeper) Pass(ctx context.Context) (netip.Addr, error) {
 	if err := k.refresh(ctx); err != nil {
 		return netip.Addr{}, err
@@ -169,13 +169,13 @@ func (k *Keeper) moveTo(ctx context.Context, target netip.Addr, fault error) err
 	return nil
 }
 
+// adopt fails the pass, since no pass has asked the gateway of the route it leaves in place.
 func (k *Keeper) adopt() error {
 	k.failures = 0
 	if k.route == (controlplane.Route{}) {
 		return errNoRoute
 	}
-	fmt.Fprintf(k.Log, "left the default route via %s, which was set meanwhile\n", k.route.Gateway)
-	return nil
+	return fmt.Errorf("the default route was set to %s meanwhile, which the next pass checks", k.route.Gateway)
 }
 
 // replace deletes the old route first, since Hetzner refuses a second one to the same destination; when it fails, the

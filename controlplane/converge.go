@@ -492,8 +492,7 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 	}
 }
 
-// missingNodeStep puts each node on the network and starts it, then creates the node of the first location that has none,
-// one step a call, once the snapshot is available.
+// missingNodeStep finishes each existing node's first boot before it creates another, one step a call.
 func (p Plane) missingNodeStep(ctx context.Context, st State, s site, snap Snapshot) (Step, bool, error) {
 	for _, loc := range p.NodeLocations() {
 		node, ok := st.NodeIn(loc)
@@ -517,7 +516,7 @@ func (p Plane) missingNodeStep(ctx context.Context, st State, s site, snap Snaps
 	return Step{}, false, nil
 }
 
-// firstBootStep attaches a node that is off the network, then powers on one Hetzner has never started.
+// firstBootStep keeps a node unstarted until it is on the network, so it first boots with its address.
 func (p Plane) firstBootStep(ctx context.Context, network Network, node Server) (Step, bool, error) {
 	if node.PrivateIPs[network.ID] == "" {
 		return p.onceIdle(ctx, node, Step{"attach the node in " + node.Location + " to the network before its first boot", func(ctx context.Context) error {
@@ -536,8 +535,8 @@ func (p Plane) firstBootStep(ctx context.Context, network Network, node Server) 
 	}})
 }
 
-// attachNode joins a node at its fixed address, or at one Hetzner picks when another server or load balancer holds that,
-// as one in a cluster built before the node addresses were fixed may.
+// attachNode lets Hetzner pick the address when a server or load balancer already holds the node's fixed one, as one
+// joined without naming an address may.
 func (p Plane) attachNode(ctx context.Context, network Network, node Server) error {
 	address := NodeAddresses[node.Location]
 	holder, err := p.addressHolder(ctx, network.ID, address)
@@ -578,9 +577,7 @@ func (p Plane) addressHolder(ctx context.Context, networkID int64, address strin
 	return "", nil
 }
 
-// createNode creates a node from the cluster's own snapshot, stopped and off the network until it joins at its address,
-// with no user data and no public address, named for its location, of the first of ServerTypes Hetzner can order there
-// now whose disk holds the snapshot.
+// createNode creates the node stopped and off the network, since it may boot only once it holds its address.
 func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string) error {
 	serverType, err := (&OrderableTypes{API: p.API}).FirstHolding(ctx, nodeWhat, p.ServerTypes, loc, snap)
 	if err != nil {

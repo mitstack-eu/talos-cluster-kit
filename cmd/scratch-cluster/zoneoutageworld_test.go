@@ -519,8 +519,9 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 		server := map[uint16]*httptest.Server{80: plain, 443: secure}[target.Port()]
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
-	z.times = outageTimes{every: 5 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
-		routeEvery: 2 * time.Millisecond, firstAnswer: 10 * time.Second, entranceOff: 60 * time.Millisecond, outageAtLeast: 60 * time.Millisecond,
+	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
+	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
+		routeEvery: 2 * time.Millisecond, firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second}
 	return z
 }

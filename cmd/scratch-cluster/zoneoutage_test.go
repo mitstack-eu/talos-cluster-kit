@@ -205,7 +205,7 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 			t.Parallel()
 			w := newOutageWorld(t, c.quirks...)
 			z := w.check(t)
-			z.times.outageMost = 1500 * time.Millisecond
+			z.times.outageMost = 5 * time.Second
 
 			err := w.runCheck(t, z)
 
@@ -231,7 +231,7 @@ func errorText(err error) string {
 func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatStaysOnALostGateway(t *testing.T) {
 	w := newOutageWorld(t, "the route stays", "Argo CD syncs nothing", "the one instance stays")
 	z := w.check(t)
-	z.times.outageMost = 1500 * time.Millisecond
+	z.times.outageMost = 5 * time.Second
 
 	err := w.runCheck(t, z)
 

@@ -407,15 +407,22 @@ func TestGateway_StartsTheMirrorBesideItsFirewallAndPassesPullsThroughIt(t *test
 		"Docker writes iptables rules the gateway's nftables deletes, so the mirror never starts")
 }
 
-func TestGateway_ForwardsPort80ToTheIngressLoadBalancersPublicAddressAlone(t *testing.T) {
+func TestGateway_ForwardsPort80ToTheIngressLoadBalancersPublicAddressesAlone(t *testing.T) {
 	h := installedOnce(t)
-	ingress := h.loadBalancer(controlplane.RoleIngress)
 
 	nftables := h.gatewayKitPart().file(t, "/etc/nftables.conf").Content
 
-	require.NotEmpty(t, ingress.PublicIPv4, "the ingress load balancer's public address")
-	assert.Contains(t, nftables, " ip daddr "+ingress.PublicIPv4+" tcp dport 80 accept\n", "cert-manager's HTTP-01 self-check to an app's hostname")
+	assert.Contains(t, nftables, h.port80Rule(), "cert-manager's HTTP-01 self-check to an app's hostname")
 	assert.Len(t, regexp.MustCompile(`\b80\b`).FindAllString(nftables, -1), 1, "the gateway's rules naming port 80")
+}
+
+// port80Rule is the end of the one firewall rule of a gateway that names port 80, to every ingress load balancer.
+func (h *harness) port80Rule() string {
+	var public []string
+	for _, loc := range controlplane.Locations {
+		public = append(public, h.ingressIn(loc).PublicIPv4)
+	}
+	return " ip daddr { " + strings.Join(public, ", ") + " } tcp dport 80 accept\n"
 }
 
 func TestBuilder_TheNodeRoutesThroughTheNetworksRouterAndKeepsItsDHCPAddress(t *testing.T) {

@@ -1086,12 +1086,13 @@ func (f *Fake) Selected(t testing.TB, selector string) []controlplane.Server {
 	return servers
 }
 
-// OnlyLoadBalancer returns the one load balancer selector matches, failing unless exactly one does.
-func (f *Fake) OnlyLoadBalancer(t testing.TB, selector string) controlplane.LoadBalancer {
+// LoadBalancerIn returns the one load balancer in loc that selector matches, failing unless exactly one does.
+func (f *Fake) LoadBalancerIn(t testing.TB, selector, loc string) controlplane.LoadBalancer {
 	t.Helper()
-	lbs, err := f.ListLoadBalancers(context.Background(), selector)
+	all, err := f.ListLoadBalancers(context.Background(), selector)
 	require.NoError(t, err)
-	require.Len(t, lbs, 1, "load balancers matching %s", selector)
+	lbs := controlplane.LoadBalancersIn(all, loc)
+	require.Len(t, lbs, 1, "load balancers in %s matching %s", loc, selector)
 	return lbs[0]
 }
 

@@ -5,7 +5,6 @@ package controlplane_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -43,16 +42,17 @@ func manifestNames(manifests []components.Manifest) []string {
 	return out
 }
 
-// withLoadBalancers takes the plane as far as its two load balancers, which hold their addresses from their creation.
+// withLoadBalancers takes the plane as far as its load balancers, the last of them serving.
 func (h *harness) withLoadBalancers() {
 	h.t.Helper()
-	for range 20 {
-		if len(h.cloud.LBSpecs) == 2 {
+	last := controlplane.Locations[len(controlplane.Locations)-1]
+	for range 40 {
+		if lb, ok := h.read().LoadBalancerIn(controlplane.RoleIngress, last); ok && len(lb.Services) == 2 {
 			return
 		}
 		require.NoError(h.t, h.ensure())
 	}
-	require.Len(h.t, h.cloud.LBSpecs, 2, "the load balancers the plane created")
+	h.t.Fatalf("the plane finished no ingress load balancer in %s", last)
 }
 
 func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
@@ -81,30 +81,23 @@ func traefikArgs(t *testing.T, release rollout.Release) []string {
 	return args
 }
 
-func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
+func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	for range 20 {
-		if h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID] != "" {
-			break
-		}
-		require.NoError(t, h.ensure())
+	var joined []string
+	for _, loc := range controlplane.Locations {
+		address := h.ingressIn(loc).PrivateIPs[h.network().ID]
+		require.NotEmpty(t, address, "the address on the cluster's network of the ingress load balancer in %s", loc)
+		joined = append(joined, address+"/32")
 	}
-	joined := h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID]
-	require.NotEmpty(t, joined, "the ingress load balancer's address on the cluster's network")
 
 	release := h.release()
 
-	var proxyArgs []string
-	for _, arg := range traefikArgs(t, release) {
-		if strings.Contains(arg, "proxyProtocol") {
-			proxyArgs = append(proxyArgs, arg)
-		}
-	}
 	assert.ElementsMatch(t, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined + "/32",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined + "/32",
-	}, proxyArgs, "the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancer at %s", joined)
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+	}, testutil.TraefikArgs(t, testutil.Manifest(t, "traefik", release.Components), "proxyProtocol"),
+		"the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancers at %v", joined)
 }
 
 // A fresh cluster's first release and a replaced load balancer's next one name the address for an Ingress in any namespace.
@@ -117,10 +110,7 @@ func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNe
 	built := h.loadBalancer(controlplane.RoleIngress)
 	outputAddress := func() string {
 		outputs, _ := plane.Outputs(h.read())
-		var byLocation map[string]string
-		require.NoError(t, json.Unmarshal([]byte(outputs["publicIpByLocation"]), &byLocation))
-		require.Len(t, byLocation, 1, "the locations the plane outputs an address for")
-		return byLocation[controlplane.GatewayLocation]
+		return publicByLocation(t, outputs)[controlplane.GatewayLocation]
 	}
 
 	first, firstOutput := h.releaseOf(plane), outputAddress()

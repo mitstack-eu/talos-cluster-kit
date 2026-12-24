@@ -27,6 +27,10 @@ spec:
       type: hetzner.load-balancer
     - name: ingress-load-balancer-fsn1
       type: hetzner.load-balancer
+    - name: ingress-load-balancer-nbg1
+      type: hetzner.load-balancer
+    - name: ingress-load-balancer-hel1
+      type: hetzner.load-balancer
     - name: github.repository
       type: github.gitops-repository
     - github.gitops-commit

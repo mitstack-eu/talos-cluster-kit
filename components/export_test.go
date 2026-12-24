@@ -1,8 +1,5 @@
 package components
 
-// TrustedProxySender is the one host a Traefik render's entry points believe a PROXY header from.
-var TrustedProxySender = trustedProxySender
-
 // HarborChart is Harbor's chart as the render writes it.
 var HarborChart = string(harborChart)
 

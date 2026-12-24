@@ -42,7 +42,7 @@ func inputs(t *testing.T) gateway.Inputs {
 	return gateway.Inputs{
 		Address: netip.MustParseAddr("10.0.0.2"),
 		Network: netip.MustParsePrefix("10.0.0.0/16"),
-		Ingress: netip.MustParseAddr("198.51.100.7"),
+		Ingress: []netip.Addr{netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.8")},
 		TLS:     testutil.GatewayTLS(t),
 		List:    list,
 		Tools:   tools,
@@ -159,7 +159,7 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 			header, _, _ := strings.Cut(string(got), "\npackage_update:")
 			prose := strings.ReplaceAll(header, "\n# ", " ")
 			assert.Contains(t, prose, "HTTPS, TCP "+tc.header+" to every outside address", "the header names the forwarded ports")
-			assert.NotContains(t, prose, "load balancer alone", "the header")
+			assert.NotContains(t, prose, "load balancers alone", "the header")
 			wantRule := "tcp dport { " + strings.Join(tc.want, ", ") + " } accept"
 			want := strings.Replace(strings.Replace(string(unset), "tcp dport { 443 } accept", wantRule, 1), unsetHeader, header, 1)
 			assert.Equal(t, want, string(got), "the cloud-config forwarding %v to every outside address", tc.ports)
@@ -183,10 +183,10 @@ func TestRender_DropsEveryPacketToALinkLocalAddressBeforeAnyRuleForwardsANewFlow
 	}
 }
 
-func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
-	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr 198.51.100.7 tcp dport 80 accept\n"
+func TestRender_ForwardsPort80ToEachIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
+	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr { 198.51.100.7, 203.0.113.8 } tcp dport 80 accept\n"
 	in := inputs(t)
-	in.Ingress = netip.Addr{}
+	in.Ingress = nil
 	withIngress, err := gateway.Render(inputs(t))
 	require.NoError(t, err)
 
@@ -201,7 +201,8 @@ func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(
 func TestRender_RefusesInputsItCannotServe(t *testing.T) {
 	valid := inputs(t)
 	for want, change := range map[string]func(*gateway.Inputs){
-		"ingress address 10.0.0.4 is inside network 10.0.0.0/16": func(in *gateway.Inputs) { in.Ingress = netip.MustParseAddr("10.0.0.4") },
+		"ingress address 10.0.0.4 is inside network 10.0.0.0/16": func(in *gateway.Inputs) { in.Ingress = append(in.Ingress, netip.MustParseAddr("10.0.0.4")) },
+		"ingress address invalid IP names no host":               func(in *gateway.Inputs) { in.Ingress = []netip.Addr{{}} },
 		"192.168.0.2 is not inside network 10.0.0.0/16":          func(in *gateway.Inputs) { in.Address = netip.MustParseAddr("192.168.0.2") },
 		"the gateway has no list; build one with NewList":        func(in *gateway.Inputs) { in.List = gateway.List{} },
 		"the list does not mirror the tools image":               func(in *gateway.Inputs) { in.Tools.Digest = "sha256:" + strings.Repeat("f", 64) },

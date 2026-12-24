@@ -271,10 +271,7 @@ func TestValidate_TheNextHealthCheckListsAfreshAndReadsALoadBalancerDeletedSince
 
 func deleteIngressLoadBalancer(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	_, st := planeAndState(e)
-	lbs := st.LoadBalancers[controlplane.RoleIngress]
-	require.Len(t, lbs, 1, "the cluster's ingress load balancers")
-	require.NoError(t, e.Cloud.DeleteLoadBalancer(context.Background(), lbs[0].ID), "deleting the ingress load balancer")
+	require.NoError(t, e.Cloud.DeleteLoadBalancer(context.Background(), ingressLoadBalancer(e).ID), "deleting the ingress load balancer")
 }
 
 func TestValidate_ADedicatedServerNodeThatReadsUnhealthyInAHealthCheckHidesNoOtherResourcesVerdict(t *testing.T) {

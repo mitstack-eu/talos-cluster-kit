@@ -113,7 +113,11 @@ func cloudWorkersCreated(e *robotclustertest.Env) int {
 }
 
 func ingressLoadBalancer(e *robotclustertest.Env) controlplane.LoadBalancer {
-	return e.Cloud.OnlyLoadBalancer(e.T, e.Plane().RoleSelector(controlplane.RoleIngress))
+	return ingressIn(e, controlplane.GatewayLocation)
+}
+
+func ingressIn(e *robotclustertest.Env, loc string) controlplane.LoadBalancer {
+	return e.Cloud.LoadBalancerIn(e.T, e.Plane().RoleSelector(controlplane.RoleIngress), loc)
 }
 
 // eventsAbout is each event that holds part.
@@ -324,7 +328,10 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	before, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
-	image, ingress := workerImage(e), ingressLoadBalancer(e)
+	image, ingress := workerImage(e), map[string]controlplane.LoadBalancer{}
+	for _, loc := range controlplane.Locations {
+		ingress[loc] = ingressIn(e, loc)
+	}
 	withCloudPool("cpx32,cx43", "fsn1,nbg1", 2)(e)
 
 	upgrade, settled := e.Driven("upgrade")
@@ -332,14 +339,16 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
 	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
 	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
-	retargeted := ingressLoadBalancer(e)
-	assert.Equal(t, append(slices.Clone(ingress.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
-		"the ingress load balancer's label targets, which gain the Cloud pool's workers")
-	retargeted.TargetSelectors = ingress.TargetSelectors
-	assert.Equal(t, ingress, retargeted, "the ingress load balancer apart from its label targets")
-	delete(before, ingress.ID)
 	workers, after := cloudWorkers(e), e.Cloud.Resources()
-	delete(after, ingress.ID)
+	for loc, lb := range ingress {
+		retargeted := ingressIn(e, loc)
+		assert.Equal(t, append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
+			"the label targets of the ingress load balancer in %s, which gain the Cloud pool's workers", loc)
+		retargeted.TargetSelectors = lb.TargetSelectors
+		assert.Equal(t, lb, retargeted, "the ingress load balancer in %s apart from its label targets", loc)
+		delete(before, lb.ID)
+		delete(after, lb.ID)
+	}
 	var locations []string
 	for _, w := range workers {
 		locations = append(locations, w.Location)

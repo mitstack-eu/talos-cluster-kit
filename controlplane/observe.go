@@ -239,13 +239,15 @@ func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Netwo
 	return missing
 }
 
+// reachProblems names what keeps lb from serving as want. A public interface a person switched off is no problem here,
+// since the plane never switches it on and an upgrade would wait for ever, and Unhealthy names it.
 func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []string {
 	var missing []string
 	if lb.PrivateIPs[network.ID] == "" {
 		missing = append(missing, fmt.Sprintf("load balancer %d is not on network %d", lb.ID, network.ID))
 	}
-	if lb.PublicInterface != want.PublicInterface {
-		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is %s, want %s", lb.ID, onOff(lb.PublicInterface), onOff(want.PublicInterface)))
+	if lb.PublicInterface && !want.PublicInterface {
+		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is on, want off", lb.ID))
 	}
 	for _, s := range want.Services {
 		if !lb.serves(s.ListenPort) {
@@ -266,13 +268,6 @@ func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []st
 		}
 	}
 	return missing
-}
-
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
 }
 
 // EnrolmentDigest is the digest a node's enrolment is judged against, which the network carries as a label from the

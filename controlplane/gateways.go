@@ -22,11 +22,12 @@ import (
 
 // The causes a cluster reads unhealthy with, word for word as the catalogue type lists them under failures.
 const (
-	CauseSingleGateway      = "the cluster was built by an older release that cannot be upgraded in place; rebuild the cluster"
-	CauseGatewayDown        = "a gateway the block powered back on after an outage does not serve, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
-	CauseGatewayOverdue     = "a gateway runs past its deadline and the newest node report since its creation does not read it serving, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
-	CauseGatewayFailedAgain = "a gateway the block built from the same list to replace one that failed has failed too, so the block leaves it; read its console log, and upgrade to a release with a new list to replace it"
-	CauseEarlierGatewayDown = "a server the block powered back on after an outage does not serve; read its console log and replace it with an upgrade"
+	CauseSingleGateway       = "the cluster was built by an older release that cannot be upgraded in place; rebuild the cluster"
+	CauseGatewayDown         = "a gateway the block powered back on after an outage does not serve, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
+	CauseGatewayOverdue      = "a gateway runs past its deadline and the newest node report since its creation does not read it serving, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
+	CauseGatewayFailedAgain  = "a gateway the block built from the same list to replace one that failed has failed too, so the block leaves it; read its console log, and upgrade to a release with a new list to replace it"
+	CauseEarlierGatewayDown  = "a server the block powered back on after an outage does not serve; read its console log and replace it with an upgrade"
+	CauseIngressInterfaceOff = "an ingress load balancer's public interface is off, so no visitor reaches the cluster through it; turn it on in Hetzner's console"
 )
 
 // KeyGatewayUpgrade on the network names the list an upgrade replaces the gateways with, so a re-drive carries the
@@ -1055,7 +1056,26 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 	if cause, detail, err := p.runnerCacheDown(ctx); err != nil || cause != "" {
 		return cause, detail, err
 	}
-	return p.kubeletsUnverified(ctx)
+	if cause, detail, err := p.kubeletsUnverified(ctx); err != nil || cause != "" {
+		return cause, detail, err
+	}
+	// It comes last, since a person may have switched the interface off on purpose, and that must hide no other failure.
+	cause, detail = st.ingressInterfaceOff()
+	return cause, detail, nil
+}
+
+// ingressInterfaceOff names each ingress load balancer whose public interface is off, which only a person switches.
+func (st State) ingressInterfaceOff() (cause, detail string) {
+	var off []string
+	for _, loc := range Locations {
+		if lb, ok := st.LoadBalancerIn(RoleIngress, loc); ok && !lb.PublicInterface {
+			off = append(off, fmt.Sprintf("load balancer %d in %s", lb.ID, loc))
+		}
+	}
+	if len(off) == 0 {
+		return "", ""
+	}
+	return CauseIngressInterfaceOff, "the public interface is off on ingress " + strings.Join(off, " and ")
 }
 
 // unhealthy names a failed gateway's cause, with how its replacement stands or why the plane leaves it.

@@ -1154,30 +1154,35 @@ serving. With two of three deleted, it stops.
 ### Which public address a load balancer holds
 
 A Hetzner load balancer's public interface is the switch that lets it take
-traffic from the internet. The plane keeps it on for the ingress load balancers
-and turns it off on the API load balancer, which then serves only the private
-network. Hetzner still assigns the API load balancer a public IPv4 address.
+traffic from the internet. The plane creates each ingress load balancer with it
+on. It turns it off on the API load balancer, which then serves only the private
+network.
 
 The state `Plane.Read` returns holds each load balancer as a
-`controlplane.LoadBalancer`. Its field `AssignedPublicIPv4` is the IPv4 address
-Hetzner assigned it, whether or not its public interface is on, and
-`PublicInterface` says whether the interface is on. The plane reads them from
-`ipv4.ip` and `enabled` in the `public_net` object Hetzner's Cloud API returns.
+`controlplane.LoadBalancer`. Its field `AssignedPublicIPv4` is the public IPv4
+address Hetzner returns for it, and `PublicInterface` says whether the interface
+is on. The plane reads them from `ipv4.ip` and `enabled` in the `public_net`
+object Hetzner's Cloud API returns. It keeps the address whether or not the
+interface is on. That Hetzner still returns one while the interface is off is
+unproven on a real load balancer, for the API load balancer as for the others.
+
+When Hetzner returns an address for the API load balancer, a block reports it as
+a public address. Whether the load balancer answers there from the internet is
+untested, so the block leaves that answer to the platform's scan.
 
 A person can turn an ingress load balancer's public interface off in Hetzner's
-console. Its address then stays in `publicIpByLocation`, on every Ingress and in
-each gateway's port 80 rule, so visitors find it again once the interface is on.
-An Update still replaces every gateway. The plane never turns the interface on
-itself. `Plane.Problems` names the load balancer until a person does.
+console, and only a person turns it on again, because the plane never does.
+An Update finishes all the same. It replaces every gateway and gives each node
+the release's machine configuration. `Unhealthy` then names each such load
+balancer and its location with the cause `CauseIngressInterfaceOff`, until the
+interface is on.
 
-If Hetzner returned no address for such a load balancer, a new gateway could not
-be told it. An Update then refuses before it deletes the first gateway, naming
-the location. Whether Hetzner keeps returning the address while the interface is
-off is unproven on a real load balancer.
-
-Whether the API load balancer answers on its assigned address from the internet
-is untested, so a block reports it as a public address and leaves the answer to
-the platform's scan.
+As long as Hetzner returns the load balancer's address, that address stays in
+`publicIpByLocation`, on every Ingress and in each gateway's port 80 rule.
+Visitors then find it again once the interface is on. If Hetzner returned no
+address, a new gateway could not be told it. An Update would then refuse before
+it deletes the first gateway, naming the location. Which of the two happens on a
+real load balancer is unproven.
 
 ## How the gateways are kept
 
@@ -1375,6 +1380,10 @@ catalogue type lists each cause word for word.
 | `CauseGatewayOverdue` | Built from this release's list, running past its deadline, and not read serving by the newest node report since its creation | The plane replaces it |
 | `CauseGatewayFailedAgain` | A successor that failed from the same list as the gateway it replaced | The plane leaves it, and an upgrade to a release with a new list replaces it |
 | `CauseEarlierGatewayDown` | Built from an earlier list, and still down after its power-on | An upgrade replaces it |
+
+`CauseIngressInterfaceOff` names no gateway but an ingress load balancer
+[whose public interface is off](#which-public-address-a-load-balancer-holds). It
+comes last, so while another failure stands, `Unhealthy` names that one instead.
 
 Each node pulls through the gateways' mirrors with no fallback to a public
 registry, so a gateway built once nodes run keeps every image the cluster

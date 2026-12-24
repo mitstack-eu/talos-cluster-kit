@@ -11575,6 +11575,8 @@ Stop a run with Ctrl-C. It then first switches on what it had switched off, so
 let it end by itself. It does the same when its terminal closes. When a run is
 killed all the same, the next run with either flag first switches on what it
 left off, which it reads from `zone-outage-off.json` in the run's directory.
+That file is the one record of what the check switched off, so delete it by hand
+only once everything it names is on again in Hetzner or deleted there.
 
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
 the cluster is in `cmd/scratch-cluster/zoneoutageparts.go`.

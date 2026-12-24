@@ -431,22 +431,30 @@ func (z *zoneOutage) switchOff(ctx context.Context, off switchedOff) error {
 	return z.hc.Action.WaitFor(ctx, actions...)
 }
 
-// offPart is one thing the check switched off, with the call that switches it on again.
+// offPart is one thing the check switched off, with the read that tells whether it needs switching on and the call that
+// does it.
 type offPart struct {
-	what string
-	on   func(context.Context) (*hcloud.Action, error)
+	what  string
+	isOff func(context.Context) (bool, error)
+	on    func(context.Context) (*hcloud.Action, error)
 }
 
 func (z *zoneOutage) offParts(off switchedOff) []offPart {
 	var parts []offPart
 	for _, id := range off.Servers {
-		parts = append(parts, offPart{fmt.Sprintf("the server %d", id), func(ctx context.Context) (*hcloud.Action, error) {
+		parts = append(parts, offPart{fmt.Sprintf("the server %d", id), func(ctx context.Context) (bool, error) {
+			server, err := z.settledServer(ctx, id)
+			return server != nil && server.Status != hcloud.ServerStatusRunning, err
+		}, func(ctx context.Context) (*hcloud.Action, error) {
 			action, _, err := z.hc.Server.Poweron(ctx, &hcloud.Server{ID: id})
 			return action, err
 		}})
 	}
 	for _, id := range off.Entrances {
-		parts = append(parts, offPart{fmt.Sprintf("the public side of the load balancer %d", id), func(ctx context.Context) (*hcloud.Action, error) {
+		parts = append(parts, offPart{fmt.Sprintf("the public side of the load balancer %d", id), func(ctx context.Context) (bool, error) {
+			lb, err := z.settledBalancer(ctx, id)
+			return lb != nil && !lb.PublicNet.Enabled, err
+		}, func(ctx context.Context) (*hcloud.Action, error) {
 			action, _, err := z.hc.LoadBalancer.EnablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
 			return action, err
 		}})
@@ -454,18 +462,51 @@ func (z *zoneOutage) offParts(off switchedOff) []offPart {
 	return parts
 }
 
-// tryOn asks for every part at once and returns those that did not come on, with why. One that Hetzner no longer holds
-// has nothing to switch on.
+// stillRunning asks for the actions a part must end first, since one being switched off reads on until its action ends.
+var stillRunning = hcloud.ActionListOpts{Status: []hcloud.ActionStatus{hcloud.ActionStatusRunning}}
+
+// settledServer reads the server once no action runs on it, and is nil when Hetzner no longer holds it.
+func (z *zoneOutage) settledServer(ctx context.Context, id int64) (*hcloud.Server, error) {
+	running, err := z.hc.Server.Action.AllFor(ctx, &hcloud.Server{ID: id}, stillRunning)
+	if err == nil {
+		err = z.hc.Action.WaitFor(ctx, running...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	server, _, err := z.hc.Server.GetByID(ctx, id)
+	return server, err
+}
+
+// settledBalancer reads the load balancer once no action runs on it, and is nil when Hetzner no longer holds it.
+func (z *zoneOutage) settledBalancer(ctx context.Context, id int64) (*hcloud.LoadBalancer, error) {
+	running, err := z.hc.LoadBalancer.Action.AllFor(ctx, &hcloud.LoadBalancer{ID: id}, stillRunning)
+	if err == nil {
+		err = z.hc.Action.WaitFor(ctx, running...)
+	}
+	if err != nil {
+		return nil, err
+	}
+	lb, _, err := z.hc.LoadBalancer.GetByID(ctx, id)
+	return lb, err
+}
+
+// tryOn asks for every part that is off at once and returns those that did not come on, with why. One that Hetzner no
+// longer holds has nothing to switch on.
 func (z *zoneOutage) tryOn(ctx context.Context, parts []offPart) ([]offPart, error) {
 	actions, errs := make([]*hcloud.Action, len(parts)), make([]error, len(parts))
 	for i, part := range parts {
-		actions[i], errs[i] = part.on(ctx)
+		off, err := part.isOff(ctx)
+		if off && err == nil {
+			actions[i], err = part.on(ctx)
+		}
+		errs[i] = err
 	}
 	var left []offPart
 	var failures []error
 	for i, part := range parts {
 		err := errs[i]
-		if err == nil {
+		if err == nil && actions[i] != nil {
 			err = z.hc.Action.WaitFor(ctx, actions[i])
 		}
 		if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeNotFound) {

@@ -547,6 +547,17 @@ of its own, so the command below enters its folder from the kit's root:
 cd cmd/scratch-cluster && go test -count=1 -run 'Attack|Bypass|Guard|Capture|Tunnel|WorkloadNodes' .
 ```
 
+`cmd/scratch-cluster/podsecurity_test.go` tests the scratch run's
+`-pod-security-rules` check against a small stand-in for the cluster's API,
+which refuses in the words the real rules use. It covers both sides of the
+update that brings the rules, and each way the check must fail. No test runs the
+check against a cluster, so the scratch run is what shows the app that keeps
+running and the README's commands over a real cluster's repository:
+
+```bash
+cd cmd/scratch-cluster && go test -count=1 -run 'Update|Rule|Applications|AccessAs' .
+```
+
 The attack's packet capture, step 8 of the README section linked above, runs
 two pods on one node. A copy is a pod running a block's own code, and its
 token is the service account token it shows the guard. The tunnel pod runs as

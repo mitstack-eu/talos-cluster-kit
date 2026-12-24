@@ -1042,21 +1042,26 @@ API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
 
 - A worker's API endpoint is the name `kubernetes-api.mitstack.internal`. Its
   configuration gives that name four addresses, the load balancer's and each
-  control-plane node's. KubePrism, the API proxy Talos runs on each node, tries
-  every one of them, and the kubelet and Cilium reach the API through that
-  proxy.
+  control-plane node's. The kubelet and Cilium reach the API through KubePrism,
+  the API proxy Talos runs on each node. By its source, KubePrism tries the
+  name's addresses in turn for each new connection. So a new connection waits
+  about four seconds on a load balancer that does not answer before it tries a
+  node. No failover has measured that yet.
 - A control-plane node keeps the load balancer's address as its endpoint. Its
   proxy also tries the API server on the node itself.
 - Each API server's certificate names all four addresses.
 
 A cluster built before the addresses were fixed keeps the address each node
-has. The rollout Job hands a running worker the control-plane nodes' own
-addresses beside the fixed ones, with no reinstall. Such a cluster may hold a
-fixed address on another server or load balancer. On every cluster the plane
-therefore creates a new control-plane node stopped and off the network. It
-reads which server or load balancer of the project holds the address, and joins
-the node at an address Hetzner picks when one does. An event then names the holder. The new node boots only once it
-has its address.
+has. The rollout Job hands each running node the control-plane nodes' own
+addresses beside the fixed ones, with no reinstall. The Job that builds the
+autoscaler's worker image runs only once every node has them, and reads them
+from a control-plane node, so a later worker boots with them.
+
+Such a cluster may hold a fixed address on another server or load balancer. On
+every cluster the plane therefore creates a new control-plane node stopped and
+off the network. It reads which server or load balancer of the project holds
+the address, and joins the node at an address Hetzner picks when one does. An
+event then names the holder. The new node boots only once it has its address.
 
 ### How a cluster that never enrolled takes a new release
 
@@ -1886,7 +1891,7 @@ release, never whether a keeper's pod runs:
 | Part | Where it runs | When it acts |
 |---|---|---|
 | The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and asks the platform for a call, which moves the route |
-| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the three cases below. No failover has measured it yet |
+| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
 
 The route keeper exists because a block's program may itself run on the cluster
 that lost its way out, and then reaches Hetzner no more. A gateway that still
@@ -1914,14 +1919,18 @@ answers, in location order:
   route, so a move deletes the old one first. When the add then fails, the next
   check adds the route at once.
 
-Three cases add to the keeper's minute:
+Four cases add to the keeper's minute:
 
 - The gateway still runs but lost its own way out. The open connection then
   stands, so the keeper notices only at its next check, up to 75 seconds later.
-- The keeper that last moved the route is lost too. Its lock stands for 30
-  seconds more.
+- The pod that last moved the route no longer runs, because its node is lost or
+  an upgrade replaced it. Its Lease stays behind, and another keeper waits 30
+  seconds from when it first sees that Lease, however old the Lease is.
 - Something else moved the route shortly before. A keeper reads the network
   every two minutes, so it can watch the earlier gateway for that long.
+- Hetzner refuses a call because the project's hourly limit is spent. The
+  keeper then sends nothing for 10 seconds, twice as long after each further
+  refusal up to 10 minutes, or until the time Hetzner gives when that is sooner.
 
 A keeper judges the gateway from its own node. When the private network breaks
 between two locations only, the keepers in them can disagree, and each can move

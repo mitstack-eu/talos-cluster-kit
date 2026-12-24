@@ -186,6 +186,7 @@ func TestCI_GoSuitesJobVetsEachNestedModuleAndTestsEachButTheRobotClusterModuleF
 		robotClusterDir:       {"go vet ./..."},
 		"cmd/scratch-cluster": {"go vet ./...", "go test -race ./..."},
 		"cmd/egress-report":   {"go vet ./...", "go test -race ./..."},
+		"cmd/run-with-lease":  {"go vet ./...", "go test -race ./..."},
 	} {
 		for _, run := range runs {
 			at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == run && s.WorkingDirectory == dir })

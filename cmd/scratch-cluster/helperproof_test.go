@@ -340,7 +340,8 @@ func (r *rescueStandIn) assertNothingLeft(ctx context.Context, t *testing.T, fak
 	for _, key := range fake.Keys() {
 		assert.NotEqual(t, target.Name+"-rescue", key.Name, "the step's rescue key is deleted from Robot")
 	}
-	assert.True(t, robotcluster.HoldsWorkerRules(fake.Firewall(proofServer), target.Firewall), "Robot's firewall holds the worker's rules again, without the rescue window")
+	assert.True(t, robotcluster.HoldsWorkerRules(fake.Firewall(proofServer), target.Firewall), "Robot's firewall holds the worker's rules again")
+	assert.ElementsMatch(t, target.Firewall.Input, fake.Firewall(proofServer).Input, "Robot's firewall admits only what the worker's rules do, so the rescue window is closed")
 	assert.ErrorIs(t, takeErr, mailbox.ErrMissing, "the mailbox is closed on the stand-in")
 }
 

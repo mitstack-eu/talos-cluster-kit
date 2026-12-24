@@ -33,7 +33,6 @@ const (
 )
 
 // brokenRules holds, for each policy that denies an update, a change that takes an object it admits to one it refuses.
-// A change to a pod reaches a controller through its template.
 var brokenRules = []struct {
 	name, policy string
 	kinds        []string
@@ -236,7 +235,7 @@ func startAdmission(t *testing.T) *admission {
 	c.admin(t, nil, "wait", "--for=condition=Established", "--timeout=2m", "crd", "--all")
 	c.admin(t, nil, "create", "namespace", judgedNamespace)
 	c.admin(t, nil, "create", "serviceaccount", "default", "-n", judgedNamespace)
-	// The second controller fills the ClusterRoles that Kyverno's own aggregate.
+	// The second controller fills Kyverno's aggregated ClusterRoles.
 	c.collector = c.start(t, "garbage-collector", talosImage(t, "registry.k8s.io/kube-controller-manager"),
 		[]string{"-v", c.keys + ":/keys:ro", "--entrypoint", "/usr/local/bin/kube-controller-manager"},
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--controllers=garbage-collector-controller,clusterrole-aggregation-controller",
@@ -270,7 +269,6 @@ func (c *admission) startKyverno(t *testing.T, rendered []byte) *followedContain
 	return c.start(t, "kyverno", testutil.Field(t, container, "image").(string), args, flags...)
 }
 
-// start runs image beside the API server until the test ends and follows what it prints.
 func (c *admission) start(t *testing.T, name, image string, dockerArgs []string, args ...string) *followedContainer {
 	t.Helper()
 	container := c.etcd + "-" + name
@@ -312,7 +310,6 @@ func (c *admission) apply(t *testing.T, policies []byte) {
 	}
 }
 
-// dryRun asks the API server to create or replace object without storing it.
 func (c *admission) dryRun(t *testing.T, verb string, object map[string]any) (string, error) {
 	t.Helper()
 	out, err := c.adminCommand(jsonOf(t, object), verb, "--dry-run=server", "-f", "-").CombinedOutput()
@@ -336,7 +333,6 @@ func (c *admission) stored(t *testing.T, kind, name string) map[string]any {
 	return object
 }
 
-// awaitGone waits until the API server no longer holds the object.
 func (c *admission) awaitGone(t *testing.T, kind, name string) {
 	t.Helper()
 	gone := func() bool {

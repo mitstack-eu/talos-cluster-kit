@@ -2660,6 +2660,13 @@ explains.
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
 
+A pod that breaks several rules may be refused with only some of them named.
+Kyverno puts policies that skip different namespaces in separate webhooks, as
+`groupBySelectors` in its
+[`validating.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/controllers/webhook/validating.go)
+does, and the API server passes on the refusal of one webhook. The next attempt
+names a rule that is still broken.
+
 Every Kyverno policy the kit ships is a `ValidatingPolicy`, an
 `ImageValidatingPolicy` or a `GeneratingPolicy`, all kinds of the
 `policies.kyverno.io` API. Kyverno v1.20.0
@@ -2810,12 +2817,12 @@ subresources.
 
 The first policy of the registry rule, the digest rule or the privileged pod
 rule names only `pods` in its resource rule. Kyverno copies such a pod policy
-onto the pod template of the controllers that make pods, so it refuses a
-Deployment, StatefulSet, DaemonSet, Job or CronJob at its creation. A
-ReplicaSet is refused only through the pods it makes, because `resourceFilters`
-in Kyverno's own configuration leaves every ReplicaSet out of admission.
-Kyverno calls this copy autogen. It copies a policy only when
-`CanAutoGen` in its
+onto the pod template of the controllers that make pods, and calls this copy
+autogen. It therefore refuses a Deployment, StatefulSet, DaemonSet, Job or
+CronJob at its creation. A ReplicaSet passes, and only its pods are refused,
+because `resourceFilters` in Kyverno's own configuration leaves every
+ReplicaSet out of admission. Kyverno copies a policy only when `CanAutoGen` in
+its
 [`support.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/cel/autogen/support.go)
 accepts the rule. Kyverno v1.19.1, the release the kit ran before v1.20.0,
 accepted only a rule whose one resource is `pods`. Had the first policy also
@@ -2867,7 +2874,7 @@ registries, set no limits or mount a host path. `traefik`, `cert-manager`,
 platform.
 
 `mitstack-disallow-privileged-pods`, the privileged pod rule, judges those six
-namespaces, because nothing the kit runs there needs a right it refuses. Two
+namespaces, because nothing the kit runs there needs a right it refuses. Three
 kinds of pod there are made by a program rather than stated in the kit's files:
 
 - The local path provisioner's helper pod mounts a host path, which the rule
@@ -2875,18 +2882,25 @@ kinds of pod there are made by a program rather than stated in the kit's files:
   [`provisioner.go`](https://github.com/rancher/local-path-provisioner/blob/v0.0.37/provisioner.go)
   adds no security context and no host namespace to the pod template the kit
   gives it.
-- Harbor's Postgres pods come from the CloudNativePG operator.
+- Harbor's Postgres pods come from the CloudNativePG operator, and so do the
+  pods of the Jobs that create the database and add an instance to it.
   `GetSecurityContext` in its
   [`containers.go`](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/pkg/specs/containers.go)
   sets `Privileged` to false and drops every capability.
+- The solver pod that answers the challenge for Harbor's certificate comes from
+  cert-manager. `buildDefaultPod` in its
+  [`pod.go`](https://github.com/cert-manager/cert-manager/blob/v1.21.2/pkg/issuer/acme/http/pod.go)
+  drops every capability.
 
 `TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodWithRightsOverItsServer`
-in `apiserver_podsecurity_test.go` creates the kit's own workloads in each of
-the six, beside a pod that breaks the rule and is refused.
+in `apiserver_podsecurity_test.go` asks a real API server to create the kit's
+own workloads in each of the six, and to refuse a pod there that breaks the
+rule.
 
 `mitstack-runners` exists only on a cluster with
 [runner services](docs/runner-services.md). Such a cluster runs a variant of
-each of these four policies that skips it too, under the policy's usual name. No
+the host path, resource limits, registry and privileged pod policies that skips
+it too, each under the policy's usual name. No
 namespace of an app, including the control plane's own app, is in this list.
 Neither is `mitstack-admission-probe`, where the node report tries its refused
 fixtures, as [the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
@@ -3406,8 +3420,9 @@ mutual TLS, and `kube-system`, `istio-system` and `kyverno` stay outside it.
 The report calls a target, a busybox `httpd` in namespace
 `mitstack-mesh-probe`. That is an ordinary app namespace, inside the mesh and
 under Kyverno's label, mesh and strict mutual TLS policies and
-`mitstack-default-deny`. The four pod policies judge it like any app, and
-admit its busybox image because the registry policy names that exact reference.
+`mitstack-default-deny`. The host path, resource limits, registry and
+privileged pod policies judge it like any app. The registry policy admits its
+busybox image because it names that exact reference.
 The target answers
 `mitstack-mesh-probe answered` on port 8080. It runs the busybox image the
 local path provisioner already runs, by the same digest, so it adds no image to
@@ -6537,15 +6552,15 @@ held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
 that signer list and the seeds' keys, the builder takes 29,929 bytes, 29,941
-when its apps run on workers, 30,557 on a cluster that hosts the platform and
+when its apps run on workers, 30,553 on a cluster that hosts the platform and
 30,565 when it does both. The lease job, its empty Secret and the address of
-its served right over finished Jobs add about 350 bytes, or about 440 on a
+its served right over finished Jobs add about 350 bytes, or about 430 on a
 cluster that hosts the platform, so the largest builder, on a cluster that does
-both, takes 31,001, which leaves 743 bytes before the 1,024-byte reserve.
+both, takes 30,997, which leaves 747 bytes before the 1,024-byte reserve.
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,400 bytes,
 or about 30,975 on a cluster that hosts the platform. Test processes have read
-that second size at 30,971 to 30,979 bytes, so it leaves at least 1,789 of
+that second size at 30,971 to 30,983 bytes, so it leaves at least 1,785 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
 builder takes about 27,200 and 27,900 bytes. Those two sizes move by up to
@@ -7244,17 +7259,26 @@ names the test that runs a handover through a real API server.
 
 ### What to check before a running cluster takes the pod-security rules
 
-This check is for whoever runs the Update that first gives a running cluster
-two rules. One says
+An [Update](#how-an-update-reaches-each-nodes-configuration) moves a running
+cluster onto a newer release. This check is for whoever runs the Update that
+first gives a cluster two rules. One says
 [who may set a namespace's Pod Security level](#who-may-set-a-namespaces-pod-security-level).
 The other is the policy `mitstack-disallow-privileged-pods`.
 
 Neither rule stops a pod that already runs, and you can still scale down or
 delete its Deployment. After the Update, though, Kyverno refuses each new pod
 that breaks the pod rule. It also refuses each new controller whose pods would
-break the rule, and each change to a controller's pods that leaves them breaking
-it, except for a ReplicaSet, whose pods it refuses instead. Such an app can neither deploy nor start a pod again, also after a restart
-or the loss of its server. The label rule leaves each label as it finds it.
+break the rule, and each change to a controller's pod spec that leaves it
+breaking the rule. A ReplicaSet is the exception, because Kyverno refuses only
+the pods it makes. An app whose pods break the rule can therefore neither deploy
+nor start a pod again, also after the loss of its server.
+
+Do not restart such an app before its setting is gone. Kyverno admits
+`kubectl rollout restart`, because that changes no pod spec, but it refuses the
+new pods. Kubernetes may already have stopped running pods to replace them, and
+those do not come back. A running pod that breaks the rule also takes no debug
+container, not even one without extra rights. The label rule leaves each label
+as it finds it.
 
 Before the Update, the check names each pod and controller that breaks the pod
 rule, and each Pod Security label that differs from what the repository states.
@@ -7262,7 +7286,10 @@ rule, and each Pod Security label that differs from what the repository states.
 Run it in a checkout of the cluster repository's `main` branch, with `kubectl`
 pointed at the cluster. It needs `jq`, and an account that may get and list
 namespaces, pods, the controllers that make pods and Kyverno's policies. It
-reads only, and changes nothing on the cluster:
+stops and names the file if a YAML or JSON file under `cluster/` or
+`components/` is no Kubernetes object, such as a chart's values. Such a file
+states no namespace, so move it out of both directories in this checkout and
+run the check again. The check reads only, and changes nothing on the cluster:
 
 ```bash
 (
@@ -7280,12 +7307,12 @@ reads only, and changes nothing on the cluster:
       | from_entries;
     ($stated | levels) as $stated | $held | levels | to_entries[]
     | .key as $name | .value as $now | ($stated[$name] // {}) as $want
-    | ($now + $want | keys[]) as $label | select($now[$label] != $want[$label])
-    | "Namespace \($name): \($label) is \($now[$label] // "nothing"), and the repository states \($want[$label] // "nothing")"'
+    | ($now + $want | keys[]) as $key | select($now[$key] != $want[$key])
+    | "Namespace \($name): \($key) is \($now[$key] // "nothing"), and the repository states \($want[$key] // "nothing")"'
 
   jq -r --slurpfile policies "$dir/policies.json" '
-    [$policies[0].items[].spec.matchConstraints.namespaceSelector.matchExpressions[0].values] as [$label, $hostPath]
-    | ($label + ($hostPath | map(select(. == "mitstack-runners")))) as $skipped
+    [$policies[0].items[].spec.matchConstraints.namespaceSelector.matchExpressions[0].values] as [$system, $hostPath]
+    | ($system + ($hostPath | map(select(. == "mitstack-runners")))) as $skipped
     | .items[] | select(.metadata.namespace | IN($skipped[]) | not)
     | select(any(.metadata.ownerReferences[]?; .kind | IN("Deployment", "CronJob")) or (.status.phase? | IN("Succeeded", "Failed")) | not)
     | (.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec) as $pod

@@ -324,7 +324,7 @@ func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
 	}
 	mounted := filepath.Join(t.TempDir(), "config")
 	require.NoError(t, os.WriteFile(mounted, []byte(mountedTalosconfig), 0o400))
-	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5", "TALOSCONFIG=" + mounted}
+	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5", "DRAIN_WAIT_SECONDS=7", "TALOSCONFIG=" + mounted}
 	return c
 }
 
@@ -360,13 +360,13 @@ func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 }
 
 // runZone runs the script of the rollout of zone with the environment its Job gives it, but the shorter
-// NODE_WAIT_SECONDS of the cluster's.
+// NODE_WAIT_SECONDS and DRAIN_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
 	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "DRAIN_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS", "FORWARD_LOGS",
 		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
@@ -734,13 +734,17 @@ func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoAppl
 	}
 }
 
+// slowestStop is the longest a pod on a cluster may ask to end the work it holds, plus the pause before it is told to stop.
+const slowestStop = 360 + 10
+
 func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttemptAndFailsTheJobPastIt(t *testing.T) {
 	script, err := os.ReadFile("scripts/apply-machine-config.sh")
 	require.NoError(t, err)
 	bounded := func(wait string) int {
 		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
 	}
-	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
+	nodeCalls, drains, upgradeCalls := bounded("node_wait"), bounded("drain_wait"), bounded("upgrade_wait")
+	assert.Equal(t, 1, drains, "the script's calls bounded by DRAIN_WAIT_SECONDS, the one drain it makes of a node")
 	require.GreaterOrEqual(t, nodeCalls, 12, "the script's calls bounded by NODE_WAIT_SECONDS, at least the twelve it makes at a node")
 	require.GreaterOrEqual(t, upgradeCalls, 3, "the script's calls bounded by UPGRADE_WAIT_SECONDS, at least the three it makes at a node")
 	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
@@ -759,10 +763,11 @@ func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNode
 			require.NoError(t, err)
 			job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
 			env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+			node, drain, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["DRAIN_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+			assert.Greater(t, drain, slowestStop+60, "a drain of a node whose pod asks for a long time to stop, with time left to evict it")
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+upgradeCalls*upgrade)),
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+drains*drain+upgradeCalls*upgrade)),
 				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops, outlasting every bounded call at each node so a call the script gains raises it")
 		})
 	}
@@ -1062,7 +1067,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 	osWait := "kubectl wait --for=jsonpath={.status.nodeInfo.osImage}=Talos (" + talos + ") --timeout=900s node/"
 	drain := func(name string) string {
 		return "kubectl --kubeconfig <admin> drain " + name +
-			" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=mitstack.dev/rollout!=machine-config --timeout=5s"
+			" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=mitstack.dev/rollout!=machine-config --timeout=7s"
 	}
 	mark := func(name string) string {
 		return "kubectl --kubeconfig <admin> annotate --overwrite node/" + name + " mitstack.dev/upgrading-talos=" + talos

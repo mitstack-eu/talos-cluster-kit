@@ -26,6 +26,9 @@ func RunCommand(ctx context.Context, stdin []byte, name string, args ...string) 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if limit := ctx.Err(); limit != nil {
+			err = fmt.Errorf("%w: %w", limit, err)
+		}
 		return nil, fmt.Errorf("%s %s: %w: %s", name, args[0], err, firstLine(stderr.String()))
 	}
 	return out, nil

@@ -32,9 +32,11 @@ const (
 	clusterCallLimit    = time.Minute
 	// A refresh the cluster always refuses must not hold back every later signal.
 	refreshTries = 3
-	// Argo CD's own timed read finds a commit in this time, so refreshing every Application more often finds none sooner.
+	// Argo CD's own timed read finds a commit within this time, so refreshing every Application more often gains little.
 	fullRefreshGap    = 3 * time.Minute
 	signalLineLimit   = 1 << 20
+	refusalLimit      = 512
+	eventStream       = "text/event-stream"
 	refreshAnnotation = "argocd.argoproj.io/refresh"
 )
 
@@ -62,15 +64,17 @@ type PushFollow struct {
 	// lastID is the last signal applied or passed over, which the platform replays from.
 	lastID              string
 	lastHeard, lastFull time.Time
-	failedTries         int
+	// failing is the refresh that failed last, and failedTries how many streams in a row it failed on.
+	failing     string
+	failedTries int
 }
 
 type commitSignal struct {
 	id, event, data string
 }
 
-// Step applies the signals of one stream, after a refresh of every Application when no id says what to replay. An id
-// moves on only once its signal is applied or passed over, so the next stream repeats a refresh that failed.
+// Step applies the signals of one stream, after a refresh of every Application, at most one in fullRefreshGap, when no
+// id says what to replay. The next stream makes up for a refresh that failed, from the last id or by refreshing them all.
 func (f *PushFollow) Step(ctx context.Context) error {
 	if f.Now().Sub(f.lastHeard) > signalsKept {
 		f.lastID = ""
@@ -80,8 +84,8 @@ func (f *PushFollow) Step(ctx context.Context) error {
 	silence := time.AfterFunc(f.Silence, func() { end(errSilent) })
 	defer silence.Stop()
 	err := f.follow(ctx, streamCtx, silence)
-	if errors.Is(context.Cause(streamCtx), errSilent) {
-		return fmt.Errorf("%w for %s", errSilent, f.Silence)
+	if err != nil && errors.Is(context.Cause(streamCtx), errSilent) {
+		return fmt.Errorf("%w for %s: %w", errSilent, f.Silence, err)
 	}
 	return err
 }
@@ -134,6 +138,10 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 			if err != nil {
 				f.logf("passed over signal %s: %v", next.id, err)
 			} else if err := apply("signal "+next.id+" for "+repository, repository); err != nil {
+				if f.lastID == "" {
+					// The platform replays nothing to a stream that names no id.
+					f.lastFull = time.Time{}
+				}
 				return err
 			}
 			f.lastID = next.id
@@ -156,7 +164,7 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 		return nil, err
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
-	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Accept", eventStream)
 	if f.lastID != "" {
 		req.Header.Set("Last-Event-ID", f.lastID)
 	}
@@ -164,14 +172,19 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, fmt.Errorf("opening the signal stream: %w", err)
 	}
-	if resp.StatusCode == http.StatusOK {
+	contentType := resp.Header.Get("Content-Type")
+	if resp.StatusCode == http.StatusOK && strings.HasPrefix(contentType, eventStream) {
 		return resp.Body, nil
 	}
-	_ = resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode == http.StatusOK {
+		return nil, fmt.Errorf("the signal stream answered with content type %q, which is no event stream", contentType)
+	}
 	if resp.StatusCode == http.StatusBadRequest {
 		f.lastID, f.lastFull = "", time.Time{}
 	}
-	return nil, fmt.Errorf("the signal stream answered %d", resp.StatusCode)
+	reason, _ := io.ReadAll(io.LimitReader(resp.Body, refusalLimit))
+	return nil, fmt.Errorf("the signal stream answered %d: %s", resp.StatusCode, strings.Join(strings.Fields(string(reason)), " "))
 }
 
 func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
@@ -179,6 +192,9 @@ func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
 	if err == nil {
 		f.failedTries = 0
 		return nil
+	}
+	if what != f.failing {
+		f.failing, f.failedTries = what, 0
 	}
 	if f.failedTries++; f.failedTries < refreshTries {
 		return fmt.Errorf("%s: %w", what, err)

@@ -51,7 +51,7 @@ func (k KubectlCluster) Applications(ctx context.Context) (map[string][]string, 
 	return repositories, nil
 }
 
-// Refresh runs one kubectl for each name, since one that names several stops at the first refusal.
+// Refresh runs one kubectl for each name, so that each has a time limit of its own however many a cluster holds.
 func (k KubectlCluster) Refresh(ctx context.Context, names []string) error {
 	var refused []error
 	for _, name := range names {
@@ -62,7 +62,7 @@ func (k KubectlCluster) Refresh(ctx context.Context, names []string) error {
 	return errors.Join(refused...)
 }
 
-// refreshOne sets the annotation without --overwrite, so it fails on a refresh someone asked for since the list.
+// refreshOne sets the annotation without --overwrite, so it fails on a hard refresh someone asked for since the list.
 func (k KubectlCluster) refreshOne(ctx context.Context, name string) error {
 	ctx, cancel := context.WithTimeout(ctx, clusterCallLimit)
 	defer cancel()

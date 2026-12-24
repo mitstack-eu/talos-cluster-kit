@@ -498,7 +498,7 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	testutil.Golden(t, filepath.Join("testdata", "golden", "healthy-body.json"), posted.raw)
 	assert.Equal(t, "Bearer report-token-fixture", posted.authorization)
 	assert.Equal(t, "sub_0123456789ab", posted.body["subscriptionId"])
-	assert.Equal(t, readJSON(t, "testdata", "golden", "nodes.json"), posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "nodes.json"), posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, whether the node is unschedulable, and the Talos extensions its labels name")
 	assert.Equal(t, []any{}, posted.body["ingresses"], "a cluster with no Ingress reports an empty list")
 	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "each Application names the revision Argo CD compared it against or null and its last sync's phase with the message cut to 256 characters, and a Secret is among the applied objects, each with its identity, sync and health alone, while a Healthy CronJob's message, which says its last run failed, stays")
 	wantCalls := []string{
@@ -1942,21 +1942,6 @@ func TestReport_ReadsEachNodesTokenExpirationAndKubeletAuthorityFromItsKubeSyste
 	off := "false"
 	assert.Equal(t, []*report.APIServer{{ServiceAccountExtendTokenExpiration: &off, KubeletCertificateAuthority: true}, {}, nil},
 		[]*report.APIServer{versions[0].APIServer, versions[1].APIServer, versions[2].APIServer}, "the reader carries each node's API server")
-}
-
-func TestReport_NamesEachNodesTalosExtensionsFromTheLabelsTalosWritesAndNoneOnANodeWithout(t *testing.T) {
-	_, posted, out, err := runReport(t, kubectlWith(nodesRead,
-		`jq '.items[1].metadata.labels += {"extensions.talos.dev/crun": "1.23", "extensions.talos.dev/schematic": "a1b2c3"}' testdata/nodes.json`))
-
-	require.NoError(t, err, out)
-	versions, err := report.Read{Body: posted.raw}.NodeVersions()
-	require.NoError(t, err)
-	got := map[string][]string{}
-	for _, node := range versions {
-		got[node.Name] = node.Extensions
-	}
-	assert.Equal(t, map[string][]string{"poc-talos4-cp1": {}, "poc-talos4-cp2": {"crun", "schematic"}, "poc-talos4-cp3": {}}, got,
-		"no other label is an extension, and a node with none reads an empty list, where nil means the report read none")
 }
 
 func databasePod(t *testing.T, namespace, name string, labels map[string]any, ip string, manager instanceManager) map[string]any {

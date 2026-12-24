@@ -171,8 +171,6 @@ type LoadBalancer struct {
 	Name, Location  string
 	Labels          map[string]string
 	PublicInterface bool
-	// PublicIPv4 is the address the load balancer serves from the internet, empty while its public interface is off.
-	PublicIPv4 string
 	// AssignedPublicIPv4 is the IPv4 address Hetzner assigned the load balancer, whether or not its public interface is on.
 	AssignedPublicIPv4 string
 	PrivateIPs         map[int64]string
@@ -962,9 +960,6 @@ func loadBalancerFromHcloud(lb *hcloud.LoadBalancer) LoadBalancer {
 	}
 	if lb.PublicNet.IPv4.IP != nil {
 		out.AssignedPublicIPv4 = lb.PublicNet.IPv4.IP.String()
-	}
-	if lb.PublicNet.Enabled {
-		out.PublicIPv4 = out.AssignedPublicIPv4
 	}
 	for _, pn := range lb.PrivateNet {
 		if pn.Network != nil && pn.IP != nil {

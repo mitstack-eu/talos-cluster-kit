@@ -1159,18 +1159,25 @@ and turns it off on the API load balancer, which then serves only the private
 network. Hetzner still assigns the API load balancer a public IPv4 address.
 
 The state `Plane.Read` returns holds each load balancer as a
-`controlplane.LoadBalancer` with two fields for that address:
+`controlplane.LoadBalancer`. Its field `AssignedPublicIPv4` is the IPv4 address
+Hetzner assigned it, whether or not its public interface is on, and
+`PublicInterface` says whether the interface is on. The plane reads them from
+`ipv4.ip` and `enabled` in the `public_net` object Hetzner's Cloud API returns.
 
-| Field | What it holds | Who reads it |
-|---|---|---|
-| `PublicIPv4` | The address the load balancer serves from the internet, and "" while its public interface is off | `State.IngressAddresses`, and so `publicIpByLocation` and Traefik's published address |
-| `AssignedPublicIPv4` | The IPv4 address Hetzner assigned the load balancer, whether or not its public interface is on | A block that reports every public address its cluster holds, so the platform can scan each one |
+A person can turn an ingress load balancer's public interface off in Hetzner's
+console. Its address then stays in `publicIpByLocation`, on every Ingress and in
+each gateway's port 80 rule, so visitors find it again once the interface is on.
+An Update still replaces every gateway. The plane never turns the interface on
+itself. `Plane.Problems` names the load balancer until a person does.
 
-The plane reads both from the `public_net` object Hetzner's Cloud API returns.
-The address comes from `ipv4.ip`, and the plane copies it into `PublicIPv4`
-only when `enabled` is true. Whether the API load balancer answers on its
-assigned address from the internet is untested, so a block reports it as a
-public address and leaves the answer to the platform's scan.
+If Hetzner returned no address for such a load balancer, a new gateway could not
+be told it. An Update then refuses before it deletes the first gateway, naming
+the location. Whether Hetzner keeps returning the address while the interface is
+off is unproven on a real load balancer.
+
+Whether the API load balancer answers on its assigned address from the internet
+is untested, so a block reports it as a public address and leaves the answer to
+the platform's scan.
 
 ## How the gateways are kept
 

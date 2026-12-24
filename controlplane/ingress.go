@@ -195,7 +195,7 @@ func (p Plane) ingressPublicAddresses(st State, network Network) ([]netip.Addr, 
 		if !ok {
 			continue
 		}
-		address, err := netip.ParseAddr(lb.PublicIPv4)
+		address, err := netip.ParseAddr(lb.AssignedPublicIPv4)
 		if err != nil {
 			return nil, fmt.Errorf("the ingress load balancer in %s has no public address: %w", loc, err)
 		}
@@ -214,12 +214,13 @@ func (st State) openIngressLocations() []string {
 }
 
 // IngressAddresses is the one source of the public addresses visitors reach the cluster at, each under its location: the
-// first location's always, empty while the state holds none, and another's once its load balancer is open.
+// first location's always, empty while the state holds none, and another's once its load balancer is open. One whose
+// public interface is off keeps its address, since visitors' DNS still names it once it is on again.
 func (st State) IngressAddresses() map[string]string {
 	out := map[string]string{}
 	for _, loc := range st.openIngressLocations() {
 		lb, _ := st.LoadBalancerIn(RoleIngress, loc)
-		out[loc] = lb.PublicIPv4
+		out[loc] = lb.AssignedPublicIPv4
 	}
 	return out
 }

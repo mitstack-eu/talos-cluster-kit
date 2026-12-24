@@ -75,6 +75,11 @@ func TestJudgeSetupJobs_ReportsAJobInTheRepositoryThatNeverStarted(t *testing.T)
 	assert.Contains(t, err.Error(), "Events for about an hour", "the reason a sync older than that reads the same")
 }
 
+func TestEngineJobs_AreTheKitsOwn(t *testing.T) {
+	assert.Equal(t, components.HarborEngineRegisterJob, engineRegisterJob)
+	assert.Equal(t, components.HarborEngineSettleJob, engineSettleJob)
+}
+
 // harborCalls records what checkHarbor asked of GitHub, the cluster and Scaleway.
 type harborCalls struct {
 	judged       []string

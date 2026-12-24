@@ -443,3 +443,21 @@ func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwo
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
 	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 }
+
+func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgents(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := lacksWorkerInNbg1(t)
+	e.Instances = []string{"istiod"}
+	earlier := istioMinors(t, pinned, -1)
+	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
+	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+	reportAMinuteOn(e)
+	e.EnsureOrWait("the subscribe that commits istiod")
+	progressAMinute(e)
+
+	obs := e.Observe()
+
+	assert.Contains(t, obs.StatusDetail, "Istio's node agents", "what the cluster says it holds")
+	assert.Contains(t, obs.StatusDetail, "location nbg1 has no Ready worker, so one of the three instances of istiod waits for it", "why")
+}

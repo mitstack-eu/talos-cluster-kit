@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-telemetry] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -56,6 +56,8 @@ type inputs struct {
 	everyLocation bool
 	// telemetry ships the cluster's telemetry to the run's stand-in.
 	telemetry bool
+	// podSecurityRules checks the pod-security rules on the cluster, or readies it for the update that brings them.
+	podSecurityRules bool
 	// started is when the run started, since which each node's kubelet metrics and the cluster copy's records must have arrived.
 	started time.Time
 	// gatewayEgressPorts are the TCP ports the gateways forward beside 443; nil leaves 443 alone.
@@ -113,6 +115,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")
+	flags.BoolVar(&in.podSecurityRules, "pod-security-rules", false, "check that the cluster refuses an app's account a change of its "+
+		"namespace's Pod Security level and a privileged pod, or, on a commit without those rules, leave an app running for the update that brings them")
 	flags.Func("gateway-egress-ports", "TCP ports the gateways forward beside 443, with commas between them, each checked by fetching a page from outside",
 		func(list string) (err error) {
 			in.gatewayEgressPorts, err = parsePorts(list)

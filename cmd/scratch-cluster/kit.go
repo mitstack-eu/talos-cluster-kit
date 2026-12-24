@@ -73,6 +73,11 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
+	if in.podSecurityRules {
+		if err := keepUpdateCheck(root, in); err != nil {
+			return err
+		}
+	}
 	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
 	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), commitRunArgs(in)...)
 	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
@@ -100,6 +105,9 @@ func commitRunArgs(in inputs) []string {
 	}
 	if in.telemetry {
 		args = append(args, "-telemetry")
+	}
+	if in.podSecurityRules {
+		args = append(args, "-pod-security-rules")
 	}
 	if len(in.gatewayEgressPorts) > 0 {
 		args = append(args, "-gateway-egress-ports", joinPorts(in.gatewayEgressPorts))
@@ -193,8 +201,13 @@ func copyCommand(from, to string) error {
 }
 
 func output(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return outputWith(ctx, dir, nil, name, args...)
+}
+
+// outputWith adds env to the run's own environment, and no failure repeats it.
+func outputWith(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

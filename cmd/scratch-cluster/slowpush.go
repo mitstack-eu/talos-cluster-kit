@@ -35,14 +35,7 @@ func parseSlowPush(value string) (time.Duration, error) {
 // checkSlowPush sends the run's Harbor one slow layer over its public name, once Traefik runs what the cluster
 // repository holds, since a kit that reads the cluster present may do so before an upgraded Traefik rolled out.
 func checkSlowPush(ctx context.Context, in inputs, a *access, host string) error {
-	repo := "/repos/" + url.PathEscape(in.githubOwner) + "/" + url.PathEscape(string(in.label)+"-cluster")
-	err := awaitTraefik(ctx, a, func(ctx context.Context) (string, error) {
-		var head struct {
-			SHA string `json:"sha"`
-		}
-		_, err := newGitHub(in).call(ctx, http.MethodGet, repo+"/commits/HEAD", &head)
-		return head.SHA, err
-	})
+	err := awaitTraefik(ctx, a, func(ctx context.Context) (string, error) { return repositoryHead(ctx, in) })
 	if err != nil {
 		return err
 	}
@@ -54,33 +47,43 @@ func checkSlowPush(ctx context.Context, in inputs, a *access, host string) error
 	return err
 }
 
-// awaitTraefik reads the head again on each event, since the cluster's own Jobs commit to the repository too.
 func awaitTraefik(ctx context.Context, a *access, head func(context.Context) (string, error)) error {
-	return a.watch(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", "Application "+traefikApplication, traefikApplication,
-		checkJobWait, func(object json.RawMessage) (bool, error) {
-			var app struct {
-				Status struct {
-					Sync struct {
-						Status   string `json:"status"`
-						Revision string `json:"revision"`
-					} `json:"sync"`
-					Health struct {
-						Status string `json:"status"`
-					} `json:"health"`
-				} `json:"status"`
-			}
-			if err := json.Unmarshal(object, &app); err != nil {
-				return false, err
-			}
-			if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
-				return false, nil
-			}
-			want, err := head(ctx)
-			if err != nil {
-				return false, fmt.Errorf("reading the head of the cluster repository: %w", err)
-			}
-			return app.Status.Sync.Revision == want, nil
-		})
+	return awaitApplication(ctx, a, traefikApplication, head)
+}
+
+func repositoryHead(ctx context.Context, in inputs) (string, error) {
+	var head struct {
+		SHA string `json:"sha"`
+	}
+	repo := "/repos/" + url.PathEscape(in.githubOwner) + "/" + url.PathEscape(string(in.label)+"-cluster")
+	_, err := newGitHub(in).call(ctx, http.MethodGet, repo+"/commits/HEAD", &head)
+	return head.SHA, err
+}
+
+const applicationsPath = "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications"
+
+type applicationStatus struct {
+	Sync   struct{ Status, Revision string }
+	Health struct{ Status string }
+}
+
+func (s applicationStatus) wellAndSynced() bool {
+	return s.Sync.Status == "Synced" && s.Health.Status == "Healthy"
+}
+
+// awaitApplication reads the head again on each event, since the cluster's own Jobs commit to the repository too.
+func awaitApplication(ctx context.Context, a *access, name string, head func(context.Context) (string, error)) error {
+	return a.watch(ctx, applicationsPath, "Application "+name, name, checkJobWait, func(object json.RawMessage) (bool, error) {
+		var app struct{ Status applicationStatus }
+		if err := json.Unmarshal(object, &app); err != nil || !app.Status.wellAndSynced() {
+			return false, err
+		}
+		want, err := head(ctx)
+		if err != nil {
+			return false, fmt.Errorf("reading the head of the cluster repository: %w", err)
+		}
+		return app.Status.Sync.Revision == want, nil
+	})
 }
 
 // pushSlowly uploads one layer of random bytes to the registry at origin over at least lasting, reads it back by its

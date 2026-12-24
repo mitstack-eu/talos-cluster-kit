@@ -309,7 +309,8 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkTelemetry(ctx, in, access))
-	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
+	unfinished = errors.Join(unfinished, checkEgressGuard(ctx, in, access))
+	return errors.Join(unfinished, checkPodSecurityRules(ctx, in, access))
 }
 
 // harborIngress is the ingress load balancer a run with Harbor names Harbor by, read before each call since the kit

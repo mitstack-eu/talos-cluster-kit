@@ -15,7 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 )
 
 const runnersSubscription = "sub_runners0001"
@@ -206,6 +208,94 @@ func TestCluster_RunnersProblemNamesWhyTheSweepReadNoneOnceThoughEachScaleSetsEn
 	problem := cluster.RunnersProblem(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
 
 	assert.Equal(t, 1, strings.Count(problem, "Bad credentials"), problem)
+}
+
+// The cases share one standing cluster, since each sets anew what its workers run before the report the check reads.
+func TestCluster_IsolatesJobsOnlyWhileTheNewestReportReadsEveryWorkerWithCrunOnTheReleasesConfigurationAndNoHold(t *testing.T) {
+	t.Parallel()
+	e := standingCluster(t, withRunners(isolatingPool))
+	worker := e.Plane().Name("worker")
+	image, err := e.Plane().WorkerConfigName()
+	require.NoError(t, err)
+	for name, tc := range map[string]struct {
+		runs  func()
+		lacks string
+	}{
+		"every worker on the release with crun":          {runs: func() {}},
+		"a worker fresh from the release's worker image": {runs: func() { e.Earlier = map[string]string{worker: image} }},
+		"a control-plane node on an earlier release": {runs: func() {
+			e.Earlier = map[string]string{e.ByRole(controlplane.RoleNode)[0].Name: earlierRelease}
+		}},
+		"a worker without crun":           {func() { e.WithoutCrun = map[string]bool{worker: true} }, "carries no crun extension"},
+		"a worker on an earlier release":  {func() { e.Earlier = map[string]string{worker: earlierRelease} }, "runs another release's machine configuration"},
+		"a worker held back from CI jobs": {func() { e.HeldBack = map[string]bool{worker: true} }, "is held back from CI jobs"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			e.Earlier, e.WithoutCrun, e.HeldBack = nil, nil, nil
+			tc.runs()
+			reportAMinuteOn(e)
+
+			isolates, why, err := e.Cluster.IsolatesJobs(context.Background(), e.Desired())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.lacks == "", isolates, why)
+			if tc.lacks == "" {
+				assert.Empty(t, why)
+				return
+			}
+			assert.Contains(t, why, "the worker "+worker+" "+tc.lacks, "the reason names the worker and what it lacks")
+		})
+	}
+}
+
+func TestCluster_IsolatesNoJobsWithTheSwitchOffOrNoRunnersWhateverTheNodeReportsSay(t *testing.T) {
+	for name, runners := range map[string]*components.RunnerInputs{
+		"the switch off": {Group: "acme-ci-runners", ScaleSet: "mitstack-ci"},
+		"no runners":     nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := sweepingCluster(runners, nil, nil, errors.New("the reports are never read"))
+
+			isolates, why, err := cluster.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
+
+			require.NoError(t, err)
+			assert.False(t, isolates)
+			assert.Contains(t, why, "isolates no job")
+		})
+	}
+}
+
+func TestCluster_IsolatesJobsWaitsWhileNoFreshReportReadsEachWorkersExtensionsAndFailsWhenTheReportsCannotBeRead(t *testing.T) {
+	unlisted := reportOfRunners(t, sweptAt, nil)
+	earlierKit := observe.NodeReport{ReceivedAt: sweptAt, Body: json.RawMessage(
+		`{"nodes": [{"name": "shop-cp1", "controlPlane": true, "extensions": []}, {"name": "shop-worker"}]}`)}
+	stale := unlisted
+	stale.ReceivedAt = sweptAt.Add(-time.Hour)
+	for name, tc := range map[string]struct {
+		reports []observe.NodeReport
+		names   string
+	}{
+		"no report":                      {nil, "no node report that read everything has reached the platform"},
+		"only a report of a failed read": {[]observe.NodeReport{failedReport(t, sweptAt)}, "no node report that read everything has reached the platform"},
+		"a report naming no node":        {[]observe.NodeReport{unlisted}, "lists no node"},
+		"a report an earlier kit's sent": {[]observe.NodeReport{earlierKit}, "reads no Talos extensions of shop-worker"},
+		"a report over an hour old":      {[]observe.NodeReport{stale}, "received at 2026-11-23T08:00:00Z"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cluster := sweepingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, tc.reports, nil)
+
+			isolates, _, err := cluster.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
+
+			assert.False(t, isolates)
+			assert.True(t, robotclustertest.Waiting(err), "an unread worker is unknown, and is never recorded as one that isolates no job: %v", err)
+			assert.ErrorContains(t, err, tc.names)
+		})
+	}
+
+	unread := sweepingCluster(&components.RunnerInputs{IsolateJobs: true}, nil, nil, errors.New("the platform answered 503"))
+	_, _, err := unread.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
+	assert.False(t, robotclustertest.Waiting(err), "a failed read is a failure")
+	assert.ErrorContains(t, err, "the platform answered 503")
 }
 
 func TestCluster_RunnersProblemNamesANewestReportThatIsNotTheNodeReportsJSON(t *testing.T) {

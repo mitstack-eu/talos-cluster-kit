@@ -118,6 +118,8 @@ type Env struct {
 	Kubelets map[string]string
 	// HeldBack names the nodes that carry the job isolation hold until their zone's rollout Job runs.
 	HeldBack map[string]bool
+	// WithoutCrun names the workers of runners that isolate their jobs whose Talos carries no crun extension.
+	WithoutCrun map[string]bool
 	// Boots is the machine configuration each server created after it is set runs until the next rollout Job, as a server
 	// booted from an image an earlier release built does.
 	Boots string
@@ -851,6 +853,17 @@ func (e *Env) ReportNodes() {
 	e.SendReport(e.Report())
 }
 
+// workerExtensions are the Talos extensions worker name runs: crun, which an install gives each worker of runners that
+// isolate their jobs, or none.
+func (e *Env) workerExtensions(name string) []string {
+	e.T.Helper()
+	runners := e.Plane().Runners
+	if runners == nil || !runners.IsolateJobs || e.WithoutCrun[name] {
+		return []string{}
+	}
+	return []string{"crun"}
+}
+
 // Report is the body ReportNodes sends now, for a test to change before SendReport sends it.
 func (e *Env) Report() map[string]any {
 	e.T.Helper()
@@ -874,6 +887,10 @@ func (e *Env) Report() map[string]any {
 			members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
 		}
 	}
+	for _, node := range nodes {
+		node["controlPlane"], node["extensions"] = true, []string{}
+	}
+	controlPlane := len(nodes)
 	serving := len(slices.DeleteFunc(slices.Clone(members), func(m map[string]any) bool { return m["healthy"] != true }))
 	if !e.servingRead || serving < e.fewestServing {
 		e.fewestServing, e.servingRead = serving, true
@@ -885,6 +902,9 @@ func (e *Env) Report() map[string]any {
 	}
 	if e.workerWritten() {
 		add(e.Plane().Name("worker"), e.workerZone, true)
+	}
+	for _, node := range nodes[controlPlane:] {
+		node["extensions"] = e.workerExtensions(node["name"].(string))
 	}
 	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())
 	var gateways []map[string]any

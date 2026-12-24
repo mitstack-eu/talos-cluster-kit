@@ -56,7 +56,7 @@ metadata:
   name: {{ .Name }}
   namespace: {{ .Namespace }}
 spec:
-  description: "The push listener looks names up through Cilium's DNS proxy, reaches the API server on its port and the platform on 443, and nothing reaches it."
+  description: "The push listener looks names up through Cilium's DNS proxy, reaches the API server on its port and the platform on {{ .OriginPort }}, and nothing reaches it."
   endpointSelector:
     matchLabels:
       k8s:app.kubernetes.io/name: {{ .Name }}
@@ -80,7 +80,7 @@ spec:
         - matchName: {{ .OriginHost }}
 {{- end }}
       toPorts:
-        - ports: [{port: "443", protocol: TCP}]
+        - ports: [{port: "{{ .OriginPort }}", protocol: TCP}]
   ingress:
     - fromEndpoints: []
 ---

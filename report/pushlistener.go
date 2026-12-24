@@ -30,8 +30,12 @@ const (
 	// A token the platform takes lives ten minutes at most, and the stream ends with it.
 	signalTokenLifetime = 10 * time.Minute
 	clusterCallLimit    = time.Minute
-	signalLineLimit     = 1 << 20
-	refreshAnnotation   = "argocd.argoproj.io/refresh"
+	// A refresh the cluster always refuses must not hold back every later signal.
+	refreshTries = 3
+	// Argo CD's own timed read finds a commit in this time, so refreshing every Application more often finds none sooner.
+	everyRefreshGap   = 3 * time.Minute
+	signalLineLimit   = 1 << 20
+	refreshAnnotation = "argocd.argoproj.io/refresh"
 )
 
 var errSilent = errors.New("the signal stream fell silent")
@@ -58,6 +62,9 @@ type PushFollow struct {
 	// lastID is the last signal applied, which the platform replays from, and heardAt when a stream last carried a line.
 	lastID  string
 	heardAt time.Time
+	// everyAt is when every Application was last refreshed, and failed how many tries of the current refresh failed.
+	everyAt time.Time
+	failed  int
 }
 
 type commitSignal struct {
@@ -65,7 +72,7 @@ type commitSignal struct {
 }
 
 // Step applies the signals of one stream, after a refresh of every Application when no id says what to replay. An id
-// moves on only once its signal is applied, so the next stream repeats a refresh that failed.
+// moves on only once its signal is applied or passed over, so the next stream repeats a refresh that failed.
 func (f *PushFollow) Step(ctx context.Context) error {
 	if f.Now().Sub(f.heardAt) > signalsKept {
 		f.lastID = ""
@@ -103,15 +110,16 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 	}
 	defer func() { _ = stream.Close() }()
 	// A stream carries no line while its signal is applied, so the cluster's own time is no silence.
-	apply := func(repository string) error {
+	apply := func(what, repository string) error {
 		silence.Stop()
 		defer silence.Reset(f.Silence)
-		return f.refresh(ctx, repository)
+		return f.apply(ctx, what, repository)
 	}
-	if f.lastID == "" {
-		if err := apply(""); err != nil {
-			return fmt.Errorf("refreshing every Application: %w", err)
+	if f.lastID == "" && f.Now().Sub(f.everyAt) >= everyRefreshGap {
+		if err := apply("the refresh of every Application", ""); err != nil {
+			return err
 		}
+		f.everyAt = f.Now()
 	}
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(nil, signalLineLimit)
@@ -127,8 +135,8 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 			repository, err := next.repository()
 			if err != nil {
 				f.logf("passed over signal %s: %v", next.id, err)
-			} else if err := apply(repository); err != nil {
-				return fmt.Errorf("applying signal %s for %s: %w", next.id, repository, err)
+			} else if err := apply("signal "+next.id+" for "+repository, repository); err != nil {
+				return err
 			}
 			f.lastID = next.id
 		}
@@ -163,15 +171,29 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 	}
 	_ = resp.Body.Close()
 	if resp.StatusCode == http.StatusBadRequest {
-		f.lastID = ""
+		f.lastID, f.everyAt = "", time.Time{}
 	}
 	return nil, fmt.Errorf("the signal stream answered %d", resp.StatusCode)
 }
 
+func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
+	err := f.refresh(ctx, repository)
+	if err == nil {
+		f.failed = 0
+		return nil
+	}
+	if f.failed++; f.failed < refreshTries {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	f.failed = 0
+	f.logf("passed over %s after %d tries: %v", what, refreshTries, err)
+	return nil
+}
+
 func (f *PushFollow) refresh(ctx context.Context, repository string) error {
-	ctx, cancel := context.WithTimeout(ctx, clusterCallLimit)
+	listing, cancel := context.WithTimeout(ctx, clusterCallLimit)
 	defer cancel()
-	applications, err := f.Cluster.Applications(ctx)
+	applications, err := f.Cluster.Applications(listing)
 	if err != nil {
 		return fmt.Errorf("listing the Applications: %w", err)
 	}

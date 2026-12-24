@@ -3,6 +3,7 @@ package report
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -50,10 +51,22 @@ func (k KubectlCluster) Applications(ctx context.Context) (map[string][]string, 
 	return repositories, nil
 }
 
-// Refresh sets the annotation without --overwrite, so a refresh someone asked for since the list fails it instead of
-// being changed.
+// Refresh runs one kubectl for each name, since one that names several stops at the first refusal.
 func (k KubectlCluster) Refresh(ctx context.Context, names []string) error {
-	args := append([]string{"annotate", applicationsResource}, names...)
-	_, err := k.Run(ctx, nil, "kubectl", append(args, refreshAnnotation+"=normal", "--namespace", rollout.ArgoCDNamespace, "--field-manager", PushListener)...)
+	var refused []error
+	for _, name := range names {
+		if err := k.refreshOne(ctx, name); err != nil {
+			refused = append(refused, fmt.Errorf("refreshing %s: %w", name, err))
+		}
+	}
+	return errors.Join(refused...)
+}
+
+// refreshOne sets the annotation without --overwrite, so it fails on a refresh someone asked for since the list.
+func (k KubectlCluster) refreshOne(ctx context.Context, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, clusterCallLimit)
+	defer cancel()
+	_, err := k.Run(ctx, nil, "kubectl", "annotate", applicationsResource, name, refreshAnnotation+"=normal",
+		"--namespace", rollout.ArgoCDNamespace, "--field-manager", PushListener)
 	return err
 }

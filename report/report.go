@@ -3,6 +3,7 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/json"
 	"encoding/pem"
@@ -329,6 +330,7 @@ func PushListenerManifests(in Inputs) ([]byte, error) {
 		"Origin":            platform.Scheme + "://" + platform.Host,
 		"OriginHost":        platform.Hostname(),
 		"OriginRange":       originRange,
+		"OriginPort":        cmp.Or(platform.Port(), "443"),
 		"SubscriptionID":    in.SubscriptionID,
 		"Image":             in.ToolsImage,
 		"ControlPlaneLabel": components.ControlPlaneLabel,

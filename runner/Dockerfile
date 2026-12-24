@@ -7,7 +7,9 @@ FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e5092
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 USER root
 COPY tools.txt /tmp/tools.txt
+# The base's Ubuntu packages lag the archive's security fixes, so each one moves to its fixed release first.
 RUN apt-get update \
+ && apt-get upgrade -y --no-install-recommends \
  && grep -v -e '^[[:space:]]*#' -e '^[[:space:]]*$' /tmp/tools.txt | cut -d '|' -f 1 | xargs apt-get install -y --no-install-recommends \
  && rm -rf /var/lib/apt/lists/* /tmp/tools.txt
 # Ubuntu 24.04's archive has no awscli package, so the CLI comes from AWS's own installer, checked against its SHA-256.

@@ -52,10 +52,12 @@ func (s *Served) Stop(wait time.Duration) {
 	if s.cmd == nil {
 		return
 	}
+	var exit error
 	select {
-	case <-s.Exited:
+	case exit = <-s.Exited:
 	case <-time.After(wait):
 		_ = s.cmd.Process.Kill()
-		<-s.Exited
+		exit = <-s.Exited
 	}
+	s.t.Logf("%s exited: %v", s.file, exit)
 }

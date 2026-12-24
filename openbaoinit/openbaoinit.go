@@ -25,8 +25,12 @@ var (
 	libScript string
 	//go:embed scripts/openbao-init.sh
 	initScript string
+	//go:embed scripts/openbao-engine.sh
+	engineScript string
 	//go:embed scripts/openbao-setup.sh
 	setupScript string
+	//go:embed scripts/openbao-engine-rollout.sh
+	engineRolloutScript string
 	//go:embed declared.json
 	declared []byte
 )
@@ -86,20 +90,12 @@ func Declared() string {
 
 // SetupScript is the script the setup Job runs.
 func SetupScript() string {
-	return withoutCommentLines(libScript + setupScript)
+	return tmpl.WithoutCommentLines(libScript + engineScript + setupScript)
 }
 
-// withoutCommentLines drops every comment-only line after the first, since the init Job's script travels in the serving
-// server's user data, which Hetzner caps; it would drop a heredoc's line too, and none of the three scripts holds one.
-func withoutCommentLines(script string) string {
-	lines := strings.SplitAfter(script, "\n")
-	kept := []string{lines[0]}
-	for _, line := range lines[1:] {
-		if !strings.HasPrefix(strings.TrimLeft(line, " \t"), "#") {
-			kept = append(kept, line)
-		}
-	}
-	return strings.Join(kept, "")
+// EngineRolloutScript is the script of the two Jobs that keep the Harbor engine answering through OpenBao's rollout.
+func EngineRolloutScript() string {
+	return tmpl.WithoutCommentLines(libScript + engineScript + engineRolloutScript)
 }
 
 type Inputs struct {
@@ -142,7 +138,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"RepositoryURL":   RepositoryURL(in.Repository),
 		"Recipient":       string(in.Recipient),
 		"KnownHosts":      in.KnownHosts,
-		"Script":          withoutCommentLines(libScript + initScript),
+		"Script":          tmpl.WithoutCommentLines(libScript + initScript),
 		"Declared":        Declared(),
 	})
 }

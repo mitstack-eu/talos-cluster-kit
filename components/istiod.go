@@ -6,8 +6,8 @@ import (
 	"slices"
 )
 
-// istiodNodeCopies is one copy for each of two nodes in one zone, so losing either leaves one to answer the mesh's node
-// proxies, which a third would add only to the memory every node must keep free.
+// istiodNodeCopies is one copy for each of two nodes that span no two known zones, so losing either leaves one to answer
+// the mesh's node proxies, which a third would add only to the memory every node must keep free.
 const istiodNodeCopies = 2
 
 // IstiodAcrossNodes runs istiod over the nodes that may take it, each named in locations by its zone or as empty where

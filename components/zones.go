@@ -21,6 +21,10 @@ func distinctZones(locations []string) []string {
 // ZoneLabel is the label naming the zone a node runs in, which every zone spread counts by.
 const ZoneLabel = "topology.kubernetes.io/zone"
 
+// JobIsolationHold is the taint a dedicated worker of a cluster that isolates jobs joins with, which keeps CI jobs off it
+// until its zone's node rollout has upgraded its Talos and started an isolated job pod on it, and then lifts.
+const JobIsolationHold = "mitstack.dev/job-isolation-unproven"
+
 const yamlIndent = 2
 
 // fewestSpreadZones is how many zones a cluster needs for a second copy to outlive one of them.
@@ -65,13 +69,13 @@ func (r runsOn) zones(podZones, controlPlaneZones []string) []string {
 
 type spreadDeployment struct {
 	name string
-	// fewestCopies is a count the Deployment never runs below, placed as evenly as the zones allow where they are fewer.
+	// fewestCopies is a count the spread never runs it below, placed as evenly as the zones allow where they are fewer.
 	fewestCopies int
-	// keepsRollout keeps the chart's update strategy, which any other Deployment loses for one that stops a copy before
-	// it starts the next, since a new copy finds no free zone beside two old ones.
+	// keepsRollout keeps the manifest's update strategy and counts only pods of one release per zone, so a new copy can
+	// start beside an old one. Any other Deployment stops a copy before it starts the next in its zone.
 	keepsRollout bool
-	// beforeZones prefers a node with a zone label where any other Deployment requires one, since the labeller reaches
-	// the API server over a pod network that starts with this one.
+	// beforeZones takes a node with no zone label too, since the labeller reaches the API server over a pod network that
+	// starts with this Deployment, and so keeps its copies apart by a rule such a node meets.
 	beforeZones bool
 }
 
@@ -98,13 +102,16 @@ var spreadManifests = []spreadManifest{
 	// The plugin's manifest keeps Recreate, since the operator does not support its rolling update.
 	{name: "plugin-barman-cloud", servedWith: "cert-manager",
 		deployments: []spreadDeployment{{name: "plugin-barman-cloud", keepsRollout: true}}},
-	{name: egressGuardManifestName, servedWith: "cert-manager", deployments: onePerZone(EgressGuardName)},
+	// The policy writer restarts the guard whenever a node's address changes, so the guard keeps a rollout that starts the
+	// new copy first.
+	{name: egressGuardManifestName, servedWith: "cert-manager",
+		deployments: []spreadDeployment{{name: EgressGuardName, keepsRollout: true}}},
 	{name: "mitstack-mesh-probe", deployments: onePerZone("mitstack-mesh-probe")},
 }
 
-// ControllersAcrossZones runs one copy of each controller of which another can take over in each zone of the nodes its
-// pods run on, up to three, under a disruption budget that keeps one serving, and leaves it as it is for fewer than two
-// zones, since a second copy could never schedule.
+// ControllersAcrossZones runs each controller of which another copy can take over as one copy in each zone of the nodes
+// its pods run on, up to three and never below its fewest count, under a disruption budget that keeps one serving, and
+// leaves it as it is for fewer than two zones.
 func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, error) {
 	served := slices.Clone(s.Served)
 	for _, m := range spreadManifests {
@@ -245,21 +252,19 @@ func (d spreadDeployment) spread(root *yaml.Node, zones int) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	askForZone := requireZoneLabel
 	if d.beforeZones {
-		askForZone = preferZoneLabel
+		err = placeBeforeZones(affinity, built.Spec.Selector)
+	} else {
+		err = d.placeByZone(pod, affinity, built.Spec.Selector, zones, copies)
 	}
-	if err := askForZone(affinity); err != nil {
-		return nil, err
-	}
-	if err := d.keepApart(pod, affinity, built.Spec.Selector, zones); err != nil {
+	if err != nil {
 		return nil, err
 	}
 	return disruptionBudget(built, away)
 }
 
 // stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, with at most away copies
-// not serving, since a new copy finds no free zone beside an old one kept apart by zone.
+// not serving, since a new copy finds no free zone while old ones that count beside it hold each.
 func stopBeforeStart(spec *yaml.Node, away int) error {
 	return setValue(spec, "strategy", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": away}})
 }
@@ -274,27 +279,43 @@ func stopsBeforeItStarts(manifest, name string) bool {
 
 const requiredToSchedule = "requiredDuringSchedulingIgnoredDuringExecution"
 
-// keepApart places no two copies in one zone, so the copy of a lost zone waits and returns there by itself, or, for
-// a Deployment with a fewest count, places those of one release so, sharing zones evenly only where these are fewer.
-func (d spreadDeployment) keepApart(pod, affinity *yaml.Node, selector map[string]any, zones int) error {
-	if d.fewestCopies == 0 {
-		antiAffinity, err := mappingUnder(affinity, "podAntiAffinity")
-		if err != nil {
-			return err
-		}
-		return setValue(antiAffinity, requiredToSchedule, []map[string]any{{"labelSelector": selector, "topologyKey": ZoneLabel}})
+// placeByZone places no two copies in one zone, so the copy of a lost zone waits and returns there by itself, and shares
+// zones evenly only where these are fewer than the copies. Its rule binds the new pod alone, unlike an anti-affinity,
+// so the pod starts beside one of an earlier release in the zone a cluster shrinks to.
+func (d spreadDeployment) placeByZone(pod, affinity *yaml.Node, selector map[string]any, zones, copies int) error {
+	if err := requireZoneLabel(affinity); err != nil {
+		return err
 	}
 	// Honor leaves out the zone of a lost or tainted node, whose empty count would otherwise keep a third copy Pending on
-	// two zones, and the template hash leaves out the copies a rollout is about to stop.
+	// two zones.
 	constraint := map[string]any{
 		"maxSkew": 1, "topologyKey": ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor",
-		"labelSelector": selector, "matchLabelKeys": []string{"pod-template-hash"},
+		"labelSelector": selector,
 	}
-	if zones >= d.fewestCopies {
+	if d.keepsRollout {
+		constraint["matchLabelKeys"] = []string{"pod-template-hash"}
+	}
+	if zones >= copies {
 		// With fewer zones left than this the scheduler lets no zone take a second copy.
-		constraint["minDomains"] = d.fewestCopies
+		constraint["minDomains"] = copies
 	}
-	return setValue(pod, "topologySpreadConstraints", []map[string]any{constraint})
+	if err := appendValue(pod, "topologySpreadConstraints", constraint); err != nil {
+		return err
+	}
+	// The hold lifts only once the zone's node rollout has run, and that rollout waits for every copy to serve.
+	return appendValue(pod, "tolerations", map[string]any{"key": JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"})
+}
+
+// placeBeforeZones keeps copies apart by zone with an anti-affinity, which a node with no zone label yet still meets.
+func placeBeforeZones(affinity *yaml.Node, selector map[string]any) error {
+	if err := preferZoneLabel(affinity); err != nil {
+		return err
+	}
+	antiAffinity, err := mappingUnder(affinity, "podAntiAffinity")
+	if err != nil {
+		return err
+	}
+	return setValue(antiAffinity, requiredToSchedule, []map[string]any{{"labelSelector": selector, "topologyKey": ZoneLabel}})
 }
 
 // requireZoneLabel adds the zone label to the node rule of affinity, since the scheduler skips a zone rule on a node
@@ -362,6 +383,23 @@ func setValue(n *yaml.Node, key string, v any) error {
 		return nil
 	}
 	n.Content = append(n.Content, &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: key}, &value)
+	return nil
+}
+
+// appendValue adds v at the end of the list under key in the mapping n, which it starts where n holds none.
+func appendValue(n *yaml.Node, key string, v any) error {
+	held := mappingValue(n, key)
+	if held == nil {
+		return setValue(n, key, []any{v})
+	}
+	if held.Kind != yaml.SequenceNode {
+		return fmt.Errorf("its %s are no list", key)
+	}
+	var value yaml.Node
+	if err := value.Encode(v); err != nil {
+		return fmt.Errorf("encoding %s: %w", key, err)
+	}
+	held.Content = append(held.Content, &value)
 	return nil
 }
 

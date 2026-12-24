@@ -825,7 +825,9 @@ container runtime the earlier sections install, in its own user namespace.
 
 That is why, with the switch on, a dedicated worker joins the cluster carrying
 the taint `mitstack.dev/job-isolation-unproven`. The taint keeps a job's pod
-off the worker, since that pod holds no toleration for it. The kubelet adds a
+off the worker, since that pod holds no toleration for it. The parts the kit
+runs as one instance per zone do hold one, since the node rollout that lifts the
+taint waits for each of their instances to serve. The kubelet adds a
 taint of its configuration only when it first registers the node with
 Kubernetes. A taint that is lifted therefore stays lifted when the worker
 reboots. A Cloud worker and a control-plane node never carry this taint, and
@@ -1058,8 +1060,8 @@ onto the control plane. An Update is the call, made through mitstack, that
 moves a running cluster onto a new kit release, a published version of the
 kit such as 0.256.0. A zone is a Hetzner location
 such as fsn1, and a worker and a control-plane node may stand in the same one.
-Before that Update, the operator ran on workers in two or more zones, and the
-kit release the cluster ran before the Update gave each of its pods a pod
+Before that Update, the operator ran on workers in two or more zones, and an
+earlier kit release may have given each of its pods a pod
 anti-affinity. A pod anti-affinity is a rule that keeps a pod out of any zone
 where another copy runs. The old pod left on a worker still carries that rule
 during the move.

@@ -130,8 +130,8 @@ func (p Plane) awaitsEveryWorker() bool {
 // isolatesJobs is whether the plane's runners run each job in its own user namespace.
 func (p Plane) isolatesJobs() bool { return p.Runners != nil && p.Runners.IsolateJobs }
 
-// istiodNodes holds the location of each node that may take istiod: the control-plane nodes of a plane that isolates
-// jobs, where istiod runs as a reader of every namespace's Secrets, and nodes elsewhere.
+// istiodNodes holds the location of each node istiod's copies are counted over: the control-plane nodes of a plane that
+// isolates jobs, where istiod runs as a reader of every namespace's Secrets, and nodes elsewhere.
 func (p Plane) istiodNodes(nodes []string) []string {
 	if p.isolatesJobs() {
 		return p.NodeLocations()

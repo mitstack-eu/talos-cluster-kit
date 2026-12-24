@@ -48,6 +48,20 @@ func BurstNodeLabels(loc string) map[string]string {
 	return labels
 }
 
+// BelowImage is each of types whose published disk is smaller than the worker image needs, with that size in GB: the
+// standing image's, or the smallest shared type's of types where that is larger, as the next image is built on one.
+func BelowImage(published []controlplane.ServerType, types []string, standingGB float64) ([]controlplane.ServerType, float64) {
+	listed := func(names []string) []controlplane.ServerType {
+		return slices.DeleteFunc(slices.Clone(published), func(t controlplane.ServerType) bool { return !slices.Contains(names, t.Name) })
+	}
+	byDisk := func(a, b controlplane.ServerType) int { return cmp.Compare(a.DiskGB, b.DiskGB) }
+	imageGB := standingGB
+	if shared := listed(controlplane.SharedTypes(types)); len(shared) > 0 {
+		imageGB = max(imageGB, slices.MinFunc(shared, byDisk).DiskGB)
+	}
+	return slices.DeleteFunc(listed(types), func(t controlplane.ServerType) bool { return t.DiskGB >= imageGB }), imageGB
+}
+
 // Holds reports whether a burst member of one of pool's types, created in one of its locations, holds a waiting pod,
 // reading the cluster, each location's server types and the release's DaemonSets once.
 func Holds(ctx context.Context, plane controlplane.Plane, pool CloudPool) func(report.WaitingPod, Measured) (bool, error) {

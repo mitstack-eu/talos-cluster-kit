@@ -48,34 +48,27 @@ func (c convergence) projectRefusal() error {
 }
 
 // autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would
-// refuse every server the autoscaler ordered of it; an image still being built is judged once it stands.
+// refuse every server the autoscaler ordered of it, by the disks Hetzner publishes since a sold-out type comes back.
 func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
-	image, ok := c.state.WorkerSnapshot()
-	if !ok || image.Status != controlplane.SnapshotAvailable {
+	var standingGB float64
+	if image, ok := c.state.WorkerSnapshot(); ok && image.Status == controlplane.SnapshotAvailable {
+		standingGB = image.DiskGB
+	}
+	published, err := c.plane.API.ServerTypes(ctx)
+	if err != nil {
+		return fmt.Errorf("reading the server types Hetzner publishes: %w", err)
+	}
+	below, imageGB := pools.BelowImage(published, c.plane.Autoscaler.ServerTypes, standingGB)
+	if len(below) == 0 {
 		return nil
 	}
-	orderable := &controlplane.OrderableTypes{API: c.plane.API}
 	var small []string
-	for _, name := range c.plane.Autoscaler.ServerTypes {
-		for _, loc := range c.plane.Autoscaler.Locations {
-			offered, err := orderable.Offered(ctx, loc)
-			if err != nil {
-				return err
-			}
-			if t, sold := controlplane.TypeNamed(offered, name); sold {
-				if t.DiskGB < image.DiskGB {
-					small = append(small, fmt.Sprintf("%s has %s %g GB disk", name, article(t.DiskGB), t.DiskGB))
-				}
-				break
-			}
-		}
-	}
-	if len(small) == 0 {
-		return nil
+	for _, t := range below {
+		small = append(small, fmt.Sprintf("%s has %s %g GB disk", t.Name, article(t.DiskGB), t.DiskGB))
 	}
 	return handler.Refuse("server-type-too-small",
 		"the autoscaler's server type %s, smaller than the worker image's %g GB, so Hetzner would boot no server of it and nothing was changed; list only types whose disk holds %g GB",
-		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
+		strings.Join(small, " and "), imageGB, imageGB)
 }
 
 // runnerFitRefusal refuses before any change a pool whose node groups' types hold no job of a size whose scale set

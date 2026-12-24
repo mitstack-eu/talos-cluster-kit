@@ -2389,16 +2389,20 @@ changes, and these are the fields it sets:
 | Field | As the release carries it | Why |
 |---|---|---|
 | `replicas` | One for each zone, up to 3, and always 3 for Kyverno's admission controller | The other replicas carry on when a zone is lost |
-| `podAntiAffinity`, for every Deployment but Kyverno's admission controller | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places two replicas in one zone |
-| `topologySpreadConstraints`, for Kyverno's admission controller | At most one replica more in one zone than in another, counting the replicas of one pod template. Over three zones, `minDomains: 3` also keeps each zone to one of them. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering | Its three replicas start on two zones as well, and share no zone when there are three |
+| `topologySpreadConstraints`, for every Deployment but Cilium's operator | Required over `topology.kubernetes.io/zone`, with `minDomains` equal to the replicas, so the scheduler places no two of the Deployment's pods in one zone. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering. Kyverno's admission controller has three replicas over two zones too. There it carries no `minDomains`, so one zone takes two of them | The rule binds a new pod alone. A pod anti-affinity also binds the pods already running, so an old pod in the last zone left would keep every new pod out of it when a cluster shrinks to one zone |
+| `podAntiAffinity`, for Cilium's operator | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | It also lets the operator start on a node that has no zone label yet, which the rule above does not |
+| `tolerations`, for every Deployment but Cilium's operator | The taint `mitstack.dev/job-isolation-unproven` beside the chart's own | [A dedicated worker carries it](docs/runner-services.md#how-a-dedicated-worker-proves-isolation-before-it-takes-jobs) until its zone's node rollout has run, and that rollout waits for every replica to serve |
 | `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
 | `strategy` | `RollingUpdate` with `maxSurge: 0`, and `maxUnavailable` one below the replicas | A rollout stops an old replica before it starts the new one, so the new one finds a zone free. One replica always serves, and the rollout still ends while a zone is down |
 
-Two Deployments keep the `strategy` of their chart. Kyverno's admission
-controller starts a new replica before it stops an old one, so enough of them
-answer throughout. The Barman Cloud plugin keeps `Recreate`, since its own
-manifest says the CloudNativePG operator does not support a rolling update of
-the plugin yet.
+Three Deployments keep the `strategy` of their own manifest. Kyverno's
+admission controller starts a new replica before it stops an old one, so enough
+of them answer throughout. The egress guard does the same, since the kit
+restarts it whenever a node's address changes, and two of its three replicas
+serve during each restart. Both count only the pods of one pod template in a
+zone, so a new pod may start beside an old one there. The Barman Cloud plugin
+keeps `Recreate`, since its own manifest says the CloudNativePG operator does
+not support a rolling update of the plugin yet.
 
 Each Deployment also gets a PodDisruptionBudget of the same name. That budget
 limits how many of the Deployment's pods may be away before Kubernetes refuses
@@ -2412,10 +2416,10 @@ of a pod the scheduler cannot place. On a cluster whose runners isolate their
 jobs, the kit runs the CloudNativePG operator on the control-plane nodes
 alone, since the operator may read every namespace's Secrets. That placement
 still gives the operator the `strategy` above on one zone, which stops its old
-pod before it starts the new one. An old pod left on a worker from an earlier
-spread carries the required zone rule. The scheduler holds that rule against
-each new pod its label selector matches, so the new pod stays off a
-control-plane node in the old pod's zone, though it carries no such rule
+pod before it starts the new one. An old pod left on a worker by an earlier
+kit release may carry a required zone anti-affinity. The scheduler holds that
+rule against each new pod its label selector matches, so the new pod stays off
+a control-plane node in the old pod's zone, though it carries no such rule
 itself. Stopping the old pod first lifts the rule, and the new pod then
 starts.
 [The runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
@@ -2432,7 +2436,8 @@ passes without them.
 
 A replica whose zone is lost waits as Pending, since every zone that is left
 already holds one. It starts again in its own zone by itself once a node there
-answers. No two replicas share a zone in the meantime, so nothing has to move
+answers. When only one of a zone's nodes is lost, the replica starts on another
+node of the same zone. No two replicas share a zone in the meantime, so nothing has to move
 when the zone returns. Argo CD shows the component as Progressing until then.
 
 Over three zones, two replicas carry on, and the cluster can still be worked
@@ -2477,15 +2482,19 @@ zones, and the unchanged set for one.
 `TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt` check
 the refusals.
 `TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn` and
-`TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
+`TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff` in
 `controlplane/release_test.go` check which nodes count.
-`TestDedicatedWorker_CountsTowardNoZoneOfTheSpreadUntilItIsWritten` in
-`operator/robotcluster/dedicatedworker_test.go` checks when a dedicated server
-does.
+`TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsWrittenAndLeavesTheAutoscalerItsToken`
+in `operator/robotcluster/dedicatedworker_test.go` checks when a dedicated
+server does.
 `TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZonesAndRollsOutDrainsAndReturnsHomeAroundALostZone`
 in `apiserver_istiod_test.go` at the root applies the spread Deployments to a real
 Kubernetes scheduler and controller manager. It takes a zone away, rolls each
 Deployment out, drains a node in a second zone and brings the lost one back.
+Beside it,
+`TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideTheInstanceThatHeldTheZone`
+and `TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone` check
+the last zone left and a lost node whose zone has another.
 
 ## How AWS comes to trust a cluster's tokens
 

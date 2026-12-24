@@ -38,6 +38,12 @@ metadata:
   namespace: mitstack-egress
 spec:
   replicas: 2
+  # 40% of three copies is one and of two is none, so a restart keeps two serving.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 40%
   selector:
     matchLabels:
       app.kubernetes.io/name: mitstack-egress-guard

@@ -67,7 +67,8 @@ func onControlPlaneOnce(manifest []byte, reader secretReader) ([]byte, error) {
 			if err := placeOnControlPlane(podTemplateSpec(doc)); err != nil {
 				return fmt.Errorf("the %s %s: %w", reader.kind, reader.name, err)
 			}
-			// The spread skips one zone, where an old pod's zone anti-affinity still bars the new pod until it stops.
+			// The spread skips one zone, where a pod of an earlier release may carry a zone anti-affinity that bars the new
+			// pod until it stops.
 			if reader.kind == "Deployment" && stopsBeforeItStarts(reader.manifest, reader.name) {
 				return stopBeforeStart(mappingValue(doc, "spec"), 1)
 			}
@@ -97,21 +98,8 @@ func placeOnControlPlane(pod *yaml.Node) error {
 	if err := setValue(selector, ControlPlaneLabel, ""); err != nil {
 		return err
 	}
-	toleration := map[string]any{"key": ControlPlaneLabel, "operator": "Exists", "effect": "NoSchedule"}
-	tolerations := mappingValue(pod, "tolerations")
-	if tolerations == nil {
-		return setValue(pod, "tolerations", []map[string]any{toleration})
-	}
-	if tolerations.Kind != yaml.SequenceNode {
-		return errors.New("its tolerations are no list")
-	}
-	if slices.ContainsFunc(tolerations.Content, toleratesControlPlaneTaint) {
+	if held := mappingValue(pod, "tolerations"); held != nil && slices.ContainsFunc(held.Content, toleratesControlPlaneTaint) {
 		return nil
 	}
-	var node yaml.Node
-	if err := node.Encode(toleration); err != nil {
-		return fmt.Errorf("encoding %v: %w", toleration, err)
-	}
-	tolerations.Content = append(tolerations.Content, &node)
-	return nil
+	return appendValue(pod, "tolerations", map[string]any{"key": ControlPlaneLabel, "operator": "Exists", "effect": "NoSchedule"})
 }

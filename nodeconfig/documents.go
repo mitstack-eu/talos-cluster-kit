@@ -104,9 +104,8 @@ const (
 // systemReserved unset so that Talos fills in the CPU reservation the kubelet needs before it takes this policy.
 const staticCPUManagerPolicy = "static"
 
-// JobIsolationHold is the taint a dedicated worker of a cluster that isolates jobs joins with, which keeps CI jobs off it
-// until its zone's node rollout has upgraded its Talos and started an isolated job pod on it, and then lifts.
-const JobIsolationHold = "mitstack.dev/job-isolation-unproven"
+// JobIsolationHold is the taint a dedicated worker of a cluster that isolates jobs joins with.
+const JobIsolationHold = components.JobIsolationHold
 
 // kubeletSettings have each kubelet ask the cluster to sign its serving certificate, so a client holding the cluster's
 // authority verifies it, beside the settings of a cluster that runs CI jobs, the startup taint and the job isolation

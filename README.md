@@ -390,10 +390,11 @@ call reads the gate again.
 
 #### When the gate passes a waiting instance
 
-Most kit components run three instances, one per zone. When a location has no
-worker, the instance that belongs there waits, and Argo CD reads the component
-Progressing. That is when an Update is needed most, so the gate goes on while
-all of these hold in the same report:
+Most kit components run three instances, one per zone, on the workers. When a
+location has no worker, the instance that belongs there waits, and Argo CD
+reads the component Progressing. A component that may also run on the
+control-plane nodes finds a place there instead. An Update is needed most in
+that state, so the gate goes on while all of these hold in the same report:
 
 - The Application reads Synced, and either Progressing, or Degraded only
   because the Deployment exceeded its progress deadline, in Argo CD's own
@@ -430,21 +431,32 @@ a worker again.
 **An Update waits while a powered-off worker is still listed.** Before it asks
 the gate, the block reads every node the report lists, and one that reads not
 Ready holds the rollout of every zone. The status names it, as in "the newest
-node report reads node X not Ready". There are two ways on:
+node report reads node X not Ready". The way on depends on the worker:
 
-- Power the worker on. The Update goes on once its node reads Ready.
-- Delete the server of a Cloud worker in Hetzner. On a cluster that runs the
-  autoscaler, the retirer then
+- A worker that can start again: power it on. The Update goes on once its node
+  reads Ready.
+- A Cloud worker that cannot: delete its server in Hetzner. On a cluster that
+  runs the autoscaler, the retirer then
   [deletes the Node object](#how-the-cluster-autoscaler-scales-a-cloud-pool),
   and the Update goes on. Without the autoscaler the Update creates the worker
   again, and goes on once the new one reads Ready.
+- A dedicated server that cannot: repair it. The Update waits until its node
+  reads Ready.
+- A worker that runs but is short of disk, which the report also reads as not
+  Ready: free its disk.
 
-The retirer deletes no server by itself while it is the location's only worker,
-so this Update waits until someone acts.
+The retirer never deletes the server of a location's only worker by itself. So
+when that worker is powered off, the Update waits until someone acts.
 
 A location that is down as a whole holds an Update too. Its etcd member, and on
 a cluster that hosts the platform its OpenBao member, do not serve, and the
-gate wants every listed member to.
+gate wants every listed member to. The Update goes on once the location is
+back.
+
+On a cluster without the autoscaler, the kit counts only the Cloud workers that
+run. A release it renders while a location's only worker is powered off runs two
+instances instead of three. The next release it renders after the worker runs
+again brings back the third.
 
 Harbor's database runs one instance in each location and elects the one that
 writes. While Harbor is switched on, a location without a worker therefore holds

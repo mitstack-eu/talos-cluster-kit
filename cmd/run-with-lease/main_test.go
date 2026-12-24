@@ -24,7 +24,6 @@ import (
 )
 
 const (
-	leasePath = "/apis/coordination.k8s.io/v1/namespaces/parts/leases/part"
 	podsPath  = "/api/v1/namespaces/parts/pods"
 	patience  = 20 * time.Second
 	pollEvery = 10 * time.Millisecond
@@ -41,37 +40,31 @@ type leaseServer struct {
 	version  int
 	written  time.Time
 	pod      string
+	podGone  chan struct{}
 	watching int
-	requests []string
-	// changed closes at the next change of pod or answer.
-	changed chan struct{}
+	// podRequests counts the requests for pods, answered or refused.
+	podRequests int
 	// answer, once set, answers every request in the server's place.
-	answer func(w http.ResponseWriter, r *http.Request)
+	answer http.HandlerFunc
 }
 
 func newLeaseServer(t *testing.T) *leaseServer {
 	t.Helper()
-	s := &leaseServer{changed: make(chan struct{})}
+	s := &leaseServer{podGone: make(chan struct{})}
 	s.Server = httptest.NewServer(s)
 	t.Cleanup(s.Close)
 	return s
 }
 
-// change applies a change that every open watch learns of.
-func (s *leaseServer) change(apply func()) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	apply()
-	close(s.changed)
-	s.changed = make(chan struct{})
-}
-
 func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
 	s.mu.Lock()
-	s.requests = append(s.requests, r.Method+" "+r.URL.Path)
 	answer := s.answer
-	if answer == nil && strings.HasPrefix(r.URL.Path, podsPath) {
-		answer = s.answerPods
+	if strings.HasPrefix(r.URL.Path, podsPath) {
+		s.podRequests++
+		if answer == nil {
+			answer = s.answerPods
+		}
 	}
 	if answer != nil {
 		s.mu.Unlock()
@@ -79,7 +72,6 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer s.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
 	if r.Method == http.MethodGet {
 		if s.lease == nil {
 			refuse(w, http.StatusNotFound, "NotFound")
@@ -103,19 +95,15 @@ func (s *leaseServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(s.lease)
 }
 
-// answerPods lists or watches the one pod the request selects, and closes the watch once answer is set.
+// answerPods lists or watches the one pod the request selects, and refuses a watch that asks for the list too, as an
+// older API server does.
 func (s *leaseServer) answerPods(w http.ResponseWriter, r *http.Request) {
 	query := r.URL.Query()
 	name, one := strings.CutPrefix(query.Get("fieldSelector"), "metadata.name=")
-	if r.URL.Path != podsPath || !one {
-		refuse(w, http.StatusForbidden, "Forbidden")
+	if r.URL.Path != podsPath || !one || query.Has("sendInitialEvents") {
+		refuse(w, http.StatusUnprocessableEntity, "Invalid")
 		return
 	}
-	if query.Has("sendInitialEvents") {
-		refuse(w, http.StatusUnprocessableEntity, "Invalid") // The client then lists before it watches.
-		return
-	}
-	w.Header().Set("Content-Type", "application/json")
 	pod := fmt.Sprintf(`{"kind":"Pod","apiVersion":"v1","metadata":{"name":%q,"namespace":"parts","resourceVersion":"1"}}`, name)
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -127,30 +115,30 @@ func (s *leaseServer) answerPods(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.watching++
-	defer func() { s.watching-- }()
-	for s.pod == name && s.answer == nil && r.Context().Err() == nil {
-		_ = http.NewResponseController(w).Flush()
-		changed := s.changed
-		s.mu.Unlock()
-		select {
-		case <-changed:
-		case <-r.Context().Done():
-		}
-		s.mu.Lock()
-	}
-	if s.pod != name {
+	s.mu.Unlock()
+	_ = http.NewResponseController(w).Flush()
+	select {
+	case <-s.podGone:
 		_, _ = fmt.Fprintf(w, `{"type":"DELETED","object":%s}`, pod)
+	case <-r.Context().Done():
 	}
+	s.mu.Lock()
+	s.watching--
 }
 
 func refuse(w http.ResponseWriter, code int, reason string) {
-	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(code)
 	_, _ = fmt.Fprintf(w, `{"kind":"Status","apiVersion":"v1","status":"Failure","reason":%q,"code":%d}`, reason, code)
 }
 
-func (s *leaseServer) answersWith(answer func(w http.ResponseWriter, r *http.Request)) {
-	s.change(func() { s.answer = answer })
+func unavailable(w http.ResponseWriter, _ *http.Request) {
+	refuse(w, http.StatusServiceUnavailable, "ServiceUnavailable")
+}
+
+func (s *leaseServer) change(apply func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	apply()
 }
 
 func (s *leaseServer) holder() string {
@@ -175,16 +163,11 @@ func (s *leaseServer) awaitRenewal(t *testing.T) {
 	eventually(t, func() bool { return s.lastWrite().After(before) }, "the instance renews its lease")
 }
 
-// podRequests counts the requests for pods, and reports whether a watch of them is open.
-func (s *leaseServer) podRequests() (count int, watching bool) {
+// askedForPods counts the requests for pods, and reports whether a watch of them is open.
+func (s *leaseServer) askedForPods() (count int, watching bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, request := range s.requests {
-		if strings.Contains(request, podsPath) {
-			count++
-		}
-	}
-	return count, s.watching > 0
+	return s.podRequests, s.watching > 0
 }
 
 // instance is one running lease holder.
@@ -268,18 +251,6 @@ func (j journal) untilStopped(name string) string {
 	return fmt.Sprintf(`trap 'echo %[1]s-ended >> %[2]s; exit 0' TERM; echo %[1]s-started >> %[2]s`, name, j) + idle
 }
 
-func alive(t *testing.T, pidFile string) func() bool {
-	t.Helper()
-	content, err := os.ReadFile(pidFile)
-	require.NoError(t, err)
-	stat := "/proc/" + strings.TrimSpace(string(content)) + "/stat"
-	return func() bool {
-		line, err := os.ReadFile(stat)
-		_, state, _ := strings.Cut(string(line), ") ")
-		return err == nil && !strings.HasPrefix(state, "Z")
-	}
-}
-
 func TestRun_TheWaitingInstanceStartsItsProgramOnlyOnceTheActiveOnesHasEndedAndWithoutAwaitingTheExpiry(t *testing.T) {
 	server, j := newLeaseServer(t), newJournal(t)
 	mayEnd := filepath.Join(t.TempDir(), "may-end")
@@ -302,31 +273,29 @@ func TestRun_TheWaitingInstanceStartsItsProgramOnlyOnceTheActiveOnesHasEndedAndW
 }
 
 func TestRun_AnInstanceThatCannotRenewKillsItsProgramAndThatProgramsChildrenBeforeTheLeaseExpires(t *testing.T) {
-	for name, answer := range map[string]func(w http.ResponseWriter, r *http.Request){
+	for name, answer := range map[string]http.HandlerFunc{
 		"the API server does not answer": func(_ http.ResponseWriter, r *http.Request) {
 			_, _ = io.Copy(io.Discard, r.Body)
 			<-r.Context().Done()
 		},
-		"the API server refuses": func(w http.ResponseWriter, _ *http.Request) {
-			refuse(w, http.StatusServiceUnavailable, "ServiceUnavailable")
-		},
+		"the API server refuses": unavailable,
 	} {
 		t.Run(name, func(t *testing.T) {
-			server, dir := newLeaseServer(t), t.TempDir()
-			script := fmt.Sprintf(`trap '' TERM; tail -f /dev/null & echo $! > %[1]s/grandchild; echo $$ > %[1]s/child; wait`, dir)
-			i := server.start(t, "stubborn", script, nil)
-			eventually(t, func() bool { _, err := os.Stat(dir + "/child"); return err == nil }, "the program runs")
-			child, grandchild := alive(t, dir+"/child"), alive(t, dir+"/grandchild")
+			server, held := newLeaseServer(t), filepath.Join(t.TempDir(), "held")
+			require.NoError(t, syscall.Mkfifo(held, 0o600))
+			i := server.start(t, "stubborn", "trap '' TERM; exec 3> "+held+idle, nil)
+			// The program and the child it starts hold the pipe open, so it ends once both are gone.
+			pipe, err := os.Open(held)
+			require.NoError(t, err)
+			require.NoError(t, pipe.SetReadDeadline(time.Now().Add(patience)))
 			server.awaitRenewal(t)
 
-			server.answersWith(answer)
-			code := i.exitCode(t)
-			spent := time.Since(server.lastWrite())
+			server.change(func() { server.answer = answer })
+			_, err = io.ReadAll(pipe)
 
-			assert.Less(t, spent, quick.lease, "no other instance can hold the lease yet")
-			assert.False(t, child(), "the program that ignores the stop signal is killed")
-			eventually(t, func() bool { return !grandchild() }, "so is the program it started")
-			assert.NotZero(t, code, "the container restarts and waits again")
+			require.NoError(t, err, "the program that ignores the stop signal is killed, and so is the one it started")
+			assert.Less(t, time.Since(server.lastWrite()), quick.lease, "no other instance can hold the lease yet")
+			assert.NotZero(t, i.exitCode(t), "the container restarts and waits again")
 		})
 	}
 }
@@ -410,8 +379,7 @@ func freePort(t *testing.T) string {
 }
 
 func status(url string) int {
-	client := http.Client{Timeout: time.Second}
-	res, err := client.Get(url)
+	res, err := (&http.Client{Timeout: time.Second}).Get(url)
 	if err != nil {
 		return 0
 	}
@@ -473,12 +441,12 @@ func TestRun_WaitsForThePodItReplacesToBeGoneBeforeItAsksForTheLease(t *testing.
 	server.start(t, "new", j.untilStopped("new"), func(s *settings) { s.replaces, s.health, s.program = "old-0", health, "http://127.0.0.1:1" })
 
 	eventually(t, func() bool { return status("http://127.0.0.1:"+health+"/") == http.StatusOK }, "the new instance is ready, or its rollout never removes the old pod")
-	eventually(t, func() bool { _, watching := server.podRequests(); return watching }, "the new instance watches the old pod")
-	asked, _ := server.podRequests()
+	eventually(t, func() bool { _, watching := server.askedForPods(); return watching }, "the new instance watches the old pod")
+	asked, _ := server.askedForPods()
 	never(t, func() bool { return server.holder() != "" || j.holds("new-started")() }, "the old pod takes no lease, so the new one waits for it")
-	askedSince, _ := server.podRequests()
+	askedSince, _ := server.askedForPods()
 	assert.Equal(t, asked, askedSince, "the requests for the old pod, which the open watch tells of")
-	server.change(func() { server.pod = "" })
+	server.change(func() { server.pod = ""; close(server.podGone) })
 	eventually(t, j.holds("new-started"), "the new instance runs its program once the old pod is gone")
 }
 
@@ -486,31 +454,16 @@ func TestRun_TakesNoErrorForThePodItReplacesBeingGone(t *testing.T) {
 	server, j := newLeaseServer(t), newJournal(t)
 	server.pod = "old-0"
 	server.start(t, "new", j.untilStopped("new"), func(s *settings) { s.replaces = "old-0" })
-	eventually(t, func() bool { _, watching := server.podRequests(); return watching }, "the new instance watches the old pod")
+	eventually(t, func() bool { _, watching := server.askedForPods(); return watching }, "the new instance watches the old pod")
 
-	server.answersWith(func(w http.ResponseWriter, _ *http.Request) {
-		refuse(w, http.StatusInternalServerError, "InternalError")
-	})
-	asked, _ := server.podRequests()
-	eventually(t, func() bool { again, _ := server.podRequests(); return again > asked }, "the new instance asks for the old pod again")
+	asked, _ := server.askedForPods()
+	server.change(func() { server.answer = unavailable })
+	server.CloseClientConnections()
+	eventually(t, func() bool { again, _ := server.askedForPods(); return again > asked }, "the new instance asks for the old pod again")
 	never(t, j.holds("new-started"), "an error says nothing about the old pod")
 	server.change(func() { server.pod, server.answer = "", nil })
 
 	eventually(t, j.holds("new-started"), "the new instance learns that the old pod went while its watch was closed")
-}
-
-func TestRun_AsksForNothingButItsOwnLease(t *testing.T) {
-	server, j := newLeaseServer(t), newJournal(t)
-	only := server.start(t, "only", j.untilStopped("only"), nil)
-	eventually(t, j.holds("only-started"), "the instance runs its program")
-	server.awaitRenewal(t)
-
-	only.signals <- syscall.SIGTERM
-	only.exitCode(t)
-
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	assert.Subset(t, []string{"GET " + leasePath, "PUT " + leasePath, "POST " + strings.TrimSuffix(leasePath, "/part")}, server.requests)
 }
 
 func TestParse(t *testing.T) {

@@ -1,6 +1,6 @@
 // Package controlplane builds and deletes a Talos cluster's control plane on Hetzner Cloud: one or three nodes booted
-// from the cluster's own snapshot, a gateway in each node's location, two load balancers, a firewall and a network, all
-// found by their labels.
+// from the cluster's own snapshot, a gateway and an ingress load balancer in each node's location, an API load balancer,
+// a firewall and a network, all found by their labels.
 package controlplane
 
 import (
@@ -59,8 +59,8 @@ type Plane struct {
 	Guard redundant.Guard
 	// Notify receives each event a step records: a certificate issued, a route moved, a gateway deleted or powered on.
 	Notify func(ctx context.Context, detail string)
-	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancer's
-	// traffic with them, so it targets each of WorkerAddresses and no control-plane node.
+	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancers'
+	// traffic with them, so each targets every one of WorkerAddresses and no control-plane node.
 	AppsOnWorkers bool
 	// WorkerAddresses are the private addresses of the workers outside Hetzner Cloud, each inside a vSwitch subnet of
 	// the network.
@@ -69,7 +69,7 @@ type Plane struct {
 	// Hetzner token its image server is ordered with, and on a plane whose apps run on workers Argo CD and istiod stay
 	// able to run on the control-plane nodes.
 	AwaitsWorker bool
-	// IngressTargetsCloudPool makes the ingress load balancer of a plane whose apps run on workers target the Cloud
+	// IngressTargetsCloudPool makes each ingress load balancer of a plane whose apps run on workers target the Cloud
 	// pool's workers by label, so the plane needs no worker outside Hetzner Cloud.
 	IngressTargetsCloudPool bool
 	// Hosting makes the cluster host the platform; nil builds one that hosts none.
@@ -100,6 +100,9 @@ type Plane struct {
 	// boots, so an earlier worker image no server boots can be deleted; false keeps each earlier one, which the
 	// autoscaler may still order.
 	WorkerImageApplied bool
+	// IngressTrust reads why Traefik is not yet proven to trust every ingress load balancer, empty once it is, so one
+	// beside the first of a running hosting cluster takes visitors only then; nil keeps such a one empty.
+	IngressTrust func(ctx context.Context) (gap string, err error)
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int
@@ -181,11 +184,11 @@ const (
 // GatewayServerTypes are the gateway's types by preference, so one sold-out type does not stop a cluster.
 var GatewayServerTypes = []string{"cx23", "cpx22"}
 
-// Locations are where a plane's nodes run, a node and a gateway in each of the first Size; the first also holds the
-// builder and both load balancers.
+// Locations are where a plane's nodes run, a node, a gateway and an ingress load balancer in each of the first Size; the
+// first also holds the builder and the API load balancer.
 var Locations = []string{"fsn1", "nbg1", "hel1"}
 
-// GatewayLocation is where the first gateway, the builder and both load balancers run.
+// GatewayLocation is where the first gateway and ingress load balancer, the builder and the API load balancer run.
 var GatewayLocation = Locations[0]
 
 // GatewayAddresses fix each location's gateway, since a replacement takes the address every node names, with the others
@@ -204,8 +207,6 @@ func (p Plane) notify(ctx context.Context, format string, args ...any) {
 
 // The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's.
 const apiAddress = "10.0.0.3"
-
-var ingressAddress = components.IngressLoadBalancerAddress
 
 // The builders and the serving server join at fixed addresses high in the subnet, so the serving server knows the
 // one client it serves, and none takes another's address or a node's, whatever order they attach in.

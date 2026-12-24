@@ -43,7 +43,7 @@ A node boots from a disk image that embeds its whole machine configuration, so
 the server needs no user data. The nodes have no public address. A gateway in
 each location is the cluster's only server with one: it forwards the nodes'
 DNS, NTP and HTTPS, each further port its block opens, and HTTP to the
-cluster's ingress load balancer. It
+cluster's ingress load balancers. It
 records that traffic, and serves the image mirror and the
 larger manifests over TLS on the private network. The table names the parts in
 the order a block uses them.
@@ -62,7 +62,7 @@ the order a block uses them.
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and `cmd/openbao-seal-root` seals a root token for that Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
-| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
+| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway and an ingress load balancer beside each, and an API load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `Plane.IngressTrust`, `Plane.IngressWait`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
 | `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
@@ -1152,7 +1152,7 @@ serving. With two of three deleted, it stops.
 ### Which public address a load balancer holds
 
 A Hetzner load balancer's public interface is the switch that lets it take
-traffic from the internet. The plane keeps it on for the ingress load balancer
+traffic from the internet. The plane keeps it on for the ingress load balancers
 and turns it off on the API load balancer, which then serves only the private
 network. Hetzner still assigns the API load balancer a public IPv4 address.
 
@@ -1673,21 +1673,24 @@ names a worker address, since that worker still takes the traffic. It also repor
 a problem when `IngressTargetsCloudPool` is set without `AppsOnWorkers`, since
 apps would then run on control-plane nodes the ingress no longer reaches.
 
-The load balancer forwards ports 80 and 443 to Traefik's NodePorts 30080 and
+A cluster has one ingress load balancer in each location its nodes run in, with
+the same ports and the same targets, so a visitor can come in through any of
+them. Each forwards ports 80 and 443 to Traefik's NodePorts 30080 and
 30081, where Traefik's two entry points listen: `web` for HTTP and `websecure`
 for HTTPS. On both ports it sends a PROXY protocol header, which carries the
 client's address. Traefik sees the load balancer's private address as the
-sender, and each entry point believes the header from that one address alone.
+sender, and each entry point believes the header from those addresses alone.
 
-`components/render/traefik-values.yaml` is the one place that private address
-is written, as the sender each entry point trusts. Helm renders the values file
+`components/render/traefik-values.yaml` is the one place those private addresses
+are written, as the senders each entry point trusts, in the order of the
+locations: `10.0.0.4` in `fsn1`, `10.0.0.242` in `nbg1` and `10.0.0.243` in
+`hel1`. Helm renders the values file
 into `components/traefik/traefik.yaml`, and each gateway hands the nodes that
-rendered file exactly as the repository holds it. The Go code reads the address
-from the rendered file. `IngressLoadBalancerAddress` in `components/hosting.go`
-reads the one trusted sender there and refuses a render that trusts more than
-one host. `ingressAddress` in `controlplane/plane.go` is set to
-`IngressLoadBalancerAddress`, and the ingress load balancer joins the cluster's
-private network at that address.
+rendered file exactly as the repository holds it. The Go code reads the
+addresses from the rendered file. `IngressLoadBalancerAddresses` in
+`components/hosting.go` reads the trusted senders there and refuses a render
+that trusts a range. Each ingress load balancer joins the cluster's private
+network at the address of its location.
 
 Traefik reads a PROXY header from any other sender, drops it and keeps the
 sender's own address as the client's. A gateway, a builder, a node or any other
@@ -1697,6 +1700,49 @@ Traefik too. It sends a PROXY header of its own so that each check reaches
 Traefik in the same form a visitor's request arrives in from the load balancer.
 Those checks come from an untrusted sender, so Traefik drops their header and
 still serves each request, and the report still reads each app's answer.
+
+### How a running cluster gains its other ingress load balancers
+
+A cluster built by a release that kept one ingress load balancer has it in
+`fsn1`. That cluster keeps running as it is until its next Update, which adds
+the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
+address, its ports and its targets throughout. A cluster with one node keeps one
+ingress load balancer.
+
+A load balancer that sends visitors to a Traefik that does not trust it would
+have its header dropped, and every app would see the load balancer's address as
+the visitor's. The Update therefore opens the new ones last:
+
+1. The plane creates each new load balancer with no port and no target.
+2. It replaces the gateways, so each forwards port 80 to all three public
+   addresses.
+3. The block commits the release, whose Traefik trusts all three senders, and
+   Argo CD rolls it out. Traefik starts the new pod on a node before it stops
+   the old one, and the old one still takes new requests for ten seconds after
+   it is told to stop.
+4. `Plane.IngressTrust`, which the block sets, reads the proof that every
+   Traefik runs that release. The module `operator/robotcluster` takes it from
+   the newest node report. That report must be made after the commit Traefik's
+   Application synced, that commit's Traefik must trust every address, and the
+   Application must read `Synced` and `Healthy` with its last sync `Succeeded`.
+   Argo CD reads a DaemonSet as healthy only once each node runs its current
+   pod, so the proof covers every node.
+5. The plane adds ports 80 and 443 and then the targets.
+6. `publicIpByLocation` lists the address of each new load balancer once it has
+   both ports and a target.
+
+An Update that stops between two steps reads the cluster again on its next call
+and carries on from there. While the proof is missing, `Plane.Problems` names no
+empty load balancer. `Plane.IngressWait` says which one waits and why, and the
+module reports the cluster as `Unknown` with that text until the proof arrives.
+A plane that hosts no platform runs no Traefik, so its Update opens each new
+load balancer at once.
+
+A block on `operator/robotcluster` declares one resource for each load balancer
+in its manifest: `ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and
+`ingress-load-balancer-hel1`. An Update fails while the manifest leaves one out.
+
+### How long Traefik lets a request take to arrive
 
 Traefik also limits how long one request may take to arrive, its whole body
 included. On `websecure`, the entry point for port 443, which the registry and
@@ -1732,19 +1778,23 @@ whose header never ends. Traefik has not yet chosen an app for either, so each
 holds only the client's connection to Traefik, on port 443 for up to fifteen
 minutes.
 
-Traefik writes the ingress load balancer's public address into the status of
-every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
+### Which address an Ingress names, and how its certificate is checked
+
+Traefik writes the public address of the ingress load balancer in `fsn1` into
+the status of every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
 address as Progressing, which means still starting, so without that address
 no app behind an Ingress ever reads Healthy. The chart's own setting copies
 each node's `ExternalIP` address there, and a node of the kit holds none, since
 only a gateway has a public address. `Set.PublishingIngress` in `components`
 therefore replaces that setting with Traefik's `ingressEndpoint.ip` argument,
 which names one address. It refuses a second address, naming it, and it
-refuses to render with no address at all.
+refuses to render with no address at all. The status names the address in `fsn1`
+alone because every cluster has that load balancer for its whole life.
 
-The address has one source. `State.IngressAddresses` in `controlplane` reads
-it from the ingress load balancer Hetzner holds. `Plane.Outputs` gives it to
-the block as `publicIpByLocation`, and `Plane.Release` gives it to Traefik, as
+The addresses have one source. `State.IngressAddresses` in `controlplane` reads
+them from the ingress load balancers Hetzner holds. `Plane.Outputs` gives all of
+them to the block as `publicIpByLocation`, and `Plane.Release` gives the one in
+`fsn1` to Traefik, as
 [the section on how a running cluster takes a release](#how-a-running-cluster-takes-a-releases-components)
 describes. The gateways serve Traefik's manifest without an address, since one
 tools image is built for every cluster. A new cluster's Traefik therefore
@@ -1759,7 +1809,7 @@ reaches in the app's namespace. That pod sits behind a ClusterIP Service,
 since an app's quota allows no NodePort Service. Before Let's Encrypt
 validates, cert-manager fetches the challenge itself from the app's public
 hostname on port 80. That fetch leaves through the gateway, which forwards
-port 80 to the ingress load balancer's public address alone, unless the block
+port 80 to the ingress load balancers' public addresses alone, unless the block
 names port 80 among the outbound ports it opens. Hetzner fixes a
 server's user data when it creates the server, so only a cluster built on
 v0.27.0 or later has a gateway that forwards port 80 at all. The Cilium policy `mitstack-hosting-flows`
@@ -1774,7 +1824,7 @@ lists that policy's flows for each set of pods.
 The gateway still decides where a fetch on 80 may go outside the cluster's
 private network. A server on that network, other than the cluster's own nodes,
 is reached without the gateway, so a hostname that points at one passes. A
-hostname that points at the cluster's ingress load balancer passes too. A hostname that points at another
+hostname that points at any of the cluster's ingress load balancers passes too. A hostname that points at another
 server, which forwards the challenge to the cluster, passes only when the block
 names port 80 in `Plane.GatewayEgressPorts`. The gateways then forward 80 to
 every outside address for every pod whose own policy admits it.
@@ -7057,11 +7107,10 @@ release published, which each component's handover Job runs. `Release.Files`
 refuses a release whose tools image is not named by digest.
 
 `Plane.Release` takes the state because a hosting cluster's Traefik publishes
-the ingress load balancer's address, which only Hetzner holds. Each call
+the address of the ingress load balancer in `fsn1`, which only Hetzner holds. Each call
 renders Traefik with the address the state gives, so a load balancer that was
 replaced changes Traefik's file, and the block's next commit carries the new
-address. While the state holds no ingress load balancer with a public
-address, `Plane.Release` returns an error that wraps `ErrNoIngressAddress` and
+address. While the state holds no public address for that load balancer, `Plane.Release` returns an error that wraps `ErrNoIngressAddress` and
 names the location and the value the state holds, for example:
 
 ```text

@@ -320,6 +320,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {
 		return nil, err
 	}
+	c.plane.IngressTrust = c.ingressTrust
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err

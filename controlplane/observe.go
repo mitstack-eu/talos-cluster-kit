@@ -73,7 +73,7 @@ func (p Plane) problems(ctx context.Context, st State, replacements func(context
 	missing = append(missing, gateways...)
 	missing = append(missing, st.nodeProblems(p.NodeLocations(), network, firewall)...)
 	missing = append(missing, replacements(ctx, st, network)...)
-	missing = append(missing, p.loadBalancerProblems(st, network)...)
+	missing = append(missing, p.loadBalancerProblems(ctx, st, network)...)
 	return missing
 }
 
@@ -210,7 +210,7 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 	return missing
 }
 
-func (p Plane) loadBalancerProblems(st State, network Network) []string {
+func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Network) []string {
 	var missing []string
 	if p.AppsOnWorkers && len(p.WorkerAddresses) == 0 && !p.IngressTargetsCloudPool {
 		missing = append(missing, "apps run on workers, but the plane names no worker address for the ingress load balancer to target")
@@ -222,11 +222,15 @@ func (p Plane) loadBalancerProblems(st State, network Network) []string {
 	if p.IngressTargetsCloudPool && !p.AppsOnWorkers {
 		missing = append(missing, "the ingress load balancer targets the Cloud pool's workers, but apps also run on the control-plane nodes")
 	}
-	for _, want := range []LoadBalancerSpec{p.apiLoadBalancer(network.ID), p.ingressLoadBalancer(network.ID)} {
+	ingress, err := p.ingressLoadBalancers(ctx, st, network)
+	if err != nil {
+		missing = append(missing, "the ingress load balancers cannot be judged: "+err.Error())
+	}
+	for _, want := range append([]LoadBalancerSpec{p.apiLoadBalancer(network.ID)}, ingress...) {
 		role := want.Labels[KeyRole]
-		found, ok := st.LoadBalancerIn(Role(role), GatewayLocation)
+		found, ok := st.LoadBalancerIn(Role(role), want.Location)
 		if !ok {
-			missing = append(missing, "no "+role+" load balancer in "+GatewayLocation+" carries this subscription's labels")
+			missing = append(missing, "no "+role+" load balancer in "+want.Location+" carries this subscription's labels")
 			continue
 		}
 		missing = append(missing, reachProblems(found, want, network)...)
@@ -241,6 +245,11 @@ func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []st
 	}
 	if lb.PublicInterface != want.PublicInterface {
 		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is %s, want %s", lb.ID, onOff(lb.PublicInterface), onOff(want.PublicInterface)))
+	}
+	for _, s := range want.Services {
+		if !lb.serves(s.ListenPort) {
+			missing = append(missing, fmt.Sprintf("load balancer %d serves no port %d", lb.ID, s.ListenPort))
+		}
 	}
 	if want.TargetSelector != "" && !slices.Contains(lb.TargetSelectors, want.TargetSelector) {
 		missing = append(missing, fmt.Sprintf("load balancer %d does not target the subscription's nodes by label", lb.ID))
@@ -278,13 +287,6 @@ func (st State) EnrolmentDigest() (digest, gap string) {
 	return network.Labels[KeyEnrolmentSHA256], ""
 }
 
-// IngressAddresses is the one source of the ingress load balancer's public address, under its location and empty while the
-// state holds none, for the plane's publicIpByLocation output and for the address the release's Traefik publishes.
-func (st State) IngressAddresses() map[string]string {
-	ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-	return map[string]string{GatewayLocation: ingress.PublicIPv4}
-}
-
 // EgressGuardOutput names the output under which a cluster that runs the hosting set gives where its copies open their
 // tunnels.
 const EgressGuardOutput = "egressGuardAddress"
@@ -319,23 +321,8 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	}
 	route, _ := defaultRouteOf(network)
 	detail := fmt.Sprintf("nodes %s are on network %d behind gateways %s, its default route via %s, and %s",
-		strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach())
+		strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach(st))
 	return outputs, detail
-}
-
-// ingressReach says which load balancer reaches the nodes and which servers the ingress load balancer targets.
-func (p Plane) ingressReach() string {
-	var targets []string
-	if p.IngressTargetsCloudPool {
-		targets = append(targets, "the Cloud pool's workers")
-	}
-	if p.AppsOnWorkers && (len(p.WorkerAddresses) > 0 || !p.IngressTargetsCloudPool) {
-		targets = append(targets, "the workers at "+strings.Join(p.WorkerAddresses, ", "))
-	}
-	if len(targets) == 0 {
-		return "an API and an ingress load balancer in " + GatewayLocation + " reach them"
-	}
-	return "an API load balancer in " + GatewayLocation + " reaches them, and its ingress load balancer " + strings.Join(targets, " and ")
 }
 
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds

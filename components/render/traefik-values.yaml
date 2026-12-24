@@ -9,22 +9,28 @@ deployment:
 updateStrategy:
   type: RollingUpdate
   rollingUpdate:
-    maxSurge: 0
-    maxUnavailable: 1
-# The one place the ingress load balancer's private address is written, the only sender each entry point believes a
-# PROXY header from.
+    # A node's new Traefik serves before its old one stops, since the only load balancer of a cluster may send it visitors.
+    maxSurge: 1
+    maxUnavailable: 0
+# The one place the ingress load balancers' private addresses are written, in the order of the cluster's locations, the
+# only senders each entry point believes a PROXY header from.
 ports:
   web:
     nodePort: 30080
     proxyProtocol:
-      trustedIPs: [10.0.0.4/32]
+      trustedIPs: &ingressLoadBalancers [10.0.0.4/32, 10.0.0.242/32, 10.0.0.243/32]
+    # A stopping Traefik takes the connections still sent to it until every node's routes name the new one.
+    transport:
+      lifeCycle: &lifeCycle
+        requestAcceptGraceTimeout: 10s
   websecure:
     nodePort: 30081
     proxyProtocol:
-      trustedIPs: [10.0.0.4/32]
-    # Traefik counts the whole request, body included, so its default of 60 seconds cuts off a large layer, and 0 would let
-    # a stalled upload hold a connection to the registry or app behind it for ever.
+      trustedIPs: *ingressLoadBalancers
     transport:
+      lifeCycle: *lifeCycle
+      # Traefik counts the whole request, body included, so its default of 60 seconds cuts off a large layer, and 0 would
+      # let a stalled upload hold a connection to the registry or app behind it for ever.
       respondingTimeouts:
         readTimeout: 15m
   metrics: null

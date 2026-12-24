@@ -45,8 +45,8 @@ const (
 	exitSignalled = 128
 )
 
-// timing is how long each step of holding the Lease may take. A holder that cannot renew notices after at most request,
-// retry and renew, and its program is gone stop later, which all must fit in lease.
+// timing bounds each step of holding the Lease, where request, retry, renew and stop together must fit in lease so that
+// a program that lost it is gone before another starts.
 type timing struct{ lease, renew, retry, request, stop time.Duration }
 
 // standard outlasts the API server moving to another control-plane node.
@@ -194,8 +194,8 @@ func codeOf(err error) int {
 	return 0
 }
 
-// supervise runs the program until it ends, and stops it once lost closes. It returns the program's exit code and
-// whether the Lease was lost under it.
+// supervise runs the program until it ends, stopping it once lost closes, and returns its exit code and whether the
+// Lease was lost under it.
 func (s settings) supervise(signals <-chan os.Signal, lost <-chan struct{}) (code int, wasLost bool, err error) {
 	program := exec.Command(s.command[0], s.command[1:]...)
 	program.Stdout, program.Stderr = os.Stdout, os.Stderr
@@ -258,8 +258,8 @@ func (s settings) free(lock *resourcelock.LeaseLock) {
 	}
 }
 
-// awaitGone waits until the pod this one replaces no longer exists, and reports false once a signal ends the wait. Any
-// other answer than not found says nothing about the pod.
+// awaitGone waits until the API server answers that the pod this one replaces is not found, and reports false once a
+// signal ends the wait.
 func (s settings) awaitGone(config *rest.Config, signals <-chan os.Signal) (bool, error) {
 	pods, err := corev1client.NewForConfig(config)
 	if err != nil {

@@ -3,7 +3,8 @@
 # Docker, a slow upload through the rendered Traefik into a registry, a copy
 # through the gateway's own skopeo into its own registry, the check that each
 # vendored component matches a fresh render of its pinned chart, the Kyverno
-# policy tests, shellcheck over every script, a build of the tools image, whose
+# policy tests, the alert rules in Prometheus's own image,
+# shellcheck over every script, a build of the tools image, whose
 # outside probe and security scan then write their ConfigMaps through a real
 # API server, and out of which
 # a gateway's preparation copies its tools and served manifests, and a build of

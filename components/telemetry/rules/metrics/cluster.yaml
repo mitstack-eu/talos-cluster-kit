@@ -42,7 +42,7 @@ rules:
     labels:
       severity: critical
     annotations:
-      summary: The Collector that watches cluster {{ $labels.mitstack_subscription_id }} as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node
+      summary: The Collector that watches cluster {{ $labels.mitstack_subscription_id }} as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node; while no instance of it runs, ArgoCDApplicationDrift, OpenBaoSealed, OpenBaoUnreachable and EgressGuardRefusingTunnels cannot fire at all
   # An instance scrapes the targets on its own node alone, so without it their metrics stop and read as no trouble.
   - alert: ClusterWatchIncomplete
     expr: |

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
@@ -84,15 +85,32 @@ func buildInCommit(ctx context.Context, in inputs) error {
 		return err
 	}
 	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
-	cmd := exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), commitRunArgs(in)...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
-	return cmd.Run()
+	// The run is a program of its own, since `go run` passes no stop on to the program it starts.
+	program := filepath.Join(command, "scratch-cluster")
+	for _, cmd := range []*exec.Cmd{
+		exec.CommandContext(ctx, filepath.Join(runtime.GOROOT(), "bin", "go"), "build", "-buildvcs=false", "-o", program, "."),
+		stoppable(ctx, program, commitRunArgs(in)...),
+	} {
+		cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// commitRunArgs are the go arguments of the run inside the named commit's tree.
+// stoppable is a command that is asked to end once ctx does, and waited for, since it may first have to switch on again
+// what it switched off.
+func stoppable(ctx context.Context, program string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	return cmd
+}
+
+// commitRunArgs are the arguments of the run inside the named commit's tree.
 func commitRunArgs(in inputs) []string {
-	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
+	args := []string{"-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
 	switch {
 	case in.harborOnDisk:
 		args = append(args, "-harbor-on-disk")

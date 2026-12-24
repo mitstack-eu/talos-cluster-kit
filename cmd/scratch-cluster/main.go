@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -88,13 +89,28 @@ type inputs struct {
 	attack bool
 }
 
+// untilStopped ends the context on each signal that stops a run, so the run puts back what it switched off and then ends
+// by itself.
+func untilStopped() (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// A run started to outlive its terminal has this signal ignored.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	// Go ends a process whose output nobody reads any more, unless something takes this signal. Ignoring it instead would
+	// pass that on to every program the run starts.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return signal.NotifyContext(context.Background(), signals...)
+}
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		code := serveStandIn(ctx, os.Args[2:], os.Stderr)
 		stop()
 		os.Exit(code)
 	}
+	ctx, stop := untilStopped()
 	code := cli(os.Args[1:], os.Getenv, os.Stderr, func(_ context.Context, in inputs) error { return run(ctx, in) })
 	stop()
 	os.Exit(code)

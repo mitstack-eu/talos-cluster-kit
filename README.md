@@ -11490,6 +11490,19 @@ go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-l
 Both flags need `-every-location`, and a run takes one of them. Add
 `-harbor-on-disk` to all three runs to read Harbor during each outage too.
 
+The rest of this section uses these words:
+
+- A **part** is one program the cluster runs, as a Deployment, a StatefulSet or
+  a pod of its own. Some parts run several instances and let one of them act.
+- A **gateway** is a server that passes the cluster's calls on to the outside.
+  The nodes have no public address of their own.
+- The **outbound route** is the entry in the cluster's private network that
+  sends those calls to one gateway.
+- The **jump host** is a small server of the run's own. The run reaches the
+  cluster's API through it.
+- The **stand-in** is a second server of the run's own, which answers the
+  cluster in place of the mitstack platform.
+
 The check puts one small page on the cluster, in the namespace
 `zone-outage-check`, with an instance in each location. A reader pod runs beside
 it on every node. The namespace has a network policy of its own, and the check
@@ -11512,13 +11525,27 @@ The run with `-zone-outage-check` takes its readings in this order:
    cluster whole again, for which it allows 30 minutes.
 
 During each outage it reads the page and the API from outside and from a pod in
-each other location. It times how long a new pod takes to run, and when the
-outbound route and each part with one active instance have moved. It also asks
-the supporting parts for one piece of work each: opening a new sealed secret,
-making a volume, syncing one change through Argo CD, and issuing a certificate.
-With Harbor on, it pushes and pulls one layer. It prints the ready pods in each
-location before it switches the location on, and again once the parts have
-all their instances back, for which it allows ten minutes.
+each other location. It times how long a new pod takes to run, and when each
+part with one active instance has moved. It also asks the supporting parts for
+one piece of work each: opening a new sealed secret, making a volume, syncing
+one change through Argo CD, and issuing a certificate. With Harbor on, it pushes
+and pulls one layer. It prints the ready pods in each location before it
+switches the location on, and again once the parts have all their instances
+back, for which it allows ten minutes.
+
+The check does not read how soon the kit's route keeper, which moves the
+outbound route to another gateway, does so. The keeper's token reaches a whole
+Hetzner project, and a scratch run holds servers there that the cluster does not
+own, so none runs on a scratch cluster.
+
+When Hetzner refuses to switch something on again, the check keeps trying for up
+to 30 minutes. When that does not help, the check fails and takes no further
+outage, so it never switches off a second thing while the first is still off.
+
+A long silence of the page or the API during an outage does not fail the run by
+itself. The run prints when the silence began and how long it lasted, and fails
+only when the last three reads of the outage went unanswered too. A silence that
+ends before the outage does is therefore yours to judge.
 
 A reading that finds a problem starts with `FAILED:`, one the run could not
 take with `NOT TAKEN:`, and either ends the run with exit status 1. The table
@@ -11527,22 +11554,26 @@ says which findings fail the run.
 | Fails the run | Is printed only |
 |---|---|
 | One failed read of the page during the update | A read slower than two seconds, and a failed read of the API during the update |
-| The page or the API silent for the last three reads of an outage | A shorter silence, with its time and length |
+| The page or the API silent for the last three reads of an outage | Any silence that ended before, with its time and length |
 | No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
 | A part of three without a ready instance in each location after the update | The same count during an outage and after it |
-| An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | An outbound route, or a single active instance, that does not move |
-| A cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
+| An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | A single active instance that does not move |
+| An entrance or a location that cannot be switched on again, or a cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
 
 The run with `-way-back-check` first deletes the entrances outside `fsn1`. It
 then takes the readings of an update while the kit goes to the older commit, and
-prints how that ends. A refusal by the older kit is a reading, so it fails
-nothing.
+prints how that ends. An older kit may refuse the cluster with the error class
+`ambiguous-cluster`, because it holds several of something that kit makes once.
+That refusal is a reading and fails nothing. Any other error fails the run.
 
 The check touches only resources that carry the cluster's own labels. The jump
 host and the stand-in stay on, because the readings go through them, and both
 are in `fsn1`. The cluster API's own load balancer stays on too. The outage of
-`fsn1` is therefore less than the loss of that whole location. When a run is
-killed during an outage, the next run with either flag first switches on what it
+`fsn1` is therefore less than the loss of that whole location.
+
+Stop a run with Ctrl-C. It then first switches on what it had switched off, so
+let it end by itself. It does the same when its terminal closes. When a run is
+killed all the same, the next run with either flag first switches on what it
 left off, which it reads from `zone-outage-off.json` in the run's directory.
 
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
@@ -11672,9 +11703,9 @@ wait that long before it is sent. A service whose file Talos last wrote before
 those 58 minutes is printed with the file's time, and passes.
 
 The run reads `machine.logging` with a Talos identity of its own, which it
-makes for one Job and deletes after it, pass or fail, and when you interrupt
-the run with Ctrl-C. A run that is killed, or whose terminal closes, leaves the
-identity until the teardown deletes the cluster. The run reaches the cluster's
+makes for one Job and deletes after it, pass or fail, and when you stop the run
+with Ctrl-C or close its terminal. A run that is killed leaves the identity
+until the teardown deletes the cluster. The run reaches the cluster's
 API through an `ssh -N` process, which such a run leaves behind too, with
 `-telemetry` or without. Find it with `pgrep -af 'ssh -N'` and end it with
 `kill`.

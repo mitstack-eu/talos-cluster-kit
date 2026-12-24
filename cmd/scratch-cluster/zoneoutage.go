@@ -18,6 +18,8 @@ import (
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
@@ -30,12 +32,14 @@ const (
 	entrancesEvery = 30
 	// silentReads is how many reads in a row go unanswered at an outage's end before the page or the API counts as gone.
 	silentReads = 3
+	// newerCluster is the class of the refusal an older kit gives a cluster that holds more than it knows.
+	newerCluster = "ambiguous-cluster"
 )
 
 // outageTimes are the check's rhythm and its limits.
 type outageTimes struct {
 	every, readLimit, slow    time.Duration
-	retry, routeEvery         time.Duration
+	retry                     time.Duration
 	firstAnswer               time.Duration
 	entranceOff               time.Duration
 	outageAtLeast, outageMost time.Duration
@@ -44,8 +48,7 @@ type outageTimes struct {
 
 var scratchOutageTimes = outageTimes{
 	every: time.Second, readLimit: 10 * time.Second, slow: 2 * time.Second,
-	retry: time.Second, routeEvery: 5 * time.Second,
-	firstAnswer: 5 * time.Minute,
+	retry: time.Second, firstAnswer: 5 * time.Minute,
 	entranceOff: 2 * time.Minute,
 	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
 	outageAtLeast: 3 * time.Minute, outageMost: 12 * time.Minute,
@@ -247,19 +250,22 @@ func (z *zoneOutage) updated(ctx context.Context) {
 	}
 }
 
-// end folds the readings into the run's result; the way back's own end, a refusal included, is a reading.
+// end folds the readings into the run's result. On the way back, the older kit's refusal of the newer cluster is a
+// reading too, and every other error fails the run.
 func (z *zoneOutage) end(ctx context.Context, result error) error {
 	if z == nil {
 		return result
 	}
 	z.updated(ctx)
-	if z.in.wayBack && z.began && !errors.Is(result, context.Canceled) {
-		if result == nil {
+	if z.in.wayBack && z.began {
+		var refused *handler.Refused
+		switch {
+		case result == nil:
 			z.results.reading("the way back ended with the cluster standing at %s", z.in.commit)
-		} else {
-			z.results.reading("the way back ended with: %v", result)
+		case errors.As(result, &refused) && refused.Class == newerCluster:
+			z.results.reading("the way back ended with the older kit's refusal: %v", result)
+			result = nil
 		}
-		result = nil
 	}
 	return errors.Join(result, z.results.err())
 }
@@ -281,7 +287,10 @@ func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, observe f
 	}
 	z.awaitSettled(ctx)
 	z.readSpread(ctx, "after the Update", true)
-	z.measureEntrance(ctx)
+	if !z.measureEntrance(ctx) {
+		z.results.notTaken("the outage of each location", "the check stopped, since the web entrance it took out is not on again")
+		return
+	}
 	for i, location := range controlplane.Locations {
 		if !z.measureOutage(ctx, location, observe) {
 			for _, left := range controlplane.Locations[i+1:] {
@@ -361,6 +370,8 @@ type switchedOff struct {
 	Entrances []int64 `json:"entrances"`
 }
 
+func (s switchedOff) nothing() bool { return len(s.Servers)+len(s.Entrances) == 0 }
+
 func (z *zoneOutage) offFile() string { return filepath.Join(z.dir, outageStateFile) }
 
 // partsIn are the run's cluster servers and entrances in location; the jump host and the stand-in carry the run's own
@@ -390,7 +401,15 @@ func (z *zoneOutage) partsIn(ctx context.Context, location string) (switchedOff,
 	return off, servers, nil
 }
 
+// switchOff refuses while the state file still names something, since writing over it would lose the one record of it.
 func (z *zoneOutage) switchOff(ctx context.Context, off switchedOff) error {
+	held, err := readJSON[switchedOff](z.offFile())
+	if err != nil {
+		return err
+	}
+	if !held.nothing() {
+		return fmt.Errorf("%s still names what an earlier outage left off", z.offFile())
+	}
 	if err := writeJSON(z.offFile(), off); err != nil {
 		return err
 	}
@@ -412,58 +431,97 @@ func (z *zoneOutage) switchOff(ctx context.Context, off switchedOff) error {
 	return z.hc.Action.WaitFor(ctx, actions...)
 }
 
-// switchOn switches on all the state file names, one that Hetzner no longer holds aside, and works on through an
-// interrupt, since a run must not leave a cluster half off.
+// offPart is one thing the check switched off, with the call that switches it on again.
+type offPart struct {
+	what string
+	on   func(context.Context) (*hcloud.Action, error)
+}
+
+func (z *zoneOutage) offParts(off switchedOff) []offPart {
+	var parts []offPart
+	for _, id := range off.Servers {
+		parts = append(parts, offPart{fmt.Sprintf("the server %d", id), func(ctx context.Context) (*hcloud.Action, error) {
+			action, _, err := z.hc.Server.Poweron(ctx, &hcloud.Server{ID: id})
+			return action, err
+		}})
+	}
+	for _, id := range off.Entrances {
+		parts = append(parts, offPart{fmt.Sprintf("the public side of the load balancer %d", id), func(ctx context.Context) (*hcloud.Action, error) {
+			action, _, err := z.hc.LoadBalancer.EnablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
+			return action, err
+		}})
+	}
+	return parts
+}
+
+// tryOn asks for every part at once and returns those that did not come on, with why. One that Hetzner no longer holds
+// has nothing to switch on.
+func (z *zoneOutage) tryOn(ctx context.Context, parts []offPart) ([]offPart, error) {
+	actions, errs := make([]*hcloud.Action, len(parts)), make([]error, len(parts))
+	for i, part := range parts {
+		actions[i], errs[i] = part.on(ctx)
+	}
+	var left []offPart
+	var failures []error
+	for i, part := range parts {
+		err := errs[i]
+		if err == nil {
+			err = z.hc.Action.WaitFor(ctx, actions[i])
+		}
+		if err != nil && !hcloud.IsError(err, hcloud.ErrorCodeNotFound) {
+			left = append(left, part)
+			failures = append(failures, fmt.Errorf("switching on %s: %w", part.what, err))
+		}
+	}
+	return left, errors.Join(failures...)
+}
+
+// switchOn switches on all the state file names, trying again what fails until recoverMost has passed, and works on
+// through an interrupt, since a run must not leave a cluster half off. The file stays while one part is not on.
 func (z *zoneOutage) switchOn(ctx context.Context) error {
 	off, err := readJSON[switchedOff](z.offFile())
-	if err != nil || len(off.Servers)+len(off.Entrances) == 0 {
+	if err != nil || off.nothing() {
 		return err
 	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), z.times.recoverMost)
 	defer cancel()
-	var actions []*hcloud.Action
-	var errs []error
-	started := func(action *hcloud.Action, what string, id int64, err error) {
-		switch {
-		case err == nil:
-			actions = append(actions, action)
-		case !hcloud.IsError(err, hcloud.ErrorCodeNotFound):
-			errs = append(errs, fmt.Errorf("switching on the %s %d: %w", what, id, err))
+	left := z.offParts(off)
+	var last error
+	for round := 0; ; round++ {
+		var failed error
+		if left, failed = z.tryOn(ctx, left); failed == nil {
+			return os.Remove(z.offFile())
+		}
+		if last == nil || ctx.Err() == nil {
+			last = failed
+			z.results.reading("not everything is on again, so the check keeps trying for up to %s: %v", z.times.recoverMost, failed)
+		}
+		if ended := askAgain(ctx, callhold.Grow(z.times.retry, longestAsk, round)); ended != nil {
+			return fmt.Errorf("not on after %s: %w", z.times.recoverMost, last)
 		}
 	}
-	for _, id := range off.Servers {
-		action, _, err := z.hc.Server.Poweron(ctx, &hcloud.Server{ID: id})
-		started(action, "server", id, err)
-	}
-	for _, id := range off.Entrances {
-		action, _, err := z.hc.LoadBalancer.EnablePublicInterface(ctx, &hcloud.LoadBalancer{ID: id})
-		started(action, "public side of the load balancer", id, err)
-	}
-	if err := errors.Join(append(errs, z.hc.Action.WaitFor(ctx, actions...))...); err != nil {
-		return err
-	}
-	return os.Remove(z.offFile())
 }
 
-// measureEntrance takes the public side of one added entrance away for a while and puts it back.
-func (z *zoneOutage) measureEntrance(ctx context.Context) {
+// measureEntrance takes the public side of one added entrance away for a while, puts it back, and reports whether
+// everything the check switched off is on again.
+func (z *zoneOutage) measureEntrance(ctx context.Context) bool {
 	const what = "one web entrance taken out"
 	found, err := z.entrances(ctx)
 	if err != nil {
 		z.results.notTaken(what, err.Error())
-		return
+		return true
 	}
 	i := slices.IndexFunc(found, func(e entrance) bool { return e.location != controlplane.GatewayLocation && e.publicSideOn })
 	if i < 0 {
 		z.results.notTaken(what, "the cluster has no web entrance outside "+controlplane.GatewayLocation)
-		return
+		return true
 	}
 	taken := found[i]
 	w := z.startWatch(ctx)
 	defer w.stop()
 	if silent := w.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
 		z.results.notTaken(what, "before it was taken out, "+silent)
-		return
+		return true
 	}
 	offAt := time.Now()
 	err = z.switchOff(ctx, switchedOff{Location: taken.location, Entrances: []int64{taken.id}})
@@ -474,9 +532,13 @@ func (z *zoneOutage) measureEntrance(ctx context.Context) {
 		z.readKept(ctx, taken, "while it was off")
 	}
 	backAt := time.Now()
-	if err := errors.Join(err, z.switchOn(ctx)); err != nil {
+	if err := z.switchOn(ctx); err != nil {
+		z.results.failed("switching the entrance in %s on again: %v", taken.location, err)
+		return false
+	}
+	if err != nil {
 		z.results.notTaken(what, err.Error())
-		return
+		return true
 	}
 	for _, port := range entrancePorts {
 		reads := w.of(port.through(taken.location), offAt)
@@ -499,6 +561,7 @@ func (z *zoneOutage) measureEntrance(ctx context.Context) {
 			seconds(back.Sub(backAt)))
 	}
 	z.readKept(ctx, taken, "once it was on again")
+	return true
 }
 
 // readKept fails the run on an entrance that no longer holds what visitors know it by, since an Update publishes the

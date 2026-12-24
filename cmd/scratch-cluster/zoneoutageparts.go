@@ -303,6 +303,20 @@ func (z *zoneOutage) follow(ctx context.Context, path string, seen func(kubeObje
 	})
 }
 
+// followRead follows path as follow does, and returns an error only when seen had nothing lately once ctx ended, since
+// what it waited for may then have come unseen. Each stream hands over every object anew, so silence outlasts one.
+func (z *zoneOutage) followRead(ctx context.Context, path string, seen func(kubeObject) bool) error {
+	var read time.Time
+	err := z.follow(ctx, path, func(o kubeObject) bool {
+		read = time.Now()
+		return seen(o)
+	})
+	if err != nil && time.Since(read) > 2*streamLimit {
+		return err
+	}
+	return nil
+}
+
 // until tries again a moment after each failure, since no signal comes from an API whose control-plane node went off, and
 // returns the last failure once ctx ends.
 func (z *zoneOutage) until(ctx context.Context, try func(context.Context) error) error {
@@ -589,35 +603,50 @@ func (z *zoneOutage) awaitSettled(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, z.times.settleMost)
 	defer cancel()
 	began := time.Now()
+	short, errs := make([][]string, len(workloadPaths)), make([]error, len(workloadPaths))
+	var paths sync.WaitGroup
+	for i, path := range workloadPaths {
+		paths.Go(func() { short[i], errs[i] = z.awaitInstances(ctx, path) })
+	}
+	paths.Wait()
+	if err := errors.Join(errs...); err != nil {
+		z.results.notTaken("whether every part had its instances back", err.Error())
+	}
+	if left := slices.Sorted(slices.Values(slices.Concat(short...))); len(left) > 0 {
+		z.results.reading("%s did not have all instances ready within %s", strings.Join(left, ", "), z.times.settleMost)
+	} else if errors.Join(errs...) == nil {
+		z.results.reading("every part that asks for %d instances had them ready within %s", spreadCopies, seconds(time.Since(began)))
+	}
+}
+
+// awaitInstances waits for the parts at path and returns those that still lack an instance once ctx ends.
+func (z *zoneOutage) awaitInstances(ctx context.Context, path string) ([]string, error) {
 	short := map[string]bool{}
-	for _, path := range workloadPaths {
+	if err := z.until(ctx, func(ctx context.Context) error {
 		owners, err := z.list(ctx, path)
-		if err != nil {
-			z.results.reading("whether the parts settled was not read: %v", err)
-			return
-		}
 		for _, owner := range owners {
 			if owner.spreads() {
 				short[owner.key()] = true
 			}
 		}
-		if len(short) == 0 {
-			continue
+		return err
+	}); err != nil {
+		return nil, err
+	}
+	if len(short) == 0 {
+		return nil, nil
+	}
+	if err := z.followRead(ctx, path, func(owner kubeObject) bool {
+		if owner.spreads() && owner.Status.ReadyReplicas >= spreadCopies {
+			delete(short, owner.key())
+		} else if owner.spreads() {
+			short[owner.key()] = true
 		}
-		_ = z.follow(ctx, path, func(owner kubeObject) bool {
-			if owner.spreads() && owner.Status.ReadyReplicas >= spreadCopies {
-				delete(short, owner.key())
-			} else if owner.spreads() {
-				short[owner.key()] = true
-			}
-			return len(short) == 0
-		})
+		return len(short) == 0
+	}); err != nil {
+		return nil, err
 	}
-	if len(short) > 0 {
-		z.results.reading("%s did not have all instances ready within %s", strings.Join(slices.Sorted(maps.Keys(short)), ", "), z.times.settleMost)
-		return
-	}
-	z.results.reading("every part that asks for %d instances had them ready within %s", spreadCopies, seconds(time.Since(began)))
+	return slices.Collect(maps.Keys(short)), nil
 }
 
 func (z *zoneOutage) bootIDs(ctx context.Context) (map[string]string, error) {
@@ -676,20 +705,11 @@ type outage struct {
 	began     time.Time
 	// mark ends the name of each object this outage makes, so no reading passes on an earlier one's.
 	mark string
-
-	mu         sync.Mutex
-	routeMoved time.Time
 }
 
 func (o *outage) name(what string) string { return what + "-" + o.location + "-" + o.mark }
 
 func (o *outage) since(at time.Time) string { return seconds(max(at.Sub(o.began), 0)) }
-
-func (o *outage) outboundLost() bool {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.routeGone && o.routeMoved.IsZero()
-}
 
 // read takes every reading of the outage side by side and returns once each has ended, no sooner than outageAtLeast.
 func (o *outage) read(ctx context.Context) {
@@ -697,7 +717,7 @@ func (o *outage) read(ctx context.Context) {
 	defer cancel()
 	var readings sync.WaitGroup
 	readings.Go(func() { _ = askAgain(ctx, o.z.times.outageAtLeast) })
-	readings.Go(func() { o.readRoute(ctx) })
+	o.readRoute()
 	readings.Go(func() { o.readLeaders(ctx) })
 	readings.Go(func() { o.readLonePods(ctx) })
 	for _, zone := range o.remaining {
@@ -713,6 +733,9 @@ func (o *outage) read(ctx context.Context) {
 	readings.Wait()
 }
 
+// errNoCommit marks a change that never reached the cluster repository, so the part that syncs it had nothing to do.
+var errNoCommit = errors.New("committing the change")
+
 // works times one function of a supporting part. One that needs the outside is not taken while the outbound route leads
 // through a gateway that is off, since its silence then says nothing of the part.
 func (o *outage) works(ctx context.Context, readings *sync.WaitGroup, what string, needsOutside bool, try func(context.Context) error) {
@@ -722,8 +745,10 @@ func (o *outage) works(ctx context.Context, readings *sync.WaitGroup, what strin
 		switch {
 		case err == nil:
 			o.z.results.reading("%s worked while %s was off, after %s", what, o.location, seconds(time.Since(began)))
-		case needsOutside && o.outboundLost():
-			o.z.results.reading("not taken: %s while %s was off, since the outbound route leads through a gateway there and did not move", what, o.location)
+		case errors.Is(err, errNoCommit):
+			o.z.results.notTaken(what+" while "+o.location+" was off", err.Error())
+		case needsOutside && o.routeGone:
+			o.z.results.reading("not taken: %s while %s was off, since the outbound route leads through a gateway there", what, o.location)
 		default:
 			o.z.results.failed("%s did not work while %s was off: %v", what, o.location, err)
 		}
@@ -749,7 +774,7 @@ func (o *outage) readNewPod(ctx context.Context, zone string) {
 	o.z.results.reading("a new pod ran in %s %s after %s was switched off", zone, o.since(runs), o.location)
 }
 
-func (o *outage) readRoute(ctx context.Context) {
+func (o *outage) readRoute() {
 	if !o.route.IsValid() {
 		o.z.results.notTaken("the outbound route while "+o.location+" was off", "the cluster's network has none")
 		return
@@ -758,18 +783,8 @@ func (o *outage) readRoute(ctx context.Context) {
 		o.z.results.reading("the outbound route leads through %s, outside %s, so it had nothing to move from", o.route, o.location)
 		return
 	}
-	// Hetzner sends no signal when a network's route changes, so the route is read again until it differs.
-	for askAgain(ctx, o.z.times.routeEvery) == nil {
-		now, err := o.z.routeGateway(ctx)
-		if err == nil && now.IsValid() && now != o.route {
-			o.mu.Lock()
-			o.routeMoved = time.Now()
-			o.mu.Unlock()
-			o.z.results.reading("the outbound route moved from %s to %s %s after %s was switched off", o.route, now, o.since(time.Now()), o.location)
-			return
-		}
-	}
-	o.z.results.reading("the outbound route did not move from %s within the outage of %s", o.route, o.location)
+	o.z.results.reading("not taken: how soon the kit's route keeper moves the outbound route, since its token reaches the whole project, " +
+		"where a scratch run holds servers the cluster does not own, so none runs here")
 }
 
 // readLeaders times when each part whose active instance held its Lease in the location is active elsewhere.
@@ -815,7 +830,7 @@ func (o *outage) awaitMoves(ctx context.Context, path, what string, waiting []st
 	}
 	slices.Sort(waiting)
 	left := slices.Clone(waiting)
-	_ = o.z.follow(ctx, path, func(object kubeObject) bool {
+	err := o.z.followRead(ctx, path, func(object kubeObject) bool {
 		name, at := moved(object)
 		if i := slices.Index(left, name); i >= 0 {
 			left = slices.Delete(left, i, i+1)
@@ -824,6 +839,10 @@ func (o *outage) awaitMoves(ctx context.Context, path, what string, waiting []st
 		return len(left) == 0
 	})
 	for _, name := range left {
+		if err != nil {
+			o.z.results.notTaken("whether "+what+" "+name+" became active outside "+o.location, err.Error())
+			continue
+		}
 		o.z.results.reading("%s %s did not become active outside %s within the outage", what, name, o.location)
 	}
 }
@@ -889,7 +908,7 @@ func (o *outage) syncChange(ctx context.Context) error {
 		}
 		return o.z.gh.put(ctx, o.z.repositoryFile(syncedFile), write)
 	}); err != nil {
-		return fmt.Errorf("committing the change: %w", err)
+		return fmt.Errorf("%w: %w", errNoCommit, err)
 	}
 	return o.z.follow(ctx, "/api/v1/namespaces/"+outageNamespace+"/configmaps"+named(syncedConfig), func(c kubeObject) bool {
 		return c.Data["change"] == o.mark

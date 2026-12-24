@@ -2652,38 +2652,7 @@ explains.
 Kyverno's webhooks skip the same system namespaces, so a Kyverno outage
 cannot stop a system pod, such as the node report in `mitstack-node`.
 
-### How a refused object can still be deleted
-
-A new release can add a rule that an object already in the cluster breaks. When
-Argo CD then deletes that object, Kubernetes first marks it with a deletion
-time and a finalizer, a note that some cleanup is still to be done. Its garbage
-collector ends the deletion by updating the object to take the finalizer off. A
-rule that refuses every update would refuse that one too, and the object would
-stay.
-
-Each policy that judges an update of a whole object therefore lets one kind of
-update through, in the match condition
-`not-the-update-that-finishes-a-deletion`. The object must carry its deletion
-time before and after the update, and its `spec` must stay exactly as it was.
-The label rule also needs the same labels, and the mesh rule the same
-annotations, since those rules read them. An update that changes what a rule
-judges is still refused, even while the object is being deleted.
-
-For example, a PeerAuthentication whose port is `PERMISSIVE` goes when you
-delete it, and changing a second port of it to `PERMISSIVE` meanwhile is
-refused with a message that opens `mitstack-require-strict-mtls:`.
-
-The condition of a pod policy spells its paths `object[?"metadata"]` and
-`object.?spec`. Kyverno copies a pod policy onto the controllers that make
-pods, and it points the plain spelling `object.metadata` at the pod template,
-which carries no deletion time.
-
-`TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThatBreaksARulePasses`
-in `apiserver_admission_test.go` runs a real API server, garbage collector and
-Kyverno. It fails when a policy holds up a deletion, admits a change that breaks
-its rule, or denies an update and has no case in the test.
-
-Every policy the kit ships is a `ValidatingPolicy`, an
+Every Kyverno policy the kit ships is a `ValidatingPolicy`, an
 `ImageValidatingPolicy` or a `GeneratingPolicy`, all kinds of the
 `policies.kyverno.io` API. Kyverno v1.20.0
 no longer enforces the older `kyverno.io` kinds, which are `ClusterPolicy`,
@@ -2695,6 +2664,48 @@ read and deleted. The kit turns off the chart's check for such policies,
 `upgrade.legacyPolicyCheck`. That check is a Helm hook, a Job that runs only
 when Helm itself installs or upgrades the chart, and the nodes apply the kit's
 render with no Helm involved.
+
+### How a refused object can still be deleted
+
+A new release can add a rule that an object already in the cluster breaks. When
+Argo CD then deletes that object, Kubernetes first marks it with a deletion
+time and a finalizer, a note that some cleanup is still to be done. Its garbage
+collector ends the deletion by updating the object to take the finalizer off. A
+rule that judged that update would find the object still breaking it and refuse,
+so the object would stay.
+
+Some Kyverno policies judge an update of the object itself, and others only the
+update that adds a debug container to a pod. Each of the first kind therefore
+lets one update through, in the match condition
+`not-the-update-that-finishes-a-deletion`. The object must carry its deletion
+time before and after that update, and its `spec` must stay exactly as it was.
+The label rule also needs the same labels, and the mesh rule the same
+annotations, since those rules read them. Every other update is judged as
+usual, even while the object is being deleted, and refused if it breaks the
+rule.
+
+For example, take a PeerAuthentication with one port set to `PERMISSIVE`, which
+lets that port take a call with no workload identity. When you delete the
+PeerAuthentication, it goes. If you set a second port to `PERMISSIVE` before it
+is gone, the change is refused with a message that opens
+`mitstack-require-strict-mtls:`.
+
+The condition of a pod policy spells its paths `object[?"metadata"]` and
+`object.?spec`. Kyverno copies a pod policy onto the controllers that make
+pods, and it points the plain spelling `object.metadata` at the pod template,
+which carries no deletion time.
+
+The kit also ships three policies of Kubernetes' own kind,
+`ValidatingAdmissionPolicy`, and none of them needs the condition. Two judge
+only the requests of one service account each, which is never the garbage
+collector's. The third guards a namespace that takes only dry runs of a pod or
+a Deployment, so it never holds one to delete.
+
+`TestAPIServer_AnObjectAPolicyRefusesFinishesItsDeletionAndNoOtherChangeThatBreaksARulePasses`
+in `apiserver_admission_test.go` runs a real API server, garbage collector and
+Kyverno. It fails when a Kyverno policy holds up a deletion, admits a change
+that breaks its rule, or denies an update of the object itself and has no case
+in the test.
 
 ### Why Kyverno's background controller is the kit's own build
 

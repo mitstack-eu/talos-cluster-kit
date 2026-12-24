@@ -30,13 +30,18 @@ import (
 	"syscall"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/watch"
 	coordinationv1client "k8s.io/client-go/kubernetes/typed/coordination/v1"
 	corev1client "k8s.io/client-go/kubernetes/typed/core/v1"
 	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	watchtools "k8s.io/client-go/tools/watch"
 )
 
 const (
@@ -137,7 +142,7 @@ func (s settings) run(config *rest.Config, signals <-chan os.Signal) (int, error
 		defer stopHealth()
 	}
 	if s.replaces != "" {
-		gone, err := s.awaitGone(bounded, signals)
+		gone, err := s.awaitGone(config, signals) // A request's bound would cut its watch.
 		if !gone {
 			return codeOf(err), err
 		}
@@ -258,24 +263,32 @@ func (s settings) free(lock *resourcelock.LeaseLock) {
 	}
 }
 
-// awaitGone waits until the API server answers that the pod this one replaces is not found, and reports false once a
-// signal ends the wait.
+// awaitGone waits until the API server tells that the pod this one replaces is gone, and reports false once a signal ends
+// the wait.
 func (s settings) awaitGone(config *rest.Config, signals <-chan os.Signal) (bool, error) {
-	pods, err := corev1client.NewForConfig(config)
+	client, err := corev1client.NewForConfig(config)
 	if err != nil {
 		return false, fmt.Errorf("making a client for the pod %s: %w", s.replaces, err)
 	}
-	for {
-		_, err := pods.Pods(s.namespace).Get(context.Background(), s.replaces, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			return true, nil
+	replaced := cache.NewListWatchFromClient(client.RESTClient(), "pods", s.namespace, fields.OneTermEqualSelector(metav1.ObjectNameField, s.replaces))
+	absent := func(pods cache.Store) (bool, error) { return len(pods.List()) == 0, nil }
+	deleted := func(event watch.Event) (bool, error) { return event.Type == watch.Deleted, nil }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	gone := make(chan error, 1)
+	log.Printf("waiting for the pod %s/%s to be gone", s.namespace, s.replaces)
+	go func() {
+		_, err := watchtools.UntilWithSync(ctx, replaced, &corev1.Pod{}, absent, deleted)
+		gone <- err
+	}()
+	select {
+	case <-signals:
+		return false, nil
+	case err := <-gone:
+		if err != nil {
+			return false, fmt.Errorf("waiting for the pod %s/%s to be gone: %w", s.namespace, s.replaces, err)
 		}
-		log.Printf("waiting for the pod %s/%s to be gone, error: %v", s.namespace, s.replaces, err)
-		select {
-		case <-signals:
-			return false, nil
-		case <-time.After(s.timing.retry):
-		}
+		return true, nil
 	}
 }
 

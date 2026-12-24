@@ -1944,6 +1944,21 @@ func TestReport_ReadsEachNodesTokenExpirationAndKubeletAuthorityFromItsKubeSyste
 		[]*report.APIServer{versions[0].APIServer, versions[1].APIServer, versions[2].APIServer}, "the reader carries each node's API server")
 }
 
+func TestReport_NamesEachNodesTalosExtensionsFromTheLabelsTalosWritesAndNoneOnANodeWithout(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(nodesRead,
+		`jq '.items[1].metadata.labels += {"extensions.talos.dev/crun": "1.23", "extensions.talos.dev/schematic": "a1b2c3"}' testdata/nodes.json`))
+
+	require.NoError(t, err, out)
+	versions, err := report.Read{Body: posted.raw}.NodeVersions()
+	require.NoError(t, err)
+	got := map[string][]string{}
+	for _, node := range versions {
+		got[node.Name] = node.Extensions
+	}
+	assert.Equal(t, map[string][]string{"poc-talos4-cp1": {}, "poc-talos4-cp2": {"crun", "schematic"}, "poc-talos4-cp3": {}}, got,
+		"no other label is an extension, and a node with none reads an empty list, where nil means the report read none")
+}
+
 func databasePod(t *testing.T, namespace, name string, labels map[string]any, ip string, manager instanceManager) map[string]any {
 	t.Helper()
 	command := []any{"/controller/manager", "instance", "run", "--status-port=" + manager.port}

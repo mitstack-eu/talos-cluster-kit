@@ -147,6 +147,11 @@ jobs:
         if: ${{ !cancelled() }}
         run: go test -tags upload -count=1 -run '^TestUpload_' .
 
+      # It evaluates the alert rules in Prometheus's own image through Docker, so it runs here alone.
+      - name: alert rule check
+        if: ${{ !cancelled() }}
+        run: go test -tags promtool -count=1 -run '^TestPromtool_' ./components/
+
   # One runner's cores cap the robot cluster module's parallel race run, so each shard runs a share of its tests on a runner of its own.
   robot-cluster:
     name: robot cluster ${{ matrix.shard }}

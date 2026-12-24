@@ -40,6 +40,8 @@ var telemetryReadMetrics = []string{
 	"argocd_app_info",
 	"egress_guard_refused_tunnels_total",
 	"k8s_container_restarts",
+	"k8s_daemonset_desired_scheduled_nodes",
+	"k8s_daemonset_ready_nodes",
 	"k8s_deployment_available",
 	"k8s_deployment_desired",
 	"k8s_node_condition_ready",
@@ -65,8 +67,6 @@ var telemetryRootCauseMetrics = []string{
 	"container_memory_working_set",
 	"k8s_container_memory_limit",
 	"k8s_container_ready",
-	"k8s_daemonset_desired_scheduled_nodes",
-	"k8s_daemonset_ready_nodes",
 	"k8s_job_failed_pods",
 	"k8s_node_memory_available",
 }

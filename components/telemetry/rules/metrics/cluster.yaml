@@ -32,7 +32,7 @@ rules:
       severity: critical
     annotations:
       summary: Cluster {{ $labels.mitstack_subscription_id }} has sent no metric for ten minutes
-  # The node copies of the Collector send the disk figures and the cluster-wide copy sends the node status, so disk figures alone mean only that copy is silent.
+  # The node copies of the Collector send the disk figures and one instance of the cluster copy sends the node status, so disk figures alone mean that no instance does.
   - alert: ClusterWatchSilent
     expr: |
       group by (mitstack_subscription_id) (present_over_time(k8s_node_filesystem_capacity[5m]))
@@ -42,7 +42,19 @@ rules:
     labels:
       severity: critical
     annotations:
-      summary: The Collector that watches cluster {{ $labels.mitstack_subscription_id }} as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent, ArgoCDApplicationDrift, OpenBaoSealed and OpenBaoUnreachable cannot fire
+      summary: The Collector that watches cluster {{ $labels.mitstack_subscription_id }} as a whole has sent no metric for ten minutes, though its nodes still send, so NodeSilent and ClusterWatchIncomplete cannot fire, and OpenBaoUnreachable cannot tell of a member that runs on no serving node
+  # An instance scrapes the targets on its own node alone, so without it their metrics stop and read as no trouble.
+  - alert: ClusterWatchIncomplete
+    expr: |
+      max by (mitstack_subscription_id) (max_over_time(k8s_daemonset_desired_scheduled_nodes{k8s_namespace_name="mitstack-telemetry"}[10m]))
+      unless
+      max by (mitstack_subscription_id) (max_over_time(k8s_daemonset_ready_nodes{k8s_namespace_name="mitstack-telemetry"}[10m]))
+      >= max by (mitstack_subscription_id) (max_over_time(k8s_daemonset_desired_scheduled_nodes{k8s_namespace_name="mitstack-telemetry"}[10m]))
+    for: 10m
+    labels:
+      severity: warning
+    annotations:
+      summary: The Collector's cluster copy has been missing on a node of cluster {{ $labels.mitstack_subscription_id }} for twenty minutes, so ArgoCDApplicationDrift, OpenBaoSealed, OpenBaoUnreachable and EgressGuardRefusingTunnels may miss what runs on that node
   - alert: NodeDiskAlmostFull
     expr: |
       max by (mitstack_subscription_id, k8s_node_name) (
@@ -82,10 +94,19 @@ rules:
     annotations:
       summary: OpenBao member {{ $labels.k8s_pod_name }} on cluster {{ $labels.mitstack_subscription_id }} has been sealed for five minutes
   # Ten minutes outlasts the five a cluster release's rollout gives each member to come back, so one restart stays quiet.
+  # Nothing scrapes a member that runs on no serving node, so the ready count tells of that one, and its own ten minutes
+  # before the wait outlast three members that restart in turn with no reading between two of them.
   - alert: OpenBaoUnreachable
-    expr: max by (mitstack_subscription_id, k8s_pod_name) (up{job="openbao"}) == 0
+    expr: |
+      max by (mitstack_subscription_id, k8s_pod_name) (up{job="openbao"}) == 0
+      or (
+        max by (mitstack_subscription_id, k8s_namespace_name) (max_over_time(k8s_statefulset_desired_pods{k8s_namespace_name="openbao"}[10m]))
+        unless
+        max by (mitstack_subscription_id, k8s_namespace_name) (max_over_time(k8s_statefulset_ready_pods{k8s_namespace_name="openbao"}[10m]))
+        >= max by (mitstack_subscription_id, k8s_namespace_name) (max_over_time(k8s_statefulset_desired_pods{k8s_namespace_name="openbao"}[10m]))
+      )
     for: 10m
     labels:
       severity: critical
     annotations:
-      summary: OpenBao member {{ $labels.k8s_pod_name }} on cluster {{ $labels.mitstack_subscription_id }} has answered no scrape for ten minutes
+      summary: OpenBao {{ if $labels.k8s_pod_name }}member {{ $labels.k8s_pod_name }} on cluster {{ $labels.mitstack_subscription_id }} has answered no scrape for ten minutes{{ else }}on cluster {{ $labels.mitstack_subscription_id }} has had a member that is not ready for twenty minutes{{ end }}

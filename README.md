@@ -448,9 +448,8 @@ node report reads node X not Ready". The way on depends on the worker:
 - A worker that runs but is short of disk, which the report also reads as not
   Ready: free its disk.
 
-The retirer does not take a lost worker away while it is the only worker of its
-location. So when that worker is powered off, the Update waits until someone
-acts.
+The retirer never deletes the server of a location's only worker by itself. So
+when that worker is powered off, the Update waits until someone acts.
 
 A location that is down as a whole holds an Update too. Its etcd member, and on
 a cluster that hosts the platform its OpenBao member, do not serve, and the
@@ -5206,8 +5205,9 @@ the DaemonSet as `Progressing` while they wait. The cluster's events and metrics
 and the scraped series have a gap for that time, so an alert that fires on a
 missing series can fire once during that upgrade.
 
-Releases up to v0.269.0 run the cluster copy as a Deployment of one replica. The
-upgrade from one of them creates the DaemonSet and deletes that Deployment. Both
+Later releases ran the cluster copy in `mitstack-telemetry` as a Deployment of
+one replica. The upgrade from one of those has no such wait, since the token is
+already there. It creates the DaemonSet and deletes that Deployment, and both
 may send the same event or sample while the old pod still runs.
 
 A cluster with runner services leases its runner GitHub token the same
@@ -5289,7 +5289,8 @@ for the whole cluster:
 
 A gap of a few minutes in those counts, as when another instance takes the
 Lease over, neither silences nor restarts either rule. When the counts stop
-altogether, `ClusterWatchSilent` fires.
+altogether, a third rule fires: `ClusterWatchSilent`, which tells that no
+instance has sent a metric about the whole cluster for ten minutes.
 
 Neither rule sees an instance of the cluster copy that runs but hangs, since it
 has no health check. On a cluster whose burst nodes come and go so often that no

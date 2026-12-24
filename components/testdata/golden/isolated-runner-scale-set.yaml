@@ -217,7 +217,7 @@ spec:
           command: ["sh", "-c", "printf 'registry=%s\\n' \"$NPM_REGISTRY\" > \"$npm_config_globalconfig\""]
           env:
             - name: NPM_REGISTRY
-              value: "http://npm-cache.mitstack-runners.svc:8080/"
+              value: "http://npm-cache.mitstack-runners.svc.cluster.local:8080/"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -257,7 +257,10 @@ spec:
             - dockerd
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
-            - "--registry-mirror=http://image-cache.mitstack-runners.svc:5000"
+            - "--registry-mirror=http://image-cache.mitstack-runners.svc.cluster.local:5000"
+            # Docker's own name server fails on the pod's search domains in an --internal network, and Alpine then gives
+            # up on a neighbour's name, so a container gets no search domain.
+            - --dns-search=.
           env:
             - name: DOCKER_GROUP_GID
               value: "123"
@@ -316,7 +319,7 @@ spec:
               value: "120"
             # The go command turns to the internet on any error of the Go cache, and npm has no such fallback.
             - name: GOPROXY
-              value: "http://go-cache.mitstack-runners.svc:8080|https://proxy.golang.org,direct"
+              value: "http://go-cache.mitstack-runners.svc.cluster.local:8080|https://proxy.golang.org,direct"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -557,7 +560,7 @@ spec:
           command: ["sh", "-c", "printf 'registry=%s\\n' \"$NPM_REGISTRY\" > \"$npm_config_globalconfig\""]
           env:
             - name: NPM_REGISTRY
-              value: "http://npm-cache.mitstack-runners.svc:8080/"
+              value: "http://npm-cache.mitstack-runners.svc.cluster.local:8080/"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -597,7 +600,10 @@ spec:
             - dockerd
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
-            - "--registry-mirror=http://image-cache.mitstack-runners.svc:5000"
+            - "--registry-mirror=http://image-cache.mitstack-runners.svc.cluster.local:5000"
+            # Docker's own name server fails on the pod's search domains in an --internal network, and Alpine then gives
+            # up on a neighbour's name, so a container gets no search domain.
+            - --dns-search=.
           env:
             - name: DOCKER_GROUP_GID
               value: "123"
@@ -656,7 +662,7 @@ spec:
               value: "120"
             # The go command turns to the internet on any error of the Go cache, and npm has no such fallback.
             - name: GOPROXY
-              value: "http://go-cache.mitstack-runners.svc:8080|https://proxy.golang.org,direct"
+              value: "http://go-cache.mitstack-runners.svc.cluster.local:8080|https://proxy.golang.org,direct"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:

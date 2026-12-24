@@ -1,7 +1,8 @@
 //go:build dind
 
 // A job's privileged Docker daemon, started in its node's cgroup namespace as containerd starts the dind container
-// the scale set renders, runs each container it starts on the cores of its own container alone and shares the job's /tmp.
+// the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's /tmp
+// and keeps the pod's search domains out of its containers.
 package talosclusterkit
 
 import (
@@ -24,12 +25,17 @@ import (
 
 const (
 	// dindCores are the cores the dind container holds, fewer than the whole host on any host of two cores or more.
-	dindCores       = "1"
-	dindProbeImage  = "docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e"
+	dindCores = "1"
+	// dindProbeImage looks names up through musl, as Alpine does, which stops at a search domain a name server fails on.
+	dindProbeImage  = "docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d"
 	dindProbeTag    = "talos-cluster-kit-dind-probe:busybox"
 	dindReadyLine   = "API listen on /var/run/docker.sock"
 	dindReadyWithin = 2 * time.Minute
 )
+
+// podDNS are the docker run flags of the search domains and the option the kubelet writes into a job pod's resolv.conf.
+var podDNS = []string{"--dns-search", components.RunnersNamespace + ".svc.cluster.local", "--dns-search", "svc.cluster.local",
+	"--dns-search", "cluster.local", "--dns-option", "ndots:5"}
 
 // kubeletVar matches a $(NAME) reference, which the kubelet replaces in a container's command and args from its env.
 var kubeletVar = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
@@ -58,6 +64,22 @@ func TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsS
 
 	assert.Equal(t, "1777", strings.TrimSpace(mode), "the mode of the job's /tmp, which GitHub's hosted runners keep sticky")
 	assert.Equal(t, "from-the-job\nfrom-a-container\n", exchanged, "what a container read of the job's file, then what the job read of the container's")
+}
+
+func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHasSearchDomains(t *testing.T) {
+	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
+	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	pod := renderedJobPod(t)
+	name := startDind(t, pod, emptyDirs(t, pod))
+	testutil.Docker(t, "exec", name, "docker", "network", "create", "--internal", "inner")
+	testutil.Docker(t, "exec", name, "docker", "run", "-d", "--name", "srv", "--network", "inner", dindProbeTag, "sleep", "600")
+	podResolvConf := testutil.Docker(t, "exec", name, "cat", "/etc/resolv.conf")
+
+	answer, err := exec.Command("docker", "exec", name, "docker", "run", "--rm", "--network", "inner", dindProbeTag,
+		"sh", "-c", "cat /etc/resolv.conf && ping -c 1 -W 5 srv").CombinedOutput()
+
+	require.Contains(t, podResolvConf, "search "+components.RunnersNamespace+".svc.cluster.local", "the resolv.conf of the job's pod")
+	assert.NoError(t, err, "a musl container on an internal network looks up srv, a container beside it: %s", answer)
 }
 
 // renderedJobPod is the pod of a small job in the scale set the kit renders with IsolateJobs off.
@@ -119,6 +141,7 @@ func startDind(t *testing.T, pod any, volumes map[string]string) string {
 	name := fmt.Sprintf("talos-cluster-kit-dind-%d", time.Now().UnixNano())
 	env := testutil.ContainerEnv(t, dind)
 	run := []string{"run", "-d", "--name", name, "--cpuset-cpus", dindCores, "--privileged", "--cgroupns=host"}
+	run = append(run, podDNS...)
 	run = append(run, environmentAndMounts(t, dind, volumes)...)
 	command := kubeletExpanded(dind["command"], env)
 	if len(command) > 0 {

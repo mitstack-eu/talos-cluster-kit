@@ -103,10 +103,18 @@ func workerFor(p controlplane.Plane, server int64) Worker {
 	}
 }
 
-// awaitingWorker is p told whether st's network awaits the install of the dedicated server p places a worker on.
+// awaitingWorker is p told whether st's network awaits the install of the dedicated server p places a worker on, and the
+// location that worker runs in once it is written, since a worker not yet written has no node to take a pod.
 func awaitingWorker(p controlplane.Plane, st controlplane.State) controlplane.Plane {
 	network, _ := st.Network()
 	p.AwaitsWorker = len(p.WorkerAddresses) > 0 && workerProgress(network) != WorkerWritten
+	p.WorkerLocations = nil
+	if location := network.Labels[KeyWorkerLocation]; !p.AwaitsWorker && slices.Contains(robot.Locations, location) {
+		p.WorkerLocations = map[string]string{}
+		for _, address := range p.WorkerAddresses {
+			p.WorkerLocations[address] = location
+		}
+	}
 	return p
 }
 

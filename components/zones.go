@@ -11,9 +11,11 @@ import (
 	"go.yaml.in/yaml/v4"
 )
 
-// distinctZones are the zones of locations, each once in sorted order, so a cluster spreads by how many zones it spans.
+// distinctZones are the zones of locations, each once in sorted order, so a cluster spreads by how many zones it spans,
+// and leaves out the empty location of a node whose zone is unknown.
 func distinctZones(locations []string) []string {
-	return slices.Compact(slices.Sorted(slices.Values(locations)))
+	zones := slices.Compact(slices.Sorted(slices.Values(locations)))
+	return slices.DeleteFunc(zones, func(zone string) bool { return zone == "" })
 }
 
 // ZoneLabel is the label naming the zone a node runs in, which every zone spread counts by.
@@ -25,8 +27,8 @@ const yamlIndent = 2
 const fewestSpreadZones = 2
 
 const (
-	// controllerCopies is the fewest of which one outlives the loss of a zone.
-	controllerCopies = 2
+	// mostCopies is the fewest of which one still serves while a zone is lost and a node in another drains.
+	mostCopies = 3
 	// admissionCopies is the least Kyverno's high-availability guide supports for its admission controller, whose copies
 	// all answer.
 	admissionCopies = 3
@@ -62,8 +64,9 @@ func (r runsOn) zones(podZones, controlPlaneZones []string) []string {
 }
 
 type spreadDeployment struct {
-	name   string
-	copies int
+	name string
+	// fewestCopies is a count the Deployment never runs below, placed as evenly as the zones allow where they are fewer.
+	fewestCopies int
 	// keepsRollout keeps the chart's update strategy, which any other Deployment loses for one that stops a copy before
 	// it starts the next, since a new copy finds no free zone beside two old ones.
 	keepsRollout bool
@@ -72,34 +75,36 @@ type spreadDeployment struct {
 	beforeZones bool
 }
 
-func twoCopies(names ...string) []spreadDeployment {
+func onePerZone(names ...string) []spreadDeployment {
 	var deployments []spreadDeployment
 	for _, name := range names {
-		deployments = append(deployments, spreadDeployment{name: name, copies: controllerCopies})
+		deployments = append(deployments, spreadDeployment{name: name})
 	}
 	return deployments
 }
 
 var spreadManifests = []spreadManifest{
 	{name: ciliumManifestName, runsOn: everyNode,
-		deployments: []spreadDeployment{{name: "cilium-operator", copies: controllerCopies, beforeZones: true}}},
-	{name: "argocd", deployments: twoCopies("argocd-server", "argocd-repo-server", "argocd-applicationset-controller")},
+		deployments: []spreadDeployment{{name: "cilium-operator", beforeZones: true}}},
+	{name: "argocd", deployments: onePerZone("argocd-server", "argocd-repo-server", "argocd-applicationset-controller")},
 	{name: "kyverno", deployments: append(
-		twoCopies("kyverno-background-controller", "kyverno-cleanup-controller", "kyverno-reports-controller"),
-		spreadDeployment{name: "kyverno-admission-controller", copies: admissionCopies, keepsRollout: true})},
-	{name: "cloudnative-pg", deployments: twoCopies("cloudnative-pg")},
-	{name: kubeletServingCertApproverName, runsOn: controlPlaneNodes, deployments: twoCopies("kubelet-serving-cert-approver")},
-	{name: "cert-manager", servedWith: "trust-manager", deployments: twoCopies("cert-manager", "cert-manager-cainjector", "cert-manager-webhook")},
-	{name: "trust-manager", servedWith: "cert-manager", deployments: twoCopies("trust-manager")},
-	{name: "external-secrets", servedWith: "cert-manager", deployments: twoCopies("external-secrets", "external-secrets-webhook")},
+		onePerZone("kyverno-background-controller", "kyverno-cleanup-controller", "kyverno-reports-controller"),
+		spreadDeployment{name: "kyverno-admission-controller", fewestCopies: admissionCopies, keepsRollout: true})},
+	{name: "cloudnative-pg", deployments: onePerZone("cloudnative-pg")},
+	{name: kubeletServingCertApproverName, runsOn: controlPlaneNodes, deployments: onePerZone("kubelet-serving-cert-approver")},
+	{name: "cert-manager", servedWith: "trust-manager", deployments: onePerZone("cert-manager", "cert-manager-cainjector", "cert-manager-webhook")},
+	{name: "trust-manager", servedWith: "cert-manager", deployments: onePerZone("trust-manager")},
+	{name: "external-secrets", servedWith: "cert-manager", deployments: onePerZone("external-secrets", "external-secrets-webhook")},
 	// The plugin's manifest keeps Recreate, since the operator does not support its rolling update.
 	{name: "plugin-barman-cloud", servedWith: "cert-manager",
-		deployments: []spreadDeployment{{name: "plugin-barman-cloud", copies: controllerCopies, keepsRollout: true}}},
+		deployments: []spreadDeployment{{name: "plugin-barman-cloud", keepsRollout: true}}},
+	{name: egressGuardManifestName, servedWith: "cert-manager", deployments: onePerZone(EgressGuardName)},
+	{name: "mitstack-mesh-probe", deployments: onePerZone("mitstack-mesh-probe")},
 }
 
-// ControllersAcrossZones runs each controller of which another copy can take over as copies in distinct zones of the
-// nodes its pods run on, under a disruption budget of one, and leaves it as it is for fewer than two zones, since a
-// second copy could never schedule.
+// ControllersAcrossZones runs one copy of each controller of which another can take over in each zone of the nodes its
+// pods run on, up to three, under a disruption budget that keeps one serving, and leaves it as it is for fewer than two
+// zones, since a second copy could never schedule.
 func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, error) {
 	served := slices.Clone(s.Served)
 	for _, m := range spreadManifests {
@@ -111,7 +116,7 @@ func (s Set) ControllersAcrossZones(podZones, controlPlaneZones []string) (Set, 
 		if i < 0 {
 			return Set{}, fmt.Errorf("the set serves no %s manifest to spread over the zones %v", m.name, zones)
 		}
-		spread, err := m.spread(served[i].Bytes)
+		spread, err := m.spread(served[i].Bytes, len(zones))
 		if err != nil {
 			return Set{}, fmt.Errorf("spreading %s over the zones %v: %w", m.name, zones, err)
 		}
@@ -165,9 +170,9 @@ func deploymentPlaces(docs []string) []int {
 	return places
 }
 
-// spread is manifest with each Deployment of m rewritten, every other document as it was, and a disruption budget for
-// each at the end.
-func (m spreadManifest) spread(manifest []byte) ([]byte, error) {
+// spread is manifest with each Deployment of m rewritten for a cluster of zones zones, every other document as it was,
+// and a disruption budget for each at the end.
+func (m spreadManifest) spread(manifest []byte, zones int) ([]byte, error) {
 	docs := splitDocuments(string(manifest))
 	places := deploymentPlaces(docs)
 	var budgets []string
@@ -176,7 +181,7 @@ func (m spreadManifest) spread(manifest []byte) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		budget, err := d.spread(root)
+		budget, err := d.spread(root, zones)
 		if err != nil {
 			return nil, fmt.Errorf("the Deployment %s: %w", d.name, err)
 		}
@@ -207,9 +212,9 @@ func deploymentIn(docs []string, places []int, name string) (int, *yaml.Node, er
 	return 0, nil, fmt.Errorf("the manifest holds no Deployment %s", name)
 }
 
-// spread sets the copies, the rollout and the placement of the decoded Deployment root, and returns its disruption
-// budget.
-func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
+// spread sets the copies, the rollout and the placement of the decoded Deployment root over zones zones, and returns its
+// disruption budget.
+func (d spreadDeployment) spread(root *yaml.Node, zones int) ([]byte, error) {
 	var built deployment
 	if err := root.Decode(&built); err != nil {
 		return nil, fmt.Errorf("decoding: %w", err)
@@ -221,11 +226,18 @@ func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
 	if pod == nil {
 		return nil, errors.New("it holds no pod template")
 	}
-	if err := setValue(spec, "replicas", d.copies); err != nil {
+	// Of one copy a zone all but one may be away, since the copy of a lost zone waits there and would otherwise use up the
+	// room a rollout or a drain in another zone needs.
+	copies := min(zones, mostCopies)
+	away := copies - 1
+	if copies < d.fewestCopies {
+		copies, away = d.fewestCopies, 1
+	}
+	if err := setValue(spec, "replicas", copies); err != nil {
 		return nil, err
 	}
 	if !d.keepsRollout {
-		if err := stopBeforeStart(spec); err != nil {
+		if err := stopBeforeStart(spec, away); err != nil {
 			return nil, err
 		}
 	}
@@ -240,21 +252,21 @@ func (d spreadDeployment) spread(root *yaml.Node) ([]byte, error) {
 	if err := askForZone(affinity); err != nil {
 		return nil, err
 	}
-	if err := d.keepApart(pod, affinity, built.Spec.Selector); err != nil {
+	if err := d.keepApart(pod, affinity, built.Spec.Selector, zones); err != nil {
 		return nil, err
 	}
-	return disruptionBudget(built)
+	return disruptionBudget(built, away)
 }
 
-// stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, since a new copy finds no
-// free zone beside an old one kept apart by zone.
-func stopBeforeStart(spec *yaml.Node) error {
-	return setValue(spec, "strategy", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}})
+// stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, with at most away copies
+// not serving, since a new copy finds no free zone beside an old one kept apart by zone.
+func stopBeforeStart(spec *yaml.Node, away int) error {
+	return setValue(spec, "strategy", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": away}})
 }
 
-// rollsOneAtATime answers from the spread list alone, so a Deployment the spread skips for too few zones still rolls out
+// stopsBeforeItStarts answers from the spread list alone, so a Deployment the spread skips for too few zones still rolls out
 // as the spread would.
-func rollsOneAtATime(manifest, name string) bool {
+func stopsBeforeItStarts(manifest, name string) bool {
 	return slices.ContainsFunc(spreadManifests, func(m spreadManifest) bool {
 		return m.name == manifest && slices.ContainsFunc(m.deployments, func(d spreadDeployment) bool { return d.name == name && !d.keepsRollout })
 	})
@@ -262,22 +274,27 @@ func rollsOneAtATime(manifest, name string) bool {
 
 const requiredToSchedule = "requiredDuringSchedulingIgnoredDuringExecution"
 
-// keepApart places no two copies in one zone, or, for more copies than the fewest zones a cluster spreads over, as
-// evenly as the zones allow.
-func (d spreadDeployment) keepApart(pod, affinity *yaml.Node, selector map[string]any) error {
-	if d.copies <= fewestSpreadZones {
+// keepApart places no two copies in one zone, so the copy of a lost zone waits and returns there by itself, or, for
+// a Deployment with a fewest count, places those of one release so, sharing zones evenly only where these are fewer.
+func (d spreadDeployment) keepApart(pod, affinity *yaml.Node, selector map[string]any, zones int) error {
+	if d.fewestCopies == 0 {
 		antiAffinity, err := mappingUnder(affinity, "podAntiAffinity")
 		if err != nil {
 			return err
 		}
 		return setValue(antiAffinity, requiredToSchedule, []map[string]any{{"labelSelector": selector, "topologyKey": ZoneLabel}})
 	}
-	// Honor leaves out the zone of a lost or tainted node, whose empty count would otherwise keep a third copy Pending,
-	// and the template hash leaves out the copies a rollout is about to stop.
-	return setValue(pod, "topologySpreadConstraints", []map[string]any{{
+	// Honor leaves out the zone of a lost or tainted node, whose empty count would otherwise keep a third copy Pending on
+	// two zones, and the template hash leaves out the copies a rollout is about to stop.
+	constraint := map[string]any{
 		"maxSkew": 1, "topologyKey": ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor",
 		"labelSelector": selector, "matchLabelKeys": []string{"pod-template-hash"},
-	}})
+	}
+	if zones >= d.fewestCopies {
+		// With fewer zones left than this the scheduler lets no zone take a second copy.
+		constraint["minDomains"] = d.fewestCopies
+	}
+	return setValue(pod, "topologySpreadConstraints", []map[string]any{constraint})
 }
 
 // requireZoneLabel adds the zone label to the node rule of affinity, since the scheduler skips a zone rule on a node
@@ -381,13 +398,13 @@ func deploymentNamed(manifest []byte, name string) (deployment, error) {
 	}
 }
 
-// disruptionBudget lets one of the Deployment's pods be evicted at a time, so a node drain never takes two at once.
-func disruptionBudget(d deployment) ([]byte, error) {
+// disruptionBudget lets an eviction take one of the Deployment's pods while fewer than away of them are not serving.
+func disruptionBudget(d deployment, away int) ([]byte, error) {
 	return marshal(map[string]any{
 		"apiVersion": "policy/v1",
 		"kind":       "PodDisruptionBudget",
 		"metadata":   map[string]any{"name": d.Metadata.Name, "namespace": d.Metadata.Namespace},
-		"spec":       map[string]any{"maxUnavailable": 1, "selector": d.Spec.Selector},
+		"spec":       map[string]any{"maxUnavailable": away, "selector": d.Spec.Selector},
 	})
 }
 

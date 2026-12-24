@@ -356,32 +356,50 @@ func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, err
 	}
 	if !has {
 		return Step{"add the network's default route via the gateway in " + target.Location, func(ctx context.Context) error {
-			return p.addRoute(ctx, s.network, target, "the network had none")
+			return p.routeVia(ctx, s.network, Route{}, target, "the network had none")
 		}}, true, nil
 	}
 	return p.moveRoute(s.network, route, target, "the gateway at "+route.Gateway+" does not serve"), true, nil
 }
 
-// moveRoute deletes the route before it adds the new one, since Hetzner refuses a second route to the same destination;
-// when the add fails, the next call finds no route and adds it.
 func (p Plane) moveRoute(network Network, from Route, to Server, why string) Step {
 	return Step{"move the network's default route from " + from.Gateway + " to the gateway in " + to.Location, func(ctx context.Context) error {
-		if err := p.API.DeleteRoute(ctx, network.ID, from); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
-		}
-		if err := p.addRoute(ctx, network, to, why); err != nil {
-			return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: %w", from.Gateway, err)
-		}
-		return nil
+		return p.routeVia(ctx, network, from, to, why)
 	}}
 }
 
-func (p Plane) addRoute(ctx context.Context, network Network, to Server, why string) error {
+func (p Plane) routeVia(ctx context.Context, network Network, from Route, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := p.API.AddRoute(ctx, network.ID, Route{Destination: DefaultRoute, Gateway: address}); err != nil {
-		return fmt.Errorf("adding the default route via %s: %w", address, err)
+	if err := RouteVia(ctx, p.API, network.ID, from, address); err != nil {
+		return err
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
+	return nil
+}
+
+// RouteAPI is the part of Hetzner's Cloud API that changes a network's routes.
+type RouteAPI interface {
+	AddRoute(ctx context.Context, networkID int64, r Route) error
+	DeleteRoute(ctx context.Context, networkID int64, r Route) error
+}
+
+// RouteVia gives the network a default route via gateway and deletes from first, zero when the network has none, since
+// Hetzner refuses a second route to the same destination.
+func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) error {
+	had := from != Route{}
+	if had {
+		if err := api.DeleteRoute(ctx, networkID, from); err != nil {
+			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
+		}
+	}
+	err := api.AddRoute(ctx, networkID, Route{Destination: DefaultRoute, Gateway: gateway})
+	switch {
+	case err != nil && had:
+		return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: adding the default route via %s: %w",
+			from.Gateway, gateway, err)
+	case err != nil:
+		return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	}
 	return nil
 }
 

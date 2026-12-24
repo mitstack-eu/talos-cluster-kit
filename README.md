@@ -1036,7 +1036,7 @@ A block reads the size from its request with the operator module's
 
 The API load balancer runs in `fsn1` alone, so a cluster with a node in each
 location has further ways to its API. Each control-plane node runs an API
-server, and its own private address is its zone's internal entrance to the
+server, and its own private address is its location's internal entrance to the
 API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
 `10.0.0.97` in `nbg1` and `10.0.0.98` in `hel1`.
 
@@ -1052,10 +1052,10 @@ API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
 A cluster built before the addresses were fixed keeps the address each node
 has. The rollout Job hands a running worker the control-plane nodes' own
 addresses beside the fixed ones, with no reinstall. Such a cluster may hold a
-fixed address on another server or load balancer. The plane therefore creates
-each node stopped and off the network, reads which server or load balancer of
-the project holds the address, and joins the node at an address Hetzner picks
-when one does. An event then names the holder. The new node boots only once it
+fixed address on another server or load balancer. On every cluster the plane
+therefore creates a new control-plane node stopped and off the network. It
+reads which server or load balancer of the project holds the address, and joins
+the node at an address Hetzner picks when one does. An event then names the holder. The new node boots only once it
 has its address.
 
 ### How a cluster that never enrolled takes a new release
@@ -1218,8 +1218,9 @@ has read does not serve. `ReadGateway` gives the plane that reading, with `At`,
 the time it was taken, which `report.GatewayReadAt` reads: the outside probe's
 `probedAt`, else the body's `madeAt`, else the time the platform received the
 report. The route is a problem only while its gateway is off its address, a
-report reads its mirror failing, or the gateway is gone since its last report,
-since a new cluster sends its first report once it is built.
+report reads its mirror failing, or the gateway is gone since its last report.
+A gateway no report has read yet is no problem, since a new cluster sends its
+first report only once it is built.
 
 A gateway is gone once the last report that read it serving is older than
 `ReportSilence`, 14 minutes, and Hetzner's metrics hold no sample of its
@@ -1877,14 +1878,15 @@ block's tests can share.
 A cluster with a gateway in each location loses its way out when the gateway
 its default route names is lost, until the route names another. Two parts move
 it. The detail `Outputs` gives opens with the one that covers the cluster, either
-"a route keeper guards its way out" or "health checks guard its way out". It
+"its release carries a route keeper" or "health checks guard its way out". It
 names the keeper only once every gateway is built from this release's list,
-since an earlier one may lack the port the keeper calls through:
+since an earlier one may lack the port the keeper calls through. It reads the
+release, never whether a keeper's pod runs:
 
 | Part | Where it runs | When it acts |
 |---|---|---|
 | The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and asks the platform for a call, which moves the route |
-| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | Within about a minute by its timeouts, which no failover has measured yet. It takes up to 75 seconds more when the gateway still runs but lost its own way out, and 30 seconds more when the keeper that last moved the route is lost too |
+| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the three cases below. No failover has measured it yet |
 
 The route keeper exists because a block's program may itself run on the cluster
 that lost its way out, and then reaches Hetzner no more. A gateway that still
@@ -1912,10 +1914,22 @@ answers, in location order:
   route, so a move deletes the old one first. When the add then fails, the next
   check adds the route at once.
 
+Three cases add to the keeper's minute:
+
+- The gateway still runs but lost its own way out. The open connection then
+  stands, so the keeper notices only at its next check, up to 75 seconds later.
+- The keeper that last moved the route is lost too. Its lock stands for 30
+  seconds more.
+- Something else moved the route shortly before. A keeper reads the network
+  every two minutes, so it can watch the earlier gateway for that long.
+
 A keeper judges the gateway from its own node. When the private network breaks
 between two locations only, the keepers in them can disagree, and each can move
 the route in turn. A keeper keeps the lock for its 30 seconds after a move, so
-those turns come no faster than that.
+those turns come no faster than that. The health check judges a gateway by its
+image mirror, the keeper by whether Hetzner answers through it. When one
+gateway has lost its mirror and another its way out, the two can therefore
+also move the route in turn.
 
 The keeper reads the autoscaler's Hetzner token from its Secret, so it runs
 only where that token already is, and a cluster without the autoscaler has the

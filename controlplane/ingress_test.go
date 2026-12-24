@@ -476,6 +476,34 @@ func TestPlane_TheRouteLeavesALostGatewayWhileHetznerRefusesANewIngressLoadBalan
 	assert.NotEqual(t, controlplane.GatewayAddress, routes[0].Gateway, "the gateway the default route names")
 }
 
+func TestPlane_AnUpdateAtTheLoadBalancerLimitBuildsALostGatewayAgainAndReplacesNoOtherUntilHetznerAcceptsTheNewOnes(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first := h.loadBalancer(controlplane.RoleIngress)
+	h.beginUpgrade()
+	h.cloud.LoadBalancerLimit = len(h.cloud.LoadBalancers) + 1
+	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+	kept := h.gatewayIDs()
+
+	var refused error
+	for range 5 {
+		refused = h.converge()
+		h.now = h.now.Add(reportEvery)
+		h.cloud.Advance(h.buildTakes, h.imageTakes)
+	}
+
+	assert.ErrorContains(t, refused, "creating the cluster's ingress load balancer in hel1: resource_limit_exceeded", "the call once no node step is left")
+	assert.Len(t, h.gatewaysIn("nbg1"), 1, "the gateways in the location that lost its own")
+	assert.Equal(t, kept, h.stillStanding(kept), "the gateways left in place while no new one could know every load balancer")
+
+	h.cloud.LoadBalancerLimit = 0
+	h.upgrade(func() { h.requireFirstEntranceUnchanged(first) })
+	h.untrusted = ""
+	require.NoError(t, h.converge())
+
+	h.requireOpen(first)
+	assert.Empty(t, h.stillStanding(kept), "the earlier gateways once Hetzner accepted the load balancers")
+}
+
 func TestPlane_AnUpdateOpensEveryIngressLoadBalancerOfAClusterThatHostsNoPlatformWithoutAskingForTraefiksTrust(t *testing.T) {
 	h := builtWithOneIngress(t)
 	first := h.loadBalancer(controlplane.RoleIngress)

@@ -60,6 +60,8 @@ type Fake struct {
 	FailCreate map[controlplane.Role]error
 	// FailLBStep, when set, fails the next load balancer call of that name with it.
 	FailLBStep map[string]error
+	// LoadBalancerLimit, when set, is how many load balancers the project may hold before Hetzner refuses another.
+	LoadBalancerLimit int
 	// FailAttach, when set, fails the next attach of a server of that role with it once the attach has landed.
 	FailAttach map[controlplane.Role]error
 	// FailRoute, when set, fails the next route call of that name, "add" or "delete", with it.
@@ -820,6 +822,9 @@ func (f *Fake) ListLoadBalancers(_ context.Context, sel string) ([]controlplane.
 func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.LoadBalancerLimit > 0 && len(f.LoadBalancers) >= f.LoadBalancerLimit {
+		return controlplane.LoadBalancer{}, fmt.Errorf("resource_limit_exceeded: load balancer limit of %d", f.LoadBalancerLimit)
+	}
 	f.write(true)
 	lb := &controlplane.LoadBalancer{
 		ID: f.id(), Name: spec.Name, Location: spec.Location, Labels: maps.Clone(spec.Labels), PublicInterface: spec.PublicInterface,

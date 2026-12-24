@@ -84,10 +84,8 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
 	assert.Zero(t, e.Installed(), "the installs before the image server stands")
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	files := e.GitHub.RepoFiles(e.Repo())
@@ -131,10 +129,8 @@ func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatew
 		require.True(t, held || e.Observe().Redrive, "an observe before main holds the image server Job asks for a subscribe")
 		return held
 	})
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, []int64{successor.ID}, controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways once the worker is written")
@@ -192,10 +188,8 @@ func TestDedicatedWorker_AnImageServerStandingWithoutAPinIsDeletedSoTheJobOrders
 	})
 	require.NoError(t, err)
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.NotContains(t, slices.Collect(maps.Keys(e.Cloud.Servers)), leftover[0].ID, "the image server that carries no pin")
 }
@@ -209,10 +203,8 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 		robotcluster.KeyWorkerMAC:     "", robotcluster.KeyWorkerVLAN: "", robotcluster.KeyWorkerLocation: "",
 	})
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, 2, e.Reads(), "the reads of the dedicated server")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 }
@@ -230,15 +222,12 @@ func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJ
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newDedicated(t)
-			obs, err := e.Settle()
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
+			settledPresent(e)
 			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
 			tc.lose(e)
 
-			obs, err = e.Settle()
+			settledPresent(e)
 
-			require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-			assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 			assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
 			assert.Equal(t, tc.installs, e.Installed(), "the installs of the dedicated server")
@@ -255,10 +244,8 @@ func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKee
 
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(dedicatedServer).Name, "the server's Robot name")
@@ -421,10 +408,8 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 
 			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 			e.Progress()
-			obs, err := e.Settle()
+			settledPresent(e)
 
-			require.NoError(t, err, "the subscribes after the Update: %s", obs.StatusDetail)
-			assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 			assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
 			assert.Equal(t, "allow all", e.Robot.Firewall(dedicatedServer).Input[0].Name, "the server's first inbound rule")
 			for _, v := range e.Robot.VSwitches() {

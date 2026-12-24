@@ -270,20 +270,9 @@ func TestRender_SendsMirrorPullsToTheRegistryAndRefusesEveryOtherMethod(t *testi
 
 	assert.Contains(t, caddyfile, "@pull method GET HEAD\n")
 	assert.NotContains(t, caddyfile, "handle /v2/*", "a handle block runs respond before reverse_proxy, so every pull answers 405")
-	var block []string
-	inRoute := false
-	for line := range strings.Lines(caddyfile) {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "route /v2/* {":
-			inRoute = true
-		case inRoute && line == "}":
-			inRoute = false
-		case inRoute && !strings.HasPrefix(line, "#"):
-			block = append(block, line)
-		}
-	}
-	assert.Equal(t, []string{"reverse_proxy @pull 127.0.0.1:5000", "respond 405"}, block,
+	_, route, _ := strings.Cut(caddyfile, "route /v2/* {")
+	route, _, _ = strings.Cut(route, "}")
+	assert.Equal(t, "reverse_proxy @pull 127.0.0.1:5000 respond 405", strings.Join(strings.Fields(route), " "),
 		"the /v2/ route does not try the registry for a pull before refusing")
 }
 

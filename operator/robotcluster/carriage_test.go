@@ -590,13 +590,8 @@ func TestUpgrade_ARunningCx23ClusterTakesTheListCx23Cpx22AndCreatesAndDeletesNoS
 			resources, creates := e.Cloud.Resources(), len(e.Cloud.ServerSpecs)
 			e.Params["serverType"] = "cx23,cpx22"
 
-			upgrade := e.Post("upgrade")
-			e.Progress()
-			settled := e.Post("validate")
+			e.SettledUpgrade()
 
-			require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-			require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-			assert.False(t, settled.Pending, "the settle check after the upgrade: %s", settled.Detail)
 			assert.True(t, maps.Equal(resources, e.Cloud.Resources()), "the Cloud resources the upgrade left")
 			assert.Equal(t, creates, len(e.Cloud.ServerSpecs), "servers the upgrade created")
 			for _, node := range e.ByRole(controlplane.RoleNode) {
@@ -736,13 +731,8 @@ func TestUpgrade_AClusterWhoseGatewaysAloneHoldItsIdentityLabelsReadsUnknownAsks
 		assert.Empty(t, networkAfterReads.Labels[key], "the network's %s label after the observe and the validate", key)
 	}
 
-	upgrade := e.Post("upgrade")
-	e.Progress()
-	settled := e.Post("validate")
+	settled := e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check after the upgrade: %s", settled.Detail)
 	assert.False(t, settled.Redrive, "the settle check after the upgrade asks for no redrive: %s", settled.Detail)
 	network := e.Network()
 	for key, value := range identity {

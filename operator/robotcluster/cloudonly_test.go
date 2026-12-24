@@ -46,6 +46,15 @@ func settledCloudOnly(t *testing.T) *robotclustertest.Env {
 	return e
 }
 
+// settledPresent settles e, requires that its subscribe succeeds, and answers the observe, which must read Present.
+func settledPresent(e *robotclustertest.Env) contract.Observation {
+	e.T.Helper()
+	obs, err := e.Settle()
+	require.NoError(e.T, err, "the subscribe: %s", obs.StatusDetail)
+	assert.Equal(e.T, contract.Present, obs.State, obs.StatusDetail)
+	return obs
+}
+
 func noRobotLogin(e *robotclustertest.Env) { e.NoRobotLogin = true }
 
 func refusedAs(t *testing.T, err error, class string) *handler.Refused {
@@ -60,10 +69,8 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 	steps := robotclustertest.CaptureSteps(t)
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "its ingress load balancer in fsn1 the Cloud pool's workers", "the ingress load balancer's targets")
 	assert.NotContains(t, obs.StatusDetail, "10.0.1.2", "the ingress load balancer targets no Robot worker")
 	assert.Len(t, e.ByRole(controlplane.RoleNode), 1, "the control plane")
@@ -83,10 +90,8 @@ func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID
 		Block: "test-runner-cluster", Boundary: "test-boundary", DeclaredSize: 1, DedicatedServerOptional: true,
 	}))
 
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
 		assert.Equal(t, "test-runner-cluster", s.Labels[controlplane.KeyBlock], "pool worker %s's block label", s.Name)
 	}
@@ -134,9 +139,7 @@ func TestCloudOnlyCluster_BuildsAndIsRemovedOnAConnectionWithNoRobotLogin(t *tes
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribe, which must not refuse missing-robot-access: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	settledPresent(e)
 
 	require.NoError(t, e.Delete(), "the unsubscribe, which must not refuse robot-left-in-place")
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left after the unsubscribe")
@@ -220,10 +223,8 @@ func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAg
 		return len(nodes) == 1 && nodes[0].ID != earlier.ID && len(e.ByRole(controlplane.RoleBuilder)) == 0
 	})
 	e.Unenrolled = false
-	obs, err := e.Settle()
+	settledPresent(e)
 
-	require.NoError(t, err, "the subscribe once the cluster reports: %s", obs.StatusDetail)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	node := e.ByRole(controlplane.RoleNode)[0]
 	var images []string
 	for _, snap := range e.Cloud.Snapshots {

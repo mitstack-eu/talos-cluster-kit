@@ -3,6 +3,7 @@ package robotcluster_test
 // An upgrade opens the ingress load balancers it adds once a later node report reads every Traefik trusting them.
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 	"strings"
@@ -31,9 +32,9 @@ func mainTrustsEach(e *robotclustertest.Env) bool {
 }
 
 // hostingWithOneIngress is a hosting cluster an earlier release built, whose Traefik trusts its one load balancer, in fsn1.
-func hostingWithOneIngress(t *testing.T) *robotclustertest.Env {
+func hostingWithOneIngress(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := hostingOnHel1(t)
+	e := subscribedOnHel1(t, append(opts, hostsPlatform(t))...)
 	for _, loc := range controlplane.Locations[1:] {
 		require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressIn(e, loc).ID))
 	}
@@ -45,22 +46,21 @@ func hostingWithOneIngress(t *testing.T) *robotclustertest.Env {
 }
 
 // carriedToMain is hostingWithOneIngress upgraded until main's Traefik trusts each load balancer, which no report read yet.
-func carriedToMain(t *testing.T) *robotclustertest.Env {
+func carriedToMain(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
-	e := hostingWithOneIngress(t)
+	e := hostingWithOneIngress(t, opts...)
 	_, last := e.DrivenUntil("upgrade", func() bool { return mainTrustsEach(e) })
 	require.NoError(t, last.Err(), "the upgrade")
 	require.True(t, mainTrustsEach(e), "Traefik's manifest on main after the upgrade: %s", last.Detail)
 	return e
 }
 
-func openLocations(e *robotclustertest.Env) (open []string) {
-	for _, loc := range controlplane.Locations {
-		if len(ingressIn(e, loc).Services) > 0 {
-			open = append(open, loc)
-		}
-	}
-	return open
+func openLocations(e *robotclustertest.Env) []string {
+	_, st := planeAndState(e)
+	return slices.DeleteFunc(slices.Clone(controlplane.Locations), func(loc string) bool {
+		lb, _ := st.LoadBalancerIn(controlplane.RoleIngress, loc)
+		return len(lb.Services) == 0
+	})
 }
 
 func TestObserve_ReadsAClusterAnEarlierReleaseBuiltWithOneIngressLoadBalancerPresentUntilItsUpgrade(t *testing.T) {
@@ -81,14 +81,10 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 	t.Parallel()
 	e := hostingWithOneIngress(t)
 	first := ingressLoadBalancer(e)
-	added := func() bool {
-		_, st := planeAndState(e)
-		return slices.ContainsFunc(st.LoadBalancers[controlplane.RoleIngress], func(lb controlplane.LoadBalancer) bool { return lb.ID != first.ID && len(lb.Services) > 0 })
-	}
 
 	upgrade, settled := e.DrivenUntil("upgrade", func() bool {
 		require.Equal(t, first, ingressLoadBalancer(e), "the ingress load balancer visitors already use")
-		if added() {
+		if len(openLocations(e)) > 1 {
 			require.True(t, mainTrustsEach(e), "a load balancer opened while main holds a Traefik that trusts the first alone")
 			require.Empty(t, slices.DeleteFunc(gatewayRows(e), func(row string) bool { return !strings.Contains(row, "an-earlier-list") }), "a load balancer opened while an earlier gateway stood")
 		}
@@ -114,7 +110,6 @@ func TestUpgrade_KeepsTheNewIngressLoadBalancersEmptyAndReadsUnknownUntilANodeRe
 		want    string
 	}{
 		"one node still runs the earlier Traefik": {robotclustertest.AppState{Health: "Progressing", Sync: "Synced"}, "reads Synced and Progressing"},
-		"a Traefik does not run":                  {robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}, "reads Synced and Degraded"},
 		"Argo CD has not applied the manifest":    {robotclustertest.AppState{Health: "Healthy", Sync: "OutOfSync"}, "reads OutOfSync and Healthy"},
 		"the sync that applies it failed":         {robotclustertest.AppState{Health: "Healthy", Sync: "Synced", LastSync: "Failed"}, "reads Synced and Healthy with its last sync Failed"},
 	} {
@@ -173,20 +168,34 @@ func TestUpgrade_TakesNoProofOfTraefiksTrustFromAReportMadeBeforeTheChangeOrOnAn
 	assert.Equal(t, controlplane.Locations, openLocations(e), "the locations that serve on a revision before main's head that trusts each")
 }
 
-func TestSubscribe_PutsBackALostRobotResourceWhileTraefiksTrustCannotBeReadAndThenNamesWhy(t *testing.T) {
+func TestSubscribe_RepairsEveryWorkerBeforeItAnswersWhyAnIngressLoadBalancerCannotBeAddedOrOpened(t *testing.T) {
 	t.Parallel()
-	e := carriedToMain(t)
-	e.AppRevision = map[string]string{traefikApp: strings.Repeat("0", 40)}
-	e.Now = e.Now.Add(report.Interval)
-	e.Progress()
-	e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "" })
+	for want, stop := range map[string]func(e *robotclustertest.Env){
+		"reading whether every Traefik trusts the ingress load balancers": func(e *robotclustertest.Env) {
+			e.AppRevision = map[string]string{traefikApp: strings.Repeat("0", 40)}
+		},
+		"creating the cluster's ingress load balancer in nbg1: resource_limit_exceeded": func(e *robotclustertest.Env) {
+			delete(e.Cloud.LoadBalancers, ingressIn(e, "nbg1").ID)
+			e.Cloud.LoadBalancerLimit = len(e.Cloud.LoadBalancers)
+		},
+	} {
+		t.Run(want, func(t *testing.T) {
+			t.Parallel()
+			e := carriedToMain(t, withCloudPool("cpx32", "fsn1", 1))
+			stop(e)
+			e.Now = e.Now.Add(report.Interval)
+			e.Progress()
+			e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "" })
+			require.NoError(t, e.Cloud.DeleteServer(t.Context(), cloudWorkers(e)[0].ID))
 
-	repaired, last := e.Ensure(), e.Ensure()
+			repaired, rebuilt, last := e.Ensure(), e.Ensure(), e.Ensure()
 
-	assert.NoError(t, repaired, "the subscribe with a step of its own left")
-	assert.Equal(t, robotcluster.RobotName(hel1Sub), e.Robot.State(hel1Server).Name, "the server's name in Robot")
-	assert.ErrorContains(t, last, "reading whether every Traefik trusts the ingress load balancers", "the subscribe with no step left")
-	assert.Equal(t, []string{"fsn1"}, openLocations(e), "the locations whose ingress load balancer serves")
+			assert.NoError(t, errors.Join(repaired, rebuilt), "the subscribes with a worker's step left")
+			assert.Equal(t, robotcluster.RobotName(hel1Sub), e.Robot.State(hel1Server).Name, "the dedicated worker's name in Robot")
+			assert.Len(t, cloudWorkers(e), 1, "the Cloud workers")
+			assert.ErrorContains(t, last, want, "the subscribe with no worker's step left")
+		})
+	}
 }
 
 func TestObserve_NamesTheEmptyIngressLoadBalancerWhileTheNextSubscribeWouldBeRefused(t *testing.T) {

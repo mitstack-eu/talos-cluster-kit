@@ -1884,7 +1884,7 @@ since an earlier one may lack the port the keeper calls through:
 | Part | Where it runs | When it acts |
 |---|---|---|
 | The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and asks the platform for a call, which moves the route |
-| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | Within about a minute by its timeouts, which no failover has measured yet |
+| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | Within about a minute by its timeouts, which no failover has measured yet. It takes up to 75 seconds more when the gateway still runs but lost its own way out, and 30 seconds more when the keeper that last moved the route is lost too |
 
 The route keeper exists because a block's program may itself run on the cluster
 that lost its way out, and then reaches Hetzner no more. A gateway that still
@@ -1914,7 +1914,8 @@ answers, in location order:
 
 A keeper judges the gateway from its own node. When the private network breaks
 between two locations only, the keepers in them can disagree, and each can move
-the route in turn.
+the route in turn. A keeper keeps the lock for its 30 seconds after a move, so
+those turns come no faster than that.
 
 The keeper reads the autoscaler's Hetzner token from its Secret, so it runs
 only where that token already is, and a cluster without the autoscaler has the

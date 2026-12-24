@@ -2283,7 +2283,7 @@ renders, with four fields changed:
 | Field | Talos | The kit | Why |
 |---|---|---|---|
 | `replicas` | 2 | One for each distinct location it is given | Each location holds one replica |
-| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns` | The scheduler places no second replica in a location while another location has none |
+| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns`, and `minDomains: 3` for three locations | The scheduler places no second replica in a location while another location has none, also while that other location has no node left |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout stops one replica before it starts the next, and the spread puts the new one in a location that has none |
 | `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
 
@@ -2336,9 +2336,12 @@ restarts no CoreDNS pod.
 
 The scheduler counts a location while a node in it carries the zone label,
 even while that node is down or cordoned. A node without the zone label yet,
-such as a new pool worker before the labeller's next run, takes no replica. A
-location whose last Node object is gone stops counting, so its replica then
-runs beside another one until the next rollout.
+such as a new pool worker before the labeller's next run, takes no replica.
+`minDomains: 3` tells the scheduler that three locations exist, so a location
+whose last Node object is gone still counts. Its replica waits for a node there
+and never starts beside another one, where it would stay. For two locations the
+kit sets no `minDomains`, so there the replica of a location without a Node
+object starts beside the other one.
 
 When a location's nodes all go down, the replacement for its replica waits as
 Pending, the replicas of the other two locations answer, and it starts there
@@ -2457,13 +2460,17 @@ same six minutes, and until then no new runner starts and no server is ordered.
 
 `Plane.Release` in `controlplane/release.go` renders the
 [release](#how-a-running-cluster-takes-a-releases-components), the components
-a running cluster takes from its repository. The approver runs on the
-control-plane nodes alone, so the zones of those nodes count for it. So does
-the CloudNativePG operator on a cluster whose runners isolate their jobs. Cilium's
-operator runs on any node, so for it the zones of every control-plane node
-always count, together with those of the workers the table below counts. For
-every other controller, the release counts the zones of the nodes this table
-counts:
+a running cluster takes from its repository. A few controllers may run on the
+control-plane nodes, so the zones of those nodes count for them:
+
+| Controller | Zones that count |
+|---|---|
+| The approver | Those of the control-plane nodes alone, where it runs |
+| The CloudNativePG operator and istiod, on a cluster whose runners isolate their jobs | Those of the control-plane nodes alone, since [each may read every namespace's Secrets](docs/runner-services.md#where-the-readers-of-every-secret-run) |
+| Cilium's operator | Those of every control-plane node, together with those of the workers the next table counts, since it runs on any node |
+
+For every other controller, the release counts the zones of the nodes this
+table counts:
 
 | Node | Counts when | Why |
 |---|---|---|
@@ -2631,6 +2638,11 @@ Beside it,
 `TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideTheInstanceThatHeldTheZone`
 and `TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone` check
 the last zone left and a lost node whose zone has another.
+`TestRelease_TheThirdInstanceOfAnyPartWaitsForItsZoneWhileThatZoneIsLost`
+in `controlplane/release_test.go` finds every part of a release that runs three
+instances and checks that its third waits for its zone. The tests in
+`apiserver_harbor_test.go` show the scheduler doing so for Harbor's parts, its
+database and CoreDNS.
 
 ## How AWS comes to trust a cluster's tokens
 
@@ -5603,8 +5615,16 @@ other groups'.
    spread constraint lets the count of its copies in any two locations differ
    by one at most, so a cluster of three locations runs one copy in each, and a
    cluster of one location runs all three copies there. The constraint of each
-   Deployment counts the copies of one version alone, so a rollout, which starts
-   new copies before the old ones stop, also ends with one in each location. A
+   Deployment counts the copies of one version alone, so a rollout also ends
+   with one in each location. Over three locations,
+   `components.HarborAcrossZones` adds `minDomains: 3` to each part's
+   constraint, so the third copy waits for a lost location and starts again
+   there. Each Deployment then stops one copy before it starts the next, with
+   `maxSurge: 0` and `maxUnavailable: 1`, for which the chart offers no
+   setting. A rollout while a location is down therefore replaces the two copies
+   that serve and leaves only the third waiting. The scanner is no Deployment,
+   and its two old copies may serve on until the location returns. Kubernetes
+   and Argo CD report the rollout as unfinished until then. A
    drain moves a node's pods elsewhere before the node is stopped or replaced. A
    PodDisruptionBudget for each part allows a drain to stop one copy at a time,
    so each part keeps at least two copies running through it. Harbor also runs
@@ -5612,7 +5632,11 @@ other groups'.
    more of.
 2. Traefik serves it at the host, on a certificate cert-manager gets from
    Let's Encrypt.
-3. Its Postgres database is a CloudNativePG cluster of three instances.
+3. Its Postgres database is a CloudNativePG cluster of three instances, one in
+   each of three locations. An instance keeps its data on its node's own disk,
+   so one that lost its node comes back only as a new instance with a new
+   volume. That instance also waits for the lost location, since a volume made
+   elsewhere would hold it beside another instance for good.
 4. External Secrets generates each password and key Harbor reads inside the
    cluster, so the cluster repository holds none. The chart keeps two of the
    scanner's settings in a Secret of their own, `harbor-trivy`. Its key

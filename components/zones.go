@@ -311,9 +311,13 @@ func (d spreadDeployment) placeByZone(pod, affinity *yaml.Node, selector map[str
 	if err := appendValue(pod, "topologySpreadConstraints", constraint); err != nil {
 		return err
 	}
-	// The hold lifts only once the zone's node rollout has run, and the gate counts a held worker as a worker, so a copy
-	// barred from it would hold that rollout.
-	return appendValue(pod, "tolerations", map[string]any{"key": JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"})
+	return tolerateHold(pod)
+}
+
+// tolerateHold lets the pods whose tolerations n holds onto a worker held back from CI jobs, since that hold lifts only
+// once the zone's node rollout has run, which would wait for a copy the worker turned away.
+func tolerateHold(n *yaml.Node) error {
+	return appendValue(n, "tolerations", map[string]any{"key": JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"})
 }
 
 // placeBeforeZones keeps copies apart by zone with an anti-affinity, which a node with no zone label yet still meets.

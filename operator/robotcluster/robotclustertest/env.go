@@ -1407,7 +1407,7 @@ func (gh *GitHub) seeded(repo string) *landingtest.Fake {
 	f, ok := gh.git[repo]
 	if !ok {
 		f = landingtest.New(gh.gitTest, repo)
-		// Closing a server stops a timer that holds the server, and the runtime may keep that timer for long after.
+		// Closing a server stops a timer that holds the server, and the runtime may keep that timer for seconds after.
 		gh.gitTest.Cleanup(func() { f.Close(); f.Config.Handler = nil })
 		f.BeforeWrite(func(method, _ string) error {
 			if method == http.MethodPatch && gh.RefuseRefUpdates > 0 {

@@ -98,9 +98,12 @@ holds the following parts, beside every component a cluster runs anyway:
   get cores of their own, as the next section explains. The figures of each
   size live only in `components/runner_sizes.go`, so read them there.
 
-  A small job's Docker daemon gets more CPU and memory than a medium or a
-  large job's, because a database the job's tests start runs in that daemon. On
-  a workstation, such tests take about twice as long at the smaller size.
+  A small and a large job's Docker daemon get more CPU and memory than a medium
+  job's, because a database the job's tests start runs in that daemon. On a
+  workstation, such tests take about twice as long at the medium job's figures.
+  A large job splits its pod almost evenly between its steps and its daemon,
+  so a step that needs more memory than its runner container has fails even
+  while the daemon's share stands unused.
 
   A small or a medium job fits on a cpx32, Hetzner's 4 vCPU and 8 GB server,
   and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every
@@ -201,7 +204,7 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
    the shared pool.
 
 `nproc` in a step then prints the number of whole cores the runner container
-asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
+asks for: 2 for a small job, 3 for a medium one and 4 for a large one, at the
 requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
 number of cores at any size, and neither do the three init containers that run
 before the others start. `init-dind-externals` copies files from the runner
@@ -217,7 +220,9 @@ the daemon's own container. That work therefore never gets the runner
 container's whole cores. It shares the daemon container's CPU and memory
 limits, which each size's `dind` in `components/runner_sizes.go` sets with a
 request equal to its limit. Those limits are the most that all of it may use
-together.
+together. The work also never runs on more cores at once than the shared pool
+holds. A large job's runner takes four of a cx43's 8 cores, so its daemon has
+the other four to run on, up to its limit.
 
 A Docker daemon puts each container it starts under the root of the cgroup
 namespace it sees, the kernel's view of the resource groups that hold those
@@ -341,8 +346,9 @@ register that get no room until a job ends.
 
 A full pool reads unhealthy when the smallest listed type no longer fits under
 the ceiling. A large job can therefore wait while a smaller type still fits, and
-the resource reads healthy. The alert rule `RunnerPoolFull` fires in that case
-too, since it matches the autoscaler's own event.
+the cluster's health reads healthy. `RunnerPoolFull`, the kit's alert rule for a
+job that waits because the pool may order no more servers, fires in that case
+too. It matches the Kubernetes event the autoscaler writes on the waiting pod.
 
 A third input, `cloudPoolMin`, is the number of Cloud servers the pool keeps
 running with no job waiting, its steady servers. Those servers are of the first
@@ -399,12 +405,13 @@ the fit test in `rendered_set_test.go` prints, which leaves 7450m and
 two, the memory two and the cores three, and a cx43 holds two small jobs. A
 Cloud pool of at most 20 that lists cx43 first therefore allows 40 small
 runners. By the same count a cx43 holds two medium jobs, of 3450m, 6144Mi and
-three whole cores, and one large job, of 7450m, 13312Mi and seven whole cores.
+three whole cores, and one large job, of 7450m, 13312Mi and four whole cores.
+A large job's CPU takes all a cx43 has left, though its whole cores would not.
 
 A cx53, with 16 cores and 32 GiB, leaves 15450m, 31406Mi and 15 whole cores
-by the same count, so it holds four small jobs. A pool listing cx43, cpx32,
-cx53 and cpx42 still allows 40 small runners, because the cx43 comes first. A
-dedicated node whose room holds ten small jobs makes it 50.
+by the same count, so it holds four small jobs or two large ones. A pool
+listing cx43, cpx32, cx53 and cpx42 still allows 40 small runners, because the
+cx43 comes first. A dedicated node whose room holds ten small jobs makes it 50.
 
 A runner cluster's status detail opens with every scale set's maximum and
 the servers behind it, in one short clause. The platform keeps only the first

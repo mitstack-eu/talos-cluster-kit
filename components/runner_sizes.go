@@ -30,8 +30,8 @@ var (
 	}
 	LargeRunner = RunnerSize{
 		Name:   "large",
-		runner: containerSize{CPU: "7000m", Memory: "12288Mi"},
-		dind:   containerSize{CPU: "450m", Memory: "1024Mi"},
+		runner: containerSize{CPU: "4000m", Memory: "7168Mi"},
+		dind:   containerSize{CPU: "3450m", Memory: "6144Mi"},
 	}
 )
 

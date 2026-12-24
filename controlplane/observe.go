@@ -348,7 +348,7 @@ func (p Plane) routeCover(st State) string {
 	}
 	// A gateway built from an earlier list may lack the port the keeper calls through.
 	if awaits, err := p.GatewaysAwaitRelease(st); p.keepsRoute() && err == nil && !awaits {
-		return "a route keeper guards its way out, "
+		return "its release carries a route keeper, "
 	}
 	return "health checks guard its way out, "
 }

@@ -26,8 +26,7 @@ const (
 // Cloud is all of Hetzner's Cloud API a keeper calls.
 type Cloud interface {
 	ListNetworks(ctx context.Context, labelSelector string) ([]controlplane.Network, error)
-	AddRoute(ctx context.Context, networkID int64, r controlplane.Route) error
-	DeleteRoute(ctx context.Context, networkID int64, r controlplane.Route) error
+	controlplane.RouteAPI
 }
 
 // Keeper moves the default route of the one network Selector finds only once its gateway stops answering, and then only
@@ -178,19 +177,13 @@ func (k *Keeper) adopt() error {
 	return fmt.Errorf("the default route was set to %s meanwhile, which the next pass checks", k.route.Gateway)
 }
 
-// replace deletes the old route first, since Hetzner refuses a second one to the same destination; when it fails, the
-// next pass reads what the network holds and adds the route at once if it holds none.
+// replace has the next pass read the network again when a change fails, since that may have left it without a route.
 func (k *Keeper) replace(ctx context.Context, cloud Cloud, target netip.Addr) error {
 	k.readAt = time.Time{}
-	if k.route != (controlplane.Route{}) {
-		if err := cloud.DeleteRoute(ctx, k.networkID, k.route); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", k.route.Gateway, err)
-		}
+	if err := controlplane.RouteVia(ctx, cloud, k.networkID, k.route, target.String()); err != nil {
+		return err
 	}
-	added := controlplane.Route{Destination: controlplane.DefaultRoute, Gateway: target.String()}
-	if err := cloud.AddRoute(ctx, k.networkID, added); err != nil {
-		return fmt.Errorf("adding the default route via %s: %w", target, err)
-	}
-	k.route, k.readAt, k.failures = added, k.Now(), 0
+	k.route = controlplane.Route{Destination: controlplane.DefaultRoute, Gateway: target.String()}
+	k.readAt, k.failures = k.Now(), 0
 	return nil
 }

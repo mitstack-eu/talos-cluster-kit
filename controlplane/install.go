@@ -258,7 +258,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 		Components:           set,
 		Secrets:              secrets,
 		Network:              netip.MustParsePrefix(NetworkIPRange),
-		APIAddresses:         []netip.Addr{apiAddr},
+		APIAddresses:         append([]netip.Addr{apiAddr}, p.NodeAddrs()...),
 		Gateways:             p.gatewayAddrs(),
 		GatewayCA:            p.GatewayCA.Cert,
 		ServiceAccountIssuer: issuerURL(bucket, p.Subscription),

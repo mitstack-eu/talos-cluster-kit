@@ -192,9 +192,9 @@ func TestBuilder_BothBuildersWaitForTheGatewaysMirrorUnderTheCATheirConfiguratio
 	}
 }
 
-func TestBuilder_TheAPIServersCertificateNamesTheAPILoadBalancer(t *testing.T) {
+func TestBuilder_TheAPIServersCertificateNamesTheAPILoadBalancerAndEachControlPlaneNodesAddress(t *testing.T) {
 	h := installedOnce(t)
-	want := []any{h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID]}
+	want := []any{h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID], "10.0.0.99", "10.0.0.97", "10.0.0.98"}
 
 	docs := builderConfiguration(t, h)
 

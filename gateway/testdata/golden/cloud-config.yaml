@@ -1,11 +1,7 @@
 #cloud-config
 # A cluster's gateway, an Ubuntu 24.04 Cloud server with the only public
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, and HTTP
-# to the ingress load balancers alone, and drops every other flow. It records
-# each DNS and NTP packet and each new flow, serves the image mirror and the
-# served manifests over TLS on the private network, and holds the etcd
-# bootstrap script. nftables.conf is its whole firewall:
-# Docker writes no rule and runs every container on the host network.
+# to the ingress load balancers alone, and drops every other flow.
 package_update: true
 packages: [docker.io, nftables, tcpdump, conntrack, curl]
 write_files:
@@ -25,6 +21,7 @@ write_files:
           iif lo accept
           ct state established,related accept
           ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 443 accept
+          ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 8443 accept
           ip saddr 10.0.0.0/16 icmp type echo-request accept
         }
         chain forward {
@@ -461,6 +458,18 @@ write_files:
       ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || { { echo "mitstack gateway: the build failed at the TLS server start: https://10.0.0.2/v2/ did not answer within 120s ($$SERVICE_RESULT), so the gateway powers itself off."; tail -n 3 /run/mitstack-gateway-serve.err; } | fold -w 80 | head -n 20 | tee -a /etc/issue.d/mitstack-gateway.issue > /dev/tty1; }'
       [Install]
       WantedBy=multi-user.target
+  - path: /etc/systemd/system/mitstack-cloud-api.socket
+    content: |
+      [Socket]
+      ListenStream=10.0.0.2:8443
+      FreeBind=true
+      [Install]
+      WantedBy=sockets.target
+  - path: /etc/systemd/system/mitstack-cloud-api.service
+    content: |
+      [Service]
+      ExecStart=/usr/lib/systemd/systemd-socket-proxyd api.hetzner.cloud:443
+      DynamicUser=yes
   - path: /etc/systemd/system/mitstack-record-dns-ntp.service
     content: |
       [Unit]
@@ -484,7 +493,7 @@ runcmd:
   - [sysctl, --system]
   - [systemctl, enable, --now, nftables]
   - [systemctl, daemon-reload]
-  - [systemctl, enable, --now, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
+  - [systemctl, enable, --now, mitstack-cloud-api.socket, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
   - [systemctl, start, mitstack-gateway-prepare]
   - [systemctl, start, mitstack-caddy]
   - [systemctl, start, mitstack-gateway-serve]

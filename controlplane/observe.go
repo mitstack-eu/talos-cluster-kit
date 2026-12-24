@@ -72,7 +72,7 @@ func (p Plane) problems(ctx context.Context, st State, replacements func(context
 		return append(missing, "the gateways cannot be judged: "+err.Error())
 	}
 	missing = append(missing, gateways...)
-	missing = append(missing, st.nodeProblems(p.NodeLocations(), network, firewall)...)
+	missing = append(missing, p.nodeProblems(ctx, st, network, firewall)...)
 	missing = append(missing, replacements(ctx, st, network)...)
 	missing = append(missing, p.loadBalancerProblems(ctx, st, network)...)
 	return missing
@@ -152,7 +152,7 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 }
 
 func (p Plane) routeProblem(ctx context.Context, st State, network Network) (string, error) {
-	route, ok := defaultRouteOf(network)
+	route, ok := DefaultRouteOf(network)
 	if !ok {
 		return fmt.Sprintf("network %d has no default route", network.ID), nil
 	}
@@ -190,9 +190,9 @@ func (p Plane) replacementProblem(ctx context.Context, st State, network Network
 	return fmt.Sprintf("every gateway serves from this release's list, and network %d still carries the upgrade's mark", network.ID), nil
 }
 
-func (st State) nodeProblems(locations []string, network Network, firewall Firewall) []string {
+func (p Plane) nodeProblems(ctx context.Context, st State, network Network, firewall Firewall) []string {
 	var missing []string
-	for _, loc := range locations {
+	for _, loc := range p.NodeLocations() {
 		node, ok := st.NodeIn(loc)
 		if !ok {
 			missing = append(missing, "no node in "+loc+" carries this subscription's labels")
@@ -200,6 +200,9 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 		}
 		if node.PrivateIPs[network.ID] == "" {
 			missing = append(missing, fmt.Sprintf("node %d has no address on network %d", node.ID, network.ID))
+		}
+		if problem := p.firstStartProblem(ctx, node); problem != "" {
+			missing = append(missing, problem)
 		}
 		if node.PublicIPv4 != "" {
 			missing = append(missing, fmt.Sprintf("node %d holds the public address %s, and only the gateway may", node.ID, node.PublicIPv4))
@@ -209,6 +212,21 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 		}
 	}
 	return missing
+}
+
+// firstStartProblem names a node Hetzner has never started, which the plane has yet to power on.
+func (p Plane) firstStartProblem(ctx context.Context, node Server) string {
+	if node.Status != ServerOff {
+		return ""
+	}
+	started, err := p.API.ServerStarted(ctx, node.ID)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("node %d in %s is off, and whether Hetzner ever started it cannot be read: %v", node.ID, node.Location, err)
+	case started:
+		return ""
+	}
+	return fmt.Sprintf("node %d in %s has yet to start for the first time and is %s", node.ID, node.Location, p.stateOf(ctx, node))
 }
 
 func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Network) []string {
@@ -319,10 +337,22 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	for _, g := range st.Servers[RoleGateway] {
 		gateways = append(gateways, fmt.Sprintf("%d in %s", g.ID, g.Location))
 	}
-	route, _ := defaultRouteOf(network)
-	detail := fmt.Sprintf("nodes %s are on network %d behind gateways %s, its default route via %s, and %s",
-		strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach(st))
+	route, _ := DefaultRouteOf(network)
+	detail := fmt.Sprintf("%snodes %s are on network %d behind gateways %s, its default route via %s, and %s",
+		p.routeCover(st), strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach(st))
 	return outputs, detail
+}
+
+// routeCover opens the detail, which the platform cuts short, with what moves the default route off a lost gateway.
+func (p Plane) routeCover(st State) string {
+	if p.oneLocation() || st.SingleGateway() {
+		return ""
+	}
+	// A gateway built from an earlier list may lack the port the keeper calls through.
+	if awaits, err := p.GatewaysAwaitRelease(st); p.keepsRoute() && err == nil && !awaits {
+		return "its release carries a route keeper, "
+	}
+	return "health checks guard its way out, "
 }
 
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds

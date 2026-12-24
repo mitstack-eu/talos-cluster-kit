@@ -85,6 +85,8 @@ type Fake struct {
 	Metrics      map[int64]controlplane.Metrics
 	FailMetrics  error
 	MetricsReads []MetricsRead
+	// Unmeasured names each running gateway Hetzner holds no sample of, as one whose host is gone.
+	Unmeasured map[int64]bool
 }
 
 type powerAction struct {
@@ -123,7 +125,7 @@ func New(now func() time.Time) *Fake {
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
 		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
-		EndAfterList: map[int64]bool{},
+		EndAfterList: map[int64]bool{}, Unmeasured: map[int64]bool{},
 	}
 }
 
@@ -678,7 +680,20 @@ func (f *Fake) ServerMetrics(_ context.Context, id int64, start, end time.Time) 
 	if f.FailMetrics != nil {
 		return controlplane.Metrics{}, f.FailMetrics
 	}
-	return f.Metrics[id], nil
+	if given, ok := f.Metrics[id]; ok {
+		return given, nil
+	}
+	return f.measured(id, end), nil
+}
+
+// measured is the one CPU sample Hetzner would hold a minute before end of a gateway that runs, unless Unmeasured names it.
+func (f *Fake) measured(id int64, end time.Time) controlplane.Metrics {
+	m := controlplane.Metrics{Step: time.Minute}
+	s := f.Servers[id]
+	if s != nil && s.Status == controlplane.ServerRunning && role(s.Labels) == controlplane.RoleGateway && !f.Unmeasured[id] {
+		m.Series = map[string][]controlplane.MetricPoint{"cpu": {{At: end.Add(-time.Minute), Value: 1}}}
+	}
+	return m
 }
 
 func (f *Fake) DeleteServer(_ context.Context, id int64) error {

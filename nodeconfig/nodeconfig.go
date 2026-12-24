@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 
 	machineryconfig "github.com/siderolabs/talos/pkg/machinery/config"
@@ -32,6 +33,10 @@ const (
 
 const apiServerPort = 6443
 
+// APIHost is the name a worker knows the API by, which its own static hosts give every address of APIAddresses, since a
+// worker's local API proxy tries each address its one endpoint resolves to.
+const APIHost = "kubernetes-api.mitstack.internal"
+
 const SubscriptionLabel = "mitstack.dev/subscription"
 
 // Cluster is what every node of one cluster shares.
@@ -43,7 +48,8 @@ type Cluster struct {
 	Secrets        *Secrets
 	// Network is the cluster's private network, which etcd and the kubelet bind to.
 	Network netip.Prefix
-	// APIAddresses are the API's private load balancers, one per location, the first the control-plane endpoint.
+	// APIAddresses are where the API answers on the private network, the first a control-plane node's endpoint and all of
+	// them a worker's.
 	APIAddresses []netip.Addr
 	Gateways     []netip.Addr
 	GatewayCA    []byte
@@ -146,7 +152,7 @@ func (c Cluster) generate(role machine.Type) (machineryconfig.Provider, error) {
 	for _, addr := range c.APIAddresses {
 		sans = append(sans, addr.String())
 	}
-	input, err := generate.NewInput(c.Name, c.endpoint(), c.Components.Versions.Kubernetes,
+	input, err := generate.NewInput(c.Name, c.endpoint(role), c.Components.Versions.Kubernetes,
 		generate.WithVersionContract(versionContract),
 		generate.WithSecretsBundle(c.Secrets.bundle),
 		generate.WithClusterDiscovery(false),
@@ -163,8 +169,14 @@ func (c Cluster) generate(role machine.Type) (machineryconfig.Provider, error) {
 	return cfg, nil
 }
 
-func (c Cluster) endpoint() string {
-	return "https://" + netip.AddrPortFrom(c.APIAddresses[0], apiServerPort).String()
+// endpoint is the first API address for a control-plane node, whose local API proxy also tries its own API server, and
+// APIHost for a worker.
+func (c Cluster) endpoint(role machine.Type) string {
+	host := APIHost
+	if role.IsControlPlane() {
+		host = c.APIAddresses[0].String()
+	}
+	return "https://" + net.JoinHostPort(host, strconv.Itoa(apiServerPort))
 }
 
 func (c Cluster) validate(role machine.Type, n Node) error {

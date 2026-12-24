@@ -165,6 +165,8 @@ func (in Inputs) templateData() map[string]string {
 		"EgressPorts":     in.egressPorts(),
 		"ExtraPorts":      joinPorts(beyondHTTPS(in.EgressPorts)),
 		"Ingress":         components.JoinAddresses(in.Ingress),
+		"CloudAPIHost":    components.CloudAPIHost,
+		"CloudAPIPort":    strconv.Itoa(components.CloudAPIPort),
 		"CA":              string(in.TLS.CA),
 		"Cert":            string(in.TLS.Cert),
 		"Key":             string(in.TLS.Key),
@@ -263,14 +265,10 @@ func encodeDigest(sum []byte) string {
 // Digest names the list's images and manifests by their digests.
 func (l List) Digest() string { return l.digest }
 
-// Mark labels a gateway built from the list that forwards egressPorts: the list's digest while no port beyond 443 is
-// set, so a gateway built without the setting keeps its label, and a digest of both once one is.
+// Mark labels a gateway built from the list that forwards egressPorts, so a change to the list or to any port it passes on
+// marks the gateway stale.
 func (l List) Mark(egressPorts []int) string {
-	extra := beyondHTTPS(egressPorts)
-	if len(extra) == 0 {
-		return l.digest
-	}
-	sum := sha256.Sum256([]byte(l.digest + " " + joinPorts(extra)))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s %d", l.digest, joinPorts(beyondHTTPS(egressPorts)), components.CloudAPIPort))
 	return encodeDigest(sum[:])
 }
 

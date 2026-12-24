@@ -69,11 +69,19 @@ func (p Plane) BuildSet(ctx context.Context, now time.Time, enrolmentToken strin
 	return set, err
 }
 
-// GatewayListDigest is the digest of the list every gateway of the plane mirrors, which a gateway carries as its label.
 func (p Plane) GatewayListDigest() (string, error) {
 	list, err := p.gatewayList()
 	if err != nil {
 		return "", err
 	}
 	return list.Digest(), nil
+}
+
+// OneIngressMark is the label of a gateway of this release built while the plane had one ingress load balancer.
+func (p Plane) OneIngressMark() (string, error) {
+	list, err := p.gatewayList()
+	if err != nil {
+		return "", err
+	}
+	return p.markKnowing(list, 1), nil
 }

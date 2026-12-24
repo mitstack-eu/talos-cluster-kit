@@ -78,10 +78,12 @@ func TestList_MarkChangesOnlyWithTheListOrTheEgressPortsBeyondHTTPS(t *testing.T
 
 	opened := list.Mark([]int{80, 443})
 
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443, 443}} {
-		assert.Equal(t, list.Digest(), list.Mark(ports), "a gateway forwarding %s keeps the list's own mark", name)
+	unset := list.Mark(nil)
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443, 443}} {
+		assert.Equal(t, unset, list.Mark(ports), "a gateway forwarding %s keeps the mark of one with no port set", name)
 	}
-	assert.NotEqual(t, list.Digest(), opened, "opening port 80 marks the gateway stale")
+	assert.NotEqual(t, list.Digest(), unset, "a gateway marked with the list's digest alone passes no call on to Hetzner's API, so it is stale")
+	assert.NotEqual(t, unset, opened, "opening port 80 marks the gateway stale")
 	assert.Equal(t, opened, list.Mark([]int{443, 80, 80}), "the same ports reordered or repeated keep the mark")
 	assert.NotEqual(t, opened, list.Mark([]int{80, 443, 8080}), "adding 8080 marks the gateway stale")
 	assert.NotEqual(t, opened, other.Mark([]int{80, 443}), "another list with the same ports marks the gateway stale")
@@ -249,6 +251,21 @@ func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndThe
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept", "the mirror's rule")
 }
 
+func TestRender_PassesTheCloudAPIPortOfEachOfItsAddressesToHetznersCloudAPIAloneFromTheClustersNetworkAlone(t *testing.T) {
+	socket := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-cloud-api.socket")
+	rules := writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf")
+
+	assert.Equal(t, []string{"ListenStream=10.0.0.2:8443", "ListenStream=10.0.0.240:8443"},
+		regexp.MustCompile(`(?m)^ListenStream=.*$`).FindAllString(socket, -1), "the addresses the gateway listens at")
+	assert.Contains(t, socket, "\nFreeBind=true\n", "the socket listens before the network has given the gateway its address")
+	assert.Equal(t, []string{"ip saddr 10.0.0.0/16 ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 8443 accept"},
+		regexp.MustCompile(`(?m)\S.*\b8443\b.*$`).FindAllString(rules, -1), "the firewall's rules naming the port")
+	assert.Equal(t, "/usr/lib/systemd/systemd-socket-proxyd api.hetzner.cloud:443", unit(t, "mitstack-cloud-api.service")["ExecStart"],
+		"the proxy is given a name, which it looks up for each connection")
+	enabled := enabledUnits(t, standbyInputs(t))
+	assert.Less(t, slices.Index(enabled, any("nftables")), slices.Index(enabled, any("mitstack-cloud-api.socket")), "the port opens once the firewall stands")
+}
+
 func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork(t *testing.T) {
 	var daemon map[string]any
 	require.NoError(t, json.Unmarshal([]byte(writtenFile(t, "/etc/docker/daemon.json")), &daemon))
@@ -270,9 +287,7 @@ func TestRender_SendsMirrorPullsToTheRegistryAndRefusesEveryOtherMethod(t *testi
 
 	assert.Contains(t, caddyfile, "@pull method GET HEAD\n")
 	assert.NotContains(t, caddyfile, "handle /v2/*", "a handle block runs respond before reverse_proxy, so every pull answers 405")
-	_, route, _ := strings.Cut(caddyfile, "route /v2/* {")
-	route, _, _ = strings.Cut(route, "}")
-	assert.Equal(t, "reverse_proxy @pull 127.0.0.1:5000 respond 405", strings.Join(strings.Fields(route), " "),
+	assert.Regexp(t, `route /v2/\* \{\s+reverse_proxy @pull 127\.0\.0\.1:5000\s+respond 405\s+\}`, caddyfile,
 		"the /v2/ route does not try the registry for a pull before refusing")
 }
 
@@ -624,15 +639,6 @@ func TestPrepareScript_InstallsTalosctlAndKubectlFromTheToolsImageWithTheirPinsW
 	assert.True(t, mirrored >= 0 && read > mirrored, "the tools image is read from the mirror by its digest once the mirror holds it: %v", calls)
 }
 
-func TestPrepareScript_StopsBeforeTheMirrorIsCompleteNamingTalosctlWhenTheToolsImageCarriesAnotherOne(t *testing.T) {
-	another := `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) printf 'another talosctl' > "$3"; exit ;; esac`
-
-	run := prepareWith(t, nil, map[string]string{"docker": another}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, 0, time.Second, "the copy of /usr/local/bin/talosctl out of the tools image", "/usr/local/bin/talosctl in the tools image does not have sha256 "+sha256Of("bytes of /usr/local/bin/talosctl"))
-	assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
-}
-
 func TestPrepareScript_CopiesEveryManifestTheDefaultAndTheHostingSetServeOutOfTheToolsImageWithItsListedSHA256(t *testing.T) {
 	require.Subset(t, components.HostingServed().Served, components.Default().Served, "the hosting set serves every manifest the default set does")
 
@@ -688,26 +694,13 @@ func assertPoweredOff(t *testing.T, run prepareRun, took, bound time.Duration, s
 	assert.Equal(t, string(console), string(issue), "the login prompt's issue file shows the failure again on every later boot")
 }
 
-func TestPrepareScript_PowersTheGatewayOffNamingTheCopyOutOfTheToolsImageWhenTalosctlsCopyHangs(t *testing.T) {
-	hanging := `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) exec sleep 60 ;; esac`
-
-	run := prepareWith(t, []string{"EXTRACT_SECONDS=1"}, map[string]string{"docker": hanging}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, run.took, 1*time.Second+scriptAllowance, "the copy of /usr/local/bin/talosctl out of the tools image", "did not copy out of the tools image within 1s")
-	assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingTheManifestTheToolsImageLacks(t *testing.T) {
-	lacking := `case "$*" in *argocd.yaml*) echo 'Error response from daemon: Could not find the file /stub/argocd.yaml in container' >&2; exit 1 ;; esac`
-
-	run := prepareWith(t, nil, map[string]string{"docker": lacking}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, 0, time.Second, "the copy of /stub/argocd.yaml out of the tools image", "Could not find the file /stub/argocd.yaml")
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingWhyItCouldNotOpenOrRemoveTheToolsContainer(t *testing.T) {
-	read := "the read of " + testutil.ToolsImage + " from the gateway's image mirror"
+func TestPrepareScript_PowersTheGatewayOffNamingTheStageThatFailedOrHungAndWhy(t *testing.T) {
+	read, talosctl := "the read of "+testutil.ToolsImage+" from the gateway's image mirror", "the copy of /usr/local/bin/talosctl out of the tools image"
 	for name, c := range map[string]struct{ settings, docker, stage, why string }{
+		"another talosctl": {"", `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) printf 'another talosctl' > "$3"; exit ;; esac`, talosctl, "/usr/local/bin/talosctl in the tools image does not have sha256 " + sha256Of("bytes of /usr/local/bin/talosctl")},
+		"a hung talosctl":  {"EXTRACT_SECONDS=1", `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) exec sleep 60 ;; esac`, talosctl, "did not copy out of the tools image within 1s"},
+		"no manifest":      {"", `case "$*" in *argocd.yaml*) echo 'Error response from daemon: Could not find the file /stub/argocd.yaml in container' >&2; exit 1 ;; esac`, "the copy of /stub/argocd.yaml out of the tools image", "Could not find the file /stub/argocd.yaml"},
+		"a hung image":     {"COPY_SECONDS=1", "exec sleep 60", "the copy of " + cilium, "did not copy into the gateway's image mirror within 1s"},
 		"no tools image":   {"TOOLS_IMAGE=", "", "its start", "tools.env names no tools image"},
 		"a failed read":    {"", `case $1 in create) echo 'Error response from daemon: manifest unknown' >&2; exit 1 ;; esac`, read, "manifest unknown"},
 		"a hung read":      {"EXTRACT_SECONDS=1", `case $1 in create) exec sleep 60 ;; esac`, read, "did not read from the gateway's image mirror within 1s"},
@@ -717,15 +710,11 @@ func TestPrepareScript_PowersTheGatewayOffNamingWhyItCouldNotOpenOrRemoveTheTool
 			run := prepareWith(t, []string{c.settings}, map[string]string{"docker": c.docker}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
 
 			assertPoweredOff(t, run, run.took, time.Second+scriptAllowance, c.stage, c.why)
+			if c.stage == talosctl {
+				assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
+			}
 		})
 	}
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingTheImageWhoseCopyHangs(t *testing.T) {
-	run := prepareWith(t, []string{"COPY_SECONDS=1"}, map[string]string{"docker": "exec sleep 60"},
-		sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, run.took, 1*time.Second+scriptAllowance, "the copy of "+cilium, "did not copy into the gateway's image mirror within 1s")
 }
 
 func TestPrepareScript_FinishesALargeListCopiedSlowlyButSteadilyWithinEachCopysBound(t *testing.T) {

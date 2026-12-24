@@ -289,6 +289,14 @@ func (h *harness) ingressIn(loc string) controlplane.LoadBalancer {
 	return h.cloud.LoadBalancerIn(h.t, h.plane.RoleSelector(controlplane.RoleIngress), loc)
 }
 
+func addrs(ips ...string) []netip.Addr {
+	out := make([]netip.Addr, len(ips))
+	for i, ip := range ips {
+		out[i] = netip.MustParseAddr(ip)
+	}
+	return out
+}
+
 func refusalClass(t *testing.T, err error) string {
 	t.Helper()
 	var refusal *controlplane.Refusal
@@ -307,7 +315,9 @@ func TestPlane_BuildsANodeInEachOfFsn1Nbg1AndHel1OnOneNetwork(t *testing.T) {
 	var locations []string
 	for _, node := range h.byRole(controlplane.RoleNode) {
 		locations = append(locations, node.Location)
-		assert.NotEmpty(t, node.PrivateIPs[network.ID], "node %s is not on the cluster's network", node.Name)
+		assert.Equal(t, controlplane.NodeAddresses[node.Location], node.PrivateIPs[network.ID], "node %s's address on the cluster's network", node.Name)
+		assert.Equal(t, []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand}, h.cloud.ActionsSent(node.ID),
+			"node %s joins its network before its first boot", node.Name)
 		assert.True(t, strings.HasSuffix(node.Name, "-node-"+node.Location), "node %s in %s is not named after its location", node.Name, node.Location)
 	}
 	assert.ElementsMatch(t, controlplane.Locations, locations, "the nodes' locations")
@@ -330,6 +340,7 @@ func TestPlane_ASizeOfOneBuildsOneNodeBesideOneGatewayInFsn1AndJudgesNoOtherLoca
 	assert.Equal(t, []string{"fsn1"}, locationsOf(h.byRole(controlplane.RoleGateway)), "the gateways' locations")
 	require.Len(t, h.installed, 1, "installs")
 	assert.Equal(t, []netip.Addr{netip.MustParseAddr(controlplane.GatewayAddress)}, h.installed[0].Gateways, "the gateways every node pulls through")
+	assert.Equal(t, addrs("10.0.0.3", controlplane.NodeAddresses["fsn1"]), h.installed[0].APIAddresses, "the load balancer and the one node's address")
 	assert.Equal(t, "1", h.network().Labels[controlplane.KeySize], "the size the network records")
 	outputs, detail := h.plane.Outputs(h.read())
 	assert.Equal(t, map[string]string{"fsn1": h.ingressIn("fsn1").AssignedPublicIPv4}, publicByLocation(t, outputs), "publicIpByLocation")
@@ -997,6 +1008,61 @@ func TestPlane_AServerWhoseAttachEndsBetweenTheListAndTheStepIsSentNoSecondAttac
 	}
 }
 
+func TestPlane_ANodeWhoseAttachOrFirstStartOutlivesItsCallIsSentNoSecondOneAndHoldsBackNoOtherNode(t *testing.T) {
+	for _, command := range []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand} {
+		t.Run(command, func(t *testing.T) {
+			h := newHarness(t)
+			h.cloud.HoldNext[controlplane.RoleNode] = command
+			require.ErrorIs(t, h.settle(nil), context.DeadlineExceeded, "the call whose %s of a node outlived it", command)
+			node := h.held(controlplane.RoleNode)
+
+			err := h.converge()
+
+			require.NoError(t, err, "a call while the %s of the node in %s runs", command, node.Location)
+			assert.Len(t, h.byRole(controlplane.RoleNode), len(controlplane.Locations), "nodes while one's %s runs", command)
+			assert.Contains(t, h.problems(), fmt.Sprintf("node %d", node.ID), "the problems while the node's %s runs", command)
+			h.cloud.FinishAction(node.ID)
+			h.built()
+			assert.Equal(t, []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand}, h.cloud.ActionsSent(node.ID), "the actions sent at the node")
+		})
+	}
+}
+
+// The holder carries none of the cluster's labels, as a server a person joined to the network would.
+func TestPlane_ANodeWhoseFixedAddressIsTakenJoinsAtAnotherAndSaysWhoHoldsIt(t *testing.T) {
+	taken := controlplane.NodeAddresses["nbg1"]
+	server := func(h *harness, address string) int64 {
+		holder, err := h.cloud.CreateServers(context.Background(), controlplane.ServerSpec{Name: "holder", ServerType: controlplane.DefaultServerType, Location: "nbg1", Stopped: true})
+		require.NoError(h.t, err)
+		require.NoError(h.t, h.cloud.AttachServerToNetwork(context.Background(), holder[0].ID, h.network().ID, address))
+		return holder[0].ID
+	}
+	for name, hold := range map[string]func(h *harness){
+		"a server's address": func(h *harness) { server(h, taken) },
+		"a server's alias address": func(h *harness) {
+			require.NoError(h.t, h.cloud.SetAliasIPs(context.Background(), server(h, "10.0.0.50"), h.network().ID, []string{taken}))
+		},
+		"a load balancer's address": func(h *harness) {
+			lb, err := h.cloud.CreateLoadBalancer(context.Background(), controlplane.LoadBalancerSpec{Name: "holder", Location: "nbg1"})
+			require.NoError(h.t, err)
+			h.cloud.LoadBalancers[lb.ID].PrivateIPs[h.network().ID] = taken
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t)
+			require.NoError(t, h.settle(h.building))
+			hold(h)
+
+			h.built()
+
+			got := h.nodeIn("nbg1").PrivateIPs[h.network().ID]
+			assert.NotEqual(t, taken, got, "the node's address")
+			assert.NotContains(t, []string{"", controlplane.NodeAddresses["hel1"], controlplane.NodeAddresses["fsn1"]}, got, "the node's address")
+			assert.Regexp(t, `the node in nbg1 joins at an address Hetzner picks, since (server|load balancer) \d+, holder, holds 10\.0\.0\.97`, strings.Join(h.events, "\n"))
+		})
+	}
+}
+
 func TestPlane_AGatewayIsPoweredOnOnlyOnceItIsOnTheNetworkWhileAnotherGatewaysAttachRuns(t *testing.T) {
 	h := newHarness(t)
 	attached := func() bool {
@@ -1537,7 +1603,8 @@ func TestPlane_TheInstalledHookReceivesTheClusterWithItsKeysInTheInstallsCall(t 
 	c := h.installed[0]
 	require.NotNil(t, c.Secrets, "the cluster's keys")
 	assert.Equal(t, testSub, c.SubscriptionID)
-	assert.Equal(t, []string{"10.0.0.3"}, []string{c.APIAddresses[0].String()}, "the cluster's API address")
+	assert.Equal(t, addrs("10.0.0.3", controlplane.NodeAddresses["fsn1"], controlplane.NodeAddresses["nbg1"], controlplane.NodeAddresses["hel1"]),
+		c.APIAddresses, "the load balancer first, then the node each location is built with")
 	assert.Equal(t, controlplane.GatewayAddress, c.Gateways[0].String(), "the cluster's gateway")
 	worker, err := nodeconfig.RenderWorker(c, nodeconfig.Node{})
 	require.NoError(t, err, "a worker renders from the cluster the hook received")

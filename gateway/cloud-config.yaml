@@ -3,15 +3,16 @@
 {{- if .ExtraPorts }}
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, TCP
 # {{ .ExtraPorts }} to every outside address and HTTP to the ingress load
-# balancers, and drops every other flow. It records
+# balancers, and drops every other flow.
 {{- else }}
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, and HTTP
-# to the ingress load balancers alone, and drops every other flow. It records
+# to the ingress load balancers alone, and drops every other flow.
 {{- end }}
-# each DNS and NTP packet and each new flow, serves the image mirror and the
-# served manifests over TLS on the private network, and holds the etcd
-# bootstrap script. nftables.conf is its whole firewall:
-# Docker writes no rule and runs every container on the host network.
+{{- /* What follows stays out of the render, since a gateway keeping many images fills Hetzner's user data limit.
+The gateway records each DNS and NTP packet and each new flow, serves the image mirror and the served manifests over TLS
+on the private network, passes one port on to Hetzner's Cloud API alone, so the cluster reaches it whatever its default
+route names, and holds the etcd bootstrap script. nftables.conf is its whole firewall: Docker writes no rule and runs
+every container on the host network. */}}
 package_update: true
 packages: [docker.io, nftables, tcpdump, conntrack, curl]
 write_files:
@@ -31,6 +32,7 @@ write_files:
           iif lo accept
           ct state established,related accept
           ip saddr {{ .Network }} ip daddr {{ .Served }} tcp dport 443 accept
+          ip saddr {{ .Network }} ip daddr {{ .Served }} tcp dport {{ .CloudAPIPort }} accept
           ip saddr {{ .Network }} icmp type echo-request accept
         }
         chain forward {
@@ -167,6 +169,22 @@ write_files:
       ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || { { echo "mitstack gateway: the build failed at the TLS server start: https://{{ .Address }}/v2/ did not answer within {{ .ServeSeconds }}s ($$SERVICE_RESULT), so the gateway powers itself off."; tail -n 3 /run/mitstack-gateway-serve.err; } | fold -w 80 | head -n 20 | tee -a {{ .Issue }} > {{ .Console }}; }'
       [Install]
       WantedBy=multi-user.target
+  - path: /etc/systemd/system/mitstack-cloud-api.socket
+    content: |
+      [Socket]
+      ListenStream={{ .Address }}:{{ .CloudAPIPort }}
+{{- if .Standby }}
+      ListenStream={{ .Standby }}:{{ .CloudAPIPort }}
+{{- end }}
+      FreeBind=true
+      [Install]
+      WantedBy=sockets.target
+  - path: /etc/systemd/system/mitstack-cloud-api.service
+    content: |
+{{- /* It looks the name up for each connection, so a changed address needs no restart. */}}
+      [Service]
+      ExecStart=/usr/lib/systemd/systemd-socket-proxyd {{ .CloudAPIHost }}:443
+      DynamicUser=yes
   - path: /etc/systemd/system/mitstack-record-dns-ntp.service
     content: |
       [Unit]
@@ -190,7 +208,7 @@ runcmd:
   - [sysctl, --system]
   - [systemctl, enable, --now, nftables]
   - [systemctl, daemon-reload]
-  - [systemctl, enable, --now, {{ if .Standby }}mitstack-gateway-address, {{ end }}mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
+  - [systemctl, enable, --now, {{ if .Standby }}mitstack-gateway-address, {{ end }}mitstack-cloud-api.socket, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
   - [systemctl, start, mitstack-gateway-prepare]
   - [systemctl, start, mitstack-caddy]
   - [systemctl, start, mitstack-gateway-serve]

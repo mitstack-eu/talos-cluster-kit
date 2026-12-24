@@ -4,6 +4,7 @@ package main
 import (
 	"bytes"
 	"fmt"
+	"net/netip"
 	"strings"
 	"testing"
 
@@ -36,6 +37,22 @@ func TestRun_PrintsTheConfigurationTheReleaseGivesTheRunningNodeOnStdinForwardin
 		assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()), "forwarding logs and verifying kubelets %v", told)
 		assert.Empty(t, stderr.String())
 	}
+}
+
+func TestRun_GivesAWorkerTheAddressOfEachControlPlaneNodeItIsToldOfBesideTheLoadBalancers(t *testing.T) {
+	cluster := testutil.NewCluster(t)
+	running, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	cluster.Release = release
+	cluster.APIAddresses = append(cluster.APIAddresses, netip.MustParseAddr("10.0.0.97"), netip.MustParseAddr("10.0.0.98"))
+	want, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
+	require.NoError(t, err)
+	var stdout, stderr bytes.Buffer
+
+	code := run([]string{"--release", release, "--forward-logs", "--api-nodes", "10.0.0.97,10.0.0.98"}, bytes.NewReader(running), &stdout, &stderr)
+
+	require.Equal(t, 0, code, stderr.String())
+	assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, stdout.Bytes()))
 }
 
 func TestRun_ExitsWithRebootOnlyAndPrintsNothingWhenTheReleaseChangesASettingTheNodeTakesOnlyAtBoot(t *testing.T) {
@@ -86,6 +103,7 @@ func TestRun_RefusesNamingWhatIsWrongWhenItCannotRenderTheNode(t *testing.T) {
 	}{
 		{"no release", nil, string(running), exitUsage, "--release"},
 		{"an argument beside the release", []string{"--release", release, "extra"}, string(running), exitUsage, "extra"},
+		{"an API node that is no address", []string{"--release", release, "--api-nodes", "10.0.0.97,node-1"}, string(running), exitUsage, "node-1"},
 		{"no configuration on stdin", []string{"--release", release}, "", exitFailed, "config not found"},
 		{"no machine configuration on stdin", []string{"--release", release}, "kind: ConfigMap\napiVersion: v1\n", exitFailed, "v1/ConfigMap"},
 	}

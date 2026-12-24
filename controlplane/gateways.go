@@ -283,28 +283,57 @@ func runsAtItsAddress(gw Server, network Network) bool {
 }
 
 // serving reports whether a gateway runs at its address and a report since its creation reads its mirror answering,
-// so one no report has read does not serve, as waitingOn judges it.
+// so one no report has read does not serve, as waitingOn judges it, nor does one gone since that report.
 func (p Plane) serving(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return false, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && r.Serving, err
+	if err != nil || !r.Read || !r.Serving {
+		return false, err
+	}
+	gone, err := p.goneSince(ctx, gw, r.At)
+	return err == nil && !gone, err
 }
 
-// readFailing reports whether a gateway is off its address or a report since its creation reads its mirror failing,
-// which alone makes its route a problem, since a cluster sends its first report once it is built.
+// readFailing reports whether a gateway is off its address, gone since a report read it serving, or read failing by a
+// report since its creation, which alone make its route a problem, since a cluster sends its first report once it is built.
 func (p Plane) readFailing(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return true, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && !r.Serving, err
+	if err != nil || !r.Read {
+		return false, err
+	}
+	if !r.Serving {
+		return true, nil
+	}
+	return p.goneSince(ctx, gw, r.At)
 }
 
-func defaultRouteOf(n Network) (Route, bool) {
+// ReportSilence is how old a reading may grow before it alone no longer shows a gateway serving: three missed reports,
+// less the minute by which a health check may come early.
+const ReportSilence = 3*report.Interval - time.Minute
+
+// goneSince reports a gateway last read serving at read as gone once that is older than ReportSilence and Hetzner holds
+// no recent sample of it, since reports also stop when the platform alone is unreachable.
+func (p Plane) goneSince(ctx context.Context, gw Server, read time.Time) (bool, error) {
+	now := p.now()
+	if now.Sub(read) < ReportSilence {
+		return false, nil
+	}
+	m, err := p.API.ServerMetrics(ctx, gw.ID, now.Add(-report.Interval), now)
+	if err != nil {
+		return false, fmt.Errorf("reading whether Hetzner still measures %s, which no node report names since %s: %w",
+			gatewayName(gw), stampOf(read), err)
+	}
+	return len(m.Series[seriesCPU]) == 0, nil
+}
+
+func DefaultRouteOf(n Network) (Route, bool) {
 	for _, r := range n.Routes {
-		if r.Destination == defaultRoute {
+		if r.Destination == DefaultRoute {
 			return r, true
 		}
 	}
@@ -337,7 +366,7 @@ func (p Plane) routeTarget(ctx context.Context, st State, network Network, skip 
 
 // routeStep adds the default route when it is missing and moves it off a gateway that does not serve.
 func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, error) {
-	route, has := defaultRouteOf(s.network)
+	route, has := DefaultRouteOf(s.network)
 	if has {
 		if gw, ok := st.gatewayAt(route.Gateway); ok {
 			up, err := p.serving(ctx, gw, s.network)
@@ -352,32 +381,50 @@ func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, err
 	}
 	if !has {
 		return Step{"add the network's default route via the gateway in " + target.Location, func(ctx context.Context) error {
-			return p.addRoute(ctx, s.network, target, "the network had none")
+			return p.routeVia(ctx, s.network, Route{}, target, "the network had none")
 		}}, true, nil
 	}
 	return p.moveRoute(s.network, route, target, "the gateway at "+route.Gateway+" does not serve"), true, nil
 }
 
-// moveRoute deletes the route before it adds the new one, since Hetzner refuses a second route to the same destination;
-// when the add fails, the next call finds no route and adds it.
 func (p Plane) moveRoute(network Network, from Route, to Server, why string) Step {
 	return Step{"move the network's default route from " + from.Gateway + " to the gateway in " + to.Location, func(ctx context.Context) error {
-		if err := p.API.DeleteRoute(ctx, network.ID, from); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
-		}
-		if err := p.addRoute(ctx, network, to, why); err != nil {
-			return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: %w", from.Gateway, err)
-		}
-		return nil
+		return p.routeVia(ctx, network, from, to, why)
 	}}
 }
 
-func (p Plane) addRoute(ctx context.Context, network Network, to Server, why string) error {
+func (p Plane) routeVia(ctx context.Context, network Network, from Route, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := p.API.AddRoute(ctx, network.ID, Route{Destination: defaultRoute, Gateway: address}); err != nil {
-		return fmt.Errorf("adding the default route via %s: %w", address, err)
+	if err := RouteVia(ctx, p.API, network.ID, from, address); err != nil {
+		return err
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
+	return nil
+}
+
+// RouteAPI is the part of Hetzner's Cloud API that changes a network's routes.
+type RouteAPI interface {
+	AddRoute(ctx context.Context, networkID int64, r Route) error
+	DeleteRoute(ctx context.Context, networkID int64, r Route) error
+}
+
+// RouteVia gives the network a default route via gateway and deletes from first, zero when the network has none, since
+// Hetzner refuses a second route to the same destination.
+func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) error {
+	had := from != Route{}
+	if had {
+		if err := api.DeleteRoute(ctx, networkID, from); err != nil {
+			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
+		}
+	}
+	err := api.AddRoute(ctx, networkID, Route{Destination: DefaultRoute, Gateway: gateway})
+	switch {
+	case err != nil && had:
+		return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: adding the default route via %s: %w",
+			from.Gateway, gateway, err)
+	case err != nil:
+		return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	}
 	return nil
 }
 
@@ -820,7 +867,7 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 			}
 		}
 	}
-	if route, ok := defaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
+	if route, ok := DefaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
 		target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
 		if err != nil {
 			return Step{}, false, err

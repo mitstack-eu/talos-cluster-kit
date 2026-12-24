@@ -43,8 +43,14 @@ start the snapshot of the builder's disk (took)
 start the snapshot of the worker builder's disk (took)
 delete the builder, whose disk holds every key of the cluster, beside its snapshot (took)
 create the node in fsn1 from the snapshot (took)
+attach the node in fsn1 to the network before its first boot (took)
+power on the node in fsn1 (took)
 create the node in nbg1 from the snapshot (took)
+attach the node in nbg1 to the network before its first boot (took)
+power on the node in nbg1 (took)
 create the node in hel1 from the snapshot (took)
+attach the node in hel1 to the network before its first boot (took)
+power on the node in hel1 (took)
 delete the worker builder beside its snapshot (took)
 commit Job mitstack-robot-image-a1cf8ffbe285, which orders the worker's image server, to acme/shop-cluster (took)
 write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1019 (took)
@@ -62,5 +68,5 @@ shop-sub-a1b2-cloud-worker-fsn1-1: mitstack.dev/block=test-robot-cluster,mitstac
 ## steps of further subscribes
 
 ## observed
-present: nodes 1016 in fsn1 at 10.0.0.5, 1017 in nbg1 at 10.0.0.6, 1018 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 345 objects
+present: health checks guard its way out, nodes 1016 in fsn1 at 10.0.0.99, 1017 in nbg1 at 10.0.0.97, 1018 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the Cloud pool's workers and the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 345 objects
 

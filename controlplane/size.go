@@ -33,11 +33,19 @@ func (p Plane) NodeLocations() []string { return slices.Clone(nodeLocations[p.si
 // oneLocation reports whether the plane runs one node beside one gateway, for which no other gateway stands in.
 func (p Plane) oneLocation() bool { return len(p.NodeLocations()) == 1 }
 
-func (p Plane) gatewayAddrs() []netip.Addr {
+// keepsRoute is whether the cluster runs a route keeper, which takes the autoscaler's token and a second gateway.
+func (p Plane) keepsRoute() bool { return p.Autoscaler != nil && !p.oneLocation() }
+
+func (p Plane) gatewayAddrs() []netip.Addr { return p.fixedAddrs(GatewayAddresses) }
+
+// NodeAddrs are the plane's NodeAddresses, in NodeLocations order.
+func (p Plane) NodeAddrs() []netip.Addr { return p.fixedAddrs(NodeAddresses) }
+
+func (p Plane) fixedAddrs(byLocation map[string]string) []netip.Addr {
 	locations := p.NodeLocations()
 	out := make([]netip.Addr, 0, len(locations))
 	for _, loc := range locations {
-		out = append(out, netip.MustParseAddr(GatewayAddresses[loc]))
+		out = append(out, netip.MustParseAddr(byLocation[loc]))
 	}
 	return out
 }

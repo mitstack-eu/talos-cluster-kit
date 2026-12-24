@@ -217,6 +217,11 @@ func TestPlane_MovesTheDefaultRouteOffAGatewayThatStoppedServing(t *testing.T) {
 			h.failing = []string{controlplane.GatewayAddress}
 			h.now = h.now.Add(reportEvery)
 		}},
+		{"in a location lost with the node reports, whose servers Hetzner still reads running", func(h *harness, gw controlplane.Server) {
+			h.reportsStopAt = h.now
+			h.cloud.Unmeasured[gw.ID] = true
+			h.now = h.now.Add(controlplane.ReportSilence + reportEvery)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, withReports)
@@ -230,6 +235,58 @@ func TestPlane_MovesTheDefaultRouteOffAGatewayThatStoppedServing(t *testing.T) {
 				h.gatewayIn("nbg1").ID, controlplane.GatewayAddresses["nbg1"], controlplane.GatewayAddress))
 		})
 	}
+}
+
+func TestPlane_NodeReportsThatStopAloneMoveNoRouteOffAGatewayHetznerStillMeasures(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	h.reportsStopAt = h.now
+	h.now = h.now.Add(24 * time.Hour)
+	before := h.cloud.Writes()
+
+	require.NoError(t, h.ensure())
+
+	assert.Equal(t, before, h.cloud.Writes(), "changes while the platform receives no report")
+	assert.Empty(t, h.problems(), "the problems while the platform receives no report")
+}
+
+func TestPlane_AReportWithinTheSilenceJudgesAGatewayWithNoReadOfItsMetrics(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	h.reportsStopAt = h.now
+	h.now = h.reportReceived().Add(controlplane.ReportSilence - time.Second)
+	before := len(h.cloud.MetricsReads)
+
+	require.NoError(t, h.ensure())
+
+	assert.Len(t, h.cloud.MetricsReads, before, "reads of Hetzner's metrics")
+}
+
+func TestPlane_MovesNoRouteWhenTheGatewaysMetricsCannotBeRead(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	h.reportsStopAt = h.now
+	h.now = h.now.Add(controlplane.ReportSilence + reportEvery)
+	h.cloud.FailMetrics = errors.New("server error (server_error)")
+	routes := h.network().Routes
+
+	err := h.ensure()
+
+	require.ErrorIs(t, err, h.cloud.FailMetrics)
+	assert.Equal(t, routes, h.network().Routes, "the network's routes")
+}
+
+func TestPlane_ReadsTheRouteAsAProblemOnceItsGatewayFallsSilentAndHetznerHoldsNoSampleOfIt(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	gw := h.gatewayIn(controlplane.GatewayLocation)
+	h.reportsStopAt = h.now
+	h.cloud.Unmeasured[gw.ID] = true
+	h.now = h.now.Add(controlplane.ReportSilence + reportEvery)
+
+	problems := h.problems()
+
+	assert.Contains(t, problems, fmt.Sprintf("network %d's default route goes to gateway %d in fsn1, which does not serve", h.network().ID, gw.ID))
 }
 
 func TestPlane_AddsTheDefaultRouteOnTheNextCallWhenItsAddFailsAfterItsDelete(t *testing.T) {
@@ -1135,9 +1192,9 @@ func TestPlane_ReplacesAFailedGatewayOfThisReleaseBuiltWhileAnIngressLoadBalance
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, withReports)
 			h.built()
-			digest, err := h.plane.GatewayListDigest()
+			mark, err := h.plane.OneIngressMark()
 			require.NoError(t, err)
-			h.relabelGateways(digest)
+			h.relabelGateways(mark)
 			failed := h.gatewayIn(controlplane.GatewayLocation)
 			tc.fail(h, failed)
 			require.NoError(t, h.converge())
@@ -1164,9 +1221,9 @@ func TestPlane_KeepsAGatewayAReportReadsServingJustAfterItsDeadlineAndEndsItsRep
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, withReports)
 			h.built()
-			digest, err := h.plane.GatewayListDigest()
+			mark, err := h.plane.OneIngressMark()
 			require.NoError(t, err)
-			h.relabelGateways(digest + knows)
+			h.relabelGateways(mark + knows)
 			gw := h.gatewayIn(controlplane.GatewayLocation)
 			gatewayFailures[0].fail(h, gw)
 			require.NoError(t, h.converge())

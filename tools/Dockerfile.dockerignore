@@ -22,6 +22,7 @@
 !cmd/package-cache/
 !cmd/process-list/
 !cmd/worker-image/
+!cmd/route-keeper/
 !cmd/egress-report/
 !packagecache/
 !components/
@@ -38,6 +39,7 @@
 !redundant/
 !report/
 !rollout/
+!routekeeper/
 !serve/
 !talossecrets/
 !topology/

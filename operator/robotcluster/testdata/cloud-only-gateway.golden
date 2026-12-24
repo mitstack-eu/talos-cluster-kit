@@ -1,5 +1,5 @@
 ## gateway list label
-z677banyko4hyxix5t4hemnahdjvl2glyktvagqyfd5npj6g2vjq
+guez2mvli3mkxdtawe2zkcliv5o6exr5jc2ew2yo256dakscnvva
 
 ## gateway /etc/nftables.conf
 #!/usr/sbin/nft -f
@@ -10,6 +10,7 @@ table inet mitstack-gateway {
     iif lo accept
     ct state established,related accept
     ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 443 accept
+    ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 8443 accept
     ip saddr 10.0.0.0/16 icmp type echo-request accept
   }
   chain forward {

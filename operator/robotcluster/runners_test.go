@@ -213,16 +213,19 @@ func TestCluster_RunnersProblemNamesWhyTheSweepReadNoneOnceThoughEachScaleSetsEn
 // The cases share one standing cluster, since each sets anew what its workers run before the report the check reads.
 func TestCluster_IsolatesJobsOnlyWhileTheNewestReportReadsEveryWorkerWithCrunOnTheReleasesConfigurationAndNoHold(t *testing.T) {
 	t.Parallel()
-	e := standingCluster(t, withRunners(isolatingPool))
+	e := standingCluster(t, withRunners(isolatingPool), boundToACockpit)
 	worker := e.Plane().Name("worker")
-	image, err := e.Plane().WorkerConfigName()
+	fresh := orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), workerImage(e)).Name
+	image, err := planeWithACockpit(e).WorkerConfigName()
 	require.NoError(t, err)
 	for name, tc := range map[string]struct {
 		runs  func()
 		lacks string
 	}{
-		"every worker on the release with crun":          {runs: func() {}},
-		"a worker fresh from the release's worker image": {runs: func() { e.Earlier = map[string]string{worker: image} }},
+		"every worker on the release with crun": {runs: func() {}},
+		"a Cloud worker fresh from the release's worker image, whose name counts the bound Cockpit": {runs: func() {
+			e.Earlier = map[string]string{fresh: image}
+		}},
 		"a control-plane node on an earlier release": {runs: func() {
 			e.Earlier = map[string]string{e.ByRole(controlplane.RoleNode)[0].Name: earlierRelease}
 		}},

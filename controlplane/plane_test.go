@@ -1014,7 +1014,7 @@ func TestPlane_ANodeWhoseAttachOrFirstStartOutlivesItsCallIsSentNoSecondOneAndHo
 
 			require.NoError(t, err, "a call while the %s of the node in %s runs", command, node.Location)
 			assert.Len(t, h.byRole(controlplane.RoleNode), len(controlplane.Locations), "nodes while one's %s runs", command)
-			assert.Contains(t, strings.Join(h.problems(), "; "), fmt.Sprintf("node %d", node.ID), "the problems while the node's %s runs", command)
+			assert.Contains(t, h.problems(), fmt.Sprintf("node %d", node.ID), "the problems while the node's %s runs", command)
 			h.cloud.FinishAction(node.ID)
 			h.built()
 			assert.Equal(t, []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand}, h.cloud.ActionsSent(node.ID), "the actions sent at the node")

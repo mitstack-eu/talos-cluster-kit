@@ -692,23 +692,6 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	assert.NotContains(t, nodeReport(running), "READ_SEALING_CERTIFICATE", "the node report reads no certificate once the worker is installed")
 }
 
-func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
-	h.poolWorkers(1, "fsn1")
-	inOne := h.releaseOf(plane)
-
-	h.poolWorkers(2, "fsn1", "nbg1")
-	inTwo := h.releaseOf(plane)
-
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", inOne.Components),
-		"the operator of a cluster whose workers sit in fsn1")
-	assert.Equal(t, spreadOver(t, components.Default(), "cloudnative-pg", "fsn1", "nbg1"), testutil.Manifest(t, "cloudnative-pg", inTwo.Components),
-		"the operator of the cluster once a worker in nbg1 joins")
-}
-
 // istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them, each named by its location.
 func istiodOver(t *testing.T, set components.Set, nodes ...string) components.Manifest {
 	t.Helper()
@@ -762,7 +745,7 @@ func TestRelease_RunsIstiodOverTheLocationsOfTheNodesThatMayTakeIt(t *testing.T)
 	}
 }
 
-func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayTake(t *testing.T) {
+func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
 	h := newHarness(t, appsOnCloudPool)
 	h.builtOnCloudPool()
 	plane, err := h.plane.WithGatewayCA()
@@ -776,23 +759,13 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
 	assert.Equal(t, istiodOver(t, components.Default(), "fsn1", "nbg1"), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", withOne.Components),
+		"the CloudNativePG operator of a cluster whose one worker sits in fsn1")
+	assert.Equal(t, spreadOver(t, components.Default(), "cloudnative-pg", "fsn1", "nbg1"), testutil.Manifest(t, "cloudnative-pg", withTwo.Components),
+		"the CloudNativePG operator once a worker in nbg1 joins")
 }
 
-func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
-	workers := h.poolWorkers(1, "fsn1")
-	h.cloud.Servers[workers[0].ID].Status = controlplane.ServerOff
-
-	release := h.releaseOf(plane)
-
-	assert.Equal(t, istiodOver(t, components.Default(), ""), testutil.Manifest(t, "istiod", release.Components),
-		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
-}
-
-func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
+func TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff(t *testing.T) {
 	h := newHarness(t, appsOnWorkers)
 	h.built()
 	plane, err := h.plane.WithGatewayCA()
@@ -806,6 +779,8 @@ func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
 
 	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", release.Components),
 		"the operator of a cluster whose only worker outside fsn1 is off")
+	assert.Equal(t, istiodOver(t, components.Default(), "", "fsn1"), testutil.Manifest(t, "istiod", release.Components),
+		"istiod on a cluster whose worker in nbg1 is off, which leaves its Robot worker and the worker in fsn1")
 }
 
 const (

@@ -61,10 +61,13 @@ portal:
   resources:
     requests: {cpu: 10m, memory: 32Mi}
     limits: {cpu: 250m, memory: 128Mi}
+  # A rollout starts new pods before the old ones stop, so each Deployment's spread counts the pods of one version alone:
+  # counting the old ones too could leave two new pods in one zone.
   topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     nodeTaintsPolicy: Honor
+    matchLabelKeys: [pod-template-hash]
     whenUnsatisfiable: DoNotSchedule
 core:
   podLabels:
@@ -80,6 +83,7 @@ core:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     nodeTaintsPolicy: Honor
+    matchLabelKeys: [pod-template-hash]
     whenUnsatisfiable: DoNotSchedule
   existingSecret: harbor-core-secret
   secretName: harbor-token
@@ -104,6 +108,7 @@ jobservice:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     nodeTaintsPolicy: Honor
+    matchLabelKeys: [pod-template-hash]
     whenUnsatisfiable: DoNotSchedule
   jobLoggers: [stdout]
   existingSecret: harbor-jobservice-secret
@@ -130,6 +135,7 @@ registry:
   - maxSkew: 1
     topologyKey: topology.kubernetes.io/zone
     nodeTaintsPolicy: Honor
+    matchLabelKeys: [pod-template-hash]
     whenUnsatisfiable: DoNotSchedule
   existingSecret: harbor-registry-http
   existingSecretKey: REGISTRY_HTTP_SECRET

@@ -5574,8 +5574,10 @@ other groups'.
    `controlplane.Locations` that the cluster's nodes run in. Each part's
    spread constraint lets the count of its copies in any two locations differ
    by one at most, so a cluster of three locations runs one copy in each, and a
-   cluster of one location runs all three copies there. A drain moves a node's
-   pods elsewhere before the node is stopped or replaced. A
+   cluster of one location runs all three copies there. The constraint of each
+   Deployment counts the copies of one version alone, so a rollout, which starts
+   new copies before the old ones stop, also ends with one in each location. A
+   drain moves a node's pods elsewhere before the node is stopped or replaced. A
    PodDisruptionBudget for each part allows a drain to stop one copy at a time,
    so each part keeps at least two copies running through it. Harbor also runs
    a Redis cache beside the five parts, in one copy, which the chart allows no

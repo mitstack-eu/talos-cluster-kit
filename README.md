@@ -117,9 +117,10 @@ gateway is built from a gateway list, the images it mirrors and the manifests
 it serves to the nodes, which the kit release pins. Those images include the
 tools image each kit release publishes under its own tag, so an upgrade onto any
 new kit release replaces each gateway. `gateway.List.Mark` gives the gateway's
-`mitstack.dev/gateway-list` label from that list and the ports. With no port
-beyond 443 it gives the list's digest alone, so a block that leaves
-`GatewayEgressPorts` unset adds nothing to it. The label of a gateway that
+`mitstack.dev/gateway-list` label from that list and the ports. The label is the
+list's digest for a block that leaves `GatewayEgressPorts` unset, and one digest
+of the list and the ports once a port beyond 443 is set. In both cases the label
+of a gateway that
 forwards port 80 to an ingress load balancer in each of several locations also
 ends in `.each-lb`. A change of the ports beyond 443 changes the label. The
 block's next upgrade brings a running cluster to the kit release the block pins,
@@ -1748,9 +1749,9 @@ module reports the cluster as `Unknown` with that text until the proof arrives.
 When reading the proof fails, the module still takes every other step first,
 such as building a lost gateway or putting back a dedicated server's setting, and
 then returns that failure. A plane that hosts no platform runs no Traefik, so its
-Update opens each new load balancer at once. `Plane.Problems` names such a load
-balancer as serving no port 80 until the next step adds the port, and goes on
-naming it while Hetzner refuses that step.
+Update opens each new load balancer at once. `Plane.Problems` names the port 80,
+port 443 and target such a load balancer still lacks until the next steps add
+them, and goes on naming them while Hetzner refuses those steps.
 
 Hetzner can refuse a new load balancer, for example when the project has reached
 its limit. The plane therefore asks for one only when no other step is left, so
@@ -1759,18 +1760,25 @@ with Hetzner's reason. The Update replaces no gateway until every load balancer
 stands, since a new gateway has to know all three addresses. A lost gateway
 built again before then knows only the addresses that stand, so the Update
 replaces it once more afterwards. If that gateway stops serving before then, the
-plane replaces it like any failed gateway. While Hetzner refuses, the Update
-stays unfinished, so the plane also renews no gateway's certificate and replaces
-no control-plane node that still stands. A block that runs workers of its own sets
-`Plane.WorkerStep`, a function that returns their next step, and the plane takes
-that step before it asks for a load balancer. A load balancer that stands and
-lacks a port or every target waits for the same steps. One that is open takes a
-new worker as a target at once.
+plane replaces it like any failed gateway.
 
-A cluster of `operator/robotcluster` always has three control-plane nodes, so a
-block on that module declares one resource for each load balancer:
-`ingress-load-balancer-fsn1`, `ingress-load-balancer-nbg1` and
-`ingress-load-balancer-hel1`. An Update fails while the block leaves one out.
+While Hetzner refuses, the Update stays unfinished. `operator/robotcluster` then
+commits none of the new release's manifests, so its security fixes wait too, and
+it brings no node to the new machine configuration and builds no new worker
+image. The plane also renews no gateway's certificate and replaces no
+control-plane node that still stands.
+
+A block that runs workers of its own sets `Plane.WorkerStep`, a function that
+returns their next step, and the plane takes that step before it asks for a load
+balancer. A load balancer that stands and lacks a port or every target waits for
+the same steps. One that is open takes a new worker as a target at once.
+
+A block on `operator/robotcluster` whose clusters have three control-plane nodes
+declares one resource for each load balancer: `ingress-load-balancer-fsn1`,
+`ingress-load-balancer-nbg1` and `ingress-load-balancer-hel1`. An Update fails
+while the block leaves one out. A block whose clusters have one control-plane
+node declares `ingress-load-balancer-fsn1` alone, since the other two never
+exist there.
 
 ### How long Traefik lets a request take to arrive
 
@@ -11930,7 +11938,7 @@ export loop=traefik-trust
    ```
 
    A `-kit` row naming `203.0.113.7` means the render trusts more than the
-   ingress load balancer. The release must not go out until a fix makes that
+   ingress load balancers' addresses. The release must not go out until a fix makes that
    row name the gateway's address. A visitor's row naming a private address
    means the load balancer's header was not believed, and the release waits
    on that too.

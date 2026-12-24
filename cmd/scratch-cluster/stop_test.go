@@ -2,8 +2,13 @@
 package main
 
 import (
+	"bufio"
+	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"syscall"
@@ -16,12 +21,44 @@ import (
 // mainArgs holds, in a process a test starts, the arguments it runs the command itself with.
 const mainArgs = "SCRATCH_CLUSTER_TEST_ARGS"
 
+// restoring makes a process a test starts stand for a run that puts something back once it is asked to stop.
+const restoring = "SCRATCH_CLUSTER_TEST_RESTORING"
+
 func TestMain(m *testing.M) {
 	if args := os.Getenv(mainArgs); args != "" {
 		os.Args = append(os.Args[:1], strings.Split(args, "\n")...)
 		main()
 	}
+	if os.Getenv(restoring) != "" {
+		stopped, _ := signal.NotifyContext(context.Background(), syscall.SIGTERM)
+		fmt.Println("running")
+		<-stopped.Done()
+		fmt.Println("restored")
+		os.Exit(exitOK)
+	}
 	os.Exit(m.Run())
+}
+
+func TestStoppable_LetsTheRunInTheCommitsTreePutBackWhatItSwitchedOff(t *testing.T) {
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	said, output, err := os.Pipe()
+	require.NoError(t, err)
+	cmd := stoppable(ctx, os.Args[0])
+	cmd.Env, cmd.Stdout = []string{restoring + "=yes"}, output
+	require.NoError(t, cmd.Start())
+	require.NoError(t, output.Close())
+	lines := bufio.NewReader(said)
+	first, err := lines.ReadString('\n')
+	require.NoError(t, err)
+	require.Equal(t, "running\n", first)
+
+	stop()
+	_ = cmd.Wait()
+
+	rest, err := io.ReadAll(lines)
+	require.NoError(t, err)
+	assert.Equal(t, "restored\n", string(rest), "what the inner run did before the outer one returned; it ended with %v", cmd.ProcessState)
 }
 
 func TestMain_EndsByItselfOnEachWayARunIsStopped(t *testing.T) {

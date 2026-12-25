@@ -11,6 +11,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,18 +179,25 @@ const (
 )
 
 // Commit is one write that moved a main: its message, the paths it wrote or changed with their content, the ones it
-// took out, what OnCommit noted as it landed, and its SHA when it moved the ref through the git routes.
+// took out, what OnCommit noted as it landed, and its SHA when it moved the ref through the git routes. Asks is whether
+// it wrote report.AskFile, which Written leaves out, since a step may ask for a node report beside any change.
 type Commit struct {
 	Message, SHA      string
 	Written, TakenOut []string
 	Content           map[string]string
 	Noted             []string
+	Asks              bool
 }
 
 func commitOf(message string, before, after map[string]string) Commit {
 	c := Commit{Message: message, Content: map[string]string{}}
 	for _, path := range slices.Sorted(maps.Keys(after)) {
-		if was, held := before[path]; !held || was != after[path] {
+		was, held := before[path]
+		switch {
+		case held && was == after[path]:
+		case path == report.AskFile:
+			c.Asks = true
+		default:
 			c.Written = append(c.Written, path)
 			c.Content[path] = after[path]
 		}

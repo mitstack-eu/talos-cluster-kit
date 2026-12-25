@@ -5,7 +5,9 @@ package robotcluster_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -301,6 +304,70 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		assert.Contains(t, commits[0], ztunnel, "the commit carries ztunnel")
 		assert.Contains(t, commits[0], cni, "the commit carries istio-cni")
 		assert.True(t, runsOn(e, ztunnel, pinned) && runsOn(e, cni, pinned), "main holds the node agents on the release's Istio")
+	})
+}
+
+// The cases run in order on one cluster whose main moves on from the revision istiod's Application synced, ending with
+// the commit of the node agents.
+func TestUpdate_TakesIstiodReadyOnARevisionThatDiffersFromMainOnlyByTheRequestForANodeReport(t *testing.T) {
+	t.Parallel()
+	pinned, images := pinnedIstio(t)
+	e := standingCluster(t)
+	earlier := istioMinors(t, pinned, -1)
+	ztunnel, cni := rollout.ComponentFile("ztunnel"), rollout.ComponentFile("istio-cni")
+	const app, added, content = "apps/app.yaml", "apps/added.yaml", "kind: ConfigMap\n"
+	plant := func(path, content string) { e.GitHub.Plant(e.Repo(), path, content) }
+	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
+	plant(app, content)
+	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
+	reportAMinuteOn(e)
+	e.EnsureOrWait("the subscribe that commits istiod")
+	assert.Equal(t, []string{"component-istiod"}, slices.Collect(maps.Keys(e.AwaitedApplications())), "the Applications the request beside istiod waits on while the node agents wait")
+	synced, asked := e.GitHub.Head(e.Repo()), e.GitHub.RepoFiles(e.Repo())[report.AskFile]
+	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+	plant(report.AskFile, asked+"# a later request\n")
+
+	for _, tc := range []struct {
+		name, revision string
+		moves, back    func()
+		says           string
+	}{
+		{"WaitsWhileMainHoldsAnotherFileBesides", synced, func() { plant(added, content) }, func() { e.GitHub.RemoveFile(e.Repo(), added) }, ""},
+		{"WaitsWhileMainChangedAnotherFileBesides", synced, func() { plant(app, "kind: Secret\n") }, func() { plant(app, content) }, ""},
+		{"WaitsWhileMainLacksAnotherFileBesides", synced, func() { e.GitHub.RemoveFile(e.Repo(), app) }, func() { plant(app, content) }, ""},
+		{"WaitsWhileGitHubKnowsNoSuchRevision", strings.Repeat("a", 40), func() {}, func() {}, "cannot be compared"},
+		{"WaitsWhileTheRevisionIsNoFullCommitID", "main", func() {}, func() {}, "cannot be compared"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.moves()
+			defer tc.back()
+			e.AppRevision = map[string]string{"component-istiod": tc.revision}
+			passAMinute(e)
+			landed := len(e.GitHub.Landed(e.Repo()))
+
+			obs := e.Observe()
+			e.EnsureOrWait("the subscribe while istiod synced " + tc.revision)
+
+			assert.Contains(t, obs.StatusDetail, "component-istiod last synced revision "+strconv.Quote(tc.revision), "the observe names the wait")
+			assert.Contains(t, obs.StatusDetail, tc.says, "the observe says why it cannot tell the two revisions apart")
+			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+			assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+		})
+	}
+
+	t.Run("CommitsTheNodeAgentsOnAReportMadeBeforeTheRequestThatMovedMain", func(t *testing.T) {
+		e.AppRevision = map[string]string{"component-istiod": synced}
+		passAMinute(e)
+		e.Now = e.Now.Add(time.Minute)
+		plant(report.AskFile, asked+"# the latest request\n")
+
+		obs := e.Observe()
+		e.EnsureOrWait("the subscribe once istiod reads ready")
+
+		assert.True(t, obs.Redrive, "the observe asks for the subscribe that commits the node agents: %s", obs.StatusDetail)
+		assert.True(t, runsOn(e, ztunnel, pinned) && runsOn(e, cni, pinned), "main holds the node agents on the release's Istio")
+		assert.Subset(t, slices.Collect(maps.Keys(e.AwaitedApplications())), []string{"component-cilium", "component-istiod", "component-istio-cni", "component-ztunnel"},
+			"the Applications the request beside the node agents waits on")
 	})
 }
 

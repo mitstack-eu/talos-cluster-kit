@@ -1,10 +1,13 @@
 package robotcluster_test
 
-// Each step of a gateway's replacement asks the cluster for the node report it waits on, and runs on the five-minute
+// Each step that judges a node report newer than its own start asks the cluster for one, and runs on the five-minute
 // reports when nothing answers.
 
 import (
+	"bytes"
+	"log"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -42,23 +46,127 @@ func TestUpgrade_StartsEachGatewayStepWithinAMinuteOnTheReportsItAsksForAndAQuie
 	}
 	e.Reporting = robotclustertest.ReportsOnSchedule
 	e.Settled("validate")
+	assertAsksForNothingInAQuietHour(e)
+}
+
+func assertAsksForNothingInAQuietHour(e *robotclustertest.Env) {
+	e.T.Helper()
 	e.Reporting = robotclustertest.ReportsWhenAsked
 	commits, reports := len(e.GitHub.Commits(e.Repo())), len(e.Reports)
 	for range 12 {
 		e.Now = e.Now.Add(report.Interval)
 		e.Progress()
-		require.NoError(t, e.Post("subscribe").Err(), "a subscribe of the quiet cluster")
+		require.NoError(e.T, e.Post("subscribe").Err(), "a subscribe of the quiet cluster")
 	}
-	assert.Len(t, e.GitHub.Commits(e.Repo()), commits, "the commits after a quiet hour")
-	assert.Len(t, e.Reports, reports, "the reports asked for in a quiet hour")
+	assert.Len(e.T, e.GitHub.Commits(e.Repo()), commits, "the commits after a quiet hour")
+	assert.Len(e.T, e.Reports, reports, "the reports asked for in a quiet hour")
 }
 
-func TestUpgrade_ReplacesEveryGatewayOnTheFiveMinuteReportsAloneWhenNoRequestIsAnsweredOrOneCannotBeCommitted(t *testing.T) {
+func TestUpgrade_SettlesWithinAMinuteOfArgoCDApplyingTheReleaseOnTheOneReportTheReleasesOwnCommitAsksFor(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
+	e, _ := builtOnCarriedTools(t)
+	e.GatewayBoots, e.Reporting = 9*time.Minute, robotclustertest.ReportsWhenAsked
+	from := commitCount(e)
+	e.DrivenUntil("upgrade", func() bool { return commitCount(e) > from })
+	release, committed := commitsSince(e, from), e.Now
+	require.Len(t, release, 1, "the commits that carry the release")
+	require.True(t, release[0].Asks, "the release's commit asks for the report that reads it back")
+	e.AppHealth = map[string]string{"component-traefik": "Progressing"}
+
+	_, waiting := e.DrivenUntil("validate", func() bool { return e.Now.Sub(committed) >= 10*time.Minute })
+	early, healthy := e.ReportedBetween(committed, e.Now), e.Now
+	e.AppHealth = nil
+	e.Settled("validate")
+
+	assert.True(t, waiting.Pending, "the upgrade while Argo CD applies the release: %s", waiting.Detail)
+	assert.False(t, early, "a report arrived while an Application read Progressing")
+	assert.LessOrEqual(t, e.Now.Sub(healthy), time.Minute, "from the last Application reading Healthy to the upgrade settled")
+	assert.Equal(t, release[0].SHA, e.GitHub.Head(e.Repo()), "main's head, which no request of its own moves on from the release's commit")
+	assertAsksForNothingInAQuietHour(e)
+}
+
+func TestUpgrade_StartsEachStepOfANodesAndACloudWorkersReplacementThatJudgesANewReportWithinAMinuteOnTheOneItAsksFor(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		replacing func(t *testing.T) *robotclustertest.Env
+		old       func(e *robotclustertest.Env) controlplane.Server
+		// taken is, for each step that a report since the removal's newest mark allows, whether it was taken.
+		taken []func(e *robotclustertest.Env) bool
+	}{
+		"a control-plane node": {
+			replacing: builtWithFsn1OnCpx22,
+			old:       func(e *robotclustertest.Env) controlplane.Server { return nodeIn(e, "fsn1") },
+			taken: []func(e *robotclustertest.Env) bool{
+				func(e *robotclustertest.Env) bool { return nodeIn(e, "fsn1").Status == controlplane.ServerOff },
+				func(e *robotclustertest.Env) bool { return len(removalCommits(e)) > 0 },
+			},
+		},
+		"a Cloud worker": {
+			replacing: func(t *testing.T) *robotclustertest.Env {
+				e, _ := replacingFsn1(t, "cpx32", "fsn1,nbg1", 2)
+				return e
+			},
+			old:   func(e *robotclustertest.Env) controlplane.Server { return cloudWorker(e, "fsn1-1") },
+			taken: []func(e *robotclustertest.Env) bool{func(e *robotclustertest.Env) bool { return len(workerJobCommits(e)) > 0 }},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := tc.replacing(t)
+			asked := len(askCommits(e))
+			e.Reporting = robotclustertest.ReportsWhenAsked
+			for i, taken := range tc.taken {
+				e.DrivenUntil([]string{"upgrade", "subscribe"}[i], func() bool { return taken(e) })
+
+				require.True(t, taken(e), "step %d of the replacement", i)
+				unix, err := strconv.ParseInt(tc.old(e).Labels[controlplane.KeyRemovalBegan], 10, 64)
+				require.NoError(t, err, "the removal's mark")
+				began := time.Unix(unix, 0).UTC()
+				assert.LessOrEqual(t, e.Now.Sub(began), time.Minute, "from the removal's mark to step %d", i)
+				assert.True(t, e.ReportedBetween(began, e.Now), "step %d was taken at %s on no report since the removal's mark at %s", i, e.Now, began)
+			}
+			assert.Len(t, askCommits(e), asked+len(tc.taken), "one request for each step that judges a new report")
+			e.Reporting = robotclustertest.ReportsOnSchedule
+			e.Settled("validate")
+		})
+	}
+}
+
+// It sets the log's output, which no other test may write to meanwhile, so it runs alone.
+func TestUpdate_CommitsTheReleaseWithARequestOfItsOwnAndSaysSoInTheLogWhenTheHeldRequestCannotBeRead(t *testing.T) {
+	for name, spoil := range map[string]func(e *robotclustertest.Env){
+		"main holds a file that is no request": func(e *robotclustertest.Env) { e.GitHub.Plant(e.Repo(), report.AskFile, "kind: ConfigMap\n") },
+		"GitHub fails the read":                func(e *robotclustertest.Env) { e.GitHub.RefuseRead = report.AskFile },
+	} {
+		t.Run(name, func(t *testing.T) {
+			e, other := standingCluster(t), rollout.ComponentFile("cilium")
+			e.GitHub.Plant(e.Repo(), other, e.GitHub.RepoFiles(e.Repo())[other]+"\n# an earlier release\n")
+			spoil(e)
+			reportAMinuteOn(e)
+			from := len(e.GitHub.Commits(e.Repo()))
+			var logged bytes.Buffer
+			writer := log.Writer()
+			log.SetOutput(&logged)
+			t.Cleanup(func() { log.SetOutput(writer) })
+
+			e.EnsureOrWait("the subscribe that carries the release")
+
+			commits := e.GitHub.Commits(e.Repo())[from:]
+			require.Len(t, commits, 1, "the commits of the subscribe")
+			assert.Equal(t, []string{other}, commits[0].Written, "the release's file")
+			assert.True(t, commits[0].Asks, "the release's commit asks for a node report")
+			assert.Contains(t, e.AwaitedApplications(), "component-cilium", "the Applications the request waits on")
+			assert.Contains(t, logged.String(), "the request for a node report starts anew", "the log")
+		})
+	}
+}
+
+func TestUpgrade_ReplacesEveryGatewayAndReadsTheReleaseBackOnTheFiveMinuteReportsAloneWhenNoRequestIsAnsweredOrOneCannotBeCommitted(t *testing.T) {
+	t.Parallel()
+	e, _ := builtOnCarriedTools(t)
 	e.GatewayBoots, e.Reporting = 5*time.Minute, robotclustertest.ReportsOnSchedule
 	e.GitHub.RefuseRefUpdates = 1
-	e.RelabelGateways("an-earlier-list")
+	from := commitCount(e)
 
 	turns := e.GatewayTurns()
 
@@ -68,6 +176,7 @@ func TestUpgrade_ReplacesEveryGatewayOnTheFiveMinuteReportsAloneWhenNoRequestIsA
 		assert.True(t, e.ReportedBetween(turn.Began, turn.Deleted), "the gateway in %s was deleted at %s on no report after its removal began at %s", turn.Old.Location, turn.Deleted, turn.Began)
 	}
 	e.Settled("validate")
+	assert.Len(t, commitsSince(e, from), 1, "the commits that carry the release")
 }
 
 func TestUpgrade_AClustersOnlyGatewayServesOnUntilAReportReadsItsSuccessorServingAskedForOrOnSchedule(t *testing.T) {

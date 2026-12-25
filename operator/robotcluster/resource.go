@@ -298,8 +298,6 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if err != nil {
 		return nil, err
 	}
-	// A step that failed may have begun its wait first, so the request goes out either way.
-	defer req.askForReports(ctx)
 	req.job = updateJob(ctx)
 	c, err := readConvergence(ctx, req.plane(ctx, k.cfg.CloudAPI(req.token)), req)
 	if err != nil {
@@ -341,6 +339,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, refusal(c.buildWorkerImage(ctx, due, rolled))
 	}
 	err = refusal(s.Take(ctx, k.cfg.Block, req.subID))
+	req.askForReports(ctx)
 	return req.ownSecrets(), err
 }
 

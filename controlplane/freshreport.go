@@ -1,7 +1,5 @@
 package controlplane
 
-// A gateway step that waits on a node report asks for one as it begins, and its events name the instants it waited between.
-
 import (
 	"context"
 	"fmt"
@@ -39,8 +37,8 @@ func (p Plane) successorCreated(ctx context.Context, gw Server, address string) 
 	p.awaitReport(gw.Created, address)
 }
 
-// lastServed names the report that read the newest gateway built from this release's list serving, empty before the
-// upgrade built one.
+// lastServed names the newest gateway built from this release's list and the report that reads it serving, and is empty
+// when there is none.
 func (p Plane) lastServed(ctx context.Context, r replacement) (string, error) {
 	if len(r.current) == 0 {
 		return "", nil

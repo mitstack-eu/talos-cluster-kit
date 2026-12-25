@@ -54,14 +54,14 @@ type Plane struct {
 	ReadReport func(ctx context.Context, since time.Time) (*report.Read, error)
 	// ReadEnrolment reads whether the cluster ever spent its enrolment token with the platform; a nil one reads none.
 	ReadEnrolment func(ctx context.Context) (bool, error)
+	// AwaitReport asks the cluster for a node report made after since, without waiting for the next scheduled one: at
+	// once, or once the gateway at the address gateway serves when it names one; a nil one leaves each step to the schedule.
+	AwaitReport func(since time.Time, gateway string)
 	// Guard is block-kit's redundancy guard, which judges each replacement or drain of a running cluster's gateway, node
 	// or Cloud worker, never a reinstall's deletes, whose cluster sends no node report to judge by; nil removes none.
 	Guard redundant.Guard
 	// Notify receives each event a step records: a certificate issued, a route moved, a gateway deleted or powered on.
 	Notify func(ctx context.Context, detail string)
-	// AwaitReport asks the cluster for a node report made after since, without waiting for the next scheduled one: at
-	// once, or once the gateway at the address gateway serves when it names one. A nil one leaves each step to the schedule.
-	AwaitReport func(since time.Time, gateway string)
 	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancer's
 	// traffic with them, so it targets each of WorkerAddresses and no control-plane node.
 	AppsOnWorkers bool

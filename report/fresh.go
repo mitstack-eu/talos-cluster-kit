@@ -111,8 +111,8 @@ func (a Ask) waits() []askWait {
 	return waits
 }
 
-// Manifests renders the Jobs that answer a, each running once the pod of the CronJob it stands in for, as component, the
-// node report's manifest the cluster runs, holds it. It renders nothing from a component without both CronJobs.
+// Manifests renders the Jobs that answer a from the CronJobs of component, the node report's manifest the cluster runs,
+// and nothing, without an error, from a component that lacks either.
 func (a Ask) Manifests(component []byte) ([]byte, error) {
 	cronJobs, err := decodeAll[cronJobManifest](component)
 	if err != nil {
@@ -195,8 +195,8 @@ type jobMetadata struct {
 	Annotations map[string]string `yaml:"annotations"`
 }
 
-// askedJob is a Job that runs c's pod once script ends its wait. Its name carries a digest of all it holds, so a Job
-// that stays the same is neither pruned nor run again, and Argo CD never has to change a Job, which Kubernetes refuses.
+// askedJob names its Job with a digest of all it holds, so an unchanged Job is neither pruned nor run again and Argo CD
+// never has to change one, which Kubernetes refuses.
 func (c cronJobManifest) askedJob(wait askWait, script string) ([]byte, error) {
 	spec := c.Spec.JobTemplate.Spec
 	if len(spec.Template.Spec.Containers) == 0 {

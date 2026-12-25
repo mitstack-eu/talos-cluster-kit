@@ -772,7 +772,7 @@ type removal struct {
 	gw        Server
 	plan, why string
 	keeper    string
-	// served tells that the gateway replaced before this one serves, empty when none was.
+	// served is lastServed's event, which an upgrade's removal tells as it begins.
 	served string
 	record func(ctx context.Context) error
 }

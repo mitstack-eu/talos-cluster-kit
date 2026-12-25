@@ -738,14 +738,16 @@ func (o *outage) name(what string) string { return what + "-" + o.mark }
 
 func (o *outage) since(at time.Time) string { return seconds(max(at.Sub(o.began), 0)) }
 
-// read takes every reading of the outage side by side and returns once each has ended, no sooner than the loss's least.
-func (o *outage) read(ctx context.Context) {
+// read takes every reading of the outage side by side and returns once each has ended, no sooner than the loss's least
+// nor before w read each target often enough to judge it.
+func (o *outage) read(ctx context.Context, w *watch) {
 	ctx, cancel := context.WithTimeout(ctx, o.z.times.outageMost)
 	defer cancel()
 	throughout, ended := context.WithCancel(ctx)
 	var heartbeats, readings sync.WaitGroup
 	heartbeats.Go(func() { o.readHeartbeats(throughout) })
 	readings.Go(func() { _ = askAgain(ctx, o.loss.least) })
+	readings.Go(func() { w.awaitJudgeable(ctx, o.visited(w), o.began) })
 	for _, zone := range o.remaining {
 		readings.Go(func() { o.readNewPod(ctx, zone) })
 	}
@@ -1033,12 +1035,14 @@ func (o *outage) disksHere(ctx context.Context, namespace string) ([]string, err
 	return here, nil
 }
 
+// visited names what w reads that must answer during the outage, so no entrance of the location that is off.
+func (o *outage) visited(w *watch) []string {
+	return slices.DeleteFunc(w.names(), func(what string) bool { return strings.HasSuffix(what, " through "+o.location) })
+}
+
 // readVisitors judges what a visitor saw since the location was switched off, through each entrance that is still on.
 func (o *outage) readVisitors(w *watch) {
-	for _, what := range w.names() {
-		if strings.HasSuffix(what, " through "+o.location) {
-			continue
-		}
+	for _, what := range o.visited(w) {
 		o.judge(what, w.of(what, o.began), true)
 	}
 }

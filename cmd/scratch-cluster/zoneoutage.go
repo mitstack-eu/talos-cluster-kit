@@ -737,7 +737,7 @@ func (z *zoneOutage) measureOutage(ctx context.Context, l loss, observe func(con
 	z.results.reading("switching off %s at %s: %s", l.name, utc(o.began), l.off)
 	err = z.switchOff(ctx, l.off)
 	if err == nil {
-		o.read(ctx)
+		o.read(ctx, w)
 		if !l.alone() {
 			z.readSpread(ctx, "while "+l.name+" is off", false)
 			o.readRedis(ctx)
@@ -1132,6 +1132,21 @@ func (w *watch) awaitAnswer(ctx context.Context, what string, from time.Time, li
 			return time.Time{}
 		case <-late:
 			return time.Time{}
+		}
+	}
+}
+
+// awaitJudgeable waits until each of the targets ended silentReads reads started at from or later.
+func (w *watch) awaitJudgeable(ctx context.Context, targets []string, from time.Time) {
+	for {
+		grew := w.grew()
+		if !slices.ContainsFunc(targets, func(what string) bool { return len(w.of(what, from)) < silentReads }) {
+			return
+		}
+		select {
+		case <-grew:
+		case <-ctx.Done():
+			return
 		}
 	}
 }

@@ -40,11 +40,30 @@ func (c convergence) projectRefusal() error {
 	if c.plane.Autoscaler == nil {
 		return nil
 	}
-	// The cluster's own helpers carry no subscription label, yet belong to it.
-	own := slices.DeleteFunc(slices.Clone(c.state.Project), func(s controlplane.Server) bool {
-		return s.Labels[controlplane.KeyBlock] == c.req.k.cfg.Block && s.Labels[KeyHelperOf] == c.req.subID
+	return refusal(c.plane.GuardProject(withoutHelpers(c.plane, c.state.Project)))
+}
+
+// withoutHelpers is listing without the cluster's own helpers, which carry no subscription label, yet belong to it.
+func withoutHelpers(p controlplane.Plane, listing []controlplane.Server) []controlplane.Server {
+	return slices.DeleteFunc(slices.Clone(listing), func(s controlplane.Server) bool {
+		return s.Labels[controlplane.KeyBlock] == p.Block && s.Labels[KeyHelperOf] == p.Subscription
 	})
-	return refusal(c.plane.GuardProject(own))
+}
+
+// sharedProjectNote says how many servers that are not the cluster's its route keeper's token reaches, and is empty for
+// a cluster alone in its project or without that token; under the autoscaler projectRefusal judges them.
+func sharedProjectNote(p controlplane.Plane, st controlplane.State) string {
+	if p.Autoscaler != nil {
+		return ""
+	}
+	switch others := len(p.Foreign(withoutHelpers(p, st.Project))); others {
+	case 0:
+		return ""
+	case 1:
+		return "its route keeper's token also reaches 1 other server in its Hetzner project"
+	default:
+		return fmt.Sprintf("its route keeper's token also reaches %d other servers in its Hetzner project", others)
+	}
 }
 
 // autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would
@@ -178,7 +197,7 @@ func startAutoscalerFor(manifests []components.Manifest, sealed []byte) error {
 func resealReason(held []byte, mark string) string {
 	switch {
 	case held == nil:
-		return "main holds no sealed Hetzner key for the autoscaler yet"
+		return "main holds no sealed Hetzner key yet"
 	case components.SealedFor(held) != "" && components.SealedFor(held) != mark:
 		return "the Hetzner key changed"
 	}

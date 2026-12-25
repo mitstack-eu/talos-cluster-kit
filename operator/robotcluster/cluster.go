@@ -225,9 +225,10 @@ func (k *Cluster) cloudOnly(d contract.Desired) bool {
 }
 
 // placeApps has each ingress load balancer target every worker the cluster runs apps on, so one stopped worker leaves
-// another to take the traffic, and hands the Cloud pool to the autoscaler when the operator runs it.
+// another to take the traffic, hands the Cloud pool to the autoscaler when the operator runs it, and gives the cluster
+// the route keeper d asks for.
 func (k *Cluster) placeApps(p controlplane.Plane, d contract.Desired) controlplane.Plane {
-	p.Autoscaler = k.autoscalerPool(d)
+	p.Autoscaler, p.RouteKeeper = k.autoscalerPool(d), d.Params[ParamRouteKeeper] == "true"
 	switch {
 	case k.cloudOnly(d):
 		p.WorkerAddresses, p.IngressTargetsCloudPool = nil, true

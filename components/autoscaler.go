@@ -290,12 +290,15 @@ func (s Set) SealedSecretsOnControlPlane() (Set, []Manifest, error) {
 }
 
 // AutoscalerImages are the images the autoscaler and the Sealed Secrets controller beside it start.
-func AutoscalerImages() []string {
+func AutoscalerImages() []string { return []string{AutoscalerImage, SealedSecretsImage()} }
+
+// SealedSecretsImage is the image of the Sealed Secrets controller.
+func SealedSecretsImage() string {
 	images, err := Manifest{Name: "sealed-secrets", Bytes: sealedSecretsManifest}.Images()
 	if err != nil || len(images) != 1 {
 		panic(fmt.Sprintf("the Sealed Secrets manifest names no single image the kit reads: %v", err))
 	}
-	return []string{AutoscalerImage, images[0].Ref()}
+	return images[0].Ref()
 }
 
 // sealedSecretsBurstAffinity is how the controller's chart keeps it off a burst member, which the control plane's

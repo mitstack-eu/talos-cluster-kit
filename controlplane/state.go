@@ -50,10 +50,10 @@ func (p Plane) listNetworks(ctx context.Context) ([]Network, error) {
 	return p.API.ListNetworks(ctx, p.Selector())
 }
 
-// listServers lists the subscription's servers, picked under the autoscaler from one listing of the whole project that
-// it keeps in st for the project guard.
+// listServers lists the subscription's servers, picked on a cluster that holds its project's token from one listing of
+// the whole project, which it keeps in st.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
-	if p.Autoscaler == nil {
+	if !p.holdsProjectToken() {
 		servers, err := p.API.ListServers(ctx, p.Selector())
 		if err != nil {
 			return nil, fmt.Errorf("listing the subscription's servers: %w", err)

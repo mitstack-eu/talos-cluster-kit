@@ -41,6 +41,9 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 	if err := k.refuseUndeclaredSize(size); err != nil {
 		return nil, err
 	}
+	if err := refuseRouteKeeper(d, size); err != nil {
+		return nil, err
+	}
 	if _, err := k.readSigners(d); err != nil {
 		return nil, err
 	}

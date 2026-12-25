@@ -44,6 +44,9 @@ const (
 	ParamHostsPlatform          = "hostsPlatform"
 	ParamRobotServer            = "robotServerNumber"
 	ParamSigners                = "signers"
+	// ParamRouteKeeper is "true" for a cluster that moves its outgoing traffic to a working gateway by itself, in about a
+	// minute, which has it hold the token of its whole Hetzner project; "false" or nothing leaves that out.
+	ParamRouteKeeper = "routeKeeper"
 )
 
 const (
@@ -83,6 +86,9 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 	if p.size, err = operator.ControlPlaneSize(d); err != nil {
 		return p, err
 	}
+	if err = refuseRouteKeeper(d, p.size); err != nil {
+		return p, err
+	}
 	if p.serverTypes, err = requestedServerTypes(d); err != nil {
 		return p, err
 	}
@@ -106,6 +112,21 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 	}
 	p.cloud, err = k.readPool(d)
 	return p, err
+}
+
+// refuseRouteKeeper refuses a routeKeeper it cannot read, and one asked for on a control plane of size servers that has
+// no second gateway to move the outgoing traffic to.
+func refuseRouteKeeper(d contract.Desired, size int) error {
+	switch value := d.Params[ParamRouteKeeper]; {
+	case value == "" || value == "false":
+		return nil
+	case value != "true":
+		return handler.Refuse("invalid-param", `routeKeeper is %q, and it takes "true" or "false"`, value)
+	case size == 1:
+		return handler.Refuse("invalid-param",
+			`routeKeeper is "true" on a cluster in one location, and the route keeper needs a second gateway to move the outgoing traffic to; run a control plane of 3 servers, or set routeKeeper to "false"`)
+	}
+	return nil
 }
 
 // readPool reads the Cloud pool, refusing on a cluster with no dedicated server one that can shrink to no worker,

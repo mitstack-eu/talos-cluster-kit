@@ -102,6 +102,10 @@ type Plane struct {
 	// Autoscaler gives the cluster the cluster autoscaler, which orders and deletes every Cloud worker of this pool by
 	// itself; nil leaves it off.
 	Autoscaler *components.AutoscalerPool
+	// RouteKeeper runs the keeper that moves the network's default route off a gateway that stopped answering, and seals
+	// the token of the cluster's whole Hetzner project into the cluster for it. A plane with an Autoscaler runs it
+	// anyway, and one in a single location never does.
+	RouteKeeper bool
 	// WorkerImageApplied tells the plane that the cluster's autoscaler and retirer run on the worker image the pool
 	// boots, so an earlier worker image no server boots can be deleted; false keeps each earlier one, which the
 	// autoscaler may still order.

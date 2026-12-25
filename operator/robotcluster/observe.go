@@ -449,9 +449,11 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			detail += "; " + size
 		}
 	}
-	if capacity := p.RunnerCapacity(); capacity != "" {
-		// The platform keeps a status line's first 300 bytes alone, so the runners' maxima lead it.
-		detail = capacity + "; " + detail
+	// The platform keeps a status line's first 300 bytes alone, so what the token reaches and the runners' maxima lead it.
+	for _, leads := range []string{sharedProjectNote(p, st), p.RunnerCapacity()} {
+		if leads != "" {
+			detail = leads + "; " + detail
+		}
 	}
 	obs := contract.Observation{State: contract.Present, Outputs: outputs, StatusDetail: detail}
 	cause, why, err := p.Unhealthy(ctx, st)

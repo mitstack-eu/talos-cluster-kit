@@ -33,8 +33,8 @@ func (p Plane) NodeLocations() []string { return slices.Clone(nodeLocations[p.si
 // oneLocation reports whether the plane runs one node beside one gateway, for which no other gateway stands in.
 func (p Plane) oneLocation() bool { return len(p.NodeLocations()) == 1 }
 
-// keepsRoute is whether the cluster runs a route keeper, which takes the autoscaler's token and a second gateway.
-func (p Plane) keepsRoute() bool { return p.Autoscaler != nil && !p.oneLocation() }
+// keepsRoute is whether the cluster runs a route keeper, which has no gateway to move the route to in one location.
+func (p Plane) keepsRoute() bool { return (p.RouteKeeper || p.Autoscaler != nil) && !p.oneLocation() }
 
 func (p Plane) gatewayAddrs() []netip.Addr { return p.fixedAddrs(GatewayAddresses) }
 

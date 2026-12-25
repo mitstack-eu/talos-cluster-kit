@@ -27,8 +27,13 @@ func (p Plane) AutoscalerPrefix() string {
 }
 
 // SealsCloudToken is whether the plane's cluster holds the Hetzner token, sealed to its Sealed Secrets controller: while
-// its autoscaler runs, and while a worker outside Hetzner Cloud waits on the image server a Job orders with the token.
-func (p Plane) SealsCloudToken() bool { return p.Autoscaler != nil || p.AwaitsWorker }
+// its autoscaler or its route keeper runs, and while a worker outside Hetzner Cloud waits on the image server a Job
+// orders with the token.
+func (p Plane) SealsCloudToken() bool { return p.holdsProjectToken() || p.AwaitsWorker }
+
+// holdsProjectToken is whether the cluster keeps the token of its Hetzner project for as long as it runs, so the plane
+// reads which other servers that token reaches.
+func (p Plane) holdsProjectToken() bool { return p.Autoscaler != nil || p.keepsRoute() }
 
 // autoscaler renders the autoscaler into set for the network, the firewall and the worker snapshot st holds; a plane
 // without one returns set, beside the Sealed Secrets controller while it seals the token.

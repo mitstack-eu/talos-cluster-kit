@@ -79,7 +79,13 @@ func (p Plane) gatewayExtraImages() ([]components.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("the tools image: %w", err)
 	}
-	extra := []components.Image{tools}
+	// A cluster can come to need the controller later, for its route keeper or a worker it awaits, and that replaces no
+	// gateway.
+	sealedSecrets, err := components.ParseImage(components.SealedSecretsImage())
+	if err != nil {
+		return nil, fmt.Errorf("the Sealed Secrets image: %w", err)
+	}
+	extra := []components.Image{tools, sealedSecrets}
 	if p.Runners != nil {
 		runnerImages, err := p.Runners.Images()
 		if err != nil {

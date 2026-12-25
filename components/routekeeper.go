@@ -28,8 +28,7 @@ type RouteKeeperInputs struct {
 	Gateways []netip.Addr
 }
 
-// RouteKeeper renders a keeper for each control-plane node, which reads the autoscaler's token and so runs only beside the
-// autoscaler.
+// RouteKeeper renders a keeper for each control-plane node, which reads the Hetzner token from AutoscalerSecret.
 func RouteKeeper(in RouteKeeperInputs, toolsImage string) (Manifest, error) {
 	if err := in.validate(toolsImage); err != nil {
 		return Manifest{}, err

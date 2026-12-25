@@ -16,6 +16,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -166,16 +167,18 @@ func TestAskOperation_UpgradesOnlyTheFirstCallToAClusterTheKitAlreadyReads(t *te
 	}
 }
 
-func TestBuildDeadline_GivesFourHoursToARunThatMayReplaceEachGatewayOrKeepsAWorkerInEachLocation(t *testing.T) {
+func TestBuildDeadline_GivesTheKitsBoundForEveryGatewayAndANewClustersWaitToARunThatMayReplaceEachOrKeepsAWorkerInEachLocation(t *testing.T) {
+	const ofANewCluster = 90 * time.Minute
+	replacing := controlplane.GatewayUpgradeBound + ofANewCluster
 	for name, c := range map[string]struct {
 		everyLocation bool
 		read          contract.State
 		want          time.Duration
 	}{
-		"a new cluster": {read: contract.Absent, want: 90 * time.Minute},
-		"a new cluster with a worker in each location": {everyLocation: true, read: contract.Absent, want: 4 * time.Hour},
-		"a cluster that stands":                        {read: contract.Present, want: 4 * time.Hour},
-		"a cluster an earlier run left part built":     {read: contract.Unknown, want: 4 * time.Hour},
+		"a new cluster": {read: contract.Absent, want: ofANewCluster},
+		"a new cluster with a worker in each location": {everyLocation: true, read: contract.Absent, want: replacing},
+		"a cluster that stands":                        {read: contract.Present, want: replacing},
+		"a cluster an earlier run left part built":     {read: contract.Unknown, want: replacing},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := scratchInputs(false)

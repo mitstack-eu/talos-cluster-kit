@@ -82,14 +82,14 @@ func TestBuiltCommits_TellAWholeUpdateFromAnyOtherRun(t *testing.T) {
 		"no cluster stood":                       {func(string) {}, false},
 		"the older commit stands":                {func(dir string) { _ = standsAt(dir, older) }, true},
 		"the newer commit stands already":        {func(dir string) { _ = standsAt(dir, newer) }, false},
-		"a run stopped within this same Update":  {func(dir string) { _ = standsAt(dir, older); _, _ = beginCommit(dir, newer) }, false},
-		"a run stopped while it built the first": {func(dir string) { _, _ = beginCommit(dir, older) }, false},
+		"a run stopped within this same Update":  {func(dir string) { _ = standsAt(dir, older); _ = beginUpdate(t.Context(), dir, newer, nil) }, false},
+		"a run stopped while it built the first": {func(dir string) { _ = beginUpdate(t.Context(), dir, older, nil) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
 			c.record(dir)
 
-			before, err := beginCommit(dir, newer)
+			before, err := readJSON[builtCommits](filepath.Join(dir, builtFile))
 
 			require.NoError(t, err)
 			assert.Equal(t, c.whole, before.noUpdateTo(newer) == "", "noUpdateTo(%+v) = %q", before, before.noUpdateTo(newer))
@@ -234,7 +234,8 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 		"a pod elsewhere loses the API": {[]string{"the pods lose the API"},
 			[]string{"the API from a pod in nbg1 was still silent when the outage of fsn1 ended"}, nil},
 		"the readers in the pods log nothing": {[]string{"the readers log nothing"},
-			[]string{"NOT TAKEN: the page from a pod in nbg1 while fsn1 was off"}, nil},
+			[]string{"NOT TAKEN: what the pods read before the first loss: no outgoing call was answered from a pod in fsn1",
+				"NOT TAKEN: the page from a pod in nbg1 while fsn1 was off"}, nil},
 		"no secret is opened": {[]string{"no secret is opened"},
 			[]string{"opening a new sealed secret did not work while fsn1 was off"}, nil},
 		"no volume is made": {[]string{"the volume's pod fails"},
@@ -654,8 +655,7 @@ func TestZoneOutageResume_SwitchesOnWhatAKilledRunLeftOffBeforeAnyReadBegins(t *
 			assert.Equal(t, c.want, w.changes(), "what the run switched")
 			assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
 			assert.Nil(t, z.watched, "the reads, which begin with the Update")
-			require.NoError(t, z.start(t.Context(), builtCommits{}), "the run's start")
-			assert.ErrorContains(t, z.end(t.Context(), nil), "NOT TAKEN: the reads during a whole Update: no earlier run left a standing cluster to update")
+			assert.ErrorContains(t, z.start(t.Context(), builtCommits{}), "no earlier run left a standing cluster to update", "the run's start")
 		})
 	}
 }
@@ -693,7 +693,9 @@ func TestZoneOutageStart_FailsTheRunOnOnePageReadThatFailedDuringTheUpdate(t *te
 	}
 }
 
-func TestZoneOutageStart_ARunWithoutAnUpdatePassesOnlyAsAnOutageCheckOfAClusterThatStandsAtItsCommit(t *testing.T) {
+const stopsBeforeTheKit = "the run stopped before its first call to the kit, since it cannot take the reads during a whole Update: "
+
+func TestZoneOutageStart_ARunWithoutAnUpdateGoesOnOnlyOnAClusterThatStandsAtItsCommit(t *testing.T) {
 	commit := strings.Repeat("b", 40)
 	stands, stopped := builtCommits{Stands: commit, Began: commit}, builtCommits{Stands: "older", Began: commit}
 	outages, readings, wayBack := inputs{zoneOutage: true}, inputs{updateReadings: true}, inputs{wayBack: true}
@@ -701,7 +703,7 @@ func TestZoneOutageStart_ARunWithoutAnUpdatePassesOnlyAsAnOutageCheckOfAClusterT
 		asked inputs
 		built builtCommits
 		says  string
-		fails bool
+		stops bool
 	}{
 		"an outage check of a cluster that stands at the commit": {outages, stands,
 			"no Update to read, since the cluster already stands at " + commit, false},
@@ -717,14 +719,14 @@ func TestZoneOutageStart_ARunWithoutAnUpdatePassesOnlyAsAnOutageCheckOfAClusterT
 			z := w.check(t)
 			z.in.zoneOutage, z.in.updateReadings, z.in.wayBack = c.asked.zoneOutage, c.asked.updateReadings, c.asked.wayBack
 
-			err := z.end(t.Context(), z.start(t.Context(), c.built))
+			err := z.start(t.Context(), c.built)
 
-			assert.Contains(t, w.said(), c.says, "what the run said")
-			if c.fails {
-				assert.ErrorContains(t, err, "NOT TAKEN: the reads during a whole Update: ", "the run's end")
-			} else {
-				assert.NoError(t, err, "the run's end")
+			if c.stops {
+				assert.ErrorContains(t, err, stopsBeforeTheKit+c.says, "the run's start")
+				return
 			}
+			assert.NoError(t, z.end(t.Context(), err), "the run's end")
+			assert.Contains(t, w.said(), c.says, "what the run said")
 		})
 	}
 }
@@ -824,6 +826,9 @@ func TestUpdateReadings_NameEachGapInTheOutgoingCallsOfAPodInEachLocation(t *tes
 				assert.Contains(t, w.said(), said+" went unanswered from "+stamp(first)+" until "+stamp(first.Add(600*time.Millisecond))+", for 0.6s and 3 reads: ")
 				assert.Contains(t, w.said(), said+" went unanswered from "+stamp(second)+" until "+stamp(second.Add(200*time.Millisecond))+", for 0.2s and 1 reads: ")
 			}
+			for _, what := range []string{"the page over https through nbg1", "the API from outside"} {
+				assert.Contains(t, w.said(), "during the Update, "+what+": ", "a reading that needs no reader")
+			}
 			if c.fails == "" {
 				assert.NoError(t, err, "a run whose only silence is that of outgoing calls; it said:\n%s", w.said())
 			} else {
@@ -871,19 +876,31 @@ func TestUpdateReadings_SayWhatEachRouteKeeperLoggedDuringTheUpdate(t *testing.T
 	}
 }
 
-func TestZoneOutageStart_BeginsNoUpdateThatAPodInEachLocationCannotRead(t *testing.T) {
+func TestBeginUpdate_BeginsNoUpdateThatAPodInEachLocationCannotReadSoALaterRunMayStillReadItWhole(t *testing.T) {
 	for quirk, says := range map[string]string{
+		"":                                     "",
 		"the readers log nothing":              "no outgoing call was answered from a pod in fsn1",
 		"an earlier run's reader never leaves": "this run's reader ran on 2 of 3 nodes",
+		"the gateways mirror no image of the readers": "trying and failing to pull image",
 	} {
 		t.Run(quirk, func(t *testing.T) {
 			w := newOutageWorld(t, quirk)
 			z := w.check(t)
 			z.times.firstAnswer = time.Second
+			require.NoError(t, standsAt(z.dir, "older"))
 
-			err := z.end(t.Context(), z.start(t.Context(), builtCommits{Stands: "older"}))
+			err := beginUpdate(t.Context(), z.dir, z.in.commit, z)
 
-			assert.ErrorContains(t, err, "NOT TAKEN: the reads during a whole Update: before the Update began, "+says, "the run's end")
+			built, read := readJSON[builtCommits](filepath.Join(z.dir, builtFile))
+			require.NoError(t, read)
+			if says == "" {
+				assert.NoError(t, z.end(t.Context(), err), "the run's end")
+				assert.Equal(t, builtCommits{Stands: "older", Began: z.in.commit}, built, "the record of a run whose reads began")
+				return
+			}
+			assert.ErrorContains(t, err, stopsBeforeTheKit, "the run's start")
+			assert.ErrorContains(t, z.end(t.Context(), err), says, "why it stopped")
+			assert.Equal(t, builtCommits{Stands: "older", Began: "older"}, built, "the record of a run that stopped")
 		})
 	}
 }
@@ -1150,7 +1167,7 @@ func TestLeaderLeases_LeavesOutHeartbeatsAndLapsedOnesAndFindsEachHoldersZone(t 
 func TestPageObjects_LieInTheChecksOwnNamespaceAlone(t *testing.T) {
 	z := newOutageWorld(t).check(t)
 
-	objects := z.pageObjects("registry.example.org/web@sha256:abc")
+	objects := z.pageObjects("registry.example.org/web@sha256:abc", mirroredTools)
 
 	for _, o := range objects {
 		assert.Contains(t, o.path+"/", "/namespaces/"+outageNamespace+"/", "the place of the %v", o.obj["kind"])

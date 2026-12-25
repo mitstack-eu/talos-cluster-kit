@@ -65,8 +65,8 @@ type RemoveMember struct {
 }
 
 // RemoveMemberJob renders the objects that remove r's member, in the namespace the node report creates, once r.Guard
-// finds a majority of the other members read serving since r.StepStart. The Job names the member by the id r.Report
-// gives it and the time of that report, by which it leaves a successor of the same name alone.
+// finds a majority of the other members read serving since r.StepStart, naming the member's id and the report's time so
+// the Job leaves a successor of the same name alone.
 func RemoveMemberJob(r RemoveMember) ([]byte, error) {
 	if err := check.DNS1123Label(r.Hostname); err != nil {
 		return nil, fmt.Errorf("lost node: %w", err)

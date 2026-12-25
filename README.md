@@ -9676,18 +9676,20 @@ writes a removal while a report still lists the Job. The plane also takes the
 file out before it deletes the server. The cluster's own Application syncs
 with self-heal on. Once the Job is deleted, the cluster lacks an object the
 file in the repository still declares, and self-heal is expected to apply the
-file again, which would run the Job against the new node of the same name. No
-run has shown that, and the plane's order keeps it from arising. For the same
-reason, when the old server is gone while the repository still holds a
-removal, the plane takes the file out before it creates the successor.
+file again, which no run has shown. The Job would then run against the new node
+of the same name and leave it alone, as the next section explains. The plane
+still keeps such a file out of the repository: when the old server is gone
+while the repository holds a removal, the plane takes the file out before it
+creates the successor.
 
 ### How the member removal Job spares a successor
 
 A successor has the name of the node it replaces, and so have its etcd member
 and its Node object. Two requests for one cluster can overlap, for example when
-the operator that serves them is replaced in the middle of a call. The older
-request may then come to its commit after the newer one ended the replacement.
-Two guards keep that commit from harming the successor.
+the operator that serves them is replaced in the middle of a call. The plane,
+the part of the kit that decides each removal, may then commit one for the older
+request after the newer request ended the replacement. Two guards keep that
+commit from harming the successor.
 
 The first is the commit itself. `Commit` lands the file only on the main branch
 that `Held` read. Once another commit landed in between, GitHub refuses it, and
@@ -9697,35 +9699,50 @@ removal only when one lands in the moment between those two steps.
 
 The second is in the Job, since a request may stall before it reads the
 repository, and since self-heal may run the Job of an unchanged file again. The
-file names two values, both from the node report the removal was decided on:
+file names two values. Both come from the node report the plane decided on,
+which a pod on one of the cluster's nodes makes about every five minutes:
 
 - **`MEMBER_ID`:** the id of the node's etcd member, empty when the report no
   longer lists the member. etcd gives each member a new id, so a successor never
-  has this one. When the name holds another member, the Job ends and changes
-  nothing.
-- **`REPORTED_AT`:** when the report was read. The node was already off then, so
-  its kubelet writes nothing to the Node object after that time. When the
-  object's creation or the last heartbeat of its Ready condition is later, the
-  Job ends and changes nothing.
+  has this one. When the name holds another member, the Job completes and
+  changes nothing.
+- **`REPORTED_AT`:** when that pod made the report. The replaced node was
+  already off then, so its kubelet writes nothing to the Node object after that
+  time. When the object's creation or the last heartbeat of its Ready condition
+  is later, the Job completes and changes nothing.
 
 Otherwise the Job removes the member under its id, and deletes the Node object
-under the uid it read. An object registered in between stays. The plane also
-writes no removal from a report newer than its list of servers, since that
-report may read a successor the list does not show. The next call writes it.
+under the uid it read. An object registered in between stays. When a Job
+completed and the old member still stands, the plane takes the file out and
+writes it again from a newer report. The plane also writes no removal from a
+report newer than its list of servers, since that report may read a successor
+the list does not show. The next call lists the servers again and writes it.
 
-The heartbeat carries the node's own clock. A successor whose clock is behind
-`REPORTED_AT` is still recognised by its member id once it joined etcd. When the
-old node's clock was ahead, the Job may leave the old member and object alone,
-and the plane writes the file again with a later time.
+These times come from the clocks of three machines:
 
-Three limits remain:
+- **The replaced node** writes the heartbeat. When its clock was ahead, the Job
+  may leave the old member and object alone until a report with a later time.
+- **The successor** writes a heartbeat too. When its clock is behind
+  `REPORTED_AT`, its member id still tells the Job apart from the old one once
+  it joined etcd.
+- **The node whose pod makes the report** gives `REPORTED_AT`. When its clock is
+  ahead, the report looks newer than the list of servers, and the plane waits.
+
+Four limits remain:
+
+- While the clock of the reporting node is ahead by more than the age of its
+  newest report, the plane writes no removal. Ahead by the five minutes between
+  two reports or more, the replacement waits for as long as the clock is wrong.
+  The replaced node stays off meanwhile, and `Problems` names the wait. No run
+  has shown this on a real cluster.
 
 - A successor that registered its Node object under the old one's uid, and has
   neither joined etcd nor sent a heartbeat yet, is not recognised. It loses the
   object, and its kubelet registers again once it restarts.
 - A file that lands after the replacement ended stays in the repository until
   the next replacement of a control-plane node takes it out. Its Job leaves the
-  successor alone each time.
+  successor alone each time. When the scheduler starts it on the successor
+  itself, the Job fails at its first check and changes nothing either.
 - A file written by a release before this rule names neither value, and its Job
   removes whichever member holds the name.
 

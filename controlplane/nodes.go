@@ -34,8 +34,8 @@ const (
 type Removals struct {
 	// Held lists each removal file main holds, by its path, the plane's and those of each other part that writes one.
 	Held func(ctx context.Context) ([]string, error)
-	// Commit writes content at path on main, and takes the file out when content is nil. It fails once main holds a
-	// commit of anyone else that Held did not read, so a removal decided on an older main never lands.
+	// Commit writes content at path on main, or takes the file out when content is nil, and fails when anyone else
+	// committed to main after Held read it.
 	Commit func(ctx context.Context, path string, content []byte) error
 }
 

@@ -116,8 +116,8 @@ func (g *githubAccess) removals() *controlplane.Removals {
 	return &controlplane.Removals{Held: r.held, Commit: r.commit}
 }
 
-// removalFiles commits on the head the plane last read the removals at, or its own commit since, so GitHub refuses a
-// removal decided before another instance's commit landed.
+// removalFiles commits on the head held read the removals at, or on its own commit since, so GitHub refuses the commit
+// when another instance's landed after that read.
 type removalFiles struct {
 	g    *githubAccess
 	head string

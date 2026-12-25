@@ -251,14 +251,19 @@ func (z *zoneOutage) askFunction() string {
 `, int(z.times.readLimit.Seconds()), readerMark)
 }
 
+// readerScript gives an outgoing call less than the second after which a pod sends the first packet of a lost one again,
+// since that retry would hide a shorter gap in the way out.
 func (z *zoneOutage) readerScript() string {
 	return z.askFunction() + fmt.Sprintf(`while :; do
+  ask %s --connect-timeout 0.9 --max-time 2 %s/ &
+  sleep %g
+done &
+while :; do
   ask %s http://%s/ &
   ask %s --cacert /var/run/secrets/kubernetes.io/serviceaccount/ca.crt https://kubernetes.default.svc/readyz &
-  ask %s %s/ &
   sleep %g
 done
-`, fromPodPage, outagePage, fromPodAPI, fromPodOutbound, z.in.platform, z.times.every.Seconds())
+`, fromPodOutbound, z.in.platform, z.times.outgoing.Seconds(), fromPodPage, outagePage, fromPodAPI, z.times.every.Seconds())
 }
 
 // readerReads takes a reader pod's log apart; the page needs its 200, and of the API and the outside any answer but a
@@ -381,6 +386,7 @@ type kubeObject struct {
 			Controller bool   `json:"controller"`
 		} `json:"ownerReferences"`
 		DeletionTimestamp string `json:"deletionTimestamp"`
+		Generation        int64  `json:"generation"`
 	} `json:"metadata"`
 	Spec struct {
 		NodeName             string `json:"nodeName"`
@@ -399,10 +405,14 @@ type kubeObject struct {
 		} `json:"containers"`
 	} `json:"spec"`
 	Status struct {
-		Phase         string          `json:"phase"`
-		ReadyReplicas int             `json:"readyReplicas"`
-		Conditions    []kubeCondition `json:"conditions"`
-		NodeInfo      struct {
+		Phase         string `json:"phase"`
+		ReadyReplicas int    `json:"readyReplicas"`
+		// These three are a DaemonSet's.
+		ObservedGeneration     int64           `json:"observedGeneration"`
+		DesiredNumberScheduled int             `json:"desiredNumberScheduled"`
+		UpdatedNumberScheduled int             `json:"updatedNumberScheduled"`
+		Conditions             []kubeCondition `json:"conditions"`
+		NodeInfo               struct {
 			BootID string `json:"bootID"`
 		} `json:"nodeInfo"`
 	} `json:"status"`
@@ -1092,7 +1102,7 @@ func (o *outage) readFromPods(ctx context.Context) {
 
 // podReads are what a reader in zone logged since from.
 func (o *outage) podReads(ctx context.Context, zone string, from time.Time) (map[string][]timedRead, error) {
-	pods, err := o.z.list(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods?labelSelector="+url.QueryEscape(appLabel+"="+outageReader))
+	pods, err := o.z.list(ctx, readerPods)
 	if err != nil {
 		return nil, err
 	}
@@ -1102,9 +1112,8 @@ func (o *outage) podReads(ctx context.Context, zone string, from time.Time) (map
 	if i < 0 {
 		return nil, errors.New("no reader is ready in " + zone)
 	}
-	var log string
-	if err := o.z.a.get(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods/"+pods[i].Metadata.Name+"/log?sinceTime="+
-		url.QueryEscape(from.UTC().Format(time.RFC3339)), &log); err != nil {
+	log, err := o.z.podLog(ctx, pods[i], from)
+	if err != nil {
 		return nil, fmt.Errorf("the reader in %s: %w", zone, err)
 	}
 	return readerReads(log), nil

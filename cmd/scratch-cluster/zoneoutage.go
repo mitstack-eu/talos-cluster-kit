@@ -41,7 +41,9 @@ const (
 
 // outageTimes are the check's rhythm and its limits.
 type outageTimes struct {
-	every, readLimit, slow    time.Duration
+	every, readLimit, slow time.Duration
+	// outgoing is the pause between two calls of a pod to the outside.
+	outgoing                  time.Duration
 	retry                     time.Duration
 	firstAnswer               time.Duration
 	entranceOff, apiOff       time.Duration
@@ -57,7 +59,7 @@ type outageTimes struct {
 }
 
 var scratchOutageTimes = outageTimes{
-	every: time.Second, readLimit: 10 * time.Second, slow: 2 * time.Second,
+	every: time.Second, readLimit: 10 * time.Second, slow: 2 * time.Second, outgoing: 200 * time.Millisecond,
 	retry: time.Second, firstAnswer: 5 * time.Minute,
 	entranceOff: 2 * time.Minute, apiOff: 10 * time.Minute,
 	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
@@ -186,7 +188,8 @@ type zoneOutage struct {
 	watched *watch
 	boots   map[string]string
 	// began is set once the reads of an Update run, so a run that failed before them never reads as a way back.
-	began bool
+	began       bool
+	updateBegan time.Time
 	// others are the project's servers that are not the run's, as the run found them; nil until it listed them.
 	others map[int64]otherServer
 }
@@ -202,6 +205,8 @@ func newZoneOutage(in inputs, hc *hcloud.Client, dir string) *zoneOutage {
 }
 
 func utc(at time.Time) string { return at.UTC().Format("15:04:05") + " UTC" }
+
+func utcTenths(at time.Time) string { return at.UTC().Format("15:04:05.0") + " UTC" }
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
 
@@ -223,11 +228,16 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	if z == nil {
 		return nil
 	}
-	if why := built.noUpdateTo(z.in.commit); why != "" {
-		if z.in.zoneOutage && built.Stands == z.in.commit {
-			z.results.reading("no Update to read, since %s, so the run takes the outages alone", why)
-			return nil
-		}
+	why := built.noUpdateTo(z.in.commit)
+	stands := built.Stands == z.in.commit
+	switch {
+	case why == "":
+	case stands && z.in.zoneOutage:
+		z.results.reading("no Update to read, since %s, so the run takes the outages alone", why)
+		return nil
+	case stands && z.in.updateReadings:
+		z.results.reading("%s, so what follows is what this run's settings change", why)
+	default:
 		z.results.notTaken("the reads during a whole Update", why)
 		return nil
 	}
@@ -249,15 +259,20 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 		return err
 	}
 	z.watched = z.startWatch(ctx)
-	if silent := z.watched.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer); silent != "" {
+	silent := z.watched.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer)
+	if silent == "" {
+		silent = z.awaitOutgoingCalls(ctx)
+	}
+	if silent != "" {
 		z.watched.stop()
 		z.watched = nil
 		z.results.notTaken("the reads during a whole Update", "before the Update began, "+silent)
 		return nil
 	}
-	z.results.reading("reading the page and the API every %s from %s, while the cluster goes from %s to %s",
-		z.times.every, utc(time.Now()), built.Stands, z.in.commit)
-	z.began = true
+	// A reader logs the millisecond each call began in.
+	z.began, z.updateBegan = true, time.Now().Truncate(time.Millisecond)
+	z.results.reading("reading the page and the API every %s and the outside from a pod in each location every %s from %s, while the cluster goes from %s to %s",
+		z.times.every, z.times.outgoing, utc(z.updateBegan), built.Stands, z.in.commit)
 	return nil
 }
 
@@ -279,6 +294,8 @@ func (z *zoneOutage) updated(ctx context.Context) {
 			}
 		}
 		z.watched = nil
+		z.readOutgoingCalls(ctx)
+		z.readKeepers(ctx)
 	}
 	if z.a != nil {
 		z.a.close()
@@ -964,7 +981,7 @@ func describeReads(what string, reads []timedRead, slow time.Duration) (lines []
 		if r.problem == "" {
 			slowest = max(slowest, r.took)
 			if r.took > slow {
-				spans = append(spans, fmt.Sprintf("%s answered slowly at %s, after %s", what, utc(r.at), seconds(r.took)))
+				spans = append(spans, fmt.Sprintf("%s answered slowly at %s, after %s", what, utcTenths(r.at), seconds(r.took)))
 			}
 			continue
 		}
@@ -974,10 +991,10 @@ func describeReads(what string, reads []timedRead, slow time.Duration) (lines []
 		}
 		until, end := "and was still silent at the last read", reads[next-1].at
 		if next < len(reads) {
-			until, end = "until "+utc(reads[next].at), reads[next].at
+			until, end = "until "+utcTenths(reads[next].at), reads[next].at
 		}
 		spans = append(spans, fmt.Sprintf("%s went unanswered from %s %s, for %s and %d reads: %s",
-			what, utc(r.at), until, seconds(end.Sub(r.at)), next-i, r.problem))
+			what, utcTenths(r.at), until, seconds(end.Sub(r.at)), next-i, r.problem))
 		unanswered += next - i
 		i = next - 1
 	}

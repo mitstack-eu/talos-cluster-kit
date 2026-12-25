@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
-	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -86,26 +85,27 @@ func (o *outage) keptAt(ctx context.Context, to netip.Addr) time.Time {
 	defer cancel()
 	var at time.Time
 	var node, why string
+	// read stays set over the tries, since the limit cuts the last one short.
+	read := false
 	err := o.z.until(ctx, func(ctx context.Context) error {
-		read, unread := 0, errors.New("none runs outside "+o.location)
+		unread := errors.New("none runs outside " + o.location)
 		for _, pod := range o.before.pods {
 			if pod.Metadata.Namespace != components.AutoscalerNamespace || pod.Metadata.Labels[keeperLabel] != components.RouteKeeperName ||
 				!o.loss.keeps(pod.Spec.NodeName, o.before.zones[pod.Spec.NodeName]) {
 				continue
 			}
-			var log string
-			if err := o.z.a.get(ctx, "/api/v1/namespaces/"+pod.Metadata.Namespace+"/pods/"+pod.Metadata.Name+
-				"/log?timestamps=true&sinceTime="+url.QueryEscape(o.began.UTC().Format(time.RFC3339)), &log); err != nil {
+			log, err := o.z.podLog(ctx, pod, o.began, "timestamps=true")
+			if err != nil {
 				unread = err
 				continue
 			}
-			read++
+			read = true
 			if at, why = keeperMove(log, to, o.began); !at.IsZero() {
 				node = pod.Spec.NodeName
 				return nil
 			}
 		}
-		if read == 0 {
+		if !read {
 			return fmt.Errorf("no route keeper's log was read: %w", unread)
 		}
 		return errNoKeeperMoved
@@ -124,11 +124,9 @@ func (o *outage) keptAt(ctx context.Context, to netip.Addr) time.Time {
 
 // keeperMove is the first move to to that a route keeper's log names after began, with the reason it gives.
 func keeperMove(log string, to netip.Addr, began time.Time) (time.Time, string) {
-	for _, line := range strings.Split(log, "\n") {
-		stamp, said, _ := strings.Cut(line, " ")
-		_, why, moved := strings.Cut(said, "moved the default route to "+to.String()+", ")
-		if at, err := time.Parse(time.RFC3339Nano, stamp); moved && err == nil && !at.Before(began) {
-			return at, why
+	for _, line := range stampedSince(log, began) {
+		if _, why, moved := strings.Cut(line.said, "moved the default route to "+to.String()+", "); moved {
+			return line.at, why
 		}
 	}
 	return time.Time{}, ""

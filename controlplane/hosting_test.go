@@ -204,8 +204,7 @@ func TestHosting_AnInstallWithNoGuardOnlyLabelStopsBeforeTheDeployKeysAndAnyServ
 func TestHosting_EveryReleaseCarriesTheGuardsFlowsForTheBlocksGuardOnlyLabelAndRefusesNoLabel(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 
 	release := h.releaseOf(plane)
 	plane.Hosting.GuardOnlyLabel = ""
@@ -334,9 +333,8 @@ func TestHosting_EveryComponentApplicationReadsTheRepositoryAtTheRootApplication
 func TestHosting_AHostingClustersComponentApplicationsAreTheBytesItsRepositoryHolds(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
 
-	files, err := h.releaseOf(plane).Files(testutil.InitRepository)
+	files, err := h.release().Files(testutil.InitRepository)
 
 	require.NoError(t, err)
 	var apps []byte

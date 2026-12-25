@@ -749,11 +749,10 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 
 func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T) {
 	h := builtHarness(t, appsOnWorkers)
-	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(1, "fsn1")
 	h.cloud.Servers[workers[0].ID].Status = controlplane.ServerOff
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", release.Components),
 		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
@@ -761,13 +760,12 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 
 func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
 	h := builtHarness(t, appsOnWorkers)
-	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
 	require.GreaterOrEqual(t, i, 0, "the Cloud pool's workers %v hold one in nbg1", workers)
 	h.cloud.Servers[workers[i].ID].Status = controlplane.ServerOff
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", release.Components),
 		"the operator of a cluster whose only worker outside fsn1 is off")

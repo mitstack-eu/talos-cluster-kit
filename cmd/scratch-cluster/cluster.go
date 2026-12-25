@@ -265,7 +265,12 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
 	readout := newCertificateReadout(say, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
 	defer readout.close()
+	following, stopFollowing := context.WithCancel(ctx)
+	defer stopFollowing()
+	news := followReports(following, in, say)
 	for {
+		// The ask about to start reads any report received before it.
+		forgetReport(news)
 		if ingress, err = harborIngress(ctx, hc, in); err != nil {
 			return err
 		}
@@ -323,7 +328,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 			say("%v", unfinished)
 			break
 		}
-		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {
+		if err := askAgainOnReport(ctx, askDelay(err, redrive, unanswered, atOnce), news, say); err != nil {
 			return err
 		}
 		if redrive {
@@ -332,6 +337,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 			unanswered++
 		}
 	}
+	stopFollowing()
 	outage.updated(ctx)
 	access, err := openAccess(ctx, in)
 	if err != nil {
@@ -394,14 +400,7 @@ func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
 
 // askAgain waits wait, or until ctx ends.
 func askAgain(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return askAgainOnReport(ctx, wait, nil, nil)
 }
 
 // keptSecrets mints the cluster's keys once and keeps them, so the run can sign its own admin kubeconfig.

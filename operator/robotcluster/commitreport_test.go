@@ -41,10 +41,10 @@ func TestHooks_ReportEachCommitTheyLandOnTheClusterRepositoryToThePlatformOnce(t
 func TestUpgrade_KeepsTheCommitAndSettlesWhenThePlatformRefusesItsReport(t *testing.T) {
 	t.Parallel()
 	e, _ := builtOnCarriedTools(t)
-	reports, from := e.ReportCommits(http.StatusNotFound), commitCount(e)
+	reports, from, landed := e.ReportCommits(http.StatusNotFound), commitCount(e), len(e.LandedReports())
 
 	e.SettledUpgrade()
 
-	assert.Len(t, commitsSince(e, from), 1, "the commits the upgrade landed")
-	assert.Len(t, reports(), 1, "the reports it sent")
+	assert.Len(t, commitsSince(e, from), 1, "the commits of the release the upgrade landed")
+	assert.Equal(t, e.LandedReports()[landed:], reports(), "the reports it sent, one for each commit it landed")
 }

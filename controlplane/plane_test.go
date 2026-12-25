@@ -59,6 +59,8 @@ type harness struct {
 	events  []string
 	failing []string
 	unread  []string
+	// asked holds each node report the plane's AwaitReport asked for.
+	asked []awaitedReport
 	// probesStandbys has the reports read each standby address, as the outside probe of a plane in one location does
 	// once its report names them; without it a report names no gateway there.
 	probesStandbys bool
@@ -81,6 +83,12 @@ type harness struct {
 	sequential bool
 	// untrusted is why Traefik is not yet proven to trust the ingress load balancers beside the first, empty once it is.
 	untrusted string
+}
+
+// awaitedReport is a node report a step waits on: one made after since, that reads gateway serving when it names one.
+type awaitedReport struct {
+	since   time.Time
+	gateway string
 }
 
 // gatewayPlane is the harness's plane holding a newly minted gateway CA, failing t when none can be minted.
@@ -107,6 +115,7 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 			return h.installErr
 		},
 		Notify:             func(_ context.Context, detail string) { h.events = append(h.events, detail) },
+		AwaitReport:        func(since time.Time, gateway string) { h.asked = append(h.asked, awaitedReport{since, gateway}) },
 		WorkerImageApplied: true,
 		IngressTrust:       func(context.Context) (string, error) { return h.untrusted, nil },
 	}

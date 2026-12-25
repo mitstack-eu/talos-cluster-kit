@@ -105,6 +105,12 @@ type Env struct {
 	// Unenrolled sends no node report and spends no enrolment token, as a cluster that never enrolled with the platform.
 	Unenrolled bool
 	Reports    []observe.NodeReport
+	// Reporting is what sends the cluster's node reports as the fakes progress.
+	Reporting Reporting
+	// GatewayBoots is how long after its creation a gateway's mirror first answers.
+	GatewayBoots time.Duration
+	// ProbesStandbys has each node report read the standby addresses too, as a cluster with one gateway's does.
+	ProbesStandbys bool
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
 	// Instances names each component whose Deployments with one instance in each location later node reports read: the
@@ -231,6 +237,8 @@ type Env struct {
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
 	// hands Argo CD the manifest that holds them, once, as Talos applies it at the cluster's first boot.
 	rootAddress string
+	// askedJobs holds each report Job playAskedReports has seen, by name.
+	askedJobs map[string]askedJob
 }
 
 // Option changes the Env before its cluster is built.
@@ -420,7 +428,7 @@ func (e *Env) Progress() {
 		e.GitHub.Plant(e.Repo(), TalosSecretsFile, TalosSecretsMessage)
 	}
 	if !e.Unenrolled && len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
-		e.ReportNodes()
+		e.reportDue()
 	}
 }
 
@@ -903,14 +911,16 @@ func (e *Env) Report() map[string]any {
 	if e.workerWritten() {
 		add(e.Plane().Name("worker"), e.workerZone, true)
 	}
-	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())
 	var gateways []map[string]any
+	var probed []string
 	for _, loc := range e.Plane().NodeLocations() {
-		addr := controlplane.GatewayAddresses[loc]
-		up := slices.ContainsFunc(controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), loc), func(gw controlplane.Server) bool {
-			return gw.Status == controlplane.ServerRunning && gw.Holds(network.ID, addr)
-		})
-		gateways = append(gateways, map[string]any{"address": addr, "passed": up && !slices.Contains(e.Failing, addr), "reason": "no answer within 5s"})
+		probed = append(probed, controlplane.GatewayAddresses[loc])
+	}
+	if e.ProbesStandbys {
+		probed = append(probed, controlplane.GatewayStandbys[:]...)
+	}
+	for _, addr := range probed {
+		gateways = append(gateways, map[string]any{"address": addr, "passed": e.gatewayServes(addr), "reason": "no answer within 5s"})
 	}
 	openBao := []map[string]any{}
 	if e.Params[robotcluster.ParamHostsPlatform] == "true" {

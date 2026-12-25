@@ -1,0 +1,30 @@
+# What a step that waits on a node report adds beside its Jobs: the report's account may wait on the outside probe's
+# ConfigMap alone, by name, since the probe marks there the result the report must carry. The annotation is the ask
+# itself, which the next one reads to keep what a step still waits on.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-node-report-asked
+  namespace: {{ .Namespace }}
+  annotations:
+    {{ .Annotation }}: {{ printf "%q" .Ask }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .ConfigMap }}]
+    # kubectl wait lists and watches the one object it waits on.
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-node-report-asked
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-node-report-asked
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-node-report
+    namespace: {{ .ReportNamespace }}

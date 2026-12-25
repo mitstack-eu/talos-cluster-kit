@@ -218,9 +218,8 @@ func (e *Env) DrivenUntil(op string, stop func() bool) (first, last Answer) {
 		if stop != nil && stop() {
 			return first, last
 		}
-		e.Now = e.Now.Add(park)
+		e.await(park)
 		park = min(2*park, 2*time.Minute)
-		e.Progress()
 		if last = e.Post("validate"); !last.Pending || last.Err() != nil {
 			return first, last
 		}

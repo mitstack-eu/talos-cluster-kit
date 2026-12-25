@@ -154,7 +154,7 @@ write_files:
       02-istio-base.yaml aea73571316ec96a2d7f6be804fb16c1d58c8408a776fcc2c125e47790fc05a0 /usr/local/lib/mitstack/components/istio/istio-base.yaml
       03-istiod.yaml 5be37f4c1c6846db0057a73ec72c6942582355c726cc793f1a09c064b81fed70 /usr/local/lib/mitstack/components/istio/istiod.yaml
       04-istio-cni.yaml cd5aa1e13a5eec112730d8af7e4d5a7c218a9f48e564edd077d11108fc157e5a /usr/local/lib/mitstack/components/istio/istio-cni.yaml
-      05-ztunnel.yaml adf73138ddb1c71ef538b9f9b4a504f1683603fe7ad2b5aec515341e084f9554 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
+      05-ztunnel.yaml 01bb8f61653429d3a603b641897f28e29bef23bd864194257f71117b4aab0837 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
       16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
       25-mitstack-mesh-argocd.yaml 7c6519d8c89a0eeb26d9384598b0f212752166feb37d88ec306b7f0fa26a0326 /usr/local/lib/mitstack/components/mesh/argocd.yaml

@@ -2003,6 +2003,72 @@ whose header never ends. Traefik has not yet chosen an app for either, so each
 holds only the client's connection to Traefik, on port 443 for up to fifteen
 minutes.
 
+### How an app keeps answering while a node is silent
+
+Kubernetes counts a node as lost once it has been silent for 50 seconds. Until
+then, each Service still lists the pods on that node. Traefik calls one of an
+app's pods at the pod's own address, so it keeps calling those pods too. While
+the node of one of an app's three pods is silent, about a third of the app's
+requests fail, for about a minute.
+
+An app closes that gap by having Traefik call the app's Service instead of a
+pod. ztunnel, [the mesh's proxy](#how-every-call-between-pods-proves-who-makes-it)
+on Traefik's node, then picks the pod. It gives a pod two seconds to take the
+connection and then tries another one, five tries in all. It makes these tries
+before it passes on any part of the request, so no request reaches two pods. A
+request that meets one silent pod is answered after about two seconds.
+`OUTBOUND_CONNECT_MAX_RETRIES` in `components/render/ztunnel-values.yaml` sets
+the tries.
+
+The app asks for this with two annotations on its Service and one object in its
+own namespace, here for a Service `web` in the namespace `app-shop`:
+
+```yaml
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: web
+  namespace: app-shop
+spec:
+  maxIdleConnsPerHost: -1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: app-shop
+  annotations:
+    traefik.ingress.kubernetes.io/service.nativelb: "true"
+    traefik.ingress.kubernetes.io/service.serverstransport: app-shop-web@kubernetescrd
+spec:
+  selector:
+    app: web
+  ports:
+    - port: 80
+      targetPort: 8080
+```
+
+The first annotation names the Service's address, and the second names the
+ServersTransport, by its namespace and its name. `maxIdleConnsPerHost: -1` has
+Traefik open a new connection for each request. Without it, Traefik keeps a
+connection open and sends nearly every request to one pod.
+
+The kit does not set this for every app, since some apps lose something by it:
+
+| App | What it loses |
+|---|---|
+| One that uses Traefik's sticky cookie | The cookie names a pod, and Traefik now sees only the Service. A visitor's requests go to any of the pods |
+| One that Traefik reaches over HTTP/2, such as a gRPC app | Traefik keeps one HTTP/2 connection open in spite of the setting, so every request goes to one pod |
+| One whose Service has no address of its own, with `clusterIP: None` | Traefik finds no address to call and gives the app no route |
+
+Such an app stays on the addresses of its pods and keeps the gap. A visitor
+whose sticky cookie names a pod on the silent node gets no answer until
+Kubernetes counts the node as lost.
+
+An app with one pod gains little, since ztunnel has no other pod to try. A
+connection that is already open to a pod on the silent node, such as a
+WebSocket, breaks with either setting, and the client has to open it again.
+
 ### Which address an Ingress names, and how its certificate is checked
 
 Traefik writes the public address of the ingress load balancer in `fsn1` into
@@ -3014,6 +3080,12 @@ Service in the same manifest selects. These parts need none of it:
 
 ### What happens while a zone is down
 
+For about the first minute, Traefik still calls the pods in the lost zone, so
+some requests through the other zones' entrances fail.
+[An app's own setting](#how-an-app-keeps-answering-while-a-node-is-silent)
+turns such a failure into an answer after about two seconds. The rest of this
+section is about the kit's own replicas.
+
 A replica whose zone is lost waits as Pending, since every zone that is left
 already holds one. It starts again in its own zone by itself once a node there
 answers. When only one of a zone's nodes is lost, the replica starts on another
@@ -3902,6 +3974,10 @@ standard URI form for naming a workload in a certificate, such as
 `spiffe://cluster.local/ns/app-shop/sa/default`. istiod, Istio's control
 plane, issues it from a root it creates inside the cluster. Each certificate
 lasts 24 hours, and ztunnel asks for a new one when half of that has passed.
+
+When a pod calls a Service and the chosen pod does not take the connection,
+ztunnel tries up to four more times and prefers a pod it has not tried. A call
+to a pod's own address has no other pod to go to.
 
 Istio ships as four charts, `base`, `istiod`, `cni` and `ztunnel`. The `cni`
 chart runs the CNI agent, a pod on every node that hooks each new pod's
@@ -12743,6 +12819,10 @@ reported as not taken. A node loads images only through the gateways, and each
 gateway holds those of its own release. So the readers run the tools image that
 the cluster's own node report runs, which is the earlier release's until the
 update has replaced the gateways.
+
+The page uses the setting that
+[keeps an app answering while a node is silent](#how-an-app-keeps-answering-while-a-node-is-silent).
+Its readings therefore show that setting at work. An app without it loses more.
 
 An update can be read whole only once, so the run makes sure of its readings
 before the kit's first call. It waits up to five minutes until every entrance and

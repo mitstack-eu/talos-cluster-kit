@@ -171,6 +171,11 @@ func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 	}
 	path := map[string]any{"path": "/", "pathType": "Prefix",
 		"backend": map[string]any{"service": map[string]any{"name": outagePage, "port": map[string]any{"number": 80}}}}
+	service := z.inOutage("v1", "Service", "services", outagePage, map[string]any{"spec": map[string]any{
+		"selector": appLabels(outagePage), "ports": []any{map[string]any{"port": 80, "targetPort": 8080}}}})
+	service.obj["metadata"].(map[string]any)["annotations"] = map[string]string{
+		"traefik.ingress.kubernetes.io/service.nativelb":         "true",
+		"traefik.ingress.kubernetes.io/service.serverstransport": outageNamespace + "-" + outagePage + "@kubernetescrd"}
 	return []kubeApply{
 		{"/api/v1/namespaces/" + outageNamespace, namespace},
 		z.inOutage("networking.k8s.io/v1", "NetworkPolicy", "networkpolicies", "zone-outage-check", map[string]any{"spec": map[string]any{
@@ -184,8 +189,9 @@ func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 		z.inOutage("apps/v1", "Deployment", "deployments", outagePage, map[string]any{"spec": map[string]any{
 			"replicas": spreadCopies, "selector": map[string]any{"matchLabels": appLabels(outagePage)},
 			"template": map[string]any{"metadata": map[string]any{"labels": appLabels(outagePage)}, "spec": page}}}),
-		z.inOutage("v1", "Service", "services", outagePage, map[string]any{"spec": map[string]any{
-			"selector": appLabels(outagePage), "ports": []any{map[string]any{"port": 80, "targetPort": 8080}}}}),
+		// A negative count has Traefik keep no connection open, so each request can go to another instance.
+		z.inOutage("traefik.io/v1alpha1", "ServersTransport", "serverstransports", outagePage, map[string]any{"spec": map[string]any{"maxIdleConnsPerHost": -1}}),
+		service,
 		z.inOutage("networking.k8s.io/v1", "Ingress", "ingresses", outagePage, map[string]any{"spec": map[string]any{
 			"ingressClassName": "traefik", "tls": []any{map[string]any{"hosts": []string{pageHost(z.in)}, "secretName": pageTLS}},
 			"rules": []any{map[string]any{"host": pageHost(z.in), "http": map[string]any{"paths": []any{path}}}}}}),

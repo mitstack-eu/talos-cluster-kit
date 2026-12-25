@@ -31,6 +31,8 @@ const (
 	changedCommit     = "bb5dd48190a03ab21ee8e357951686313f2761e7"
 	labelRuleRefusal  = `namespaces \"scratch-rules-app\" is forbidden: ValidatingAdmissionPolicy 'mitstack-pod-security-labels' with binding 'mitstack-pod-security-labels' denied request: only Argo CD's application controller and the cluster's admin add, change or remove a namespace's pod-security.kubernetes.io labels`
 	podRuleRefusal    = `admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request: Policy mitstack-disallow-privileged-pods failed: mitstack-disallow-privileged-pods: no container, init container or ephemeral container may run privileged`
+	podLevelRefusal   = `pods \"pod-security-restricted\" is forbidden: violates PodSecurity \"restricted:latest\": allowPrivilegeEscalation != false (container \"app\" must set securityContext.allowPrivilegeEscalation=false)`
+	probePath         = "/api/v1/namespaces/mitstack-admission-probe"
 	appNamespacePath  = "/api/v1/namespaces/" + rulesAppNamespace
 	appDeploymentPath = "/apis/apps/v1/namespaces/" + rulesAppNamespace + "/deployments/" + rulesAppName
 )
@@ -47,6 +49,11 @@ type rulesCluster struct {
 	started int
 	// labelRefusal and podRefusal are what the cluster answers the app's account, "" admitting the request.
 	labelRefusal, podRefusal, ordinaryRefusal string
+	// fixtures are what the node report dry-runs in its probe namespace, by the rule each breaks.
+	fixtures map[string]string
+	// levelRefusal is what the cluster answers a pod in the probe namespace, "" admitting it, and probed what it was sent.
+	levelRefusal string
+	probed       []object
 	// keepsPods refuses the admin's deletion of the app's pods.
 	keepsPods bool
 	// alsoFound is what the README's check prints beside what the cluster holds.
@@ -56,7 +63,9 @@ type rulesCluster struct {
 
 func newRulesCluster() *rulesCluster {
 	return &rulesCluster{levels: map[string]string{"kyverno": "privileged", "default": ""}, pods: map[string][]object{},
-		applied: map[string]object{}, labelRefusal: labelRuleRefusal, podRefusal: podRuleRefusal}
+		applied: map[string]object{}, labelRefusal: labelRuleRefusal, podRefusal: podRuleRefusal, levelRefusal: podLevelRefusal,
+		fixtures: map[string]string{"pod-security-restricted": `{"kind":"Pod","metadata":{"name":"pod-security-restricted"}}`,
+			"mitstack-disallow-host-path": `{"kind":"Pod","metadata":{"name":"mitstack-disallow-host-path"}}`}}
 }
 
 func (c *rulesCluster) startAppPod() {
@@ -132,6 +141,17 @@ func (c *rulesCluster) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		if level, named := labels[enforceLabel]; named {
 			c.levels[name], _ = level.(string)
 		}
+	case req.URL.Path == probePath+"/configmaps/admission-fixtures" && req.Method == http.MethodGet:
+		answer(object{"data": c.fixtures})
+	case req.URL.Path == probePath+"/pods" && req.URL.Query().Get("dryRun") != "All":
+		http.Error(w, "the probe namespace was sent "+req.Method+" "+req.URL.Path+" as no dry run", http.StatusBadRequest)
+	case req.URL.Path == probePath+"/pods" && req.Method == http.MethodPost:
+		c.probed = append(c.probed, body)
+		if c.levelRefusal != "" {
+			c.refuse(w, c.levelRefusal)
+			return
+		}
+		answer(body)
 	case name == "pods" && req.Method == http.MethodPost && c.lacksAccount(w, parts[3], body):
 	case name == "pods" && req.Method == http.MethodPost:
 		c.pods[parts[3]] = append(c.pods[parts[3]], body)
@@ -336,6 +356,16 @@ func TestAfterUpdate_KeepsTheAppRunningSeesBothRefusalsAndStartsADeletedPodAgain
 	assert.Equal(t, "uid-3", record.Pods[1].UID, "the pod that replaced the deleted one")
 }
 
+func TestAfterUpdate_TriesTheNodeReportsPodSecurityFixtureInItsProbeNamespace(t *testing.T) {
+	cluster := newRulesCluster()
+	check := cluster.withRunningApp(t, changedCommit)
+
+	err := check.afterUpdate(context.Background())
+
+	require.NoError(t, err)
+	assert.Equal(t, []object{{"kind": "Pod", "metadata": object{"name": "pod-security-restricted"}}}, cluster.probed, "the pods tried in the probe namespace")
+}
+
 func TestAfterUpdate_PlantsTheAppOnAClusterThatHoldsNone(t *testing.T) {
 	cluster := newRulesCluster()
 	check := cluster.check(t, changedCommit)
@@ -360,7 +390,21 @@ func TestAfterUpdate_FailsNamingWhatWentOtherThanTheRulesSay(t *testing.T) {
 		"the privileged pod's refusal is a webhook that failed": {func(c *rulesCluster) {
 			c.podRefusal = `failed calling webhook \"vpol.validate.kyverno.svc-fail\": mitstack-disallow-privileged-pods: no container, init container or ephemeral container may run privileged`
 		}, "failed calling webhook"},
-		"what the rules admit is refused too": {func(c *rulesCluster) { c.ordinaryRefusal = "quota exceeded" }, "quota exceeded"},
+		"what the rules admit is refused too":   {func(c *rulesCluster) { c.ordinaryRefusal = "quota exceeded" }, "quota exceeded"},
+		"the node report's fixture is admitted": {func(c *rulesCluster) { c.levelRefusal = "" }, "pod-security-restricted: the cluster admitted it"},
+		"the node report's fixture is refused by one of Kyverno's rules": {func(c *rulesCluster) {
+			c.levelRefusal = `admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request: Policy mitstack-require-app-label failed`
+		}, "mitstack-require-app-label"},
+		"the node report's fixture is refused by one of Kyverno's rules too": {func(c *rulesCluster) {
+			c.levelRefusal = podLevelRefusal + `, admission webhook \"vpol.validate.kyverno.svc-fail\" denied the request`
+		}, "vpol.validate.kyverno.svc-fail"},
+		"the node report's fixture is refused at another level": {func(c *rulesCluster) {
+			c.levelRefusal = strings.ReplaceAll(podLevelRefusal, "restricted:latest", "baseline:latest")
+		}, "baseline:latest"},
+		"the node report's fixture is refused for another reason": {func(c *rulesCluster) {
+			c.levelRefusal = `pods \"pod-security-restricted\" is forbidden: violates PodSecurity \"restricted:latest\": runAsNonRoot != true`
+		}, "runAsNonRoot"},
+		"the node report has no such fixture": {func(c *rulesCluster) { delete(c.fixtures, "pod-security-restricted") }, "no fixture pod-security-restricted"},
 		"the README's check prints a line":    {func(c *rulesCluster) { c.alsoFound = "Pod app-shop/host-tools" }, "Pod app-shop/host-tools"},
 		"no namespace has a label":            {func(c *rulesCluster) { c.levels["kyverno"] = "" }, "no namespace"},
 	} {

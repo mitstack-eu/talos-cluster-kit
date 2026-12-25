@@ -1,6 +1,6 @@
 package components_test
 
-// The telemetry Collector a cluster requiring an OTLP backend runs, in three copies on every node.
+// The telemetry Collector a cluster requiring an OTLP backend runs, in two copies on every node.
 
 import (
 	"fmt"

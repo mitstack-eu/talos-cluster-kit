@@ -23,7 +23,7 @@ func (e *Env) WorkerImage() int64 {
 }
 
 // OrderAsTheAutoscaler adds a running Cloud worker the way the autoscaler orders one: the cluster's labels and its
-// group's, in the location that group of the cluster ends in, booted from image, with no member key.
+// group's, in the location the group's name ends in, booted from image, with no member key.
 func (e *Env) OrderAsTheAutoscaler(of controlplane.Role, image int64) controlplane.Server {
 	e.T.Helper()
 	group, labels := e.Plane().Name(of), e.Plane().Labels(controlplane.RoleCloudWorker)

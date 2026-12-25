@@ -12147,9 +12147,15 @@ given time, the run asks then.
 Otherwise it waits 15 seconds, doubling up to 2 minutes, since each ask spends
 calls from the scratch account's hourly limit at Hetzner.
 
-The run waits up to 90 minutes for the kit to report the cluster built. When
-it does not, the run still runs the checks, so their output shows which
-component held the build, and then fails.
+The run waits up to 90 minutes for the kit to report a new cluster built. It
+waits up to 4 hours with `-every-location`, and on a cluster that already
+stands, since an Update may replace the three gateways one after another.
+
+When the time runs out, the run still runs the checks, so their output shows
+which component held the build, and then fails. Those checks read what still
+runs, which may be the release before the commit, so a pass among them proves
+nothing about the commit. The run says so before the checks and again at its
+end.
 
 Without `-harbor`, the components the run switches on ship no check of their
 own, so Argo CD judges them. The run says so, prints each Application with its

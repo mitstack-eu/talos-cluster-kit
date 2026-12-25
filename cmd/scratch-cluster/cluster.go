@@ -60,6 +60,8 @@ const (
 	firstAsk                 = 15 * time.Second
 	longestAsk               = 2 * time.Minute
 	ensureDeadline           = 90 * time.Minute
+	// longEnsureDeadline leaves room for the three gateways, which the kit replaces one after another.
+	longEnsureDeadline = 4 * time.Hour
 	// redrivesAtOnce bounds the asks in a row with no wait that read the cluster the same, so a kit that reads the same
 	// step ready each time cannot spend the rate limit in a tight loop.
 	redrivesAtOnce = 3
@@ -193,7 +195,21 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 	return d
 }
 
-// buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
+// buildDeadline is how long a run waits for the cluster to read present, given what the kit read before its first call.
+func buildDeadline(in inputs, read contract.State) time.Duration {
+	if in.everyLocation || askOperation(true, read) == robotcluster.OperationUpgrade {
+		return longEnsureDeadline
+	}
+	return ensureDeadline
+}
+
+// neverPresent is the failure of a run that waited limit for the cluster to stand at commit.
+func neverPresent(limit time.Duration, commit string) error {
+	return fmt.Errorf("the kit never read the cluster present within %s, so each check reads what still runs, which may be the "+
+		"release before %s, and a pass proves nothing about %s", limit, commit, commit)
+}
+
+// buildCluster stops waiting for the cluster after buildDeadline and still runs the checks, so a stuck build shows
 // which component held it, then fails.
 func buildCluster(ctx context.Context, in inputs) (result error) {
 	dir := stateDir(in.label)
@@ -243,7 +259,8 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	if err := outage.start(ctx, built); err != nil {
 		return err
 	}
-	deadline := time.Now().Add(ensureDeadline)
+	limit := buildDeadline(in, before.State)
+	deadline := time.Now().Add(limit)
 	var unfinished error
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
 	readout := newCertificateReadout(say, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
@@ -302,8 +319,8 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 			atOnce, reading = 0, ""
 		}
 		if time.Now().After(deadline) {
-			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
-			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
+			unfinished = neverPresent(limit, in.commit)
+			say("%v", unfinished)
 			break
 		}
 		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {

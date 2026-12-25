@@ -62,7 +62,9 @@ type PushFollow struct {
 	Now     func() time.Time
 
 	// lastID is the last signal applied or passed over, which the platform replays from.
-	lastID              string
+	lastID string
+	// failedFirst is a signal that failed with no lastID, which the refresh of every Application makes up for.
+	failedFirst         string
 	lastHeard, lastFull time.Time
 	// failing is the refresh that failed last, and failedTries how many streams in a row it failed on.
 	failing     string
@@ -73,8 +75,8 @@ type commitSignal struct {
 	id, event, data string
 }
 
-// Step applies the signals of one stream, and first refreshes every Application, at most once in fullRefreshGap, when no
-// id says what to replay.
+// Step applies the signals of one stream, and first refreshes every Application when no id says what to replay, unless it
+// did within fullRefreshGap and no signal has failed since.
 func (f *PushFollow) Step(ctx context.Context) error {
 	if f.Now().Sub(f.lastHeard) > signalsKept {
 		f.lastID = ""
@@ -111,7 +113,7 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 		return err
 	}
 	defer func() { _ = stream.Close() }()
-	// A stream carries no line while its signal is applied, so the cluster's own time is no silence.
+	// No line is read while a refresh runs, so the cluster's own time must not count as silence.
 	apply := func(what, repository string) error {
 		silence.Stop()
 		defer silence.Reset(f.Silence)
@@ -122,11 +124,14 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 			return err
 		}
 		f.lastFull = f.Now()
+		f.lastID, f.failedFirst = f.failedFirst, ""
 	}
 	lines := bufio.NewScanner(stream)
 	lines.Buffer(nil, signalLineLimit)
 	var next commitSignal
+	carried := false
 	for lines.Scan() {
+		carried = true
 		silence.Reset(f.Silence)
 		f.lastHeard = f.Now()
 		if line := lines.Text(); line != "" {
@@ -140,7 +145,7 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 			} else if err := apply("signal "+next.id+" for "+repository, repository); err != nil {
 				if f.lastID == "" {
 					// The platform replays nothing to a stream that names no id.
-					f.lastFull = time.Time{}
+					f.lastFull, f.failedFirst = time.Time{}, next.id
 				}
 				return err
 			}
@@ -150,6 +155,9 @@ func (f *PushFollow) follow(ctx, streamCtx context.Context, silence *time.Timer)
 	}
 	if err := lines.Err(); err != nil {
 		return fmt.Errorf("reading the signal stream: %w", err)
+	}
+	if !carried {
+		return errors.New("the signal stream ended having carried nothing")
 	}
 	return nil
 }
@@ -183,8 +191,17 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 	if resp.StatusCode == http.StatusBadRequest {
 		f.lastID, f.lastFull = "", time.Time{}
 	}
-	reason, _ := io.ReadAll(io.LimitReader(resp.Body, refusalLimit))
-	return nil, fmt.Errorf("the signal stream answered %d: %s", resp.StatusCode, oneLine(string(reason)))
+	return nil, fmt.Errorf("the signal stream answered %d: %s", resp.StatusCode, oneLine(refusal(resp.Body, token)))
+}
+
+// refusal is the start of an answer that opened no stream, withheld when it repeats the token, as a proxy's error page can.
+func refusal(answer io.Reader, token string) string {
+	// A token that begins before the limit is whole within its own length after it.
+	body, _ := io.ReadAll(io.LimitReader(answer, int64(refusalLimit+len(token))))
+	if strings.Contains(string(body), token) {
+		return "its text repeats the listener's token"
+	}
+	return string(body[:min(len(body), refusalLimit)])
 }
 
 func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
@@ -217,6 +234,9 @@ func (f *PushFollow) refresh(ctx context.Context, repository string) error {
 	}
 	names := slices.DeleteFunc(slices.Sorted(maps.Keys(applications)), func(name string) bool { return !slices.ContainsFunc(applications[name], reads) })
 	if len(names) == 0 {
+		if repository != "" {
+			f.logf("no Application reads %s, or each that does already awaits a refresh", repository)
+		}
 		return nil
 	}
 	if err := f.Cluster.Refresh(ctx, names); err != nil {

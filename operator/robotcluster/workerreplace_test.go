@@ -92,7 +92,7 @@ func endedBehind(e *robotclustertest.Env, op, prefix string) (first, last robotc
 func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObjectsRemovalAndItsServersDeletionFromTheWorkerImageInItsLocation(t *testing.T) {
 	t.Parallel()
 	e, old := replacingFsn1(t, "cpx32,cx43", "fsn1,nbg1", 2)
-	nbg1, network, image := cloudWorker(e, "nbg1-1"), e.Network(), workerImage(e)
+	nbg1, network, image := cloudWorker(e, "nbg1-1"), e.Network(), e.WorkerImage()
 	nodes := controlplane.IDs(e.ByRole(controlplane.RoleNode), controlplane.ServerID)
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 

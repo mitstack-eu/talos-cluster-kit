@@ -113,7 +113,7 @@ func builtBefore(e *robotclustertest.Env) *robotclustertest.Env {
 		e.GitHub.RemoveFile(e.Repo(), path)
 	}
 	e.SyncArgo()
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	return e
 }

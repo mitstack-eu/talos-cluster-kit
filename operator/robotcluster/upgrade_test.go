@@ -34,7 +34,7 @@ func builtEarlier(t *testing.T, e *robotclustertest.Env) *robotclustertest.Env {
 		}
 	}
 	e.GitHub.RemoveFile(e.Repo(), robotclustertest.TalosSecretsFile)
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	earlier, err := noderollout.Release(earlierTools)
 	require.NoError(t, err)

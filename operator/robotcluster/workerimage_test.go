@@ -31,7 +31,7 @@ const renderedElsewhere = "00000000000000000000000000000000"
 // takes it off, as a release that labelled no fingerprint built it.
 func builtBy(e *robotclustertest.Env, fingerprint string) int64 {
 	e.T.Helper()
-	image := workerImage(e)
+	image := e.WorkerImage()
 	labels := e.Cloud.Snapshots[image].Labels
 	delete(labels, controlplane.KeyWorkerConfig)
 	if fingerprint != "" {
@@ -124,7 +124,7 @@ func TestWorkerImage_AnUpdateRebuildsAWorkerImageAnEarlierReleaseRenderedOtherwi
 			done := update(e, func() {})
 
 			require.True(t, done, "the Update is done before the settle budget of %s ends: %s", settleBudget, e.Observe().StatusDetail)
-			current := workerImage(e)
+			current := e.WorkerImage()
 			require.NotEqual(t, old, current, "the pool boots a newly built image")
 			assert.Equal(t, renders(e), e.Cloud.Snapshots[current].Labels[controlplane.KeyWorkerConfig],
 				"the new image carries the configuration this release renders")
@@ -144,9 +144,9 @@ func TestWorkerImage_AWorkerFreshFromTheRebuiltImageReadsOnTheReleaseAtOnceAndBe
 	builtBy(e, renderedElsewhere)
 	reportAMinuteOn(e)
 	require.True(t, update(e, func() {}), "the Update that rebuilds the image: %s", e.Observe().StatusDetail)
-	image, head := workerImage(e), e.GitHub.Head(e.Repo())
+	image, head := e.WorkerImage(), e.GitHub.Head(e.Repo())
 	ofImage := "worker-config:" + e.Cloud.Snapshots[image].Labels[controlplane.KeyWorkerConfig]
-	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), image).Name
+	worker := e.OrderAsTheAutoscaler("burst-cpx32-fsn1", image).Name
 	reads := func(config, talos, kubernetes string, notReady ...string) contract.Observation {
 		e.Earlier, e.EarlierTalos, e.Kubelets = map[string]string{worker: config}, map[string]string{worker: talos}, map[string]string{worker: kubernetes}
 		e.NotReady = notReady
@@ -160,7 +160,7 @@ func TestWorkerImage_AWorkerFreshFromTheRebuiltImageReadsOnTheReleaseAtOnceAndBe
 
 	assert.Equal(t, contract.Present, obs.State, "the observe once the worker joined: %s", obs.StatusDetail)
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "the subscribe commits no rollout and no worker image Job")
-	assert.Equal(t, image, workerImage(e), "the pool keeps the image one rebuild gave it")
+	assert.Equal(t, image, e.WorkerImage(), "the pool keeps the image one rebuild gave it")
 	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)
 	assert.Empty(t, findings, "a validate names no node the next Update changes")
 
@@ -206,13 +206,13 @@ func TestWorkerImage_NoCommitGivesTheAutoscalerOneImageWhileTheRetirerKeepsAnoth
 	})
 
 	require.True(t, done, "the Update: %s", e.Observe().StatusDetail)
-	assert.Equal(t, fmt.Sprint(workerImage(e)), retirerEnv(e)["WORKER_IMAGE"], "the Update ends on the rebuilt image")
+	assert.Equal(t, fmt.Sprint(e.WorkerImage()), retirerEnv(e)["WORKER_IMAGE"], "the Update ends on the rebuilt image")
 }
 
 func TestWorkerImage_AnUpdateOfAPoolOnTheImageThisReleaseRendersCommitsNoWorkerImageJob(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
-	image := workerImage(e)
+	image := e.WorkerImage()
 	require.Equal(t, renders(e), e.Cloud.Snapshots[image].Labels[controlplane.KeyWorkerConfig],
 		"an install labels its worker image with the configuration it renders")
 
@@ -224,7 +224,7 @@ func TestWorkerImage_AnUpdateOfAPoolOnTheImageThisReleaseRendersCommitsNoWorkerI
 			assert.False(t, workerimage.IsPath(path), "the Update committed worker image Job %s", path)
 		}
 	}
-	assert.Equal(t, image, workerImage(e), "the pool keeps its image")
+	assert.Equal(t, image, e.WorkerImage(), "the pool keeps its image")
 }
 
 func TestWorkerImage_APoolTheOperatorScalesIsNotRebuiltInsideTheCluster(t *testing.T) {
@@ -258,7 +258,7 @@ func TestWorkerImage_KeepsTheEarlierImageWhileAWorkerBootsItAndDeletesItOnceTheR
 	t.Parallel()
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
-	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
+	worker := e.OrderAsTheAutoscaler("burst-cpx32-fsn1", old)
 	reportAMinuteOn(e)
 
 	done := update(e, func() {})
@@ -266,7 +266,7 @@ func TestWorkerImage_KeepsTheEarlierImageWhileAWorkerBootsItAndDeletesItOnceTheR
 	require.True(t, done, "the Update: %s", e.Observe().StatusDetail)
 	assert.Contains(t, e.Cloud.Snapshots, old, "the earlier image stays while %s boots it", worker.Name)
 	_, keeps := imagesNamed(e)
-	assert.Equal(t, fmt.Sprint(workerImage(e)), keeps, "the retirer replaces %s, which boots another image", worker.Name)
+	assert.Equal(t, fmt.Sprint(e.WorkerImage()), keeps, "the retirer replaces %s, which boots another image", worker.Name)
 
 	delete(e.Cloud.Servers, worker.ID)
 	reportAMinuteOn(e)
@@ -293,8 +293,8 @@ func TestWorkerImage_TheJobIsCommittedOnlyOnceEveryControlPlaneNodeRunsTheReleas
 	})
 
 	require.True(t, done, "the Update: %s", e.Observe().StatusDetail)
-	assert.NotEqual(t, old, workerImage(e), "the pool boots a newly built image once the rollout ended")
-	assert.Equal(t, renders(e), e.Cloud.Snapshots[workerImage(e)].Labels[controlplane.KeyWorkerConfig], "the new image's configuration")
+	assert.NotEqual(t, old, e.WorkerImage(), "the pool boots a newly built image once the rollout ended")
+	assert.Equal(t, renders(e), e.Cloud.Snapshots[e.WorkerImage()].Labels[controlplane.KeyWorkerConfig], "the new image's configuration")
 }
 
 func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAgainOnlyOnceArgoCDPrunesIt(t *testing.T) {
@@ -320,14 +320,14 @@ func TestWorkerImage_TakesOutAJobWhoseBuilderIsGoneWithoutItsImageAndCommitsItAg
 	assert.False(t, pruning.Redrive, "no subscribe is asked for while Argo CD still holds the Job")
 	done := update(e, func() {})
 	require.True(t, done, "the Update once Argo CD pruned the Job: %s", e.Observe().StatusDetail)
-	assert.NotEqual(t, old, workerImage(e), "the Job that ran again built the image")
+	assert.NotEqual(t, old, e.WorkerImage(), "the Job that ran again built the image")
 }
 
 func TestWorkerImage_KeepsTheEarlierImageUntilArgoCDHasAppliedAnAutoscalerNamingTheNewOne(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
-	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
+	worker := e.OrderAsTheAutoscaler("burst-cpx32-fsn1", old)
 	reportAMinuteOn(e)
 	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
 	require.Contains(t, e.Cloud.Snapshots, old, "the earlier image while %s boots it", worker.Name)
@@ -349,7 +349,7 @@ func TestWorkerImage_DeletesTheEarlierImageOnceArgoCDAppliedAnAutoscalerNamingTh
 	t.Parallel()
 	e := settledAutoscaled(t)
 	old := builtBy(e, renderedElsewhere)
-	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), old)
+	worker := e.OrderAsTheAutoscaler("burst-cpx32-fsn1", old)
 	reportAMinuteOn(e)
 	require.True(t, update(e, func() {}), "the Update: %s", e.Observe().StatusDetail)
 	applied := e.GitHub.Head(e.Repo())
@@ -367,15 +367,15 @@ func TestWorkerImage_DeletesTheEarlierImageOnceArgoCDAppliedAnAutoscalerNamingTh
 func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUntilNoWorkerBootsThatImage(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
-	earlier := workerImage(e)
+	earlier := e.WorkerImage()
 	require.Equal(t, renders(e), e.Cloud.Snapshots[earlier].Labels[controlplane.KeyWorkerConfig], "the install's image")
 	later := e.Cloud.NextID()
 	labels := maps.Clone(e.Cloud.Snapshots[earlier].Labels)
 	labels[controlplane.KeyWorkerConfig] = renderedElsewhere
 	e.Cloud.Snapshots[later] = &controlplane.Snapshot{ID: later, Status: controlplane.SnapshotAvailable, Labels: labels,
 		DiskGB: e.Cloud.Snapshots[earlier].DiskGB}
-	worker := orderAsTheAutoscaler(e, e.Plane().Name("burst-cpx32-fsn1"), earlier)
-	require.Equal(t, later, workerImage(e), "the pool boots the later image of another configuration")
+	worker := e.OrderAsTheAutoscaler("burst-cpx32-fsn1", earlier)
+	require.Equal(t, later, e.WorkerImage(), "the pool boots the later image of another configuration")
 
 	for range 3 {
 		progressAMinute(e)
@@ -391,7 +391,7 @@ func TestWorkerImage_BuildsNoImageOfAConfigurationAnEarlierImageStillCarriesUnti
 	done := update(e, func() {})
 
 	require.True(t, done, "the Update once no worker boots the earlier image: %s", e.Observe().StatusDetail)
-	current := workerImage(e)
+	current := e.WorkerImage()
 	assert.Equal(t, renders(e), e.Cloud.Snapshots[current].Labels[controlplane.KeyWorkerConfig], "the image the pool boots")
 	assert.NotContains(t, e.Cloud.Snapshots, earlier, "the earlier image of the release's configuration")
 	assert.NotContains(t, e.Cloud.Snapshots, later, "the image of another configuration")
@@ -416,7 +416,7 @@ func TestWorkerImage_AJobThatOrdersNoBuilderIsRefusedNamingWhyAndThePoolKeepsIts
 	assert.Equal(t, contract.Unknown, obs.State, "the observe once the Job failed")
 	assert.Contains(t, obs.StatusDetail, refusal, "the observe names the Job's failure")
 	assert.False(t, obs.Redrive, "no subscribe is asked for, since a retry renders the same refusal")
-	assert.Equal(t, old, workerImage(e), "the pool keeps booting the earlier image")
+	assert.Equal(t, old, e.WorkerImage(), "the pool keeps booting the earlier image")
 	boots, keeps := imagesNamed(e)
 	assert.Equal(t, fmt.Sprint(old), boots, "the image the autoscaler boots")
 	assert.Equal(t, fmt.Sprint(old), keeps, "the image the retirer keeps")

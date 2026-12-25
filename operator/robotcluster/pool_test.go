@@ -127,7 +127,7 @@ func eventsAbout(e *robotclustertest.Env, part string) []string {
 func TestSubscribe_PodsThatWaitBringUpACloudWorkerForEachFromTheWorkerImageUpToThePoolsMaximumAndNoMore(t *testing.T) {
 	t.Parallel()
 	e := scalingCluster(t, 0, 3)
-	image := workerImage(e)
+	image := e.WorkerImage()
 	reportPods(e, waitingPods(5))
 
 	dryRun := e.Post("validate")
@@ -327,7 +327,7 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	before, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
-	image, ingress := workerImage(e), map[string]controlplane.LoadBalancer{}
+	image, ingress := e.WorkerImage(), map[string]controlplane.LoadBalancer{}
 	for _, loc := range controlplane.Locations {
 		ingress[loc] = ingressIn(e, loc)
 	}
@@ -420,7 +420,7 @@ func TestUpgrade_AChangeThatWouldRemoveACloudWorkerIsRefusedNamingTheMissingDrai
 func TestUpgrade_RaisingTheCloudPoolOnAClusterWhoseInstallKeptNoWorkerImageIsRefusedNamingTheImageAndCreatesNoServer(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
-	require.NoError(t, e.Cloud.DeleteSnapshot(t.Context(), workerImage(e)))
+	require.NoError(t, e.Cloud.DeleteSnapshot(t.Context(), e.WorkerImage()))
 	resources, writes := e.Cloud.Resources(), e.Cloud.Writes()
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 

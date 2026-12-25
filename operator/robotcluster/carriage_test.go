@@ -97,7 +97,7 @@ func builtOnCarriedTools(t *testing.T) (*robotclustertest.Env, []string) {
 			changed = append(changed, path)
 		}
 	}
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	return e, slices.Sorted(slices.Values(changed))
 }
@@ -135,14 +135,6 @@ func assertTraefikTrustsOnlyTheIngressLoadBalancers(e *robotclustertest.Env, whe
 		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(senders, ","),
 	}, regexp.MustCompile(`--entryPoints\.\w+\.proxyProtocol\.trustedIPs=\S*`).FindAllString(e.GitHub.RepoFiles(e.Repo())[traefikFile], -1),
 		"the PROXY trust of Traefik's manifest on main %s", when)
-}
-
-func gatewayRows(e *robotclustertest.Env) []string {
-	var rows []string
-	for _, gw := range e.ByRole(controlplane.RoleGateway) {
-		rows = append(rows, gw.Location+" "+gw.Labels[controlplane.KeyGatewayList]+" "+string(gw.Status))
-	}
-	return slices.Sorted(slices.Values(rows))
 }
 
 // reportGateways sends the next report, which reads each of failing not serving.
@@ -244,7 +236,7 @@ func TestUpgrade_OfAClusterWhoseEnvoyAddsSysAdminGivesEnvoyNetAdminAndBPFInItsPl
 	t.Parallel()
 	e, path := subscribedOnHel1(t), "components/cilium/manifest.yaml"
 	e.GitHub.Plant(e.Repo(), path, strings.Replace(e.GitHub.RepoFiles(e.Repo())[path], "- BPF\n", "- SYS_ADMIN\n", 1))
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	envoy := func() any {
 		return testutil.Field(t, e.Argo.Object(ciliumEnvoy), "spec", "template", "spec", "containers", "0", "securityContext", "capabilities", "add")
@@ -260,12 +252,12 @@ func TestUpgrade_CommitsTheComponentSetOnlyOnceEveryZonesGatewayIsBuiltFromTheNe
 	t.Parallel()
 	e := builtBefore(subscribedOnHel1(t))
 	from := commitCount(e)
-	e.GitHub.OnCommit = func() []string { return gatewayRows(e) }
+	e.GitHub.OnCommit = e.GatewayRows
 
 	final := rebuiltGateways(e)
 
 	require.False(t, final.Pending, "the upgrade's last validate: %s", final.Detail)
-	rows := gatewayRows(e)
+	rows := e.GatewayRows()
 	require.Len(t, rows, len(controlplane.Locations), "the gateways after the upgrade")
 	for _, row := range rows {
 		require.True(t, strings.HasSuffix(row, " "+string(controlplane.ServerRunning)), "a gateway after the upgrade: %s", row)
@@ -637,7 +629,7 @@ func TestValidate_AClusterHoldingAnEarlierReleasesComponentReadsPresentUntilItsU
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	e.Driven("upgrade")
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.GitHub.Plant(e.Repo(), releasePaths(e)[0], string(components.HostingPolicies()[0].Bytes))
 	e.Progress()
 
@@ -755,7 +747,7 @@ func TestUpgrade_AClusterOfAnEarlierReleaseWhoseGatewaysAloneHoldItsIdentityLabe
 	builtBefore(e)
 	from := commitCount(e)
 	identity := builtByAnEarlierRelease(e)
-	gateways, creates := gatewayRows(e), len(e.Cloud.ServerSpecs)
+	gateways, creates := e.GatewayRows(), len(e.Cloud.ServerSpecs)
 
 	observedAskingForARedrive(e, identity)
 	redriven := e.Post("subscribe")
@@ -764,7 +756,7 @@ func TestUpgrade_AClusterOfAnEarlierReleaseWhoseGatewaysAloneHoldItsIdentityLabe
 	for key, value := range identity {
 		assert.Equal(t, value, e.Network().Labels[key], "the network's %s label after the redriven subscribe", key)
 	}
-	assert.Equal(t, gateways, gatewayRows(e), "the gateways after the redriven subscribe")
+	assert.Equal(t, gateways, e.GatewayRows(), "the gateways after the redriven subscribe")
 	assert.Equal(t, creates, len(e.Cloud.ServerSpecs), "servers the redriven subscribe created")
 	assert.Empty(t, commitsSince(e, from), "the commits the redriven subscribe landed")
 

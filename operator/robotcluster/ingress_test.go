@@ -41,7 +41,7 @@ func hostingWithOneIngress(t *testing.T, opts ...robotclustertest.Option) *robot
 	}
 	require.True(t, mainTrustsEach(e), "Traefik's manifest as this release commits it")
 	e.GitHub.Plant(e.Repo(), traefikFile, strings.ReplaceAll(e.GitHub.RepoFiles(e.Repo())[traefikFile], trustsEach, trustsFirst))
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	return e
 }
@@ -87,7 +87,7 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 		require.Equal(t, first, ingressLoadBalancer(e), "the ingress load balancer visitors already use")
 		if len(openLocations(e)) > 1 {
 			require.True(t, mainTrustsEach(e), "a load balancer opened while main holds a Traefik that trusts the first alone")
-			require.Empty(t, slices.DeleteFunc(gatewayRows(e), func(row string) bool { return !strings.Contains(row, "an-earlier-list") }), "a load balancer opened while an earlier gateway stood")
+			require.Empty(t, slices.DeleteFunc(e.GatewayRows(), func(row string) bool { return !strings.Contains(row, "an-earlier-list") }), "a load balancer opened while an earlier gateway stood")
 		}
 		return false
 	})
@@ -111,7 +111,7 @@ func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBal
 			t.Parallel()
 			e := hostingOnHel1(t)
 			before := e.Observe().Outputs["publicIpByLocation"]
-			relabelGateways(e, "an-earlier-list")
+			e.RelabelGateways("an-earlier-list")
 			behind(e)
 			off := ingressIn(e, loc).ID
 			require.NoError(t, e.Cloud.DisableLoadBalancerPublicInterface(t.Context(), off))
@@ -120,7 +120,7 @@ func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBal
 			obs := e.Observe()
 
 			assert.Equal(t, contract.Present, obs.State, "the cluster after the upgrade: %s", obs.StatusDetail)
-			assert.NotContains(t, fmt.Sprint(gatewayRows(e)), "an-earlier-list", "the gateways after the upgrade")
+			assert.NotContains(t, fmt.Sprint(e.GatewayRows()), "an-earlier-list", "the gateways after the upgrade")
 			assert.Empty(t, e.Earlier, "the nodes left on an earlier release's machine configuration")
 			assert.False(t, e.Cloud.LoadBalancers[off].PublicInterface, "the interface a person switched off")
 			assert.JSONEq(t, before, obs.Outputs["publicIpByLocation"], "publicIpByLocation")

@@ -4,7 +4,6 @@ package robotcluster_test
 
 import (
 	"fmt"
-	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -39,16 +38,6 @@ func withCloudPool(types, locations string, size int) robotclustertest.Option {
 
 func cloudWorkers(e *robotclustertest.Env) []controlplane.Server {
 	return e.ByRole(controlplane.RoleCloudWorker)
-}
-
-// relabelGateways labels each gateway as built from list, as a gateway an earlier release built.
-func relabelGateways(e *robotclustertest.Env, list string) {
-	e.T.Helper()
-	for _, gw := range e.ByRole(controlplane.RoleGateway) {
-		labels := maps.Clone(gw.Labels)
-		labels[controlplane.KeyGatewayList] = list
-		require.NoError(e.T, e.Cloud.SetServerLabels(e.T.Context(), gw.ID, labels))
-	}
 }
 
 // carriedInOne drives an upgrade that lands one commit and settles, and returns the paths that commit changed.
@@ -93,7 +82,7 @@ func TestUpgrade_OfAClusterThatAlreadyRunsACloudWorkerCommitsTheLabellerNamingIt
 	withCloudPool("cpx32", "fsn1", 1)(e)
 	e.Driven("upgrade")
 	e.GitHub.Plant(e.Repo(), labellerFile, before)
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	require.Equal(t, nodes, labelled(e), "the nodes the cluster's labeller named before the upgrade")
 

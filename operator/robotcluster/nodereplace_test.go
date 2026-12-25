@@ -335,9 +335,8 @@ func lacksWorkerInNbg1(t *testing.T) *robotclustertest.Env {
 		e.Params["serverType"], e.Params["controlPlaneSize"], e.Params["cloudPoolMin"] = "cx23", "3", "3"
 		e.Params["cloudPoolLocations"] = "fsn1,hel1,nbg1"
 	}))
-	for _, group := range []controlplane.Role{"steady-fsn1", "steady-hel1"} {
-		orderAsTheAutoscaler(e, e.Plane().Name(group), workerImage(e))
-	}
+	e.OrderAsTheAutoscaler("steady-fsn1", e.WorkerImage())
+	e.OrderAsTheAutoscaler("steady-hel1", e.WorkerImage())
 	e.Instances = []string{"kyverno"}
 	return e
 }
@@ -368,7 +367,7 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 			assert.Contains(t, waiting.StatusDetail, waitsInNbg1, "what the cluster says it waits for")
 
 			e.Boots, e.Replace = "", nil
-			orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e))
+			e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage())
 			e.SettlePresent()
 		})
 	}
@@ -377,7 +376,7 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 func TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoesOnOnceTheLocationGetsAnotherWorker(t *testing.T) {
 	t.Parallel()
 	e := lacksWorkerInNbg1(t)
-	e.Full = orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e)).Name
+	e.Full = e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage()).Name
 	behindNodes(e)
 	nodes, workers := len(e.Earlier), e.ByRole(controlplane.RoleCloudWorker)
 
@@ -392,7 +391,7 @@ func TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoe
 	assert.Len(t, e.Earlier, nodes, "the nodes on the earlier machine configuration, none of which changes while an instance waits")
 	assert.Equal(t, workers, e.ByRole(controlplane.RoleCloudWorker), "the workers, two of which run the instances that serve")
 
-	orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e))
+	e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage())
 	e.SettlePresent()
 	assert.Empty(t, e.Earlier, "the nodes on the earlier machine configuration once the location has room")
 }

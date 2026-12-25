@@ -609,7 +609,7 @@ func settledRunners(t *testing.T, opts ...robotclustertest.Option) *robotcluster
 // withSteadyMember is settledRunners holding one steady Cloud worker of serverType, which the autoscaler ordered.
 func withSteadyMember(e *robotclustertest.Env, serverType string) *robotclustertest.Env {
 	e.T.Helper()
-	s := orderAsTheAutoscaler(e, e.Plane().Name("steady-fsn1"), workerImage(e))
+	s := e.OrderAsTheAutoscaler("steady-fsn1", e.WorkerImage())
 	e.Cloud.Servers[s.ID].ServerType = serverType
 	e.Now = e.Now.Add(time.Minute)
 	e.EnsureOrWait("the subscribe once the steady member runs")

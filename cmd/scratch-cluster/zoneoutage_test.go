@@ -493,7 +493,7 @@ func TestAwaitPresent_SaysWhyTheKitHoldsTheClusterBackEachTimeThatChanges(t *tes
 			answer := answers[0]
 			answers = answers[1:]
 			return answer()
-		})
+		}, func(context.Context) <-chan time.Time { return nil })
 
 		require.NoError(t, err)
 		assert.Equal(t, []string{
@@ -503,6 +503,55 @@ func TestAwaitPresent_SaysWhyTheKitHoldsTheClusterBackEachTimeThatChanges(t *tes
 			"225.0s after every node was Ready, the kit reads the cluster present",
 		}, said)
 	})
+}
+
+func TestAwaitPresent_AsksTheKitAgainAtEachNodeReport(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		z := &zoneOutage{results: outageResults{say: t.Logf}}
+		began := time.Now()
+		var asked []time.Duration
+
+		err := z.awaitPresent(t.Context(), func(context.Context) (contract.Observation, error) {
+			asked = append(asked, time.Since(began))
+			if len(asked) < 4 {
+				return contract.Observation{State: contract.Unknown, StatusDetail: "the gateway does not serve"}, nil
+			}
+			return contract.Observation{State: contract.Present}, nil
+		}, func(context.Context) <-chan time.Time {
+			news := make(chan time.Time, 1)
+			for _, at := range []time.Duration{4 * time.Second, 40 * time.Second} {
+				time.AfterFunc(at, func() { news <- time.Now() })
+			}
+			return news
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []time.Duration{0, 4 * time.Second, 34 * time.Second, 40 * time.Second}, asked, "when it asked, with a timer of 15, 30 and 60 seconds")
+	})
+}
+
+func TestAwaitWhole_AsksTheKitAgainAtTheNextReportTheStandInTakes(t *testing.T) {
+	s := receivingAMinuteApart()
+	ctx, in, token := testLimit(t), s.served(t), s.enrolled(t)
+	w := newOutageWorld(t)
+	z := w.check(t)
+	z.in.platform, z.in.platformToken = in.platform, in.platformToken
+	var err error
+	z.a, err = z.open(ctx)
+	require.NoError(t, err)
+	began, asked := time.Now(), 0
+
+	err = z.awaitWhole(ctx, clusterParts{zones: map[string]string{"node-fsn1": "fsn1"}}, func(context.Context) (contract.Observation, error) {
+		if asked++; asked == 1 {
+			s.take(t, token, `{"madeAt":"2026-12-08T08:59:50Z","gateways":["serving"]}`)
+			return contract.Observation{State: contract.Unknown, StatusDetail: "the gateway does not serve"}, nil
+		}
+		return contract.Observation{State: contract.Present}, nil
+	})
+
+	require.NoError(t, err)
+	assert.Equal(t, 2, asked, "how often it asked the kit")
+	assert.Less(t, time.Since(began), firstAsk, "how long it waited, in place of the timer")
 }
 
 func TestZoneOutage_LeavesTheAPILoadBalancerOnWhenNoNodeTakesTheChecksOwnWay(t *testing.T) {

@@ -923,10 +923,13 @@ powered back on have a deadline of their own:
   still runs an action on it. The power-on boots the gateway again, so its
   deadline counts afresh: once `gateway.Deadline`, the 77 minutes a new
   gateway has from its creation, has passed since that power-on, the plane
-  judges the gateway down whatever Hetzner still runs. It then replaces the
-  gateway once a node report reads the other gateways serving. A plane in one
-  location has no other gateway, so it replaces its only one at once, and
-  `Unhealthy` names that replacement as a short outage.
+  judges a gateway that is still off down whatever Hetzner still runs. It then
+  replaces the gateway once a node report reads the other gateways serving. A
+  plane in one location has no other gateway, so it replaces its only one at
+  once, and `Unhealthy` names that replacement as a short outage. A gateway
+  that runs again after the power-on and does not serve is judged as
+  [When a running gateway counts as failed](#when-a-running-gateway-counts-as-failed)
+  explains.
 - **An action that ends.** An action that finishes lets the work carry on. An
   action that fails leaves the server as it was, and a later call sends the
   action once more. No other wait on a busy server has a deadline, such as
@@ -1402,11 +1405,12 @@ route off it. Each call does one of the following, as the cluster needs:
    plane [asks for a node report](#how-a-step-asks-for-a-node-report-at-once),
    so none lasts until the next five-minute one.
 4. It replaces a gateway built from this release's list that has failed,
-   before an upgrade's next replacement. A gateway has failed when it is still
-   down after that one power-on, or when it was never powered back on, runs
-   past its deadline, and the newest node report since its creation does not
-   read it serving. The
-   plane moves the route off it and labels it as in step 3, with this
+   before an upgrade's next replacement. A gateway has failed when it is off
+   again after that one power-on. One that runs has failed when it is past its
+   deadline, or was powered back on, and the outside probe read it not serving
+   twice in a row, as
+   [When a running gateway counts as failed](#when-a-running-gateway-counts-as-failed)
+   explains. The plane moves the route off it and labels it as in step 3, with this
    release's digest, and deletes it once the guard finds every other gateway
    read serving by a node report from after that time. Just before the
    deletion it records the gateway's id on the network as
@@ -1515,18 +1519,6 @@ outputs as `enrolmentTokenSha256`, and the issuer bucket, the S3 bucket behind
 the `issuerUrl` output. A later paragraph of this section says where they
 live.
 
-A plane in one location judges its only gateway failed past the deadline only
-on two node reports in a row that read it not serving, since its replacement
-is an outage. It records the first as the gateway's label
-`mitstack.dev/gateway-unserved`, and only a report received after that time
-can be the second. A report that reads the gateway serving takes the label off
-again. Until a report received after that time reads the gateway at all, the
-plane judges nothing and waits. The plane reads only the newest report on
-each call, so "in a row" counts the reports it read: a report that reads the
-gateway serving and arrives between two calls, followed by one that does not,
-goes unseen. A plane in three locations replaces a gateway on the first such
-report.
-
 The plane acts only when a block calls it, so a renewal begins on the block's
 first call at or after the renewal point.
 
@@ -1544,10 +1536,10 @@ catalogue type lists each cause word for word.
 
 | Cause | The gateway | What happens next |
 |---|---|---|
-| `CauseGatewayDown` | Built from this release's list, and still down after its power-on | The plane replaces it |
-| `CauseGatewayOverdue` | Built from this release's list, running past its deadline, and not read serving by the newest node report since its creation | The plane replaces it |
+| `CauseGatewayDown` | Built from this release's list, and off again or read not serving twice in a row after its power-on | The plane replaces it |
+| `CauseGatewayOverdue` | Built from this release's list, running past its deadline, and read not serving twice in a row since its last start | The plane replaces it |
 | `CauseGatewayFailedAgain` | A successor that failed from the same list as the gateway it replaced | The plane leaves it, and an upgrade to a release with a new list replaces it |
-| `CauseEarlierGatewayDown` | Built from an earlier list, and still down after its power-on | An upgrade replaces it |
+| `CauseEarlierGatewayDown` | Built from an earlier list, and failed after its power-on as in the first row | An upgrade replaces it |
 
 `CauseIngressInterfaceOff` names no gateway but an ingress load balancer
 [whose public interface is off](#which-public-address-a-load-balancer-holds). It
@@ -1648,8 +1640,8 @@ failed.
 The plane gives each gateway a deadline of 77 minutes after its creation,
 `gateway.Deadline`, which adds 15 minutes for its boot and package install to
 the bounds above. A gateway of this release's list that still runs by then,
-and that the newest node report since its creation does not read serving, is
-replaced, as step 4 above describes. While
+and that the outside probe read not serving twice in a row, is replaced, as
+step 4 above describes. While
 an upgrade waits on such a gateway, the step's wait, which a block reports as
 its status detail, names the gateway and its deadline. `Unhealthy` returns
 cause `CauseGatewayOverdue` with the same words.
@@ -1889,6 +1881,51 @@ Traefik too. It sends a PROXY header of its own so that each check reaches
 Traefik in the same form a visitor's request arrives in from the load balancer.
 Those checks come from an untrusted sender, so Traefik drops their header and
 still serves each request, and the report still reads each app's answer.
+
+### When a running gateway counts as failed
+
+A failed gateway is deleted and built again, so the plane judges a running one
+failed only on proof that does not come from an outage already over. The
+outside probe, the CronJob that reads every gateway's mirror each five minutes,
+must have read the gateway not serving twice in a row. Both readings must be
+younger than the gateway's last start, since a gateway that was off served
+nobody and that is no fault of its own. The rule is the same in one location and
+in three.
+
+The probe starts two minutes before each node report and may run for those two
+minutes, so a report carries the reading of a probe that has ended. The plane
+compares the probe's own times, so two reports that carry the same reading count
+as one.
+
+When the probe has stopped, nothing new is learned of any gateway:
+
+- For up to 15 minutes each report repeats the last reading, which stays one
+  reading. After that the reading carries no time.
+- The plane judges no running gateway failed and deletes none for it.
+- The route stays where it is, since no other gateway reads serving either.
+- The cluster's status names each gateway that is past its deadline or was
+  powered back on, and that nothing reads serving. It says what a person can
+  do: read the gateway's console log in Hetzner, and delete the server there if
+  it failed. The block then builds another at the same address.
+
+The last start comes from Hetzner's list of the server's actions:
+
+- When the list cannot be read, the plane judges nothing on that call, and the
+  status says why.
+- Hetzner lists the actions of the last 90 days. An older gateway that runs and
+  has no power action in the list started before the list begins, so its
+  readings count.
+- A younger gateway without a start in the list is not judged failed.
+
+The plane powers a gateway that is off back on once in each outage, and writes
+the time on the server as the label `mitstack.dev/powered-on-at`. A gateway that
+goes off again after that has failed. The label stops counting once a node report
+that arrived after that power-on reads the gateway serving. It also stops
+counting once the block's kept reports no longer reach back to it, since nothing
+then shows that the gateway never served. A block that keeps the last 50 reports,
+as this kit's own module does, holds about four hours of them. So a gateway that
+keeps going off and is not replaced can be powered back on about every four
+hours.
 
 ### How a running cluster gains its other ingress load balancers
 
@@ -4084,8 +4121,8 @@ target, on 8080 and on 15008, and no other pod:
 - The node report itself, which runs inside the mesh, so ztunnel wraps its call
   in mutual TLS.
 - The outside probe, a CronJob in `kube-system`. That namespace is outside the
-  mesh, so the probe's calls carry no workload identity. Every five minutes it
-  makes a plain call to port 8080. It then calls port 8081, where the target
+  mesh, so the probe's calls carry no workload identity. Every five minutes,
+  two minutes before each node report, it makes a plain call to port 8080. It then calls port 8081, where the target
   listens on nothing and no policy admits a caller. It also opens a TLS handshake to the
   target's port 15008. In a TLS handshake the server sends its certificate
   before it asks for the caller's, so the probe sees the certificate ztunnel
@@ -12770,7 +12807,29 @@ calls the kit, and lists the Cloud workers it found. At its end it prints:
 - how long the kit's Job took to drain the worker, and how long the whole
   replacement took until the cluster stood again;
 - the ready pods in each location of every part that asks for three instances.
-  The run fails when one lacks an instance somewhere.
+  The run fails when one lacks an instance somewhere;
+- how far apart the times lie by which the removal Job tells the old worker from
+  its successor, as the next paragraphs explain.
+
+The successor's node has the old worker's name, and the Job that removes the old
+Node object must
+[spare the successor's](#how-the-removal-job-spares-a-successor). It compares
+the time at which the kit found the old server off or gone with the last heartbeat
+in the Node object. The machine that runs the kit writes the first time, and each
+node writes its own heartbeats, so clocks that differ could mislead the Job. The
+run therefore prints:
+
+- each time the kit wrote into the Job, with the commit that put the Job into
+  the cluster repository and the commit that took it out;
+- the last heartbeat of the old node and the first one of the successor, each
+  with the id of its Node object and its boot id;
+- the seconds between that time and both heartbeats. The run fails when the
+  successor was not heard after it, or the old node not before it;
+- what each pod of the Job said;
+- the successor's clock beside the clock of the machine that runs the check.
+
+When the successor took over the old Node object, both heartbeats carry the same
+object id and different boot ids, and the run says so.
 
 A run that is stopped part way is carried on by the same command. The run keeps
 the replacement in its state directory, and the kit records it on the cluster's
@@ -12834,7 +12893,10 @@ The run with `-zone-outage-check` takes its readings in this order:
    the other readings.
 2. Once the cluster stands, it prints the ready pods in each location of every
    Deployment and StatefulSet that asks for three instances. A pod then asks
-   each gateway to pass one call on to Hetzner's API.
+   each gateway to pass one call on to Hetzner's API. It goes on asking for up
+   to a minute, since a new pod may run some seconds before its network does.
+   When the call fails, the run prints how often and how long the pod asked, and
+   what the gateway's own web port answered.
 3. It switches off the public side of one entrance for two minutes and
    switches it on again. It prints how long the entrance still let visitors in,
    and compares its addresses before, during and after.
@@ -12865,8 +12927,9 @@ An outage also lasts until everything that must answer has been read three
 times, since the check needs three reads to call something silent.
 
 After each of the last three steps, the next one starts only once every node is
-Ready and the kit reads the cluster whole again. The check allows 30 minutes
-for that, and stops when it takes longer.
+Ready and the kit reads the cluster whole again. The check asks the kit again
+each time a new node report arrives, since the kit reads the cluster through
+those reports. It allows 30 minutes, and stops when it takes longer.
 
 During every outage of steps 4 to 6 it reads the page and the API, from outside
 and from a pod in each location that still has a node. It times how long a new
@@ -12987,6 +13050,8 @@ is read of the API's load balancer, the nodes, the gateways and Redis,
 `zoneoutageroute.go` what is read of the outbound route,
 `zoneoutageoutgoing.go` what is read of the calls to the outside during an
 update, and `zoneoutageothers.go` what is read of the project's other servers.
+`replacement.go` follows the worker that `-replace` names, and `clockmargin.go`
+reads its clock margin.
 
 ### How a scratch run proves the cluster's telemetry
 

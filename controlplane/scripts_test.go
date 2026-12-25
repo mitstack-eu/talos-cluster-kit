@@ -1057,16 +1057,20 @@ type leaseStandIn struct {
 	denied       map[string]bool
 }
 
+func bodyDecoder(t *testing.T) func(*http.Request) map[string]any {
+	return func(r *http.Request) map[string]any {
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		return body
+	}
+}
+
 // leasePlatform answers a lease with answer under status and holds secret, or no Secret when it is nil.
 func leasePlatform(t *testing.T, status int, answer, secret map[string]any) *leaseStandIn {
 	t.Helper()
 	s := &leaseStandIn{unanswered: map[string]int{}, jobs: []map[string]any{}, jobsStatus: http.StatusOK,
 		jobPatchStatus: http.StatusOK, reviewStatus: http.StatusCreated, denied: map[string]bool{}}
-	decode := func(r *http.Request) map[string]any {
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		return body
-	}
+	decode := bodyDecoder(t)
 	patched := func(patches *[]map[string]any) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "application/merge-patch+json", r.Header.Get("Content-Type"))
@@ -1370,24 +1374,33 @@ func TestClusterTokens_LeaseStopsAskingOnceItsRetryWindowEndsAndFailsNamingWhatT
 	}
 }
 
-func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBeforeWritingTheSecret(t *testing.T) {
-	noToken := leaseAnswer("", leaseClock(23*time.Hour))
+type unusableAnswer struct {
+	name   string
+	answer map[string]any
+	named  string
+}
+
+// unusableAnswers are the leases a job writes none of, each with the field its refusal names: valid is an expiry it
+// takes, and refused are the ones ahead of now it does not.
+func unusableAnswers(valid time.Duration, refused map[string]time.Duration) []unusableAnswer {
+	noToken, noExpiry := leaseAnswer("", leaseClock(valid)), leaseAnswer("leased-token", "")
 	delete(noToken["credential"].(map[string]any), "token")
-	noExpiry := leaseAnswer("push-token", "")
 	delete(noExpiry, "expiresAt")
-	for _, tc := range []struct {
-		name   string
-		answer map[string]any
-		named  string
-	}{
+	answers := []unusableAnswer{
 		{"no token", noToken, "token"},
-		{"an empty token", leaseAnswer("", leaseClock(23*time.Hour)), "token"},
-		{"an expiry a day ahead", leaseAnswer("push-token", leaseClock(24*time.Hour)), "expiresAt"},
-		{"an expiry 25 hours ahead", leaseAnswer("push-token", leaseClock(25*time.Hour)), "expiresAt"},
-		{"an expiry already past", leaseAnswer("push-token", leaseClock(-time.Minute)), "expiresAt"},
-		{"an expiry that is no time", leaseAnswer("push-token", "tomorrow"), "expiresAt"},
+		{"an empty token", leaseAnswer("", leaseClock(valid)), "token"},
+		{"an expiry already past", leaseAnswer("leased-token", leaseClock(-time.Minute)), "expiresAt"},
+		{"an expiry that is no time", leaseAnswer("leased-token", "tomorrow"), "expiresAt"},
 		{"no expiry", noExpiry, "expiresAt"},
-	} {
+	}
+	for name, ahead := range refused {
+		answers = append(answers, unusableAnswer{name, leaseAnswer("leased-token", leaseClock(ahead)), "expiresAt"})
+	}
+	return answers
+}
+
+func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBeforeWritingTheSecret(t *testing.T) {
+	for _, tc := range unusableAnswers(23*time.Hour, map[string]time.Duration{"an expiry a day ahead": 24 * time.Hour, "an expiry 25 hours ahead": 25 * time.Hour}) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := leasePlatform(t, http.StatusOK, tc.answer, pushTokenSecret("", ""))
 
@@ -1402,15 +1415,9 @@ func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBe
 
 func TestClusterTokens_LeaseNeverPrintsThePushTokenOrPutsItOnACommandLine(t *testing.T) {
 	const pushToken = "scw-push-7f3a9c2e5b1d4086"
-	for _, tc := range []struct {
-		name      string
-		expiresAt string
-	}{
-		{"a lease written", leaseClock(23 * time.Hour)},
-		{"a lease refused for its expiry", leaseClock(25 * time.Hour)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := leasePlatform(t, http.StatusOK, leaseAnswer(pushToken, tc.expiresAt), pushTokenSecret("", ""))
+	for name, ahead := range map[string]time.Duration{"a lease written": 23 * time.Hour, "a lease refused for its expiry": 25 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			s := leasePlatform(t, http.StatusOK, leaseAnswer(pushToken, leaseClock(ahead)), pushTokenSecret("", ""))
 
 			run := runLease(t, s)
 
@@ -1708,11 +1715,7 @@ type runnerLeaseStandIn struct {
 func runnerLeasePlatform(t *testing.T, status int, answer map[string]any) *runnerLeaseStandIn {
 	t.Helper()
 	s := &runnerLeaseStandIn{patchStatus: http.StatusOK, sweepStatus: http.StatusOK}
-	decode := func(r *http.Request) map[string]any {
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		return body
-	}
+	decode := bodyDecoder(t)
 	s.srv, s.seen = platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
 		"POST /v1/cluster-leases": func(w http.ResponseWriter, r *http.Request) {
 			s.asks = append(s.asks, decode(r))
@@ -1814,24 +1817,8 @@ func TestClusterTokens_RunnerLeaseFailsNamingTheSweepsSecretWhenItRefusesThePatc
 }
 
 func TestClusterTokens_RunnerLeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryNotWithinSixtyFiveMinutesBeforeWriting(t *testing.T) {
-	noToken := leaseAnswer("", leaseClock(time.Hour))
-	delete(noToken["credential"].(map[string]any), "token")
-	noExpiry := leaseAnswer("runner-token-value", "")
-	delete(noExpiry, "expiresAt")
-	for _, tc := range []struct {
-		name   string
-		answer map[string]any
-		named  string
-	}{
-		{"no token", noToken, "token"},
-		{"an empty token", leaseAnswer("", leaseClock(time.Hour)), "token"},
-		{"an expiry 66 minutes ahead", leaseAnswer("runner-token-value", leaseClock(66*time.Minute)), "expiresAt"},
-		{"an expiry a day ahead", leaseAnswer("runner-token-value", leaseClock(24*time.Hour)), "expiresAt"},
-		{"an expiry exactly now", leaseAnswer("runner-token-value", leaseClock(0)), "expiresAt"},
-		{"an expiry already past", leaseAnswer("runner-token-value", leaseClock(-time.Minute)), "expiresAt"},
-		{"an expiry that is no time", leaseAnswer("runner-token-value", "tomorrow"), "expiresAt"},
-		{"no expiry", noExpiry, "expiresAt"},
-	} {
+	for _, tc := range unusableAnswers(time.Hour, map[string]time.Duration{"an expiry 66 minutes ahead": 66 * time.Minute, "an expiry a day ahead": 24 * time.Hour,
+		"an expiry exactly now": 0}) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := runnerLeasePlatform(t, http.StatusOK, tc.answer)
 

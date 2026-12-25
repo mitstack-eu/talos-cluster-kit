@@ -106,14 +106,20 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
 }
 
-func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(t *testing.T) {
-	t.Parallel()
-	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
+// replacesEveryNode has the next upgrade name each control-plane node, and answers the server each location runs.
+func replacesEveryNode(e *robotclustertest.Env) map[string]int64 {
 	old := map[string]int64{}
 	for _, loc := range controlplane.Locations {
 		old[loc] = nodeIn(e, loc).ID
 		e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
 	}
+	return old
+}
+
+func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
+	old := replacesEveryNode(e)
 	e.Params["serverType"] = "cpx32"
 
 	e.SettledUpgrade()
@@ -134,9 +140,7 @@ func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(
 func TestUpgrade_EachReplacedControlPlaneNodesSuccessorBootedOnAnEarlierMachineConfigurationRunsTheReleasesBeforeItsReplacementEnds(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
-	for _, loc := range controlplane.Locations {
-		e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
-	}
+	replacesEveryNode(e)
 	e.Params["serverType"], e.Boots = "cpx32", earlierRelease
 
 	upgrade, settled, behind := endedBehind(e, "upgrade", controlplane.KeyNodeReplace)
@@ -343,11 +347,7 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := lacksWorkerInNbg1(t)
-			old := map[string]int64{}
-			for _, loc := range controlplane.Locations {
-				old[loc] = nodeIn(e, loc).ID
-				e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
-			}
+			old := replacesEveryNode(e)
 			e.Params["serverType"], e.Boots, e.PastDeadline = "cpx32", earlierRelease, pastDeadline
 
 			_, waits := e.Driven("upgrade")

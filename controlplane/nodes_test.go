@@ -357,6 +357,18 @@ func TestPlane_ACallThatOnlyWaitsOnANodeReportReadsNoActionOfTheNode(t *testing.
 	assert.Contains(t, h.problems(), "no node report was received since its replacement began", "where the replacement stands")
 }
 
+// requireRefusedKeeping requires err to refuse the replacement of old, the node in fsn1, under class, with the node
+// still running, the network without the replacement's mark, and commits alone made to the cluster repository.
+func (h *harness) requireRefusedKeeping(c *cluster, old controlplane.Server, err error, class string, commits ...string) {
+	h.t.Helper()
+	require.Error(h.t, err, "the replacement of the node in fsn1")
+	assert.Equal(h.t, class, refusalClass(h.t, err), "the refusal's class")
+	assert.Equal(h.t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node in fsn1 after the refusal")
+	assert.Equal(h.t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the refusal")
+	assert.Equal(h.t, commits, c.commits, "the commits of a refused replacement")
+	assert.False(h.t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
+}
+
 func TestPlane_RefusesANodeReplacementThroughTheRedundancyGuardNamingTheMemberThatDoesNotServe(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -373,18 +385,13 @@ func TestPlane_RefusesANodeReplacementThroughTheRedundancyGuardNamingTheMemberTh
 
 			err := h.replace(c, nil, "fsn1")
 
-			require.Error(t, err, "the replacement of the node in fsn1 while %s", tc.name)
-			assert.Equal(t, redundant.ClassBelowMinimum, refusalClass(t, err), "the refusal's class")
+			h.requireRefusedKeeping(c, old, err, redundant.ClassBelowMinimum)
 			assert.Contains(t, err.Error(), tc.want, "the set the refusal names")
 			named := other.Name
 			if tc.want == "OpenBao members" {
 				named = "openbao-" + string(rune('0'+slices.Index(slices.Sorted(maps.Keys(c.objects)), other.Name)))
 			}
 			assert.Contains(t, err.Error(), `"`+named+`" read not serving`, "the member the refusal names")
-			assert.Equal(t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node the refused replacement named")
-			assert.Equal(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the refusal")
-			assert.Empty(t, c.commits, "the commits of a refused replacement")
-			assert.False(t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
 
 			c.unhealthy, c.sealed = nil, nil
 			require.NoError(t, h.replace(c, nil), "a later call that names no node, once every member serves")
@@ -417,13 +424,8 @@ func TestPlane_PowersTheNodeBackOnAndWithdrawsWhenASecondMemberStopsServingBefor
 
 	err := h.replace(c, nil)
 
-	require.Error(t, err, "the replacement once the etcd member of %s read unhealthy with the node in fsn1 off", other.Name)
-	assert.Equal(t, redundant.ClassBelowMinimum, refusalClass(t, err), "the refusal's class")
+	h.requireRefusedKeeping(c, old, err, redundant.ClassBelowMinimum)
 	assert.Contains(t, err.Error(), `"`+other.Name+`" read not serving`, "the member the refusal names")
-	assert.Equal(t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node in fsn1 after the refusal")
-	assert.Equal(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the refusal")
-	assert.Empty(t, c.commits, "the commits of a replacement refused before its member's removal")
-	assert.False(t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
 	assert.Len(t, h.eventsNaming("back on"), 1, "the events of the power-on: %v", h.events)
 }
 
@@ -435,13 +437,8 @@ func TestPlane_PowersTheNodeBackOnAndWithdrawsWhenItsRemovalJobFailedAndLeftItsE
 
 	err := h.replace(c, nil, "fsn1")
 
-	require.Error(t, err, "the replacement of the node in fsn1, whose removal Job failed with its etcd member still listed")
-	assert.Equal(t, "node-removal-failed", refusalClass(t, err), "the refusal's class")
+	h.requireRefusedKeeping(c, old, err, "node-removal-failed", "write "+path, "delete "+path)
 	assert.Contains(t, err.Error(), "Job has reached the specified backoff limit", "the message Argo CD gives of the failed Job")
-	assert.Equal(t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node in fsn1 after the refusal")
-	assert.Equal(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the refusal")
-	assert.Equal(t, []string{"write " + path, "delete " + path}, c.commits, "the commits to the cluster repository")
-	assert.False(t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
 
 	require.NoError(t, h.replace(c, nil, "fsn1"), "a later upgrade that names the node again")
 	assert.NotEqual(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the later upgrade")
@@ -539,13 +536,8 @@ func TestPlane_RefusesANodeReplacementWhileItsNodeRunsWhenTheNodeReportCarriesNo
 
 			err := h.replace(c, nil, "fsn1")
 
-			require.Error(t, err, "the replacement of the node in fsn1, whose failed removal Job no report could show")
-			assert.Equal(t, "node-replacement-unjudged", refusalClass(t, err), "the refusal's class")
+			h.requireRefusedKeeping(c, old, err, "node-replacement-unjudged")
 			assert.Contains(t, err.Error(), "Application cluster", "the Application the refusal names")
-			assert.Equal(t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node the refused replacement named")
-			assert.Equal(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after the refusal")
-			assert.Empty(t, c.commits, "the commits of a refused replacement")
-			assert.False(t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
 		})
 	}
 }
@@ -715,8 +707,15 @@ func TestPlane_ReplacesTheNodesAnUpgradeNamesOneAtATimeAndNoneOnACallThatIsNoUpg
 	h.plane.ReplaceNodes = []string{"fsn1"}
 	require.NoError(t, h.converge())
 	require.Equal(t, before, h.byRole(controlplane.RoleNode), "a call that is no upgrade changed a node")
+	h.requireReplacedOneAtATimeButHel1s(c, before, "fsn1", "nbg1")
+}
+
+// requireReplacedOneAtATimeButHel1s drives a call that names locs until no step is left and requires each node of before
+// but hel1's to be replaced, with never two locations without a running node that holds an etcd member.
+func (h *harness) requireReplacedOneAtATimeButHel1s(c *cluster, before []controlplane.Server, locs ...string) {
+	h.t.Helper()
 	var mostDown int
-	watch := func() bool {
+	require.NoError(h.t, h.replace(c, func() bool {
 		down := len(controlplane.Locations)
 		for _, node := range h.byRole(controlplane.RoleNode) {
 			if node.Status == controlplane.ServerRunning && c.members[node.Name] {
@@ -725,16 +724,13 @@ func TestPlane_ReplacesTheNodesAnUpgradeNamesOneAtATimeAndNoneOnACallThatIsNoUpg
 		}
 		mostDown = max(mostDown, down)
 		return false
-	}
-
-	require.NoError(t, h.replace(c, watch, "fsn1", "nbg1"))
-
-	assert.Equal(t, 1, mostDown, "the most locations without a running node that holds an etcd member at once")
+	}, locs...))
+	assert.Equal(h.t, 1, mostDown, "the most locations without a running node that holds an etcd member at once")
 	after := h.byRole(controlplane.RoleNode)
-	require.Len(t, after, len(controlplane.Locations), "the cluster's nodes")
+	require.Len(h.t, after, len(controlplane.Locations), "the cluster's nodes")
 	for _, node := range after {
 		replaced := !slices.ContainsFunc(before, func(b controlplane.Server) bool { return b.ID == node.ID })
-		assert.Equal(t, node.Location != "hel1", replaced, "whether the node in %s was replaced", node.Location)
+		assert.Equal(h.t, node.Location != "hel1", replaced, "whether the node in %s was replaced", node.Location)
 	}
 }
 
@@ -834,13 +830,10 @@ func TestPlane_NamesARecordedReplacementsOwnNextStepWhileALoadBalancerStepIsDue(
 
 func TestPlane_RefusesAnUpgradeNamingANodeItCannotReplaceBeforeAnyFirewallLoadBalancerOrGatewayChange(t *testing.T) {
 	soldOut := func(h *harness) { h.cloud.SoldOutIn = map[string][]string{"fsn1": h.plane.ServerTypes} }
-	for _, due := range []struct {
-		name string
-		set  func(h *harness)
-	}{
-		{"the firewall is gone", (*harness).deleteFirewall},
-		{"the ingress load balancer is gone", (*harness).deleteIngressLoadBalancer},
-		{"a new gateway list is due", func(h *harness) { h.relabelGateways("an-earlier-list") }},
+	for due, set := range map[string]func(h *harness){
+		"the firewall is gone":              (*harness).deleteFirewall,
+		"the ingress load balancer is gone": (*harness).deleteIngressLoadBalancer,
+		"a new gateway list is due":         func(h *harness) { h.relabelGateways("an-earlier-list") },
 	} {
 		for _, refused := range []struct {
 			name, loc, class string
@@ -849,15 +842,15 @@ func TestPlane_RefusesAnUpgradeNamingANodeItCannotReplaceBeforeAnyFirewallLoadBa
 			{"names a location the cluster runs no node in", "ash", "node-replacement-unknown", func(*harness) {}},
 			{"names a node whose location can order none of its server types", "fsn1", "server-unavailable", soldOut},
 		} {
-			t.Run("an upgrade that "+refused.name+" while "+due.name, func(t *testing.T) {
+			t.Run("an upgrade that "+refused.name+" while "+due, func(t *testing.T) {
 				h, c := withCluster(t)
-				due.set(h)
+				set(h)
 				refused.set(h)
 				writes, labels := h.cloud.Writes(), h.network().Labels
 
 				err := h.upgradeCall(refused.loc)
 
-				require.Error(t, err, "the upgrade that %s while %s", refused.name, due.name)
+				require.Error(t, err, "the upgrade that %s while %s", refused.name, due)
 				assert.Equal(t, refused.class, refusalClass(t, err), "the refusal's class")
 				assert.Equal(t, writes, h.cloud.Writes(), "the writes of the refused upgrade")
 				assert.Equal(t, labels, h.network().Labels, "the network's labels after the refused upgrade")
@@ -873,34 +866,16 @@ func TestPlane_AnUpgradeNamingTwoLocationsWhileANewGatewayListIsDueRecordsBothIn
 	before, earlier := h.byRole(controlplane.RoleNode), h.gatewayIDs()
 	h.relabelGateways("an-earlier-list")
 	writes := h.cloud.Writes()
-	var mostDown int
-	watch := func() bool {
-		down := len(controlplane.Locations)
-		for _, node := range h.byRole(controlplane.RoleNode) {
-			if node.Status == controlplane.ServerRunning && c.members[node.Name] {
-				down--
-			}
-		}
-		mostDown = max(mostDown, down)
-		return false
-	}
 
 	require.NoError(t, h.upgradeCall("fsn1", "nbg1"))
 	labels, written := h.network().Labels, h.cloud.Writes()-writes
-	require.NoError(t, h.replace(c, watch))
+	h.requireReplacedOneAtATimeButHel1s(c, before)
 
 	assert.Equal(t, 1, written, "the writes of the upgrade's own call")
 	for _, key := range []string{controlplane.KeyGatewayUpgrade, controlplane.KeyNodeReplace + "fsn1", controlplane.KeyNodeReplace + "nbg1"} {
 		assert.Contains(t, labels, key, "the network's labels once the upgrade's own call ended")
 	}
-	assert.Equal(t, 1, mostDown, "the most locations without a running node that holds an etcd member at once")
 	assert.Empty(t, h.stillStanding(earlier), "the gateways of the earlier list once no step is left")
-	after := h.byRole(controlplane.RoleNode)
-	require.Len(t, after, len(controlplane.Locations), "the cluster's nodes")
-	for _, node := range after {
-		replaced := !slices.ContainsFunc(before, func(b controlplane.Server) bool { return b.ID == node.ID })
-		assert.Equal(t, node.Location != "hel1", replaced, "whether the node in %s was replaced", node.Location)
-	}
 }
 
 func TestPlane_KeepsAnUpgradesRecordThroughAGatewayStepThatFailsPartWayAndCarriesTheGatewaysAndThenTheNodeOn(t *testing.T) {
@@ -923,18 +898,15 @@ func TestPlane_KeepsAnUpgradesRecordThroughAGatewayStepThatFailsPartWayAndCarrie
 }
 
 func TestPlane_ALaterCallRecordsNoNodeAnewAndCarriesTheUpgradesRecordOn(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		call func(h *harness) error
-	}{
-		{"a second upgrade naming the node in fsn1 again", func(h *harness) error { return h.upgradeCall("fsn1") }},
-		{"a subscribe call naming the node in nbg1", func(h *harness) error {
+	for name, call := range map[string]func(h *harness) error{
+		"a second upgrade naming the node in fsn1 again": func(h *harness) error { return h.upgradeCall("fsn1") },
+		"a subscribe call naming the node in nbg1": func(h *harness) error {
 			h.plane.ReplaceNodes = []string{"nbg1"}
 			defer func() { h.plane.ReplaceNodes = nil }()
 			return h.ensure()
-		}},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			h, c := withCluster(t)
 			old, nbg1 := h.nodeIn("fsn1"), h.nodeIn("nbg1")
 			h.relabelGateways("an-earlier-list")
@@ -942,13 +914,13 @@ func TestPlane_ALaterCallRecordsNoNodeAnewAndCarriesTheUpgradesRecordOn(t *testi
 			recorded := h.network().Labels[controlplane.KeyNodeReplace+"fsn1"]
 			h.now = h.now.Add(time.Minute)
 
-			require.NoError(t, tc.call(h))
+			require.NoError(t, call(h))
 			labels := h.network().Labels
 			require.NoError(t, h.replace(c, nil))
 
 			require.NotEmpty(t, recorded, "the record of the node in fsn1 once the upgrade's own call ended")
-			assert.Equal(t, recorded, labels[controlplane.KeyNodeReplace+"fsn1"], "the record of the node in fsn1 after %s", tc.name)
-			assert.NotContains(t, labels, controlplane.KeyNodeReplace+"nbg1", "the network's labels after %s", tc.name)
+			assert.Equal(t, recorded, labels[controlplane.KeyNodeReplace+"fsn1"], "the record of the node in fsn1 after %s", name)
+			assert.NotContains(t, labels, controlplane.KeyNodeReplace+"nbg1", "the network's labels after %s", name)
 			assert.NotEqual(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 once no step is left")
 			assert.Equal(t, nbg1.ID, h.nodeIn("nbg1").ID, "the node in nbg1 once no step is left")
 		})

@@ -53,15 +53,20 @@ func TestValidate_ReadsEachCloudKindOnce(t *testing.T) {
 		assertEachKindListedOnce(t, "one dry run of an upgrade", made)
 	})
 	t.Run("a subscribe that changes nothing", func(t *testing.T) {
-		writes := e.Cloud.Writes()
-		made := listsOfOneRequest(e, func(ctx context.Context) {
-			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
-			assert.NoError(t, err, "the subscribe of a cluster that is already present")
-			observeEach(t, ctx, e, e.Desired())
-		})
-		assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
-		assertEachKindListedOnce(t, "one subscribe that changes nothing", made)
+		assertEachKindListedOnce(t, "one subscribe that changes nothing", listsOfASubscribeThatChangesNothing(t, e))
 	})
+}
+
+func listsOfASubscribeThatChangesNothing(t *testing.T, e *robotclustertest.Env) cloudtest.Reads {
+	t.Helper()
+	writes := e.Cloud.Writes()
+	made := listsOfOneRequest(e, func(ctx context.Context) {
+		_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
+		assert.NoError(t, err, "the subscribe of a cluster that is already present")
+		observeEach(t, ctx, e, e.Desired())
+	})
+	assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
+	return made
 }
 
 // listsOfOneRequest is the Cloud reads call makes within one request's reqcache scope, as the handler opens for each call.
@@ -98,23 +103,20 @@ func assertEachKindListedOnce(t *testing.T, call string, made cloudtest.Reads) {
 func TestPool_ARunnerClusterListsTheServerTypesOnceInASubscribeThatChangesNothingAndOnceInAnObserveForItsRoom(t *testing.T) {
 	t.Parallel()
 	e := settledRunners(t)
-	for _, tc := range []struct {
-		name string
-		call func(t *testing.T, ctx context.Context)
-	}{
-		{"a subscribe that changes nothing", func(t *testing.T, ctx context.Context) {
+	for name, call := range map[string]func(t *testing.T, ctx context.Context){
+		"a subscribe that changes nothing": func(t *testing.T, ctx context.Context) {
 			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
 			require.NoError(t, err, "the subscribe of a cluster that is already present")
-		}},
-		{"an observe of every resource", func(t *testing.T, ctx context.Context) { observeEach(t, ctx, e, e.Desired()) }},
+		},
+		"an observe of every resource": func(t *testing.T, ctx context.Context) { observeEach(t, ctx, e, e.Desired()) },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			writes := e.Cloud.Writes()
 
-			made := listsOfOneRequest(e, func(ctx context.Context) { tc.call(t, ctx) })
+			made := listsOfOneRequest(e, func(ctx context.Context) { call(t, ctx) })
 
-			assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of %s", tc.name)
-			assert.Equal(t, 1, made["AvailableServerTypes"], "the server-type listings of %s in the pool's one location, among its reads %v", tc.name, made)
+			assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of %s", name)
+			assert.Equal(t, 1, made["AvailableServerTypes"], "the server-type listings of %s in the pool's one location, among its reads %v", name, made)
 		})
 	}
 }
@@ -232,16 +234,13 @@ func settledOnDedicatedServer(t *testing.T) *robotclustertest.Env {
 
 func TestValidate_AHealthCheckOfEveryResourceListsEachCloudKindOnceAndReadsTheVerdictsOfRequestsOfTheirOwn(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		settled func(t *testing.T) *robotclustertest.Env
-	}{
-		{"a settled cluster beside a dedicated server", settledOnDedicatedServer},
-		{"a settled runner cluster", func(t *testing.T) *robotclustertest.Env { return settledRunners(t) }},
+	for name, settled := range map[string]func(t *testing.T) *robotclustertest.Env{
+		"a settled cluster beside a dedicated server": settledOnDedicatedServer,
+		"a settled runner cluster":                    func(t *testing.T) *robotclustertest.Env { return settledRunners(t) },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := tc.settled(t)
+			e := settled(t)
 			want, _ := checkEvery(t, e, "")
 
 			got, made := checkEvery(t, e, firstCheck)
@@ -314,16 +313,13 @@ func TestValidate_ValidatesWithNoCheckIDEachListTheCloudInTheirOwnRequest(t *tes
 
 func TestValidate_AHealthCheckRequestAfterAWriteOutsideTheCheckListsTheServerTheWriteCreated(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name  string
-		write func(e *robotclustertest.Env) context.Context
-	}{
-		{"an Update's write", func(e *robotclustertest.Env) context.Context {
+	for name, write := range map[string]func(e *robotclustertest.Env) context.Context{
+		"an Update's write": func(e *robotclustertest.Env) context.Context {
 			return requestOf(e, robotcluster.OperationUpgrade, "", "")
-		}},
-		{"a background job's write outside any request", func(*robotclustertest.Env) context.Context { return context.Background() }},
+		},
+		"a background job's write outside any request": func(*robotclustertest.Env) context.Context { return context.Background() },
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := settledOnDedicatedServer(t)
 			d := e.Desired()
@@ -331,7 +327,7 @@ func TestValidate_AHealthCheckRequestAfterAWriteOutsideTheCheckListsTheServerThe
 			_, err := p.Read(requestOf(e, robotcluster.OperationValidate, robotcluster.ResourceNetwork, firstCheck))
 			require.NoError(t, err, "the check's first read")
 
-			created, err := p.API.CreateServers(tc.write(e), controlplane.ServerSpec{
+			created, err := p.API.CreateServers(write(e), controlplane.ServerSpec{
 				Name: "cloud-worker-new", ServerType: controlplane.DefaultServerType, Location: controlplane.Locations[0],
 				Labels: p.Labels(controlplane.RoleCloudWorker),
 			})

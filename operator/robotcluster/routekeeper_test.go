@@ -32,16 +32,10 @@ func addProjectServer(e *robotclustertest.Env, name string) {
 
 func TestRouteKeeper_RunsWhereTheRequestSetsItWithTheTokenSealedToTheClustersOwnCertificate(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name string
-		opts []robotclustertest.Option
-	}{
-		{"a cluster that hosts the platform", []robotclustertest.Option{hostsPlatform(t)}},
-		{"a cluster that does not", nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, opts := range map[string][]robotclustertest.Option{"a cluster that hosts the platform": {hostsPlatform(t)}, "a cluster that does not": nil} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := subscribedOnHel1(t, append(tc.opts, routeKeeping)...)
+			e := subscribedOnHel1(t, append(opts, routeKeeping)...)
 
 			token, held := sealedToken(e)
 

@@ -578,17 +578,11 @@ func TestUpgrade_ARunningClusterAskedForOneControlPlaneServerIsRefusedNamingTheT
 
 func TestUpgrade_ARunningCx23ClusterTakesTheListCx23Cpx22AndCreatesAndDeletesNoServer(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		soldOut []string
-	}{
-		{name: "with cx23 orderable everywhere"},
-		{name: "with cx23 sold out everywhere", soldOut: []string{"cx23"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, soldOut := range map[string][]string{"with cx23 orderable everywhere": nil, "with cx23 sold out everywhere": {"cx23"}} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := subscribedOnHel1(t, withParam("serverType", "cx23"))
-			e.Cloud.SoldOut = tc.soldOut
+			e.Cloud.SoldOut = soldOut
 			resources, creates := e.Cloud.Resources(), len(e.Cloud.ServerSpecs)
 			e.Params["serverType"] = "cx23,cpx22"
 

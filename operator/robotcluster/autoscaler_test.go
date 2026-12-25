@@ -332,13 +332,7 @@ func TestAutoscaler_ARequestListsTheProjectsServersOnceForTheClusterAndItsProjec
 		assert.Equal(t, 1, made["ListServers"], "the server listings of one validate, among its reads %v", made)
 	})
 	t.Run("a subscribe that changes nothing", func(t *testing.T) {
-		writes := e.Cloud.Writes()
-		made := listsOfOneRequest(e, func(ctx context.Context) {
-			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
-			assert.NoError(t, err, "the subscribe of a cluster that is already present")
-			observeEach(t, ctx, e, e.Desired())
-		})
-		assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
+		made := listsOfASubscribeThatChangesNothing(t, e)
 		assert.Equal(t, 1, made["ListServers"], "the server listings of one subscribe that changes nothing, among its reads %v", made)
 	})
 }

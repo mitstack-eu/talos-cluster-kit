@@ -852,16 +852,13 @@ func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyi
 	t.Parallel()
 	e := settledCloudOnly(t)
 
-	for _, tc := range []struct {
-		signers string
-		carried bool
-	}{{kitToolsSigner, true}, {"", false}} {
-		e.Params[robotcluster.ParamSigners] = tc.signers
+	for _, signers := range []string{kitToolsSigner, ""} {
+		e.Params[robotcluster.ParamSigners] = signers
 		e.SettlePresent()
 
 		rolledOut := rolledOutObjects(e)
 		for _, object := range signaturePolicyObjects {
-			assert.Equalf(t, tc.carried, slices.Contains(rolledOut, object), "signers %q: whether the cluster repository holds %s", tc.signers, object)
+			assert.Equalf(t, signers != "", slices.Contains(rolledOut, object), "signers %q: whether the cluster repository holds %s", signers, object)
 		}
 	}
 }

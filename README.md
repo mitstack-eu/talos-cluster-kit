@@ -11085,6 +11085,12 @@ its answer:
   against the key set in the newest node report, and serves that key set
   with the hosts. A fetch for the set the caller already holds waits until
   the set changes, for 50 seconds at most.
+- It tells the run of each node report whose content changed, on a fetch it
+  holds for 50 seconds at most.
+- It streams each commit the run's kit reports to
+  [the push listener](#how-argo-cd-hears-of-a-commit-at-once), as the platform
+  does. It checks the listener's token against the key set in the newest node
+  report, so the stream opens once a first report has arrived.
 
 The run's `-reach-hosts <file>` names those hosts, one
 `<block> <host> <port>` a line, such as `example-block api.example.com 443`.
@@ -11202,6 +11208,17 @@ kit reads a step that is not ready. When the kit says to wait until a
 given time, the run asks then.
 Otherwise it waits 15 seconds, doubling up to 2 minutes, since each ask spends
 calls from the scratch account's hourly limit at Hetzner.
+
+A node report whose content changed ends any of these waits, as it wakes a
+waiting job on the platform. The run's log then says when the report was
+received, so you can read how long a step waited on it:
+
+```text
+scratch-cluster: asking the kit again before the wait is over: the cluster sent a changed node report, received at 2026-01-02T10:00:05Z
+```
+
+A report ends one wait at most, and the next wait is as long as it would have
+been. When the run cannot follow the reports, it logs why and asks on its timer.
 
 The run waits up to 90 minutes for the kit to report the cluster built. When
 it does not, the run still runs the checks, so their output shows which

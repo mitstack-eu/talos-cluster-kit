@@ -159,11 +159,16 @@ func TestAPIServer_ARolloutOfHarborWhileAZoneIsLostReplacesTheTwoInstancesThatSe
 	}
 
 	for _, p := range parts {
+		var short []podCopy
 		m.await(t, func() bool {
 			copies := m.podsOf(t, p)
-			require.GreaterOrEqual(t, len(servingOn(copies)), 2, "the instances of %s that serve through the rollout: %+v", p.name, copies)
+			if len(servingOn(copies)) < 2 {
+				short = copies
+				return true
+			}
 			return standsIn(copies, 3, "1", "2") && !slices.ContainsFunc(copies, func(c podCopy) bool { return old[c.uid] })
 		}, "a new instance of "+p.name+" in each zone left, and the third waiting")
+		require.Empty(t, short, "the instances of %s when fewer than two served during the rollout", p.name)
 	}
 }
 

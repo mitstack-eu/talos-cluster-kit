@@ -102,6 +102,8 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 	database := testutil.Named(t, docs, "Cluster", "harbor-database")
 	assert.EqualValues(t, 3, testutil.Field(t, database, "spec", "instances"))
 	assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, database, "spec", "topologySpreadConstraints", "0", "topologyKey"))
+	assert.EqualValues(t, 0, testutil.Field(t, database, "spec", "smartShutdownTimeout"),
+		"a stopping main instance refuses Harbor's new connections for this many seconds before it ends the old ones")
 }
 
 func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAndLeavesHarborAsItIsForFewer(t *testing.T) {

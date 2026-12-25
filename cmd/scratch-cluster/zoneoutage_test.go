@@ -5,15 +5,17 @@ import (
 	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
-	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -766,6 +768,76 @@ func TestUpdateReadings_JudgeTheReadsOfTheUpdateAndSwitchNothingOff(t *testing.T
 	}
 }
 
+func TestUpdateReadings_NameEachGapInTheImagePullsFromHarborAndPrintNoLogin(t *testing.T) {
+	const account, secret, token = "robot$mitstack-pull-1", "Pu11AccountSecret", "pull-token"
+	script, err := os.ReadFile("../../components/harbor/scripts/check.sh")
+	require.NoError(t, err)
+	require.Contains(t, string(script), `repository="$MITSTACK_CHECK_PROJECT/probe" tag=check`, "the image Harbor's own check pushes each hour")
+	require.Contains(t, renderedHarborCheck(t), `"mitstack-check"`, "the project that check pushes to")
+	for name, c := range map[string]struct {
+		noAccount, silent, gap bool
+		stops                  string
+	}{
+		"Harbor answers every pull":         {},
+		"Harbor is away for a while":        {gap: true},
+		"the cluster holds no pull account": {noAccount: true, stops: "reading Harbor's pull account"},
+		"Harbor answers no pull":            {silent: true, stops: "Harbor served no image: asking the registry for a token was answered 500"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			host, roots := w.nameHarbor(t)
+			var away atomic.Bool
+			away.Store(c.silent)
+			w.registry = http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
+				user, password, _ := r.BasicAuth()
+				query := r.URL.Query()
+				switch {
+				case away.Load():
+					http.Error(rw, "no Redis", http.StatusInternalServerError)
+				case r.URL.Path == "/service/token" && user == account && password == secret && query.Get("service") == "harbor-registry" &&
+					query.Get("scope") == "repository:mitstack-check/probe:pull":
+					fmt.Fprintf(rw, `{"token":%q}`, token)
+				case r.URL.Path == "/v2/mitstack-check/probe/manifests/check" && r.Header.Get("Authorization") == "Bearer "+token &&
+					r.Header.Get("Accept") == "application/vnd.oci.image.manifest.v1+json":
+					_, _ = io.WriteString(rw, `{"schemaVersion":2}`)
+				default:
+					http.Error(rw, "no such login, scope or image", http.StatusUnauthorized)
+				}
+			})
+			if !c.noAccount {
+				login := fmt.Sprintf(`{"auths":{%q:{"auth":%q}}}`, host, base64.StdEncoding.EncodeToString([]byte(account+":"+secret)))
+				w.store("/api/v1/namespaces/harbor/secrets/"+components.HarborPullSecret, object{"metadata": object{"name": components.HarborPullSecret},
+					"data": map[string][]byte{".dockerconfigjson": []byte(login)}})
+			}
+			z := w.check(t)
+			z.publicRoots, z.in.zoneOutage, z.in.updateReadings, z.in.harbor = roots, false, true, true
+
+			err := z.start(t.Context(), builtCommits{Stands: "older"})
+
+			if c.stops != "" {
+				require.ErrorContains(t, err, stopsBeforeTheKit, "the run's start")
+				assert.ErrorContains(t, err, c.stops, "why it stopped")
+			} else {
+				require.NoError(t, err, "the run's start")
+				z.watched.awaitCount(t, harborPulls, 3)
+				if c.gap {
+					away.Store(true)
+					z.watched.awaitCount(t, harborPulls, 6)
+					away.Store(false)
+					z.watched.awaitCount(t, harborPulls, 3)
+				}
+				require.NoError(t, z.end(t.Context(), nil), "a gap in the pulls is a reading, which fails no run")
+				assert.Contains(t, w.said(), "during the Update, "+harborPulls+": ", "the pulls the run counted")
+				assert.Equal(t, c.gap, strings.Contains(w.said(), "during the Update, "+harborPulls+" went unanswered from "), "a gap, in:\n%s", w.said())
+				assert.Equal(t, c.gap, strings.Contains(w.said(), "was answered 500"), "the answer in place of an image, in:\n%s", w.said())
+			}
+			for _, login := range []string{account, secret, token} {
+				assert.NotContains(t, fmt.Sprint(w.said(), err), login, "a login in the run's words")
+			}
+		})
+	}
+}
+
 // outgoingLog is a reader's log with a call to the outside every 200 milliseconds from from to to, each unanswered that
 // began within gone.
 func outgoingLog(from, to time.Time, gone func(time.Time) bool) string {
@@ -1031,9 +1103,7 @@ func TestReadHarbor_PushesThroughAnEntranceThatIsOnAndForgivesADiskThatWentOff(t
 		t.Run(name, func(t *testing.T) {
 			w := newOutageWorld(t)
 			w.entrances[11].on = false
-			minted, err := mintPageCertificate(harborHost(ingressBalancer{id: 11, address: netip.MustParseAddr("203.0.113.11")}), time.Now())
-			require.NoError(t, err)
-			w.objects["harbor's certificate"] = object{"metadata": object{}, "data": map[string][]byte{"tls.crt": minted.certificate, "tls.key": minted.key}}
+			_, roots := w.nameHarbor(t)
 			var check object
 			require.NoError(t, json.Unmarshal([]byte(renderedHarborCheck(t)), &check))
 			w.store("/apis/batch/v1/namespaces/harbor/cronjobs/"+components.HarborCheckJob, check)
@@ -1049,7 +1119,8 @@ func TestReadHarbor_PushesThroughAnEntranceThatIsOnAndForgivesADiskThatWentOff(t
 				lasts, w.registry = time.Second, http.NotFoundHandler()
 			}
 			z := w.check(t)
-			z.publicRoots = minted.roots
+			z.publicRoots = roots
+			var err error
 			z.a, err = z.open(t.Context())
 			require.NoError(t, err)
 			ctx, cancel := context.WithTimeout(t.Context(), lasts)

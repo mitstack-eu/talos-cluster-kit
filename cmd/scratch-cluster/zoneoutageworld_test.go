@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -795,6 +796,16 @@ func (w *outageWorld) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certifica
 	_ = json.Unmarshal(raw, &held)
 	pair, err := tls.X509KeyPair(held.Data["tls.crt"], held.Data["tls.key"])
 	return &pair, err
+}
+
+// nameHarbor gives the run's Harbor its name and a certificate the returned roots verify.
+func (w *outageWorld) nameHarbor(t *testing.T) (host string, roots *x509.CertPool) {
+	t.Helper()
+	host = harborHost(ingressBalancer{id: 11, address: netip.MustParseAddr("203.0.113.11")})
+	minted, err := mintPageCertificate(host, time.Now())
+	require.NoError(t, err)
+	w.objects["harbor's certificate"] = object{"metadata": object{}, "data": map[string][]byte{"tls.crt": minted.certificate, "tls.key": minted.key}}
+	return host, minted.roots
 }
 
 func (w *outageWorld) servePage(rw http.ResponseWriter, r *http.Request) {

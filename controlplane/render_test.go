@@ -685,7 +685,7 @@ func TestCluster_RendersTheRecordedComponentsMirrorAndBuilderApartFromTheNodeRep
 	testutil.Golden(t, "testdata/default-cluster.golden", got)
 }
 
-// defaultClusterRecord lists the component set, the gateway's mirror and the builder's cloud-config and documents, one per line.
+// defaultClusterRecord lists the component set, the gateway's mirror and label and the builder's cloud-config and documents, one per line.
 func defaultClusterRecord(t *testing.T) []byte {
 	t.Helper()
 	h := newHarness(t, sequential)
@@ -710,6 +710,7 @@ func defaultClusterRecord(t *testing.T) []byte {
 	for _, ref := range strings.Fields(h.gatewayKitPart().file(t, "/etc/mitstack-gateway/images.txt").Content) {
 		record("mirror", ref)
 	}
+	record("gateway-label", h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList])
 	builder := decodeCloudConfig(t, h.cloud.UserData[h.byRole(controlplane.RoleBuilder)[0].ID])
 	for _, f := range builder.WriteFiles {
 		record("builder-file", f.Path, f.Permissions, f.Encoding)

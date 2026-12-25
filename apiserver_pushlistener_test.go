@@ -4,6 +4,7 @@
 package talosclusterkit
 
 import (
+	"context"
 	"fmt"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -66,6 +68,12 @@ func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOth
 	server.admin(t, nil, "annotate", "applications.argoproj.io", "asked", "argocd.argoproj.io/refresh-", "-n", "argocd")
 	out, err = server.patchApplication(t, "asked", normalRefresh)
 	require.NoError(t, err, "a refresh once Argo CD took the last one off printed:\n%s", out)
+	listed, err := report.KubectlCluster{Run: func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		out, err := server.asIn(t, "mitstack-node", listenerAccount, nil, append([]string{name}, args...)...)
+		return []byte(out), err
+	}}.Applications(t.Context())
+	require.NoError(t, err, "the listener's own list of the Applications")
+	assert.Equal(t, map[string][]string{"refused": {"https://github.com/acme/cluster"}}, listed, "the one that awaits no refresh yet")
 
 	t.Run("an Application that holds no annotation yet", func(t *testing.T) {
 		server.createApplication(t, map[string]any{"name": "fresh", "namespace": "argocd"})

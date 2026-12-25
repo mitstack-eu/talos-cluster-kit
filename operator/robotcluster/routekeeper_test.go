@@ -4,6 +4,7 @@ package robotcluster_test
 // certificate its own cluster reports, and one that clears it takes both out again.
 
 import (
+	"encoding/base64"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,6 +51,7 @@ func TestRouteKeeper_RunsWhereTheRequestSetsItWithTheTokenSealedToTheClustersOwn
 			assert.False(t, holds(e, autoscalerFile), "the cluster repository carries no autoscaler")
 			for path, content := range e.GitHub.RepoFiles(e.Repo()) {
 				assert.NotContains(t, content, e.HetznerToken, "%s carries the token in the clear", path)
+				assert.NotContains(t, content, base64.StdEncoding.EncodeToString([]byte(e.HetznerToken)), "%s carries the token as a Secret's data", path)
 			}
 			said := e.Observe().StatusDetail
 			assert.Contains(t, said, saysRouteKeeper, "the status")

@@ -1105,6 +1105,36 @@ func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsR
 	assert.Empty(t, refused, "a pod the kit renders would stop at its next restart")
 }
 
+// The pod policies skip these jobs' namespace, so no refusal would show a right one of them gained.
+func TestManifests_TheSnapshotJobsMeetTheRestrictedLevelThoughThePodPoliciesSkipTheirNamespace(t *testing.T) {
+	jobs := map[string]renderedPod{}
+	for _, pod := range renderedPods(t) {
+		if pod.kind == "CronJob" && (pod.workload == components.EtcdSnapshotJob || pod.workload == components.OpenBaoSnapshotJob) {
+			jobs[pod.workload] = pod
+		}
+	}
+	require.ElementsMatch(t, []string{components.EtcdSnapshotJob, components.OpenBaoSnapshotJob}, slices.Collect(maps.Keys(jobs)), "the snapshot jobs the kit renders")
+
+	for name, job := range jobs {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, policySkips(t, podPolicy(t, privilegedPodPolicy)), job.namespace)
+
+			for _, shared := range []string{"hostNetwork", "hostPID", "hostIPC"} {
+				assert.NotContains(t, job.spec, shared, "what it shares with its server")
+			}
+			ofPod := testutil.Field(t, job.spec, "securityContext").(map[string]any)
+			assert.Equal(t, []any{true, 65532, map[string]any{"type": "RuntimeDefault"}}, []any{ofPod["runAsNonRoot"], ofPod["runAsUser"], ofPod["seccompProfile"]})
+			assert.NotContains(t, fmt.Sprint(job.spec["volumes"]), "hostPath", "a volume the restricted level refuses")
+			lease := testutil.Field(t, job.spec, "initContainers").([]any)
+			require.NotEmpty(t, lease, "the step that leases the bucket's key")
+			for _, container := range slices.Concat(lease, testutil.Field(t, job.spec, "containers").([]any)) {
+				assert.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []any{"ALL"}}},
+					testutil.Field(t, container, "securityContext"), "the rights of its container %v", testutil.Field(t, container, "name"))
+			}
+		})
+	}
+}
+
 const digestPolicy = "mitstack-require-image-digest"
 
 func TestManifests_NoPodOutsideTheNamespacesTheLabelPolicySkipsNamesAnImageWithoutItsDigest(t *testing.T) {
@@ -1653,6 +1683,35 @@ func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testi
 	assert.Equal(t, []any{true, false, map[string]any{"drop": []any{"ALL"}}},
 		[]any{security["runAsNonRoot"], security["allowPrivilegeEscalation"], security["capabilities"]}, "what the restricted level asks of a container")
 	assert.NotContains(t, fmt.Sprint(pod["volumes"]), "hostPath", "a volume the restricted level refuses")
+}
+
+func TestTelemetryCollector_TheClusterCopyGetsFreeRoomBeforeAnAppAndPushesNoPodOffAFullNode(t *testing.T) {
+	docs := testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes)
+	named := testutil.Field(t, testutil.Named(t, docs, "DaemonSet", clusterCopy), "spec", "template", "spec", "priorityClassName").(string)
+
+	class := testutil.Named(t, docs, "PriorityClass", named)
+
+	assert.Equal(t, "Never", class["preemptionPolicy"], "whether the scheduler deletes another pod to make room")
+	assert.Equal(t, 1000000000, class["value"], "the highest priority Kubernetes leaves to others than itself")
+	assert.NotEqual(t, true, class["globalDefault"], "it would give every app's pod this priority")
+	assert.Equal(t, "system-node-critical", testutil.Field(t, testutil.Named(t, docs, "DaemonSet", "mitstack-telemetry-node"), "spec", "template", "spec", "priorityClassName"),
+		"the node copy runs on a full node too, since it alone reads that node's logs")
+}
+
+// Kubernetes' own two priorities let the scheduler delete an app's pod to make room for a part of the cluster.
+func TestManifests_OnlyThePartsNoWorkerServesWithoutMayPushAnAppsPodOffAWorker(t *testing.T) {
+	pushes := map[string]bool{}
+	for _, pod := range renderedPods(t) {
+		class, _ := pod.spec["priorityClassName"].(string)
+		selector, _ := pod.spec["nodeSelector"].(map[string]any)
+		if _, onControlPlane := selector[components.ControlPlaneLabel]; !onControlPlane && strings.HasPrefix(class, "system-") {
+			pushes[pod.workload] = true
+		}
+	}
+
+	assert.ElementsMatch(t, []string{"cilium", "cilium-envoy", "cilium-operator", "istio-cni-node", "ztunnel", "coredns", "mitstack-telemetry-node",
+		"default/local-path-provisioner helperPod.yaml", "hosting/local-path-provisioner helperPod.yaml"}, slices.Collect(maps.Keys(pushes)),
+		"the network, the names, the node's logs and the pod that makes a volume's directory")
 }
 
 func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone(t *testing.T) {

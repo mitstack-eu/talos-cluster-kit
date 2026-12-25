@@ -751,16 +751,17 @@ func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name 
 		func(doc map[string]any) bool { return doc["kind"] == "CiliumNetworkPolicy" })
 	slices.SortStableFunc(docs, func(a, b map[string]any) int { return testutil.SyncWave(t, a) - testutil.SyncWave(t, b) })
 
-	bound := false
+	bound, enforced := false, false
 	for i, doc := range docs {
 		if bound && testutil.SyncWave(t, docs[i-1]) != testutil.SyncWave(t, doc) {
 			s.awaitRefusal(t, wrong)
-			bound = false
+			bound, enforced = false, true
 		}
 		s.admin(t, jsonOf(t, doc), "apply", "-f", "-")
 		bound = bound || doc["kind"] == "ValidatingAdmissionPolicyBinding"
 		applied(doc)
 	}
+	require.True(t, enforced, "a wave after the one that binds the admission policy of %s", name)
 }
 
 // awaitRefusal returns once the policy refuses wrong, tried as a dry run, which changes nothing when it is let through,

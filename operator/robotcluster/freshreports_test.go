@@ -37,6 +37,7 @@ func TestUpgrade_StartsEachGatewayStepWithinAMinuteOnTheReportsItAsksForAndAQuie
 		assert.LessOrEqual(t, turn.Deleted.Sub(turn.Began), time.Minute, "from the removal's start to the deletion in %s", loc)
 		assert.LessOrEqual(t, turn.Created.Sub(turn.Deleted), time.Minute, "from the deletion to the successor in %s", loc)
 		assert.True(t, e.ReportedBetween(serves.Add(-time.Second), serves.Add(30*time.Second)), "no report within 30 seconds of the successor in %s first answering at %s", loc, serves)
+		assert.False(t, next.Before(serves), "the next step began at %s, before the successor in %s served at %s", next, loc, serves)
 		assert.LessOrEqual(t, next.Sub(serves), time.Minute, "from the successor in %s serving to the next step", loc)
 	}
 	e.Reporting = robotclustertest.ReportsOnSchedule

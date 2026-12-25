@@ -413,6 +413,7 @@ func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInsta
 				assert.True(t, slices.ContainsFunc(controlplane.ServersIn(e.ByRole(role), "nbg1"), func(s controlplane.Server) bool { return s.Status == controlplane.ServerRunning }),
 					"%s runs again after the upgrade: %s", name, last.Detail)
 			}
+			assert.Contains(t, e.Observe().StatusDetail, waitsInNbg1, "the instance waits still")
 		})
 	}
 }

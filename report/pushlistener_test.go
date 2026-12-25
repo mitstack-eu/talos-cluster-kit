@@ -423,12 +423,15 @@ func TestPushFollow_RunOpensAStreamAfterEachThatEndsAndAtMostOneInEveryRetry(t *
 	assert.Contains(t, log.String(), "503")
 }
 
-func TestKubectlCluster_ReadsWhatEachApplicationReadsAndAsksForANormalRefreshAlone(t *testing.T) {
+func TestKubectlCluster_ReadsWhatEachApplicationReadsAPageAtATimeAndAsksForANormalRefreshAlone(t *testing.T) {
 	var ran []string
 	cluster := report.KubectlCluster{Run: func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
 		ran = append(ran, strings.Join(append([]string{name}, args...), " "))
-		return []byte(`{"items":[
-			{"metadata":{"name":"one"},"spec":{"source":{"repoURL":"https://github.com/acme/cluster"}}},
+		if !strings.Contains(args[len(args)-1], "continue=") {
+			return []byte(`{"metadata":{"continue":"page/2"},"items":[
+				{"metadata":{"name":"one"},"spec":{"source":{"repoURL":"https://github.com/acme/cluster"}}}]}`), nil
+		}
+		return []byte(`{"metadata":{},"items":[
 			{"metadata":{"name":"many"},"spec":{"sources":[{"repoURL":"https://charts.example.com"},{"repoURL":"https://github.com/acme/shop"}]}},
 			{"metadata":{"name":"asked","annotations":{"argocd.argoproj.io/refresh":"hard"}},"spec":{"source":{"repoURL":"https://github.com/acme/cluster"}}}]}`), nil
 	}}
@@ -440,7 +443,8 @@ func TestKubectlCluster_ReadsWhatEachApplicationReadsAndAsksForANormalRefreshAlo
 	assert.Equal(t, map[string][]string{"one": {"https://github.com/acme/cluster"}, "many": {"https://charts.example.com", "https://github.com/acme/shop"}},
 		repositories, "an Application already asked for a refresh is left out")
 	assert.Equal(t, []string{
-		"kubectl get applications.argoproj.io --namespace argocd --output json",
+		"kubectl get --raw /apis/argoproj.io/v1alpha1/namespaces/argocd/applications?limit=100",
+		"kubectl get --raw /apis/argoproj.io/v1alpha1/namespaces/argocd/applications?continue=page%2F2&limit=100",
 		"kubectl annotate applications.argoproj.io many argocd.argoproj.io/refresh=normal --namespace argocd --field-manager mitstack-push-listener",
 		"kubectl annotate applications.argoproj.io one argocd.argoproj.io/refresh=normal --namespace argocd --field-manager mitstack-push-listener",
 	}, ran)

@@ -67,7 +67,7 @@ func startMeshNodes(t *testing.T, workerZones ...string) *meshNodes {
 	// The grace a node's heartbeat gets outlasts the check, since no node renews its lease and a lost node is marked so.
 	m.run(t, "kube-controller-manager", talosImage(t, "registry.k8s.io/kube-controller-manager"), "--entrypoint", "/usr/local/bin/kube-controller-manager", "--",
 		"--kubeconfig=/keys/admin.kubeconfig", "--leader-elect=false", "--node-monitor-grace-period=1h",
-		"--controllers=deployment-controller,replicaset-controller,statefulset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller,serviceaccount-controller")
+		"--controllers=deployment-controller,replicaset-controller,statefulset-controller,daemonset-controller,disruption-controller,node-lifecycle-controller,taint-eviction-controller,serviceaccount-controller")
 	m.run(t, "kubelet", m.toolsImage, "-e", "KUBECONFIG=/keys/admin.kubeconfig", "-v", m.stopped+":/stopped:ro", "--entrypoint", "bash", "--",
 		"-c", fakeKubelet)
 
@@ -146,13 +146,16 @@ func (m *meshNodes) applyIstiod(t *testing.T, workerZones ...string) {
 	m.applyPods(t, testutil.Documents(t, testutil.Manifest(t, "istiod", set.Served).Bytes))
 }
 
-// applyPods applies the Deployments and StatefulSets in docs, their service accounts and disruption budgets, and the
-// namespaces these live in.
+// applyPods applies the Deployments, StatefulSets and DaemonSets in docs, their priorities, service accounts and
+// disruption budgets, and the namespaces these live in.
 func (m *meshNodes) applyPods(t *testing.T, docs []map[string]any) {
 	t.Helper()
 	var namespaces, pods []any
 	for _, doc := range docs {
-		if !slices.Contains([]string{"ServiceAccount", "Deployment", "StatefulSet", "PodDisruptionBudget"}, doc["kind"].(string)) {
+		if doc["kind"] == "PriorityClass" {
+			pods = append(pods, doc)
+		}
+		if !slices.Contains([]string{"ServiceAccount", "Deployment", "StatefulSet", "DaemonSet", "PodDisruptionBudget"}, doc["kind"].(string)) {
 			continue
 		}
 		namespaces = append(namespaces, map[string]any{"apiVersion": "v1", "kind": "Namespace",
@@ -399,12 +402,37 @@ func TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorke
 	m.await(t, func() bool { return m.serveApart(t, three, all, nil) }, "three instances of each controller, one per zone, once worker-3 has room")
 }
 
-func TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsks(t *testing.T) {
+func TestAPIServer_TheCollectorsClusterCopyWaitsForRoomOnAFullNodeAndLeavesTheAppThatFillsItRunning(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "nbg1")
+	m.applyPods(t, []map[string]any{{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "web", "namespace": "app-shop"}}})
+	m.admin(t, []byte(`{apiVersion: v1, kind: Pod, metadata: {name: web, namespace: app-shop}, spec: {serviceAccountName: web,
+ nodeSelector: {kubernetes.io/hostname: worker-1}, containers: [{name: web, image: registry.example/app, resources: {requests: {cpu: "4"}}}]}}`), "create", "-f", "-")
+	app := func() []podCopy { return m.pods(t, "-n", "app-shop") }
+	m.await(t, func() bool { return len(servingOn(app())) == 1 }, "the app that takes the whole of worker-1")
+	before := app()
+	docs := testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes)
+	copies := func() []podCopy { return m.pods(t, "-n", components.TelemetryNamespace) }
+
+	m.applyPods(t, slices.DeleteFunc(docs, func(doc map[string]any) bool {
+		namespace, _ := testutil.Field(t, doc, "metadata", "namespace").(string)
+		return namespace == "kube-system"
+	}))
+
+	m.await(t, func() bool {
+		return len(servingOn(copies())) == 5 && slices.ContainsFunc(copies(), func(c podCopy) bool { return c.unschedulable })
+	}, "an instance on each of the five nodes with room, and one the scheduler found none for")
+	assert.Equal(t, before, app(), "the app's own pod")
+	m.admin(t, nil, "delete", "pod", "web", "-n", "app-shop", "--grace-period=0", "--force")
+	m.await(t, func() bool { return len(servingOn(copies())) == 6 }, "the waiting instance once worker-1 has room")
+}
+
+func TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsksAndNamesEachNodeTooFullForTheCollector(t *testing.T) {
 	m := &meshNodes{apiServer: startAPIServer(t)}
 	m.applyIstiod(t, "fsn1", "nbg1")
 	controlPlane := meshNode("cp-1", map[string]string{components.ZoneLabel: "ash"}, []map[string]any{{"key": components.ControlPlaneLabel, "effect": "NoSchedule"}})
 	nodes := []any{controlPlane, meshNode("burst-1", map[string]string{components.BurstLabel: components.BurstValue, components.ZoneLabel: "nbg1"}, nil)}
-	for name, zone := range map[string]string{"serves": "fsn1", "short-of-cpu": "nbg1", "short-of-memory": "nbg1", "free": "hel1", "off": "hel1"} {
+	for name, zone := range map[string]string{"serves": "fsn1", "short-of-cpu": "nbg1", "short-of-memory": "nbg1", "free": "hel1", "off": "hel1",
+		"full": "hel1", "full-beside-a-copy": "hel1"} {
 		nodes = append(nodes, meshNode(name, map[string]string{components.ZoneLabel: zone}, nil))
 	}
 	pod := func(name, node string, labels map[string]string, containers, initContainers []any) any {
@@ -423,23 +451,50 @@ func TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLoc
 		pod("app", "short-of-cpu", nil, []any{asks("app", "", "3500m", "1Gi")}, []any{asks("sidecar", "Always", "0.2", "128Mi")}),
 		pod("database", "short-of-memory", nil, []any{asks("app", "", "1", "1Gi")}, []any{asks("first", "", "100m", "15Gi")}),
 		pod("done", "free", nil, []any{asks("app", "", "4", "16Gi")}, nil),
+		pod("search", "full", nil, []any{asks("app", "", "3990m", "1Gi")}, nil),
+		pod("cache", "full-beside-a-copy", nil, []any{asks("app", "", "4", "1Gi")}, nil),
+		pod("queue", "burst-1", nil, []any{asks("app", "", "1", "16320Mi")}, nil),
 		pod("web", "free", nil, []any{asks("app", "", "1", "1073741824")}, nil))}), "create", "-f", "-")
 	for _, node := range nodes {
 		m.setReady(t, testutil.Field(t, node, "metadata", "name").(string), "True")
 	}
 	// The API server taints each new node not-ready, and the node controller this server lacks lifts that once it is.
-	m.admin(t, nil, "taint", "nodes", "cp-1", "burst-1", "serves", "short-of-cpu", "short-of-memory", "free", "node.kubernetes.io/not-ready-")
+	m.admin(t, nil, "taint", "nodes", "cp-1", "burst-1", "serves", "short-of-cpu", "short-of-memory", "free", "full", "full-beside-a-copy", "node.kubernetes.io/not-ready-")
 	m.admin(t, nil, "patch", "pod/done", "-n", istioSystem, "--subresource=status", "-p", `{"status":{"phase":"Succeeded"}}`)
 	m.reader(t, istioSystem)
+	check := func() string {
+		out, err := m.asIn(t, istioSystem, "reader", []string{"--read-only", "--tmpfs", "/tmp"}, "bash", "-euo", "pipefail", "-c",
+			readmeCommands(t, "### What to check before a running cluster takes its third instances"))
+		require.NoError(t, err, out)
+		return out
+	}
+	locations := "ash: no Ready node here takes istiod\n" +
+		"fsn1: serves has 3500m CPU and 14336 MiB of memory free, and istiod already runs in this location\n" +
+		"hel1: free has 3000m CPU and 15360 MiB of memory free, and istiod's 500m and 2048 MiB fit\n" +
+		"nbg1: short-of-cpu has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 2048 MiB do not fit\n"
 
-	out, err := m.asIn(t, istioSystem, "reader", []string{"--read-only", "--tmpfs", "/tmp"}, "bash", "-euo", "pipefail", "-c",
-		readmeCommands(t, "### What to check before a running cluster takes its third instances"))
+	assert.Equal(t, locations, check(), "a cluster that exports no telemetry")
 
-	require.NoError(t, err, out)
-	assert.Equal(t, "ash: no Ready node here takes istiod\n"+
-		"fsn1: serves has 3500m CPU and 14336 MiB of memory free, and istiod already runs in this location\n"+
-		"hel1: free has 3000m CPU and 15360 MiB of memory free, and istiod's 500m and 2048 MiB fit\n"+
-		"nbg1: short-of-cpu has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 2048 MiB do not fit\n", out)
+	docs := testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes)
+	var copies []any
+	for workload, node := range map[string]string{"mitstack-telemetry-node": "serves", clusterCopy: "full-beside-a-copy"} {
+		set := testutil.Named(t, docs, "DaemonSet", workload)
+		namespace := testutil.Field(t, set, "metadata", "namespace")
+		if namespace != "kube-system" {
+			m.admin(t, nil, "create", "namespace", namespace.(string))
+		}
+		m.admin(t, nil, "create", "serviceaccount", "reads", "-n", namespace.(string))
+		one := pod("reads", node, testutil.Labels(t, set, "spec", "template", "metadata", "labels"), []any{asks("reads", "", "0", "0")}, nil)
+		one.(map[string]any)["metadata"].(map[string]any)["namespace"] = namespace
+		one.(map[string]any)["spec"].(map[string]any)["serviceAccountName"] = "reads"
+		copies = append(copies, one)
+	}
+	m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": copies}), "create", "-f", "-")
+	asked := testutil.Field(t, testutil.Named(t, docs, "DaemonSet", clusterCopy), "spec", "template", "spec", "containers", "0", "resources", "requests").(map[string]any)
+	needs := fmt.Sprintf("%v and %v MiB", asked["cpu"], strings.TrimSuffix(asked["memory"].(string), "Mi"))
+
+	assert.Equal(t, locations+"burst-1: 3000m CPU and 64 MiB of memory free, and the telemetry Collector's "+needs+" do not fit\n"+
+		"full: 10m CPU and 15360 MiB of memory free, and the telemetry Collector's "+needs+" do not fit\n", check(), "a cluster that exports its telemetry")
 }
 
 func TestAPIServer_ARolloutOfHarborEndsWithOneInstanceOfEachPartInEachOfThreeZones(t *testing.T) {
@@ -499,6 +554,7 @@ func TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideThe
 			}
 		}
 	}
+	require.Len(t, docs, len(asked), "the Deployments that roll out")
 
 	m.admin(t, nil, "cordon", "worker-2")
 	m.applyPods(t, docs)

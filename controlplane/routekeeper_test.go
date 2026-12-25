@@ -68,8 +68,8 @@ func TestRelease_TheRouteKeeperAddsItsOwnAccountAndTheControllersToTheReadersOfI
 			assert.True(t, plane.SealsCloudToken(), "the plane seals the token its route keeper reads")
 			assert.Contains(t, string(testutil.Manifest(t, "mitstack-node-report", release.Components).Bytes), "READ_SEALING_CERTIFICATE",
 				"the node report reads the certificate the token is sealed to")
-			for _, m := range release.Components {
-				assert.NotContains(t, string(m.Bytes), "kind: Secret\nmetadata:\n  name: "+components.AutoscalerSecret, "%s carries the token's Secret unsealed", m.Name)
+			for _, secret := range testutil.Kind(docs, "Secret") {
+				assert.NotEqual(t, components.AutoscalerSecret, testutil.Field(t, secret, "metadata", "name"), "the token's Secret, unsealed")
 			}
 		})
 	}

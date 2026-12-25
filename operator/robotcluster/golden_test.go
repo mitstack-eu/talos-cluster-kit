@@ -131,16 +131,17 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 	}
 }
 
-func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallAndListLabelItsGoldenRecords(t *testing.T) {
+// controlplane's golden of the default cluster records the whole label, under a tools image no release replaces.
+func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallItsGoldenRecordsUnderALabelThatNamesItsListAlone(t *testing.T) {
 	t.Parallel()
 	e, gw := settledGateway(t)
 	cloudConfig := robotclustertest.GatewayCloudConfig(t, e.Cloud.UserData[gw.ID])
 
 	var golden strings.Builder
-	section(&golden, "gateway list label", []string{gw.Labels[controlplane.KeyGatewayList]})
 	section(&golden, "gateway /etc/nftables.conf", []string{writtenFile(t, cloudConfig, "/etc/nftables.conf")})
 
 	testutil.Golden(t, "testdata/cloud-only-gateway.golden", []byte(golden.String()))
+	assert.Regexp(t, "^[a-z2-7]{52}$", gw.Labels[controlplane.KeyGatewayList], "a digest without the mark of a gateway that knows several load balancers")
 }
 
 func settledGateway(t *testing.T, opts ...robotclustertest.Option) (*robotclustertest.Env, controlplane.Server) {

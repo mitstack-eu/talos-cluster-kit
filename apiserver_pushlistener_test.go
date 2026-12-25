@@ -143,12 +143,13 @@ func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOth
 	require.NoError(t, err, "minting its own token printed:\n%s", out)
 }
 
-func TestAPIServer_ThePushListenersManifestSyncedWaveByWaveAsArgoCDDoesLetsNoSpecChangeThroughOnceItsRoleLands(t *testing.T) {
+func TestAPIServer_ThePushListenersManifestSyncedWaveByWaveWithItsPolicyEnforcedFirstLetsNoSpecChangeThroughOnceItsRoleLands(t *testing.T) {
 	release := jobsRelease(t)
 	server := argoServer(t, renderedOf(t, release, "mitstack-cluster-tokens"), "cluster")
+	wrong := wrongPatch{account: listenerAccount, namespace: "argocd", object: "applications.argoproj.io/cluster", body: specChange, refusal: listenerPolicy}
 	landed := false
 
-	server.syncWaves(t, release, "mitstack-push-listener", func(doc map[string]any) {
+	server.syncWaves(t, release, "mitstack-push-listener", wrong, func(doc map[string]any) {
 		if landed = landed || doc["kind"] == "Role" && testutil.Field(t, doc, "metadata", "namespace") == "argocd"; !landed {
 			return
 		}

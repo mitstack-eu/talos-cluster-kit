@@ -732,27 +732,49 @@ func envVariable(t *testing.T, env any, namespace string) string {
 	return name + "=" + fmt.Sprint(testutil.Field(t, env, "value"))
 }
 
-// argoCDWaveDelay is how long Argo CD waits after each sync wave but the last while no setting changes it, as
-// delayBetweenSyncWaves in its controller/sync.go states.
-const argoCDWaveDelay = 2 * time.Second
+// wrongPatch is a merge patch that an admission policy refuses a service account of mitstack-node.
+type wrongPatch struct {
+	account, namespace string
+	object             string // as kubectl's type/name
+	body               string
+	refusal            string // a part of the refusal that names the policy
+}
 
-// syncWaves applies the named manifest of release wave by wave with Argo CD's wait between two waves, without the
-// CiliumNetworkPolicy, whose type the bare API server lacks, and calls applied after each object.
-func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, applied func(doc map[string]any)) {
+// syncWaves applies the named manifest of release in the order of its sync waves, without the CiliumNetworkPolicy, whose
+// type the bare API server lacks, calls applied after each object, and starts the wave after one that binds an admission
+// policy once the API server enforces that policy on wrong.
+func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, wrong wrongPatch, applied func(doc map[string]any)) {
 	t.Helper()
 	params := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes), "ConfigMap", "argocd-cmd-params-cm")
-	require.NotContains(t, params["data"], "controller.sync.wave.delay.seconds", "the kit leaves Argo CD's wait between waves at its default")
+	require.NotContains(t, params["data"], "controller.sync.wave.delay.seconds", "the README counts on Argo CD's default wait between waves")
 	docs := slices.DeleteFunc(testutil.Documents(t, testutil.Manifest(t, name, release).Bytes),
 		func(doc map[string]any) bool { return doc["kind"] == "CiliumNetworkPolicy" })
 	slices.SortStableFunc(docs, func(a, b map[string]any) int { return testutil.SyncWave(t, a) - testutil.SyncWave(t, b) })
 
+	bound := false
 	for i, doc := range docs {
-		if i > 0 && testutil.SyncWave(t, docs[i-1]) != testutil.SyncWave(t, doc) {
-			time.Sleep(argoCDWaveDelay)
+		if bound && testutil.SyncWave(t, docs[i-1]) != testutil.SyncWave(t, doc) {
+			s.awaitRefusal(t, wrong)
+			bound = false
 		}
 		s.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+		bound = bound || doc["kind"] == "ValidatingAdmissionPolicyBinding"
 		applied(doc)
 	}
+}
+
+// awaitRefusal returns once the policy refuses wrong, tried as a dry run, which changes nothing when it is let through,
+// under the account's name in the group system:masters, so that RBAC allows it and only the policy can refuse it.
+func (s *apiServer) awaitRefusal(t *testing.T, wrong wrongPatch) {
+	t.Helper()
+	started := time.Now()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		out, err := s.adminCommand(nil, "patch", wrong.object, "-n", wrong.namespace, "--type", "merge", "-p", wrong.body, "--dry-run=server",
+			"--as", "system:serviceaccount:mitstack-node:"+wrong.account, "--as-group", "system:masters").CombinedOutput()
+		waited := time.Since(started).Round(time.Millisecond)
+		assert.Error(c, err, "%s after its policy was bound, the patch %s of %s by %s printed:\n%s", waited, wrong.body, wrong.object, wrong.account, out)
+		assert.Contains(c, string(out), wrong.refusal, "the admission policy's refusal, %s after it was bound", waited)
+	}, 30*time.Second, time.Second)
 }
 
 // builtInObjects are the objects of rendered in a built-in API group, in Talos's order, which leaves out each kind whose

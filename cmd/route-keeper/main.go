@@ -4,9 +4,9 @@
 // Usage: route-keeper --selector <labels> --gateways <address>[,<address>...]
 //
 // It runs until it is told to stop, logging each change it makes and each new failure it meets, and exits 2 on a wrong
-// argument and 1 outside a cluster. It moves the route once three passes in a row find the route's gateway failing,
-// through a gateway that answers, holding the Lease the cluster's keepers share. It exists because a cluster that lost
-// the gateway its default route names cannot reach Hetzner over that route to move it.
+// argument and 1 outside a cluster. It moves the route once three passes in a row find the route's gateway failing, and
+// adds a missing one, through a gateway that answers, holding the Lease the cluster's keepers share. It exists because a
+// cluster that lost the gateway its default route names cannot reach Hetzner over that route to move it.
 package main
 
 import (

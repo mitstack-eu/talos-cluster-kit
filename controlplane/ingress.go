@@ -214,8 +214,8 @@ func (st State) openIngressLocations() []string {
 }
 
 // IngressAddresses is the one source of the public addresses visitors reach the cluster at, each under its location: the
-// first location's always, empty while the state holds none, and another's once its load balancer is open. One whose
-// public interface is off keeps the address Hetzner returns for it, since visitors' DNS still names it.
+// first location's always, empty while the state holds none, and another's once its load balancer is open, both also
+// while the public interface is off, since visitors' DNS still names the address.
 func (st State) IngressAddresses() map[string]string {
 	out := map[string]string{}
 	for _, loc := range st.openIngressLocations() {

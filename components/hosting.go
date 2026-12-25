@@ -273,7 +273,7 @@ func onePublishable(addresses []netip.Addr) (netip.Addr, error) {
 	return addresses[0], nil
 }
 
-// JoinAddresses lists addresses with a comma and a space between them.
+// JoinAddresses lists addresses as every message a person reads does.
 func JoinAddresses(addresses []netip.Addr) string {
 	named := make([]string, len(addresses))
 	for i, address := range addresses {

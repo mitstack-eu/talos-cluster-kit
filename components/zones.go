@@ -200,7 +200,7 @@ func placesOf(docs []string, declares func(doc string) bool) []int {
 }
 
 // spread is manifest with each Deployment and StatefulSet of m rewritten for a cluster of zones, every other document as
-// it was, and a disruption budget for each at the end, beside those that run one copy in each zone.
+// it was, and at the end a disruption budget for each that brings none, beside those that run one copy in each zone.
 func (m spreadManifest) spread(manifest []byte, zones []string) ([]byte, []ZoneSpread, error) {
 	if m.prepare != nil {
 		var err error
@@ -264,7 +264,7 @@ func documentIn(docs []string, places []int, kind, name string) (int, *yaml.Node
 	return 0, nil, fmt.Errorf("the manifest holds no %s %s", kind, name)
 }
 
-// spread sets the copies, the rollout and the placement of the Deployment built, decoded as root, over zones zones, and
+// spread sets the copies, the rollout and the placement of the workload built, decoded as root, over zones zones, and
 // returns how many copies it runs and its disruption budget.
 func (d spreadDeployment) spread(built deployment, root *yaml.Node, zones int) (copies int, budget []byte, err error) {
 	if len(built.Spec.Selector) == 0 {

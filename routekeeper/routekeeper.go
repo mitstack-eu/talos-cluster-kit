@@ -29,8 +29,8 @@ type Cloud interface {
 	controlplane.RouteAPI
 }
 
-// Keeper moves the default route of the one network Selector finds only once its gateway stops answering, and then only
-// to one of Gateways.
+// Keeper sets the default route of the one network Selector finds only once it is missing or its gateway stops answering,
+// and then only to one of Gateways.
 type Keeper struct {
 	Selector string
 	Gateways []netip.Addr

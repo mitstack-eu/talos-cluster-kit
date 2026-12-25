@@ -171,7 +171,8 @@ func oneShotJobs() (map[string][]byte, error) {
 			return etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: hostname, ToolsImage: tools.Image, Report: read, StepStart: now, Guard: allowed})
 		},
 		"noderollout/job.yaml": func() ([]byte, error) {
-			return noderollout.Job(noderollout.Rollout{ToolsImage: tools.Image, Zone: location, Nodes: 1, Report: read, StepStart: now, Guard: allowed})
+			return noderollout.Job(noderollout.Rollout{ToolsImage: tools.Image, Zone: location, Nodes: 1, Report: read, StepStart: now, Guard: allowed,
+				APINodes: []netip.Addr{netip.MustParseAddr(controlplane.NodeAddresses[location])}})
 		},
 		"workerimage/job.yaml": func() ([]byte, error) {
 			return workerimage.Job(workerimage.Build{ToolsImage: tools.Image, Fingerprint: fingerprint, Profile: profile, Order: order})

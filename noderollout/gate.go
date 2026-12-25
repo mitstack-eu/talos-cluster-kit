@@ -1,8 +1,5 @@
 package noderollout
 
-// The gate after a zone holds the next zone until what served as the zone started serves again, but for an instance that
-// waits for a location with no worker.
-
 import (
 	"bytes"
 	"cmp"
@@ -125,7 +122,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 }
 
 // Gate names the first of its etcd, OpenBao and Application checks that read fails after the zone b was recorded for,
-// and is empty once all that served then serves again, but for an instance that waits for a location with no worker.
+// and is empty once all that served then serves again, but for an instance of a component that does not vote, which may
+// wait for a location with no worker unless this zone's rollout took that worker.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {

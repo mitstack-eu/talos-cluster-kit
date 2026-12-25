@@ -51,8 +51,8 @@ type Manifest struct {
 	LiveFields []LiveField
 	// Votes is whether the component's instances elect the one that writes, so none may stop while another is away.
 	Votes bool
-	// Spread is each Deployment and StatefulSet of Bytes the release runs as one instance in each zone of the nodes apps
-	// may use.
+	// Spread is each Deployment and StatefulSet of Bytes that runs one instance in each zone and that the gate between
+	// zones may find waiting for one.
 	Spread []ZoneSpread
 }
 

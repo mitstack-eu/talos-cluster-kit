@@ -19,7 +19,8 @@ const (
 )
 
 // awaitedLocations is, by component, the location with no worker that one of its three instances waits for, of each
-// component of release that serves from its other two locations and is held up by nothing else read tells of.
+// component of release that does not vote, serves from its other two locations and is held up by nothing else read
+// tells of.
 func awaitedLocations(release []components.Manifest, read report.Read) (map[string]string, error) {
 	empty, err := emptyLocations(release, read)
 	if err != nil || len(empty) == 0 {
@@ -48,8 +49,8 @@ func awaitedLocations(release []components.Manifest, read report.Read) (map[stri
 	return awaited, nil
 }
 
-// emptyLocations is each location release runs an instance in that has no serving worker, and none while a worker names
-// no zone, since it may stand in any of them.
+// emptyLocations is each location release runs an instance in that has no serving worker, and none while a serving worker
+// names no zone, since it may stand in any of them.
 func emptyLocations(release []components.Manifest, read report.Read) ([]string, error) {
 	nodes, err := read.NodeVersions()
 	if err != nil {

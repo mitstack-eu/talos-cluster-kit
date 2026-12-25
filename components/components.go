@@ -44,6 +44,9 @@ type Manifest struct {
 	Name  string
 	Path  string
 	Bytes []byte
+	// Hooks are the Argo CD hooks the cluster repository carries beside Bytes, kept apart since Talos would apply each
+	// of them as a plain object.
+	Hooks []byte
 	// LiveFields are the fields of Bytes that a writer in the cluster keeps once Argo CD has created their object.
 	LiveFields []LiveField
 }

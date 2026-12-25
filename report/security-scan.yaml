@@ -166,6 +166,9 @@ spec:
             - key: node.kubernetes.io/unschedulable
               operator: Exists
               effect: NoSchedule
+          securityContext:
+            seccompProfile:
+              type: RuntimeDefault
           initContainers:
             - name: processes
               image: {{ .Image }}

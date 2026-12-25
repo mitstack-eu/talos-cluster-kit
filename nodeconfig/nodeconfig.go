@@ -47,9 +47,6 @@ type Cluster struct {
 	APIAddresses []netip.Addr
 	Gateways     []netip.Addr
 	GatewayCA    []byte
-	// ForwardsLogs has Talos send each service's lines and the kernel's to the telemetry Collector's host copy on the
-	// node's loopback, which runs on a cluster that exports telemetry.
-	ForwardsLogs bool
 	// VerifiesKubelets has each control-plane node's API server verify a kubelet's serving certificate against the
 	// cluster's authority, and annotate the node with VerifiesKubeletsAnnotation.
 	VerifiesKubelets bool
@@ -135,7 +132,7 @@ func (c Cluster) render(role machine.Type, n Node) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("assemble the configuration of cluster %s: %w", c.Name, err)
 	}
-	if _, err := cfg.Validate(imageMode{}); err != nil {
+	if _, err := cfg.ValidateAsClient(imageMode{}); err != nil {
 		return nil, fmt.Errorf("validate the configuration of cluster %s: %w", c.Name, err)
 	}
 	return cfg.EncodeBytes(encoder.WithComments(encoder.CommentsDisabled))

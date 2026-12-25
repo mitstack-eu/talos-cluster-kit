@@ -65,9 +65,7 @@ func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
 // release is the release of the harness's plane under a gateway CA of its own.
 func (h *harness) release() rollout.Release {
 	h.t.Helper()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(h.t, err)
-	return h.releaseOf(plane)
+	return h.releaseOf(h.gatewayPlane(h.t))
 }
 
 func traefikArgs(t *testing.T, release rollout.Release) []string {
@@ -112,8 +110,7 @@ func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNe
 	const replacement = "192.0.2.77"
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	built := h.loadBalancer(controlplane.RoleIngress)
 	outputAddress := func() string {
 		outputs, _ := plane.Outputs(h.read())
@@ -156,8 +153,7 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, hosting)
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			release, err := plane.Release(tc.state(h))
 
@@ -221,8 +217,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			require.NoError(t, err)
 			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).PublicIPv4)})
@@ -283,14 +278,12 @@ func TestRelease_RefusesAPlaneThatCannotRenderTheBuildsOwnManifests(t *testing.T
 	}{
 		{"a plane without the gateway CA", nil, func(h *harness) controlplane.Plane { return h.plane }, "gateway CA"},
 		{"a plane that hosts no platform and names no address for the cluster repository", nil, func(h *harness) controlplane.Plane {
-			p, err := h.plane.WithGatewayCA()
-			require.NoError(h.t, err)
+			p := h.gatewayPlane(h.t)
 			p.RepoURL = ""
 			return p
 		}, "repository"},
 		{"a hosting plane that names no cluster repository", []func(*harness){hosting}, func(h *harness) controlplane.Plane {
-			p, err := h.plane.WithGatewayCA()
-			require.NoError(h.t, err)
+			p := h.gatewayPlane(h.t)
 			hosted := *p.Hosting
 			hosted.Repository = ""
 			p.Hosting = &hosted
@@ -332,8 +325,7 @@ func labelsOf(object map[string]any) map[string]any {
 func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachContainerWithFallbackToLogsOnError(t *testing.T) {
 	h := newHarness(t, hosting, telemetry)
 	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 	require.NoError(t, err)
 	builder := plane
@@ -485,8 +477,7 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 func TestRelease_AClusterRequiringNoOTLPBackendCarriesNoTelemetryCollectorAndNoExportEndpoint(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 	require.NoError(t, err)
 
@@ -512,8 +503,7 @@ func TestRelease_ANewAndARunningClusterCarryTheKubeletServingCertificateApprover
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			release, releaseErr := plane.Release(h.read())
@@ -536,7 +526,7 @@ func TestPlane_DaemonSetPodsAreThePodsOfEachDaemonSetTheClusterRunsWithWhatEachA
 		want    []string
 	}{
 		{"a cluster requiring no OTLP backend", nil, everyCluster},
-		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node", "kube-system/mitstack-telemetry-host"})},
+		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)
@@ -567,8 +557,7 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 		{"a cluster requiring none", nil, map[string]string{}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.built()
+			h := builtHarness(t, tc.options...)
 
 			outputs, _ := h.plane.Outputs(h.read())
 
@@ -628,10 +617,8 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			nil, func(*harness) []controlplane.Server { return nil }, components.Default(), controlplane.Locations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			h := builtHarness(t, tc.opts...)
+			plane := h.gatewayPlane(t)
 			workers := tc.pool(h)
 			locations := map[string]bool{}
 			for _, w := range workers {
@@ -655,10 +642,8 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 }
 
 func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControllerOnlyWhileTheWorkerOutsideHetznerCloudIsAwaited(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	h := builtHarness(t, appsOnWorkers)
+	plane := h.gatewayPlane(t)
 	kept, err := components.Default().KeepOffControlPlane()
 	require.NoError(t, err)
 	_, controller, err := components.Default().SealedSecretsOnControlPlane()
@@ -682,10 +667,8 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 }
 
 func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	h := builtHarness(t, appsOnWorkers)
+	plane := h.gatewayPlane(t)
 	h.poolWorkers(1, "fsn1")
 	inOne := h.releaseOf(plane)
 
@@ -734,8 +717,7 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 			} else {
 				h.built()
 			}
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 			tc.pool(h)
 			set := components.Default()
 			if h.plane.Hosting != nil {
@@ -753,8 +735,7 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayTake(t *testing.T) {
 	h := newHarness(t, appsOnCloudPool)
 	h.builtOnCloudPool()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	withOne := h.releaseOf(plane)
 
 	h.poolWorkers(2, "fsn1", "nbg1")
@@ -767,10 +748,8 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 }
 
 func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	h := builtHarness(t, appsOnWorkers)
+	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(1, "fsn1")
 	h.cloud.Servers[workers[0].ID].Status = controlplane.ServerOff
 
@@ -781,10 +760,8 @@ func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T)
 }
 
 func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
-	h := newHarness(t, appsOnWorkers)
-	h.built()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	h := builtHarness(t, appsOnWorkers)
+	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
 	require.GreaterOrEqual(t, i, 0, "the Cloud pool's workers %v hold one in nbg1", workers)
@@ -889,8 +866,7 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 
 func TestRelease_APlaneWithoutRunnersCarriesNoRunnerManifestAndTheSameClusterTokensAsWithThem(t *testing.T) {
 	h := newHarness(t)
-	without, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	without := h.gatewayPlane(t)
 	with := without
 	with.Runners = runnerInputs()
 
@@ -908,8 +884,7 @@ func TestRelease_APlaneWithoutRunnersCarriesNoRunnerManifestAndTheSameClusterTok
 
 func TestPlane_TheGatewayListChangesWithTheRunnerImagesAndNotWithoutRunners(t *testing.T) {
 	h := newHarness(t)
-	plain, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plain := h.gatewayPlane(t)
 	digest := func(p controlplane.Plane) string {
 		t.Helper()
 		d, err := p.GatewayListDigest()
@@ -931,8 +906,7 @@ func TestPlane_TheGatewayListChangesWithTheRunnerImagesAndNotWithoutRunners(t *t
 }
 
 func TestPlane_AnUpgradeThatAddsRunnerServicesReplacesEachGatewayAndTheReplacementsMirrorTheControllerRunnerAndDindImages(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	before := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	h.plane.Runners = runnerInputs()
@@ -956,8 +930,7 @@ func (h *harness) forwardRules(gw controlplane.Server) string {
 }
 
 func TestPlane_AnUpgradeThatOpensPort80ReplacesEachGatewayWithOneForwardingItToEveryOutsideAddress(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	before := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
 	require.Contains(t, h.forwardRules(h.gatewayIn(controlplane.GatewayLocation)), " tcp dport { 443 } accept\n")
@@ -974,8 +947,7 @@ func TestPlane_AnUpgradeThatOpensPort80ReplacesEachGatewayWithOneForwardingItToE
 }
 
 func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T) {
-	h := newHarness(t, withReports, func(h *harness) { h.plane.GatewayEgressPorts = []int{80, 443} })
-	h.built()
+	h := builtHarness(t, withReports, func(h *harness) { h.plane.GatewayEgressPorts = []int{80, 443} })
 	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 	h.plane.GatewayEgressPorts = []int{443, 80}
 
@@ -987,8 +959,7 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithTheListsDigest(t *testing.T) {
 	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			digest, err := h.plane.GatewayListDigest()
 			require.NoError(t, err)
 			h.relabelGateways(digest)
@@ -1029,8 +1000,7 @@ func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDro
 	h.withLoadBalancers()
 
 	h.upgrade(func() {})
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	plane := h.gatewayPlane(t)
 	on := h.releaseOf(plane)
 	plane.Harbor = nil
 	off := h.releaseOf(plane)
@@ -1048,8 +1018,7 @@ func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarbor
 		t.Run(fmt.Sprint("Harbor on ", harbor), func(t *testing.T) {
 			h := newHarness(t, opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 
 			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			release, releaseErr := plane.Release(h.read())

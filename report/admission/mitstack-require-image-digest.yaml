@@ -23,6 +23,7 @@ spec:
         image: ghcr.io/mitstack-eu/probe:1.0.0
         securityContext:
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
           capabilities:
             drop: [ALL]
         resources:

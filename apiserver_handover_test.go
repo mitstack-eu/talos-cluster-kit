@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -83,11 +84,16 @@ func (o managedObject) privileged() []string {
 	return names
 }
 
-// ciliumBefore is the Cilium component as kit release v0.53.0 shipped it.
+var ciliumImage = regexp.MustCompile(`(quay\.io/cilium/[a-z-]+):[^"\s]+`)
+
+// ciliumBefore is the Cilium component as kit release v0.53.0 shipped it, moved onto the images the release runs, so its agent differs from the release's only where the handover changes it.
 func ciliumBefore(t *testing.T) components.Manifest {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "v0.53.0", "cilium.yaml"))
 	require.NoError(t, err)
+	for _, ref := range ciliumImage.FindAllSubmatch(testutil.Manifest(t, "cilium", components.Default().Served).Bytes, -1) {
+		data = regexp.MustCompile(regexp.QuoteMeta(string(ref[1]))+`:[^"\s]+`).ReplaceAllLiteral(data, ref[0])
+	}
 	return components.Manifest{Name: "cilium", Path: "cilium/cilium.yaml", Bytes: data}
 }
 

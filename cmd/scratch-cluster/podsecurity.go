@@ -443,7 +443,7 @@ func awaitApplications(ctx context.Context, a *access, head func(context.Context
 			return err
 		}
 		if len(apps.Items) == 0 {
-			return errors.New("Argo CD reads no Application, so nothing on the cluster was judged")
+			return errors.New("no Application of Argo CD is on the cluster, so nothing on it was judged")
 		}
 		want, err := head(ctx)
 		if err != nil {

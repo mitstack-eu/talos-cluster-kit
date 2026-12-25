@@ -1,0 +1,43 @@
+# The scan findings the kit accepts, each matched on its rule and the file it is in. The Go template's gates
+# read this file, one single-line value per key, and each entry is reviewed again before it expires.
+exceptions:
+  - rule: trivy:KSV-0005
+    object: components/cilium/cilium.yaml
+    reason: The Cilium agent loads eBPF programs, which needs SYS_ADMIN, and the capabilities Talos lists for the clean-cilium-state init container include SYS_ADMIN too, at https://docs.siderolabs.com/kubernetes-guides/cni/deploying-cilium
+    proof: https://docs.cilium.io/en/v1.19/operations/system_requirements/
+    expires: "2027-06-01"
+  - rule: trivy:KSV-0005
+    object: components/istio/istio-cni.yaml
+    reason: In ambient mode the CNI agent enters pod network namespaces, which needs SYS_ADMIN.
+    proof: https://github.com/istio/istio/blob/1.32.1/cni/README.md#privileges-required
+    expires: "2027-06-01"
+  - rule: trivy:KSV-0005
+    object: components/istio/ztunnel.yaml
+    reason: ztunnel proxies for the whole node, which needs SYS_ADMIN.
+    proof: https://istio.io/latest/docs/ops/deployment/security-model/#ztunnel
+    expires: "2027-06-01"
+  - rule: trivy:KSV-0041
+    object: components/cert-manager/cert-manager.yaml
+    reason: cert-manager creates, reads and updates Secrets in every namespace by design.
+    proof: https://cert-manager.io/docs/devops-tips/threat-modelling/
+    expires: "2027-06-01"
+  - rule: trivy:KSV-0056
+    object: components/cert-manager/cert-manager.yaml
+    reason: cert-manager creates Pods for HTTP-01 challenges and deploys them with a Service in each Challenge's namespace, as https://cert-manager.io/docs/installation/best-practice/ sets out.
+    proof: https://cert-manager.io/docs/devops-tips/threat-modelling/
+    expires: "2027-06-01"
+  - rule: gitleaks:generic-api-key
+    object: components/harbor/harbor.yaml
+    reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and the Secrets they hash render with no data.
+    proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
+    expires: "2027-06-01"
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: packagecache/npm.go
+    reason: The cache checks a tarball against the strongest digest its integrity names, and against the SHA-1 shasum only when the registry names no integrity, since npm defines shasum as the tarball's SHA-1.
+    proof: https://github.com/npm/registry/blob/main/docs/responses/package-metadata.md#dist
+    expires: "2027-06-01"
+  - rule: semgrep:kit.security.semgrep.go.go-weak-hash
+    object: cmd/scratch-cluster/harbor.go
+    reason: S3's PutBucketTagging takes the Content-MD5 header as the integrity check of its body, and the scratch cluster tags its Harbor bucket through Scaleway's S3 API with it.
+    proof: https://docs.aws.amazon.com/AmazonS3/latest/API/API_PutBucketTagging.html
+    expires: "2027-06-01"

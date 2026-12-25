@@ -1,6 +1,7 @@
 package pools
 
 import (
+	"bytes"
 	_ "embed"
 	"fmt"
 	"strings"
@@ -47,6 +48,19 @@ func IsRemovalPath(path string) bool {
 	return false
 }
 
+// RemovalJobs renders, as one manifest, the Jobs a replacement drains the Cloud worker of key and removes its node with.
+func RemovalJobs(key, hostname string) ([]byte, error) {
+	var jobs [][]byte
+	for _, step := range []string{drainStep, removeNodeStep} {
+		job, err := workerJobSpec{step: step, key: key, hostname: hostname}.render()
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, job)
+	}
+	return bytes.Join(jobs, []byte("\n---\n")), nil
+}
+
 // workerJobSpec is one step's Job for the Cloud worker of key, whose node is hostname.
 type workerJobSpec struct {
 	step, key, hostname string
@@ -56,7 +70,7 @@ type workerJobSpec struct {
 
 func (s workerJobSpec) render() ([]byte, error) {
 	if err := check.DNS1123Label(s.hostname); err != nil {
-		return nil, fmt.Errorf("Cloud worker: %w", err)
+		return nil, fmt.Errorf("the Cloud worker: %w", err)
 	}
 	attempts := removalAttempts
 	if s.step == drainStep {

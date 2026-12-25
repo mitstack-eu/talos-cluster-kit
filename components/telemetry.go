@@ -92,15 +92,11 @@ func keptMetricsPattern() string {
 	return "^(?:" + strings.Join(names, "|") + ")$"
 }
 
-// ServiceLogPort is the port on each node's loopback where the host copy of the Collector takes the lines of each Talos
-// service and of the kernel.
-const ServiceLogPort = 5170
-
 // collectorImage is the pinned opentelemetry-collector-contrib release, by digest.
 var collectorImage = Image{
 	Name:   "docker.io/otel/opentelemetry-collector-contrib",
-	Tag:    "0.163.1",
-	Digest: "sha256:1175b03003053962012f5a231f5567f66a3e8fdb960c7835c0e48f7aa1555806",
+	Tag:    "0.167.0",
+	Digest: "sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0",
 }
 
 // TelemetryExport is the OTLP backend the block requires, as that resource outputs it; the zero export runs no Collector.
@@ -192,13 +188,12 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"DatabaseBackupMetrics": strings.Join(telemetryDatabaseBackupMetrics, "|"),
 		"OTLPService":           telemetryOTLPService,
 		"OTLPPort":              telemetryOTLPPort,
-		"ServiceLogPort":        ServiceLogPort,
 		"Namespace":             TelemetryNamespace,
 		"ClusterCopy":           telemetryClusterCopy,
 		"Backends":              e.clusterCopyBackends(),
 	}
 	sums := map[string]string{}
-	for _, which := range []string{"node", "cluster", "host"} {
+	for _, which := range []string{"node", "cluster"} {
 		config, err := tmpl.Execute(telemetryCollector.Lookup(which+"Config"), data)
 		if err != nil {
 			return nil, err

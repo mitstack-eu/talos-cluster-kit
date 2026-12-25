@@ -579,9 +579,7 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	// As ensure does, a refused or waiting carriage leaves the plane's next step to run before it.
 	due, left, err := c.carriageLeft(ctx)
 	var carried *handler.Refused
-	if err = refusal(err); errors.As(err, &carried) {
-		left = ""
-	} else if err != nil || left != "" {
+	if err = refusal(err); !errors.As(err, &carried) && (err != nil || left != "") {
 		return left, false, "", err
 	}
 	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {

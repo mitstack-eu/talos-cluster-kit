@@ -105,9 +105,19 @@ func (w Workload) sharesAZone() string {
 	if spread["whenUnsatisfiable"] != "DoNotSchedule" || spread["maxSkew"] != 1 {
 		return "no rule keeps its pods apart by zone"
 	}
+	selector, _ := spread["labelSelector"].(map[string]any)
+	counted, _ := selector["matchLabels"].(map[string]any)
+	for label, value := range counted {
+		if w.PodLabels()[label] != value {
+			return fmt.Sprintf("its zone rule counts pods labelled %s: %v, which its own are not", label, value)
+		}
+	}
+	if len(counted) == 0 {
+		return "its zone rule counts no label of its own pods"
+	}
+	// No surge is no help, since a Deployment may start a pod in the second before the one it replaces is told to stop.
 	strategy, _ := w.declared["strategy"].(map[string]any)
-	rolling, _ := strategy["rollingUpdate"].(map[string]any)
-	stopsFirst := w.Kind == "StatefulSet" || strategy["type"] == "Recreate" || rolling["maxSurge"] == 0
+	stopsFirst := w.Kind == "StatefulSet" || strategy["type"] == "Recreate"
 	if keys, _ := spread["matchLabelKeys"].([]any); stopsFirst || slices.Contains(keys, any("pod-template-hash")) {
 		return ""
 	}

@@ -146,7 +146,7 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 	require.NoError(t, err, "the check on a cluster that keeps answering; it said:\n%s", w.said())
 	assert.Equal(t, []string{
 		"disable_public_interface hel1", "enable_public_interface hel1",
-		"detach_from_network api", "attach_to_network api 10.0.0.1",
+		"detach_from_network api", "attach_to_network api 10.0.0.1", "add_target api role=node",
 		"poweroff node-fsn1", "poweron node-fsn1", "poweroff node-nbg1", "poweron node-nbg1", "poweroff node-hel1", "poweron node-hel1",
 		"disable_public_interface nbg1", "poweroff gateway-nbg1", "poweroff node-nbg1",
 		"poweron gateway-nbg1", "poweron node-nbg1", "enable_public_interface nbg1",
@@ -154,7 +154,7 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 		"poweron gateway-hel1", "poweron node-hel1", "enable_public_interface hel1",
 		"detach_from_network api", "disable_public_interface fsn1", "poweroff gateway-fsn1", "poweroff node-fsn1",
 		"move the outbound route to 10.0.0.3",
-		"attach_to_network api 10.0.0.1", "poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
+		"attach_to_network api 10.0.0.1", "add_target api role=node", "poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
 	}, sortedWithin(w.changes()), "one entrance, the API load balancer and each control-plane node out and back, then each location, "+
 		"the one that holds the outbound route last, and neither the jump host nor another run's node")
 	assert.False(t, w.hasty, "a health check came before the cluster was silent for as long as the platform waits")
@@ -454,7 +454,7 @@ func TestZoneOutage_TakesNothingFurtherWhileAPartIsNotBack(t *testing.T) {
 	for name, c := range map[string]struct{ quirk, fails string }{
 		"a control-plane node": {"nbg1 stays off",
 			"the cluster did not become whole again after the outage of the control-plane node node-nbg1: the nodes node-nbg1 are not Ready"},
-		"the API load balancer, which the check then reads the API through again": {"the API load balancer stays off",
+		"the API load balancer, which the check then reads the API through again": {"the API load balancer passes nothing on once it is back",
 			"the cluster did not become whole again after the outage of the API load balancer: "},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -486,7 +486,7 @@ func TestZoneOutage_LeavesTheAPILoadBalancerOnWhenNoNodeTakesTheChecksOwnWay(t *
 
 func TestZoneOutage_SwitchesOnAgainWhatHetznerRefusesForAMoment(t *testing.T) {
 	w := newOutageWorld(t)
-	w.refusals = map[string]int{"enable_public_interface hel1": 2, "attach_to_network api": 1, "poweron node-nbg1": 1}
+	w.refusals = map[string]int{"enable_public_interface hel1": 2, "attach_to_network api": 1, "add_target api": 1, "poweron node-nbg1": 1}
 	z := w.check(t)
 
 	err := w.runCheck(t, z)
@@ -498,6 +498,7 @@ func TestZoneOutage_SwitchesOnAgainWhatHetznerRefusesForAMoment(t *testing.T) {
 	assert.True(t, w.entrances[13].on, "the entrance in hel1 is on")
 	assert.True(t, w.servers[2].on, "the node in nbg1 is on")
 	assert.Equal(t, worldAPIPlace, w.apiAddress, "the API load balancer's address")
+	assert.Equal(t, []object{apiTarget(worldAPITargets, true)}, w.apiTargets, "the API load balancer's targets")
 }
 
 func TestZoneOutage_StopsAndKeepsTheRecordWhileAnEntranceIsNotOnAgain(t *testing.T) {
@@ -658,6 +659,37 @@ func TestZoneOutageResume_SwitchesOnWhatAKilledRunLeftOffBeforeAnyReadBegins(t *
 			assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
 			assert.Nil(t, z.watched, "the reads, which begin with the Update")
 			assert.ErrorContains(t, z.start(t.Context(), builtCommits{}), "no earlier run left a standing cluster to update", "the run's start")
+		})
+	}
+}
+
+func TestZoneOutageResume_GivesTheAPILoadBalancerItsTargetsBackWhereverTheKilledRunStopped(t *testing.T) {
+	for name, reach := range map[string]func(t *testing.T, z *zoneOutage, off switchedOff){
+		"with the load balancer off its network": func(*testing.T, *zoneOutage, switchedOff) {},
+		"with the load balancer back on it and no target yet": func(t *testing.T, z *zoneOutage, off switchedOff) {
+			_, err := z.attach(t.Context(), off.API)
+			require.NoError(t, err)
+		},
+		"with both back and the record still there": func(t *testing.T, z *zoneOutage, off switchedOff) {
+			require.NoError(t, z.switchOn(t.Context()))
+			require.NoError(t, writeJSON(z.offFile(), off))
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			z := w.check(t)
+			api, _, err := z.apiPlace(t.Context())
+			require.NoError(t, err)
+			off := switchedOff{API: api}
+			require.NoError(t, z.switchOff(t.Context(), off))
+			reach(t, z, off)
+
+			err = z.resume(t.Context())
+
+			require.NoError(t, err, "the next run's first act")
+			assert.Equal(t, []string{"detach_from_network api", "attach_to_network api 10.0.0.1", "add_target api role=node"}, w.changes(), "what the two runs changed")
+			assert.Equal(t, []object{apiTarget(worldAPITargets, true)}, w.apiTargets, "the API load balancer's targets")
+			assert.NoFileExists(t, z.offFile(), "nothing is left to put back")
 		})
 	}
 }

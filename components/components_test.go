@@ -358,10 +358,7 @@ func assertSpread(t *testing.T, controllers []zoneSpread, built, spread componen
 				testutil.Field(t, pod, "affinity", "podAntiAffinity", "requiredDuringSchedulingIgnoredDuringExecution"), "the zone rule of %s, which a node with no zone yet meets", c.deployment)
 		} else {
 			rule := map[string]any{"maxSkew": 1, "topologyKey": "topology.kubernetes.io/zone", "whenUnsatisfiable": "DoNotSchedule",
-				"nodeTaintsPolicy": "Honor", "labelSelector": selector}
-			if c.strategy != nil {
-				rule["matchLabelKeys"] = []any{"pod-template-hash"}
-			}
+				"nodeTaintsPolicy": "Honor", "labelSelector": selector, "matchLabelKeys": []any{"pod-template-hash"}}
 			if copies == c.zones {
 				rule["minDomains"] = copies
 			}

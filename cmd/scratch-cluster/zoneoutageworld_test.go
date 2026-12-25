@@ -52,6 +52,7 @@ type outageWorld struct {
 	route     string
 	// apiAddress is the API load balancer's address on the network, and empty while it is off it.
 	apiAddress string
+	apiTargets []object
 	// around are the control-plane nodes the check reached the API at itself.
 	around []string
 	// calls are the changes asked of Hetzner, in order.
@@ -174,6 +175,8 @@ func clusterLabels(role controlplane.Role) map[string]string {
 const (
 	worldAPI      = 30
 	worldAPIPlace = "10.0.0.1"
+	// worldAPITargets is the label of the servers the API load balancer passes a call to.
+	worldAPITargets = "role=node"
 )
 
 // newOutageWorld holds one node, one gateway, one page reader and one instance of the Deployment web/front in each
@@ -181,7 +184,8 @@ const (
 // outbound route leads through the gateway in fsn1.
 func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 	t.Helper()
-	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2", apiAddress: worldAPIPlace,
+	w := &outageWorld{servers: map[int64]*worldServer{}, entrances: map[int64]*worldEntrance{}, route: "10.0.0.2",
+		apiAddress: worldAPIPlace, apiTargets: []object{apiTarget(worldAPITargets, true)},
 		objects: map[string]object{}, version: map[string]int{}, changed: make(chan struct{}), files: map[string]string{}, broken: map[string]bool{},
 		refusals: map[string]int{}}
 	for _, b := range broken {
@@ -378,7 +382,18 @@ func (w *outageWorld) hetznerAPI() object {
 		networks = append(networks, object{"network": 4, "ip": w.apiAddress})
 	}
 	return object{"id": worldAPI, "name": "api", "labels": clusterLabels(controlplane.RoleAPI), "location": object{"name": "fsn1"},
-		"private_net": networks, "public_net": object{"enabled": false, "ipv4": object{}, "ipv6": object{}}}
+		"private_net": networks, "public_net": object{"enabled": false, "ipv4": object{}, "ipv6": object{}}, "targets": w.apiTargets}
+}
+
+func apiTarget(selector string, private bool) object {
+	return object{"type": "label_selector", "label_selector": object{"selector": selector}, "use_private_ip": private}
+}
+
+// takeAPIOff takes the API load balancer off its network, with which Hetzner drops each target it reaches there, and takes
+// w.mu as held.
+func (w *outageWorld) takeAPIOff() {
+	w.apiAddress = ""
+	w.apiTargets = slices.DeleteFunc(w.apiTargets, func(target object) bool { return target["use_private_ip"] == true })
 }
 
 // endSwitchOff ends action when it is the one that switches a part in goingOff off, and takes w.mu as held.
@@ -394,7 +409,7 @@ func (w *outageWorld) endSwitchOff(action int64) {
 		e.on = false
 	}
 	if id == worldAPI {
-		w.apiAddress = ""
+		w.takeAPIOff()
 	}
 	w.goingOff = slices.DeleteFunc(w.goingOff, func(other int64) bool { return other == id })
 }
@@ -485,23 +500,38 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case server != nil && refused(server.name), entrance != nil && refused(entrance.location):
 		return
 	case call[1] == "load_balancers" && id == worldAPI:
-		var place struct {
-			IP string `json:"ip"`
+		var asked struct {
+			IP       string `json:"ip"`
+			Selector struct {
+				Selector string `json:"selector"`
+			} `json:"label_selector"`
+			Private bool `json:"use_private_ip"`
 		}
-		_ = json.NewDecoder(r.Body).Decode(&place)
+		_ = json.NewDecoder(r.Body).Decode(&asked)
 		if refused("api") {
 			return
 		}
-		if call[3] == "attach_to_network" && w.apiAddress != "" {
+		attached := w.apiAddress != ""
+		problem := ""
+		switch {
+		case call[3] == "attach_to_network" && attached:
+			problem = "load_balancer_already_attached"
+		case call[3] == "add_target" && asked.Private && !attached:
+			problem = "load_balancer_not_attached_to_network"
+		}
+		if problem != "" {
 			rw.WriteHeader(http.StatusUnprocessableEntity)
-			_, _ = io.WriteString(rw, `{"error":{"code":"load_balancer_already_attached","message":"attached"}}`)
+			_ = json.NewEncoder(rw).Encode(object{"error": object{"code": problem, "message": "refused"}})
 			return
 		}
-		w.calls = append(w.calls, strings.TrimSpace(call[3]+" api "+place.IP))
-		if !w.broken["the API load balancer stays off"] {
-			w.apiAddress = place.IP
-		} else {
-			w.apiAddress = ""
+		w.calls = append(w.calls, strings.TrimSpace(call[3]+" api "+asked.IP+asked.Selector.Selector))
+		switch call[3] {
+		case "add_target":
+			w.apiTargets = append(w.apiTargets, apiTarget(asked.Selector.Selector, asked.Private))
+		case "attach_to_network":
+			w.apiAddress = asked.IP
+		default:
+			w.takeAPIOff()
 		}
 		w.follow()
 	case call[1] == "servers" && server != nil:
@@ -735,10 +765,11 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 // balanced is the cluster's API behind its load balancer.
 func (w *outageWorld) balanced(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
-	off := w.apiAddress == ""
+	off := w.apiAddress == "" || len(w.apiTargets) == 0 ||
+		w.broken["the API load balancer passes nothing on once it is back"] && slices.Contains(w.calls, "attach_to_network api "+worldAPIPlace)
 	w.mu.Unlock()
 	if off {
-		http.Error(rw, "the API load balancer is off the network", http.StatusBadGateway)
+		http.Error(rw, "the API load balancer is off the network or has no target", http.StatusBadGateway)
 		return
 	}
 	w.serveKube(rw, r)

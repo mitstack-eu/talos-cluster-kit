@@ -104,8 +104,9 @@ func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHol
 				assert.Equal(t, 3, testutil.Field(t, after, "spec", "replicas"), "the instances of %s", s.deployment)
 				assert.Equal(t, stoppingFirst(2), testutil.Field(t, after, "spec", "strategy"), "the rollout of %s", s.deployment)
 				assert.Contains(t, testutil.Field(t, after, "spec", "template", "spec", "topologySpreadConstraints"), map[string]any{
-					"maxSkew": 1, "minDomains": 3, "topologyKey": components.ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor", "labelSelector": selector},
-					"the rule that keeps two instances of %s out of one zone", s.deployment)
+					"maxSkew": 1, "minDomains": 3, "topologyKey": components.ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor", "labelSelector": selector,
+					"matchLabelKeys": []any{"pod-template-hash"}},
+					"the rule that keeps two instances of one release of %s out of one zone", s.deployment)
 				assert.Equal(t, map[string]any{"maxUnavailable": 2, "selector": selector},
 					testutil.Named(t, docs, "PodDisruptionBudget", s.deployment)["spec"], "the disruption budget of %s", s.deployment)
 				recorded := []components.ZoneSpread{{Namespace: s.namespace, Deployment: s.deployment, Zones: threeZones}}

@@ -363,11 +363,95 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 
 			m.await(t, func() bool { return m.serveApart(t, asked, all, nil) }, "three instances of each controller again, one per zone")
 		}},
+		{"ARolloutWithEveryZoneThereEndsWithOneInstanceInEach", func(t *testing.T) {
+			before := servingOn(m.pods(t, "--all-namespaces"))
+			for deployment := range asked {
+				m.admin(t, nil, "rollout", "restart", "deployment", deployment, "-n", m.namespaces[deployment])
+			}
+
+			m.await(t, func() bool { return m.serveApart(t, asked, all, before) }, "three new instances of each controller, one per zone")
+		}},
 	} {
 		if !t.Run(step.name, step.run) {
 			t.FailNow()
 		}
 	}
+}
+
+func TestAPIServer_ANewInstanceTakesNoZoneThatHoldsOneOfItsReleaseWhileOldInstancesStillCountInTheOthers(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	built, err := components.HostingServed().KeepOffControlPlane()
+	require.NoError(t, err)
+	spread, err := built.ControllersAcrossZones(nodeZones, nodeZones)
+	require.NoError(t, err)
+	spread, err = spread.IstiodAcrossNodes(nodeZones)
+	require.NoError(t, err)
+	spread, _, err = spread.OneActiveAcrossZones(nodeZones, nodeZones, nil, testutil.ToolsImage)
+	require.NoError(t, err)
+	dns, err := components.CoreDNS(nodeZones)
+	require.NoError(t, err)
+	docs := append(harborOverZones(t), testutil.Documents(t, dns[0].Bytes)...)
+	for _, manifest := range slices.Concat(spread.Served, spread.Inline) {
+		docs = append(docs, testutil.Documents(t, manifest.Bytes)...)
+	}
+	deployments := testutil.Kind(docs, "Deployment")
+	m.applyPods(t, slices.Concat(testutil.Kind(docs, "PriorityClass"), testutil.Kind(docs, "ServiceAccount")))
+	parts := m.applyParts(t, deployments)
+	require.Greater(t, len(parts), 20, "the Deployments of three instances")
+	for _, p := range parts {
+		m.await(t, func() bool { return standsIn(m.podsOf(t, p), 3, "1", "2", "3") }, "one instance of "+p.name+" in each zone")
+	}
+	// A rollout stops one old instance and asks for two new ones while the other old ones still run. That lasts a moment,
+	// so the test holds it: it stops the controllers and makes the pods they would.
+	testutil.Docker(t, "stop", m.etcd+"-kube-controller-manager")
+	var second []any
+	for _, p := range parts {
+		for _, old := range m.podsOf(t, p) {
+			if !strings.HasSuffix(old.node, "-3") {
+				continue
+			}
+			m.admin(t, nil, "delete", "pod", old.name, "-n", p.namespace)
+			template := testutil.Field(t, testutil.Named(t, deployments, "Deployment", p.name), "spec", "template").(map[string]any)
+			instance := func(name string) map[string]any {
+				pod := testutil.DeepCopy(template)
+				labels := testutil.Field(t, pod, "metadata", "labels").(map[string]any)
+				labels["pod-template-hash"] = "new"
+				pod["apiVersion"], pod["kind"] = "v1", "Pod"
+				pod["metadata"] = map[string]any{"name": p.name + "-new-" + name, "namespace": p.namespace, "labels": labels}
+				return pod
+			}
+			first := instance("first")
+			first["spec"].(map[string]any)["nodeName"] = old.node
+			m.admin(t, jsonOf(t, first), "create", "-f", "-")
+			second = append(second, instance("second"))
+		}
+	}
+	require.Len(t, second, len(parts), "the Deployments whose first new instance stands in the third zone")
+	// Of the zones the rule leaves a new instance, the scheduler then chooses the third.
+	for _, node := range []string{"worker-1", "worker-2", "cp-1", "cp-2"} {
+		m.admin(t, nil, "taint", "node", node, "example.com/fuller:PreferNoSchedule")
+	}
+
+	m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": second}), "create", "-f", "-")
+
+	var beside, waiting []string
+	for _, p := range parts {
+		m.await(t, func() bool {
+			placed := m.pods(t, "-n", p.namespace, "--field-selector", "metadata.name="+p.name+"-new-second")[0]
+			if placed.node == "" && !placed.unschedulable {
+				return false
+			}
+			if strings.HasSuffix(placed.node, "-3") {
+				beside = append(beside, p.name)
+			}
+			if placed.node == "" {
+				waiting = append(waiting, p.name)
+			}
+			return true
+		}, "a decision on the second new instance of "+p.name)
+	}
+	assert.Empty(t, beside, "the parts whose second new instance stands beside the first in the third zone, where no rollout moves it again")
+	assert.Equal(t, []string{"cilium-operator"}, waiting, "the parts whose second new instance waits for an old one to go, since its rule counts the instances of every release")
 }
 
 func TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorkerHasRoomForWhichLeavesTheOtherTwoAlone(t *testing.T) {
@@ -532,6 +616,25 @@ func TestAPIServer_EachControllerOfAClusterWithWorkersInTwoZonesServesFromTheOth
 
 	m.await(t, func() bool {
 		return m.serveApart(t, asked, spreadNodes{workers: []string{"worker-1"}, controlPlane: []string{"cp-1", "cp-3"}}, nil)
+	}, "one instance of each controller in each zone left, and all three of Kyverno's admission controller")
+}
+
+func TestAPIServer_EachControllerOfAClusterThatShrinksFromThreeZonesToTwoRollsOutToOneInstanceInEachZoneLeft(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	controlPlane := []string{"cp-1", "cp-2", "cp-3"}
+	three := m.applySpread(t, nodeZones...)
+	m.await(t, func() bool {
+		return m.serveApart(t, three, spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}, controlPlane: controlPlane}, nil)
+	}, "one instance of each controller in each of three zones")
+
+	m.admin(t, nil, "cordon", "worker-3")
+	two := m.applySpread(t, nodeZones[:2]...)
+
+	for deployment := range two {
+		m.admin(t, nil, "rollout", "status", "deployment", deployment, "-n", m.namespaces[deployment], "--timeout=2m")
+	}
+	m.await(t, func() bool {
+		return m.serveApart(t, two, spreadNodes{workers: []string{"worker-1", "worker-2"}, controlPlane: controlPlane}, nil)
 	}, "one instance of each controller in each zone left, and all three of Kyverno's admission controller")
 }
 

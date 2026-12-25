@@ -54,6 +54,10 @@ func assertThreeSpread(t *testing.T, workload map[string]any, zones int) {
 	if zones >= 3 {
 		rule["minDomains"] = 3
 	}
+	if workload["kind"] == "Deployment" {
+		// A StatefulSet's pods carry no such label, and each starts only once the pod it replaces is gone.
+		rule["matchLabelKeys"] = []any{"pod-template-hash"}
+	}
 
 	assert.Equal(t, 3, testutil.Field(t, workload, "spec", "replicas"), "the instances of %s", name)
 	assert.Equal(t, []any{rule}, testutil.Field(t, pod, "topologySpreadConstraints"), "the zone rule of %s over %d zones", name, zones)

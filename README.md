@@ -2230,11 +2230,10 @@ workers unless the cluster isolates its jobs.
 
 ### How you move the default route by hand
 
-Do this on a cluster without a route keeper, when a gateway is lost, calls from
-the cluster to the outside go
-unanswered, and you do not want to wait for the health check. You need write
-access to the cluster's Hetzner project. These steps are untested on a live
-cluster.
+Do this on a cluster without a route keeper when a gateway is lost, calls from
+the cluster to the outside go unanswered, and you do not want to wait for the
+health check. You need write access to the cluster's Hetzner project. These
+steps are untested on a live cluster.
 
 1. In Hetzner Cloud Console, open the cluster's project, then its network, whose
    name ends in `-network`, then its routes. The default route has the

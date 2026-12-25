@@ -27,7 +27,7 @@ func (z *zoneOutage) podLog(ctx context.Context, pod kubeObject, from time.Time,
 	return log, err
 }
 
-// patientLog is podLog with time for the log of a whole Update, and with further tries.
+// patientLog is podLog with further tries, for a log that is read once.
 func (z *zoneOutage) patientLog(ctx context.Context, pod kubeObject, from time.Time, options ...string) (log string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*z.times.readLimit)
 	defer cancel()

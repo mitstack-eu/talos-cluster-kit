@@ -46,11 +46,21 @@ var (
 	approverFiles      = []string{"components/kubelet-serving-cert-approver/manifest.yaml", "cluster/component-kubelet-serving-cert-approver.yaml"}
 )
 
-func commitCount(e *robotclustertest.Env) int { return len(e.GitHub.Commits(e.Repo())) }
+func commitCount(e *robotclustertest.Env) int { return len(commitsSince(e, 0)) }
 
-// commitsSince is each commit to the cluster repository's main after the first from.
+// commitsSince is each commit to the cluster repository's main after the first from, leaving out the ones that only ask
+// for a node report, which askCommits lists.
 func commitsSince(e *robotclustertest.Env, from int) []robotclustertest.Commit {
-	return e.GitHub.Commits(e.Repo())[from:]
+	return slices.DeleteFunc(slices.Clone(e.GitHub.Commits(e.Repo())), asksForAReport)[from:]
+}
+
+// askCommits is each commit to the cluster repository's main that only asks for a node report.
+func askCommits(e *robotclustertest.Env) []robotclustertest.Commit {
+	return slices.DeleteFunc(slices.Clone(e.GitHub.Commits(e.Repo())), func(c robotclustertest.Commit) bool { return !asksForAReport(c) })
+}
+
+func asksForAReport(c robotclustertest.Commit) bool {
+	return slices.Equal(c.Written, []string{report.AskFile}) && len(c.TakenOut) == 0
 }
 
 func writes(path string) func(robotclustertest.Commit) bool {

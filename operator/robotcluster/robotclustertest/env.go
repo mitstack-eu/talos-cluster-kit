@@ -105,6 +105,10 @@ type Env struct {
 	// Unenrolled sends no node report and spends no enrolment token, as a cluster that never enrolled with the platform.
 	Unenrolled bool
 	Reports    []observe.NodeReport
+	// Reporting is what sends the cluster's node reports as the fakes progress.
+	Reporting Reporting
+	// GatewayBoots is how long after its creation a gateway's mirror first answers.
+	GatewayBoots time.Duration
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
 	// Images is the image list of each later node report, which lists none while it is nil.
@@ -207,6 +211,8 @@ type Env struct {
 	booted   map[int64]bool
 	jobsHeld map[string]bool
 	zonesRun []string
+	// askedJobs holds each report Job playAskedReports has seen, by name.
+	askedJobs map[string]askedJob
 	// workerImageJobs holds each worker image Job Argo CD holds, true once it has run.
 	workerImageJobs map[string]bool
 	// nodesRemoved holds each Cloud worker server whose Node object a removal Job deleted, which no report lists again,
@@ -404,7 +410,7 @@ func (e *Env) Progress() {
 		e.GitHub.Plant(e.Repo(), TalosSecretsFile, TalosSecretsMessage)
 	}
 	if !e.Unenrolled && len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
-		e.ReportNodes()
+		e.reportDue()
 	}
 }
 
@@ -887,14 +893,10 @@ func (e *Env) Report() map[string]any {
 	if e.workerWritten() {
 		add(e.Plane().Name("worker"), e.workerZone, true)
 	}
-	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())
 	var gateways []map[string]any
 	for _, loc := range e.Plane().NodeLocations() {
 		addr := controlplane.GatewayAddresses[loc]
-		up := slices.ContainsFunc(controlplane.ServersIn(e.ByRole(controlplane.RoleGateway), loc), func(gw controlplane.Server) bool {
-			return gw.Status == controlplane.ServerRunning && gw.Holds(network.ID, addr)
-		})
-		gateways = append(gateways, map[string]any{"address": addr, "passed": up && !slices.Contains(e.Failing, addr), "reason": "no answer within 5s"})
+		gateways = append(gateways, map[string]any{"address": addr, "passed": e.gatewayServes(addr), "reason": "no answer within 5s"})
 	}
 	openBao := []map[string]any{}
 	if e.Params[robotcluster.ParamHostsPlatform] == "true" {

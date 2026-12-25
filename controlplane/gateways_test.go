@@ -1234,6 +1234,87 @@ func TestPlane_ReadsACachedGatewayListWithoutCopyingTheComponentManifests(t *tes
 var outage = fmt.Sprintf("this begins an outage, since it is the plane's only gateway: the nodes pull no image and reach nothing outside the network until its successor serves, within %s of the successor's creation",
 	gateway.Deadline)
 
+// replacedGateway is what an upgrade told and asked for as it replaced one gateway.
+type replacedGateway struct {
+	old, successor controlplane.Server
+	began          time.Time
+}
+
+// replacedByUpgrade upgrades the plane from an earlier list and gives each gateway it replaced, in the order it did.
+func replacedByUpgrade(h *harness) []replacedGateway {
+	h.t.Helper()
+	h.relabelGateways("an-earlier-list")
+	var replaced []replacedGateway
+	h.upgrade(func() {
+		for _, loc := range h.plane.NodeLocations() {
+			for _, gw := range h.gatewaysIn(loc) {
+				unix, err := strconv.ParseInt(gw.Labels[controlplane.KeyRemovalBegan], 10, 64)
+				if err == nil && !slices.ContainsFunc(replaced, func(r replacedGateway) bool { return r.old.ID == gw.ID }) {
+					replaced = append(replaced, replacedGateway{old: gw, began: time.Unix(unix, 0).UTC()})
+				}
+			}
+		}
+	})
+	for i := range replaced {
+		replaced[i].successor = h.gatewayIn(replaced[i].old.Location)
+	}
+	return replaced
+}
+
+func TestPlane_AnUpgradeAsksForANodeReportAsEachStepThatWaitsOnOneBeginsAndTellsWhenEachGatewayGoesIsBuiltAndServes(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		option          func(*harness)
+		zones, perZone  int
+		asksAfterTheEnd bool
+	}{
+		{"a plane in three locations", withReports, 3, 3, true},
+		{"a plane in one location, whose cluster sends no report while its only gateway is gone", oneLocation, 1, 2, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := builtHarness(t, tc.option)
+			from := len(h.events)
+			h.asked = nil
+
+			replaced := replacedByUpgrade(h)
+
+			require.Len(t, replaced, tc.zones, "the gateways the upgrade replaced")
+			require.Len(t, h.asked, tc.zones*tc.perZone, "the node reports asked for: %v", h.asked)
+			var told []string
+			for i, r := range replaced {
+				asked := h.asked[i*tc.perZone : (i+1)*tc.perZone]
+				created := r.successor.Created.Format(time.RFC3339)
+				assert.Equal(t, awaitedReport{since: r.began}, asked[0], "asked for as the removal of the gateway in %s began", r.old.Location)
+				if tc.asksAfterTheEnd {
+					assert.Empty(t, asked[1].gateway, "the gateway asked about once %s had none", r.old.Location)
+					assert.False(t, asked[1].since.Before(r.began) || asked[1].since.After(r.successor.Created), "asked once %s had no gateway, since %s", r.old.Location, asked[1].since)
+				}
+				assert.Equal(t, awaitedReport{r.successor.Created, controlplane.GatewayAddresses[r.old.Location]}, asked[tc.perZone-1], "asked for as the successor in %s was made", r.old.Location)
+				told = append(told,
+					fmt.Sprintf("began replacing gateway %d in %s, built from an earlier list, at %s; ", r.old.ID, r.old.Location, r.began.Format(time.RFC3339)),
+					fmt.Sprintf("deleted gateway %d in %s, ", r.old.ID, r.old.Location),
+					fmt.Sprintf("created gateway %d in %s at %s", r.successor.ID, r.successor.Location, created),
+					fmt.Sprintf("gateway %d in %s, created at %s, serves: the node report received at ", r.successor.ID, r.successor.Location, created))
+			}
+			events := h.events[from:]
+			for _, line := range told {
+				at := slices.IndexFunc(events, func(e string) bool { return strings.HasPrefix(e, line) })
+				require.GreaterOrEqual(t, at, 0, "no event opens with %q after the one before it: %v", line, h.events[from:])
+				events = events[at+1:]
+			}
+		})
+	}
+}
+
+func TestPlane_ASuccessorBuiltBesideItsGatewayIsAwaitedAtItsStandbyAddress(t *testing.T) {
+	h, _ := staleOnlyGateway(t)
+	h.asked = nil
+
+	h.upgrade(func() {})
+
+	assert.Equal(t, []awaitedReport{{h.gatewayIn(controlplane.GatewayLocation).Created, controlplane.GatewayStandbys[0]}}, h.asked, "the node reports asked for")
+}
+
 // requireNoGatewayKept fails on an event since from in which the guard keeps a gateway, which a plane in one location,
 // with no other gateway to wait on, never writes.
 func (h *harness) requireNoGatewayKept(from int) {

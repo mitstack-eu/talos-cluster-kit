@@ -132,8 +132,7 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 		{"a cluster that hosts no platform under no list", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
+			h := balancedHarness(t, tc.opts...)
 
 			release := h.release()
 

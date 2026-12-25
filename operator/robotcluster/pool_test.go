@@ -189,11 +189,10 @@ func TestValidate_APoolAtItsMaximumWhilePodsWaitReadsThatInTheClusterResourcesHe
 	worker := grow(e, 1)[0]
 	reportPods(e, append([]map[string]any{runningOn(worker, "build-0")}, waitingPods(2)...))
 
-	obs := e.Observe()
+	obs := e.ObservePresent("with its pool held at its maximum")
 	dryRun := e.Post("validate")
 	err := e.Ensure()
 
-	require.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
 	require.NotNil(t, obs.Unhealthy, "the health of a pool held at its maximum while pods wait")
 	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause, "the cause the cluster resource reads")
 	assert.Equal(t, "2 pods wait for a node, and the Cloud pool holds its maximum of 1: ci/job-0, ci/job-1", obs.Unhealthy.Detail)
@@ -257,25 +256,20 @@ func TestSubscribe_AGrowthHetznerRefusesForTheProjectsServerLimitFailsWithHetzne
 
 func TestSubscribe_APoolOfASetSizeCreatesNoWorkerForWaitingPodsAndReadsNoHeldCause(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 	reportPods(e, waitingPods(3))
 
-	obs := e.Observe()
+	obs := e.ObservePresent("while pods wait")
 	err := e.Ensure()
 
 	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
 	assert.Nil(t, obs.Unhealthy, "the health of a pool of a set size")
 	assert.Len(t, cloudWorkers(e), 2, "the pool's workers")
 }
 
 func TestUpgrade_APoolOfASetSizeUpgradedToBoundsScalesFromThenOnAndKeepsItsWorker(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 1)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 1)
 	kept := cloudWorkers(e)[0]
 	withScalingPool(1, 3)(e)
 	e.SettledUpgrade()
@@ -388,9 +382,7 @@ func TestUpgrade_AChangeThatWouldRemoveACloudWorkerIsRefusedNamingTheMissingDrai
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := subscribedOnHel1(t)
-			withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-			e.Driven("upgrade")
+			e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 			for _, node := range controlplane.ServersIn(e.ByRole(controlplane.RoleNode), tc.lostNode) {
 				require.NoError(t, e.Cloud.DeleteServer(t.Context(), node.ID))
 			}
@@ -484,19 +476,16 @@ func TestUpgrade_ReadsTheClusterUnknownUntilANodeReportAfterTheWorkersCreationNa
 	unnamed := e.Observe()
 	e.Now = e.Now.Add(report.Interval)
 	e.ReportNodes()
-	named := e.Observe()
+	e.ObservePresent("once a report named each worker Ready")
 
 	assert.Equal(t, contract.Unknown, waiting.State, "the cluster before any report named a worker: %s", waiting.StatusDetail)
 	assert.Equal(t, contract.Unknown, unnamed.State, "the cluster once a report named no worker: %s", unnamed.StatusDetail)
 	assert.Contains(t, unnamed.StatusDetail, "Cloud worker", "why the cluster is not present")
-	assert.Equal(t, contract.Present, named.State, "the cluster once a report named each worker Ready: %s", named.StatusDetail)
 }
 
 func TestObserve_ACloudWorkerMemberReadsPresentWhileItsServerStandsAndAbsentOnceItIsGone(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 	observer, observed := e.Cluster.Observers()[robotcluster.ResourceCloudWorker]
 	require.True(t, observed, "the cluster declares an observer for the cloud-worker entry")
 	reading := func(slot string) contract.Observation {
@@ -544,10 +533,7 @@ func TestSubscribe_RefusesACloudPoolThatBreaksARuleBeforeAnyChange(t *testing.T)
 
 func TestUnsubscribe_DeletesTheCloudPoolsWorkersWithTheRestOfTheCluster(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
-	require.Len(t, cloudWorkers(e), 2, "the pool's workers before the unsubscribe")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 
 	require.NoError(t, e.Delete())
 

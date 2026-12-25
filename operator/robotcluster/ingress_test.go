@@ -5,7 +5,6 @@ package robotcluster_test
 import (
 	"errors"
 	"fmt"
-	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -70,11 +69,10 @@ func TestObserve_ReadsAClusterAnEarlierReleaseBuiltWithOneIngressLoadBalancerPre
 	writes := e.Cloud.Writes()
 
 	redriven := e.Post("subscribe")
-	obs := e.Observe()
+	obs := e.ObservePresent("before its upgrade")
 
 	require.NoError(t, redriven.Err(), "a subscribe before the upgrade")
 	assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe before the upgrade")
-	assert.Equal(t, contract.Present, obs.State, "the cluster before its upgrade: %s", obs.StatusDetail)
 	assert.JSONEq(t, `{"fsn1":"`+ingressLoadBalancer(e).AssignedPublicIPv4+`"}`, obs.Outputs["publicIpByLocation"], "publicIpByLocation before the upgrade")
 }
 
@@ -83,20 +81,15 @@ func TestUpgrade_AddsTheMissingIngressLoadBalancersAndOpensThemOnlyOnceMainsTrus
 	e := hostingWithOneIngress(t)
 	first := ingressLoadBalancer(e)
 
-	upgrade, settled := e.DrivenUntil("upgrade", func() bool {
+	e.SettledWatching("upgrade", func() {
 		require.Equal(t, first, ingressLoadBalancer(e), "the ingress load balancer visitors already use")
 		if len(openLocations(e)) > 1 {
 			require.True(t, mainTrustsEach(e), "a load balancer opened while main holds a Traefik that trusts the first alone")
 			require.Empty(t, slices.DeleteFunc(e.GatewayRows(), func(row string) bool { return !strings.Contains(row, "an-earlier-list") }), "a load balancer opened while an earlier gateway stood")
 		}
-		return false
 	})
-	obs := e.Observe()
+	obs := e.ObservePresent("after its upgrade")
 
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check: %s", settled.Detail)
-	assert.Equal(t, contract.Present, obs.State, "the cluster after its upgrade: %s", obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, openLocations(e), "the locations whose ingress load balancer serves")
 	assert.JSONEq(t, `{"fsn1":"`+first.AssignedPublicIPv4+`","nbg1":"`+ingressIn(e, "nbg1").AssignedPublicIPv4+`","hel1":"`+ingressIn(e, "hel1").AssignedPublicIPv4+`"}`,
 		obs.Outputs["publicIpByLocation"], "publicIpByLocation after the upgrade")
@@ -117,9 +110,8 @@ func TestUpgrade_SettlesWithEveryGatewayAndNodeOnTheReleaseWhileAnIngressLoadBal
 			require.NoError(t, e.Cloud.DisableLoadBalancerPublicInterface(t.Context(), off))
 
 			e.SettledUpgrade()
-			obs := e.Observe()
+			obs := e.ObservePresent("after the upgrade")
 
-			assert.Equal(t, contract.Present, obs.State, "the cluster after the upgrade: %s", obs.StatusDetail)
 			assert.NotContains(t, fmt.Sprint(e.GatewayRows()), "an-earlier-list", "the gateways after the upgrade")
 			assert.Empty(t, e.Earlier, "the nodes left on an earlier release's machine configuration")
 			assert.False(t, e.Cloud.LoadBalancers[off].PublicInterface, "the interface a person switched off")

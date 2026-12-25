@@ -56,6 +56,15 @@ func passAMinute(e *robotclustertest.Env) {
 	e.Progress()
 }
 
+// subscribeAMinute passes minutes, each ending in a subscribe that may wait.
+func subscribeAMinute(e *robotclustertest.Env, minutes int, call string) {
+	e.T.Helper()
+	for range minutes {
+		passAMinute(e)
+		e.EnsureOrWait(call)
+	}
+}
+
 func progressAMinute(e *robotclustertest.Env) {
 	passAMinute(e)
 	e.ReportNodes()
@@ -155,10 +164,10 @@ func TestWorkerImage_AWorkerFreshFromTheRebuiltImageReadsOnTheReleaseAtOnceAndBe
 	}
 	const pinned = ""
 
-	obs := reads(ofImage, pinned, pinned)
+	reads(ofImage, pinned, pinned)
+	e.ObservePresent("once the worker joined")
 	require.NoError(t, e.Ensure(), "a subscribe once the worker joined")
 
-	assert.Equal(t, contract.Present, obs.State, "the observe once the worker joined: %s", obs.StatusDetail)
 	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "the subscribe commits no rollout and no worker image Job")
 	assert.Equal(t, image, e.WorkerImage(), "the pool keeps the image one rebuild gave it")
 	_, findings := clusterFindings(t, e, runnerClusterManifest, runnerClusterType)

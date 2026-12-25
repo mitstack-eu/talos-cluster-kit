@@ -474,7 +474,7 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	require.NoError(t, e.Ensure(), "the subscribe that carries the release once every gateway serves")
 	require.NoError(t, e.Ensure(), "the subscribe that deletes the written worker's image server")
 	e.SyncArgo()
-	ready := e.Observe()
+	e.ObservePresent("once each node reads Ready")
 
 	assert.Equal(t, contract.Unknown, silent.State)
 	assert.Contains(t, silent.StatusDetail, "no node report since the last node's creation")
@@ -484,7 +484,6 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	assert.Contains(t, threeNodes.StatusDetail, "names 3 nodes, and the cluster has 4 with its Robot worker")
 	assert.Equal(t, contract.Unknown, stranger.State)
 	assert.Contains(t, stranger.StatusDetail, "does not name the Robot worker "+worker)
-	assert.Equal(t, contract.Present, ready.State, "detail: %s", ready.StatusDetail)
 }
 
 func TestSubscribe_TheClusterCarriesTheEnrolmentDigestAndTheClusterRepositoryWhileItWaitsOnItsNodeReport(t *testing.T) {

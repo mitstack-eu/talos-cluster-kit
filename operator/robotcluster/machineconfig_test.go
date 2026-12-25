@@ -17,7 +17,6 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
@@ -215,10 +214,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("CommitsNoRolloutToAClusterWhoseNodesAllRunTheReleaseAndThePinnedTalosAndKubernetes", func(t *testing.T) {
 		reads(func() {})
 
-		obs := e.Observe()
+		obs := e.ObservePresent("every node of which runs the release")
 		e.EnsureOrWait("the subscribe on the release every node already runs")
 
-		assert.Equal(t, contract.Present, obs.State, "the observe of a cluster every node of which runs the release: %s", obs.StatusDetail)
 		assert.False(t, obs.Redrive, "no subscribe is asked for")
 		assert.Empty(t, rollouts(e), "no rollout Job is committed, so no node reboots")
 	})
@@ -238,9 +236,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 
 		assert.Equal(t, contract.Unknown, obs.State, "the observe on a minor jump")
 		assert.Contains(t, obs.StatusDetail, robotcluster.ClassKubernetesMinorJump, "the observe names the refusal")
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe on a minor jump")
-		assert.Equal(t, robotcluster.ClassKubernetesMinorJump, refused.Class)
+		refused := refusedAs(t, err, robotcluster.ClassKubernetesMinorJump)
 		assert.Contains(t, refused.Detail, tools.Pin("KUBERNETES_VERSION"), "the refusal names the release the kit pins")
 		assert.Contains(t, refused.Detail, running, "the refusal names the release the nodes run")
 		assert.Empty(t, rollouts(e), "no rollout is written")
@@ -258,9 +254,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 			err := e.Ensure()
 
 			assert.Contains(t, obs.StatusDetail, robotcluster.ClassTalosMinorJump, "the observe names the refusal")
-			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "the subscribe on a node on another Talos minor release, which the zone upgrade does not move")
-			assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
+			refused := refusedAs(t, err, robotcluster.ClassTalosMinorJump)
 			assert.Contains(t, refused.Detail, tools.Pin("TALOS_VERSION"), "the refusal names the release the kit pins")
 			assert.Contains(t, refused.Detail, running, "the refusal names the release the node runs")
 			assert.Contains(t, refused.Detail, nodeNames(e)[0], "the refusal names the node")
@@ -307,10 +301,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("JudgesNoNodeTheReportListsInNoZoneThatTheClusterDoesNotName", func(t *testing.T) {
 		strayIn("", true, earlierRelease, talosMinors(t, -1))
 
-		obs := e.Observe()
+		e.ObservePresent("while the only node behind is one no zone's Job changes")
 		e.EnsureOrWait("the subscribe while an unnamed node carries no zone")
 
-		assert.Equal(t, contract.Present, obs.State, "the observe while the only node behind is one no zone's Job changes")
 		assert.Empty(t, rollouts(e), "no zone's Job changes a node in no zone")
 	})
 
@@ -319,10 +312,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 
 		err := e.Ensure()
 
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe on a node the cluster does not name on another Talos minor release")
-		assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
-		assert.Contains(t, refused.Detail, "stray-node", "the refusal names the node")
+		assert.Contains(t, refusedAs(t, err, robotcluster.ClassTalosMinorJump).Detail, "stray-node", "the refusal names the node")
 		assert.Empty(t, rollouts(e), "no rollout is written")
 	})
 
@@ -724,10 +714,7 @@ func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealth
 	assert.Equal(t, contract.Unknown, obs.State, "the observe while an etcd member is unhealthy")
 	assert.Contains(t, obs.StatusDetail, redundant.ClassBelowMinimum, "the observe names the refusal")
 	assert.Contains(t, obs.StatusDetail, nodes[1].Name, "the observe names the unhealthy member")
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the subscribe while an etcd member is unhealthy")
-	assert.Equal(t, redundant.ClassBelowMinimum, refused.Class)
-	assert.Contains(t, refused.Detail, nodes[1].Name, "the refusal names the unhealthy member")
+	assert.Contains(t, refusedAs(t, err, redundant.ClassBelowMinimum).Detail, nodes[1].Name, "the refusal names the unhealthy member")
 	assert.Empty(t, rollouts(e), "no rollout Job is written")
 }
 

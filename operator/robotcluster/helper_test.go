@@ -451,10 +451,8 @@ func TestSubscribe_EachCallOfTheWorkersInstallWaitsOnOneHetznerActionAtMostAndLe
 	t.Parallel()
 	e := onHel1Server(t)
 
-	settled := e.SettleHooks(nil)
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle")
-	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
 	assertOneWaitEach(t, e.Answers())
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "image servers once the worker is written")
@@ -512,10 +510,8 @@ func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAn
 		Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
 	require.NoError(t, err)
 
-	settled := e.SettleHooks(nil)
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle")
-	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
 	assertOneWaitEach(t, e.Answers())
 	assert.NotContains(t, e.Cloud.Servers, servers[0].ID, "the helper a lost call left")
 	assertNothingLeft(t, e, hel1Server)

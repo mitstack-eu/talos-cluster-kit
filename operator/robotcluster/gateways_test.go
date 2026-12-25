@@ -375,9 +375,8 @@ func TestObserve_AClusterBuiltWithOneGatewayReadsPresentAndUnhealthyWithItsRemed
 	t.Parallel()
 	e := builtWithOneGateway(t)
 
-	obs := e.Observe()
+	obs := e.ObservePresent("built with one gateway")
 
-	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")
 	assert.Equal(t, controlplane.CauseSingleGateway, obs.Unhealthy.Cause)
 	assert.Contains(t, obs.Unhealthy.Detail, "carries no "+controlplane.KeyGatewayList+" label")

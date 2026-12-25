@@ -262,8 +262,7 @@ const traefikBehind = "the newest node report reads Traefik on an earlier releas
 // not yet trust the ones an Update adds.
 func builtWithOneIngress(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
-	h := newHarness(t, append([]func(*harness){withReports}, opts...)...)
-	h.built()
+	h := builtHarness(t, append([]func(*harness){withReports}, opts...)...)
 	for _, loc := range controlplane.Locations[1:] {
 		require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
 	}
@@ -438,8 +437,7 @@ func TestPlane_TheStatusNamesTheEmptyIngressLoadBalancersWhileTheGatewaysAwaitAL
 }
 
 func TestPlane_TheAddedIngressLoadBalancersDeletedWhileEveryGatewayAwaitsALaterReleaseAreBuiltAgain(t *testing.T) {
-	h := newHarness(t, hosting, withReports)
-	h.built()
+	h := builtHarness(t, hosting, withReports)
 	h.plane.GatewayEgressPorts = []int{80}
 	for _, loc := range controlplane.Locations[1:] {
 		require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
@@ -529,8 +527,7 @@ func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAnd
 }
 
 func TestPlane_TheAPILoadBalancersPublicInterfaceHoldsTheUpdateAndTheRolloutWhileItIsOn(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	api := h.loadBalancer(controlplane.RoleAPI).ID
 	h.cloud.LoadBalancers[api].PublicInterface = true
 	want := []string{fmt.Sprintf("load balancer %d's public interface is on, want off", api)}
@@ -543,8 +540,7 @@ func TestPlane_AnIngressLoadBalancerHoldsTheUpdateAndTheRolloutOnlyOnceItHasNoAd
 	for _, loc := range controlplane.Locations {
 		for _, on := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s with its interface on %t", loc, on), func(t *testing.T) {
-				h := newHarness(t, withReports)
-				h.built()
+				h := builtHarness(t, withReports)
 				lb := h.cloud.LoadBalancers[h.ingressIn(loc).ID]
 				lb.PublicInterface = on
 				want := []string{fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, loc)}
@@ -604,8 +600,7 @@ func (h *harness) atWorkersRepair() controlplane.LoadBalancer {
 func TestPlane_AnIngressLoadBalancerLeftHalfMadeIsFinishedOnceTheLostWorkersAreRepaired(t *testing.T) {
 	for name, ports := range map[string]int{"with no port": 0, "with port 80 alone": 1, "with both ports and no target": 2} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, hosting, withReports, appsOnWorkers)
-			h.built()
+			h := builtHarness(t, hosting, withReports, appsOnWorkers)
 			lb := h.cloud.LoadBalancers[h.ingressIn("hel1").ID]
 			lb.Services, lb.TargetIPs = lb.Services[:ports:ports], nil
 			half := h.ingressIn("hel1")
@@ -620,16 +615,14 @@ func TestPlane_AnIngressLoadBalancerLeftHalfMadeIsFinishedOnceTheLostWorkersAreR
 }
 
 func TestPlane_AnOpenIngressLoadBalancerTakesANewWorkerBeforeALostOneIsRepaired(t *testing.T) {
-	h := newHarness(t, hosting, withReports, appsOnWorkers)
-	h.built()
+	h := builtHarness(t, hosting, withReports, appsOnWorkers)
 	h.plane.WorkerAddresses = []string{workerAddress, "10.0.1.3"}
 
 	assert.Equal(t, h.plane.WorkerAddresses, h.atWorkersRepair().TargetIPs, "the load balancer's targets when the lost worker is repaired")
 }
 
 func TestPlane_AnIngressLoadBalancerMissingAWebPortIsAProblemUntilItIsAdded(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 	lb := h.ingressIn("hel1")
 	h.cloud.LoadBalancers[lb.ID].Services = lb.Services[:1]
 
@@ -644,8 +637,7 @@ func TestPlane_AnIngressLoadBalancerMissingAWebPortIsAProblemUntilItIsAdded(t *t
 func TestPlane_AnIngressLoadBalancerDeletedFromARunningClusterIsAProblemUntilItIsBuiltAgainInItsLocation(t *testing.T) {
 	for _, loc := range controlplane.Locations {
 		t.Run(loc, func(t *testing.T) {
-			h := newHarness(t, hosting, withReports)
-			h.built()
+			h := builtHarness(t, hosting, withReports)
 			require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
 
 			problems := h.problems()

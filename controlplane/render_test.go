@@ -646,10 +646,7 @@ func TestPlane_EveryServerOfAnInstallKeepsTheUserDataReserveWithTheLongestProofS
 	testutil.Recipient(t)
 	testutil.WriteKey(t)
 	testutil.ReadKey(t)
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster whose apps run on workers", []func(*harness){appsOnWorkers}},
 		{"a cluster that hosts the platform", []func(*harness){hosting}},
@@ -855,19 +852,12 @@ func TestBuilder_EveryManifestTheNodeAppliesDecodesToTheSameObjectsOnceTalosTrim
 }
 
 func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster that hosts the platform, runs runners and its apps on workers and ships its telemetry", []func(*harness){hosting, runners, appsOnWorkers, telemetry}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
-			set, err := plane.BuildSet(t.Context(), testStart, "enrolment-token")
-			require.NoError(t, err)
+			_, _, set := builtSet(t, tc.opts...)
 
 			config, err := nodeconfig.InlineManifests(set.Inline)
 

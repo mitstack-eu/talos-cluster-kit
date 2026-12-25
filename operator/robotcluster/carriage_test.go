@@ -219,8 +219,7 @@ func observedAskingForARedrive(e *robotclustertest.Env, identity map[string]stri
 
 func settledWithTheOutputsOf(e *robotclustertest.Env, before contract.Observation) {
 	e.T.Helper()
-	after := e.Observe()
-	assert.Equal(e.T, contract.Present, after.State, "detail: %s", after.StatusDetail)
+	after := e.ObservePresent("after the upgrade")
 	for _, name := range []string{"enrolmentTokenSha256", "issuerBucket", "issuerUrl"} {
 		assert.Equal(e.T, before.Outputs[name], after.Outputs[name], "the cluster's output %s after the upgrade", name)
 	}
@@ -501,8 +500,7 @@ func TestUpgrade_AHostingClusterOfTheReleaseBeforeHoldingThreeRecoveryFilesTakes
 	}
 	file, held := e.GitHub.RepoFiles(e.Repo())[robotclustertest.TalosSecretsFile]
 	require.True(t, held, "the Talos secrets CronJobs committed no %s", robotclustertest.TalosSecretsFile)
-	obs := e.Observe()
-	assert.Equal(t, contract.Present, obs.State, "the cluster once the upgrade settled: %s", obs.StatusDetail)
+	obs := e.ObservePresent("once the upgrade settled")
 	assert.Equal(t, file, obs.Outputs["talosSecrets"], "the cluster's talosSecrets output")
 	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
 	for _, loc := range controlplane.Locations {
@@ -679,13 +677,12 @@ func TestUpgrade_OfAClusterTheReleaseBeforeUpgradedChangesNothingOnASubscribeAnd
 	gateways := gatewayServerIDs(e)
 	before, from := e.Changes(), commitCount(e)
 
-	subscribe, observed, validated := e.Post("subscribe"), e.Observe(), e.Post("validate")
+	subscribe, observed, validated := e.Post("subscribe"), e.ObservePresent("before its upgrade while main holds the earlier release"), e.Post("validate")
 
 	require.NoError(t, subscribe.Err(), "a subscribe before the upgrade")
 	assert.Equal(t, before, e.Changes(), "what a subscribe, an observe and a validate before the upgrade wrote")
 	assert.Empty(t, commitsSince(e, from), "the commits a subscribe before the upgrade landed")
 	assert.Equal(t, gateways, gatewayServerIDs(e), "the gateways after a subscribe before the upgrade")
-	assert.Equal(t, contract.Present, observed.State, "the cluster before its upgrade while main holds the earlier release: %s", observed.StatusDetail)
 	assert.NotContains(t, observed.StatusDetail, "component Applications", "the observe before the upgrade reads no component set back")
 	assert.False(t, validated.Pending, "the validate before the upgrade: %s", validated.Detail)
 	assert.False(t, validated.Redrive, "a redrive would carry the release without an upgrade")
@@ -697,8 +694,7 @@ func TestUpgrade_OfAClusterTheReleaseBeforeUpgradedChangesNothingOnASubscribeAnd
 	}
 	assert.Equal(t, changed, commit.Written, "what the commit wrote")
 	assert.Empty(t, commit.TakenOut, "what the commit took out")
-	assert.Equal(t, contract.Present, e.Observe().State, "the cluster once the upgrade settled")
-	assert.Contains(t, e.Observe().StatusDetail, "component Applications", "what the cluster's observe read back once the upgrade settled")
+	assert.Contains(t, e.ObservePresent("once the upgrade settled").StatusDetail, "component Applications", "what the cluster's observe read back once the upgrade settled")
 }
 
 func TestValidate_OfAnUpgradeNamingASignerListThePolicyCannotHoldIsRefusedNamingTheEntryAndChangesNothing(t *testing.T) {

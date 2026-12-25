@@ -4,7 +4,6 @@ package robotcluster_test
 // certificate its own cluster reports, and one that clears it takes both out again.
 
 import (
-	"net/http"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -103,15 +102,14 @@ func beforeTheKeeper(t *testing.T) *robotclustertest.Env {
 func TestUpgrade_ThatBringsTheReleaseAndTheRouteKeeperTogetherEndsOnlyOnceItsTokenIsSealedAndClaimsNoKeeperBefore(t *testing.T) {
 	t.Parallel()
 	e := beforeTheKeeper(t)
-	before := e.Observe()
-	require.Equal(t, contract.Present, before.State, "the cluster before its Update: %s", before.StatusDetail)
+	e.ObservePresent("before its Update")
 	old := controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID)
 	routeKeeping(e)
 	keptWaiting := 0
 
-	upgrade, settled := e.DrivenUntil("upgrade", func() bool {
+	e.SettledWatching("upgrade", func() {
 		if !holds(e, routeKeeperFile) || holds(e, tokenFile) {
-			return false
+			return
 		}
 		obs := e.Observe()
 		require.NotEqual(t, contract.Present, obs.State, "the cluster whose keeper has no token: %s", obs.StatusDetail)
@@ -122,12 +120,8 @@ func TestUpgrade_ThatBringsTheReleaseAndTheRouteKeeperTogetherEndsOnlyOnceItsTok
 		if keptWaiting == 4 {
 			assert.Contains(t, obs.StatusDetail, "Sealed Secrets certificate", "what the Update waits for")
 		}
-		return false
 	})
 
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check: %s", settled.Detail)
 	assert.GreaterOrEqual(t, keptWaiting, 5, "the answers read while the keeper had no token")
 	token, held := sealedToken(e)
 	require.True(t, held, "main holds the sealed token once the Update ended")
@@ -135,9 +129,7 @@ func TestUpgrade_ThatBringsTheReleaseAndTheRouteKeeperTogetherEndsOnlyOnceItsTok
 	for _, id := range controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID) {
 		assert.NotContains(t, old, id, "a gateway of the earlier release")
 	}
-	obs := e.Observe()
-	assert.Equal(t, contract.Present, obs.State, "the cluster after its Update: %s", obs.StatusDetail)
-	assert.Contains(t, obs.StatusDetail, saysRouteKeeper, "the status after the Update")
+	assert.Contains(t, e.ObservePresent("after its Update").StatusDetail, saysRouteKeeper, "the status after the Update")
 }
 
 func TestRouteKeeper_SwitchingItOnLaterReplacesNoServer(t *testing.T) {
@@ -146,9 +138,8 @@ func TestRouteKeeper_SwitchingItOnLaterReplacesNoServer(t *testing.T) {
 	specs := len(e.Cloud.ServerSpecs)
 	routeKeeping(e)
 
-	_, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
 	assert.True(t, holds(e, routeKeeperFile) && holds(e, tokenFile), "the cluster repository carries the keeper and its token")
 	assert.Len(t, e.Cloud.ServerSpecs, specs, "the servers created")
 }
@@ -176,12 +167,11 @@ func TestRouteKeeper_InAProjectOtherServersShareIsAcceptedAndTheStatusSaysHowMan
 	addProjectServer(e, "ci-box")
 
 	require.NoError(t, e.Ensure(), "a subscribe beside another's server")
-	one := e.Observe()
+	one := e.ObservePresent("beside another's server")
 	addProjectServer(e, "shop-box")
 	two := e.Observe()
 
 	assert.True(t, holds(e, routeKeeperFile) && holds(e, tokenFile), "the cluster repository carries the keeper and its token")
-	assert.Equal(t, contract.Present, one.State, "the cluster: %s", one.StatusDetail)
 	assert.Contains(t, one.StatusDetail[:min(300, len(one.StatusDetail))], "its route keeper's token also reaches 1 other server in its Hetzner project",
 		"the start of the status, which is all the platform keeps")
 	assert.Contains(t, two.StatusDetail, "reaches 2 other servers in its Hetzner project")
@@ -193,12 +183,9 @@ func TestRouteKeeper_ClearingItTakesTheKeeperAndItsTokenOutOfTheCluster(t *testi
 	require.True(t, holds(e, routeKeeperFile) && holds(e, tokenFile), "the cluster repository carries the keeper and its token")
 	e.Params[robotcluster.ParamRouteKeeper] = "false"
 
-	_, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
 	assert.False(t, holds(e, routeKeeperFile), "the cluster repository still carries the keeper")
 	assert.False(t, holds(e, tokenFile), "the cluster repository still holds the token")
-	obs := e.Observe()
-	assert.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
-	assert.NotContains(t, obs.StatusDetail, saysRouteKeeper, "the status")
+	assert.NotContains(t, e.ObservePresent("without a keeper").StatusDetail, saysRouteKeeper, "the status")
 }

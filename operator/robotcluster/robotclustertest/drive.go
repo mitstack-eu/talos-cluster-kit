@@ -241,7 +241,13 @@ func (e *Env) SettledUpgrade() Answer {
 // Settled drives op and requires it and its settle check to succeed and settle.
 func (e *Env) Settled(op string) Answer {
 	e.T.Helper()
-	first, settled := e.Driven(op)
+	return e.SettledWatching(op, func() {})
+}
+
+// SettledWatching is Settled that calls watch after each answer until the settling one.
+func (e *Env) SettledWatching(op string, watch func()) Answer {
+	e.T.Helper()
+	first, settled := e.DrivenUntil(op, func() bool { watch(); return false })
 	require.NoError(e.T, first.Err(), "the %s", op)
 	require.NoError(e.T, settled.Err(), "the settle check after the %s", op)
 	require.False(e.T, settled.Pending, "the %s did not settle: %s", op, settled.Detail)

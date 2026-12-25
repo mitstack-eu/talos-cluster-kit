@@ -80,8 +80,7 @@ func traefikArgs(t *testing.T, release rollout.Release) []string {
 }
 
 func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
+	h := balancedHarness(t, hosting)
 	var joined []string
 	for _, loc := range controlplane.Locations {
 		address := h.ingressIn(loc).PrivateIPs[h.network().ID]
@@ -101,8 +100,7 @@ func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBala
 // A fresh cluster's first release and a replaced load balancer's next one name the address for an Ingress in any namespace.
 func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNewOneOnceTheLoadBalancerIsReplaced(t *testing.T) {
 	const replacement = "192.0.2.77"
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
+	h := balancedHarness(t, hosting)
 	plane := h.gatewayPlane(t)
 	built := h.loadBalancer(controlplane.RoleIngress)
 	outputAddress := func() string {
@@ -205,12 +203,8 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
-			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-			require.NoError(t, err)
-			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).AssignedPublicIPv4)})
+			h, plane, built := builtSet(t, tc.opts...)
+			built, err := built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).AssignedPublicIPv4)})
 			require.NoError(t, err)
 			carriedAtBuild := slices.DeleteFunc(slices.Concat(built.Served, built.Inline), func(m components.Manifest) bool { return slices.Contains(buildOnly, m.Name) })
 			offControlPlane, err := components.Set{Served: carriedAtBuild}.KeepOffControlPlane()
@@ -304,11 +298,7 @@ func labelsOf(object map[string]any) map[string]any {
 }
 
 func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachContainerWithFallbackToLogsOnError(t *testing.T) {
-	h := newHarness(t, hosting, telemetry)
-	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
-	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-	require.NoError(t, err)
+	h, plane, built := builtSet(t, hosting, telemetry)
 	builder := plane
 	builder.Hosting = nil
 	unhosted, err := builder.ClusterComponents("enrolment-token")
@@ -419,8 +409,7 @@ func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenB
 		{"a cluster that hosts none", []func(*harness){telemetry}, []string{"argocd", "cloudnative-pg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.withLoadBalancers()
+			h := balancedHarness(t, tc.options...)
 
 			release := h.release()
 
@@ -441,8 +430,7 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 		{"a cluster that hosts none", nil, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.withLoadBalancers()
+			h := balancedHarness(t, tc.options...)
 
 			release := h.release()
 
@@ -456,11 +444,7 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 }
 
 func TestRelease_AClusterRequiringNoOTLPBackendCarriesNoTelemetryCollectorAndNoExportEndpoint(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
-	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-	require.NoError(t, err)
+	h, plane, built := builtSet(t, hosting)
 
 	release, err := plane.Release(h.read())
 
@@ -936,8 +920,7 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGateway(t *testing.T) {
 	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, withReports)
-			h.built()
+			h := builtHarness(t, withReports)
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
@@ -949,8 +932,7 @@ func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGateway(t *testing.T
 }
 
 func TestPlane_AnUpgradeReplacesOnceEachGatewayBuiltBeforeItPassedCallsOnToHetznersCloudAPI(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	digest, err := h.plane.GatewayListDigest()
 	require.NoError(t, err)
 	h.relabelGateways(digest)
@@ -988,8 +970,7 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheSettingOrTheAutoscalerAndASe
 		{"one location with the setting", []func(*harness){oneLocation, routeKeeping}, false, "nodes "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
-			h.built()
+			h := builtHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
 
 			release := h.releaseOf(h.plane)
 			_, detail := h.plane.Outputs(h.read())
@@ -1029,8 +1010,7 @@ func TestPlane_AnInstallRendersTheNodesForCIJobsOnlyForAPlaneWithRunners(t *test
 // Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone, and switching Harbor off drops its
 // component from the release.
 func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDropsIt(t *testing.T) {
-	h := newHarness(t, withReports, hosting, withHarbor)
-	h.withLoadBalancers()
+	h := balancedHarness(t, withReports, hosting, withHarbor)
 
 	h.upgrade(func() {})
 	plane := h.gatewayPlane(t)
@@ -1049,8 +1029,7 @@ func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarbor
 	everyClusters := testutil.Manifest(t, "mitstack-restrict-image-registries", components.Default().Inline)
 	for harbor, opts := range map[bool][]func(*harness){true: {withReports, hosting, withHarbor}, false: {withReports, hosting}} {
 		t.Run(fmt.Sprint("Harbor on ", harbor), func(t *testing.T) {
-			h := newHarness(t, opts...)
-			h.withLoadBalancers()
+			h := balancedHarness(t, opts...)
 			plane := h.gatewayPlane(t)
 
 			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
@@ -1076,8 +1055,7 @@ func withHarbor(h *harness) {
 // by their path.
 func carriedRelease(t *testing.T, opts ...func(*harness)) (rollout.Release, map[string][]byte) {
 	t.Helper()
-	h := newHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
-	h.withLoadBalancers()
+	h := balancedHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
 	h.upgrade(func() {})
 	release := h.release()
 	files, err := release.Files(testutil.InitRepository)
@@ -1206,15 +1184,11 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 		{"a three-node plane runs each reader's copies on its nodes, no more copies than nodes", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
-			h.built()
+			h := builtHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
 
 			release := h.release()
 
-			var docs []map[string]any
-			for _, m := range release.Components {
-				docs = append(docs, testutil.Documents(t, m.Bytes)...)
-			}
+			docs := releaseDocs(t, release)
 			readers := testutil.SecretReaders(t, docs, "app-shop", "shop-database")
 			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
 				"readers the cluster needs, which show the search finds them")
@@ -1263,8 +1237,7 @@ func TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			controlplane.SwapToolsImage(t, recordedToolsImage)
-			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
-			h.built()
+			h := builtHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
 
 			release := h.release()
 

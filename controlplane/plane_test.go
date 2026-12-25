@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
@@ -267,6 +268,48 @@ func builtHarness(t *testing.T, opts ...func(*harness)) *harness {
 	h := newHarness(t, opts...)
 	h.built()
 	return h
+}
+
+// balancedHarness is a new harness whose cluster has its load balancers alone.
+func balancedHarness(t *testing.T, opts ...func(*harness)) *harness {
+	t.Helper()
+	h := newHarness(t, opts...)
+	h.withLoadBalancers()
+	return h
+}
+
+// builtSet is a balancedHarness, its plane with the gateways' keys, and the set that plane builds a cluster from.
+func builtSet(t *testing.T, opts ...func(*harness)) (*harness, controlplane.Plane, components.Set) {
+	t.Helper()
+	h := balancedHarness(t, opts...)
+	plane := h.gatewayPlane(t)
+	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
+	require.NoError(t, err)
+	return h, plane, built
+}
+
+// optionCase names a plane made with opts.
+type optionCase struct {
+	name string
+	opts []func(*harness)
+}
+
+// convergeEvery converges count times and lets step pass after each.
+func (h *harness) convergeEvery(step time.Duration, count int) {
+	h.t.Helper()
+	for range count {
+		require.NoError(h.t, h.converge())
+		h.now = h.now.Add(step)
+	}
+}
+
+// typeByLocation is the server type of the node in each location.
+func (h *harness) typeByLocation() map[string]string {
+	types := map[string]string{}
+	for _, node := range h.byRole(controlplane.RoleNode) {
+		types[node.Location] = node.ServerType
+	}
+	return types
 }
 
 func (h *harness) building() bool {
@@ -541,11 +584,7 @@ func TestPlane_BuildsTheBuilderAndEveryNodeOnTheServerTypeItIsGiven(t *testing.T
 
 	h.built()
 
-	typeByLocation := map[string]string{}
-	for _, node := range h.byRole(controlplane.RoleNode) {
-		typeByLocation[node.Location] = node.ServerType
-	}
-	assert.Equal(t, map[string]string{"fsn1": "cpx32", "nbg1": "cpx32", "hel1": "cpx32"}, typeByLocation, "each location's node server type")
+	assert.Equal(t, map[string]string{"fsn1": "cpx32", "nbg1": "cpx32", "hel1": "cpx32"}, h.typeByLocation(), "each location's node server type")
 	assert.Equal(t, "cpx32", h.cloud.SpecFor(t, controlplane.RoleBuilder).ServerType, "the builder's server type")
 }
 
@@ -572,11 +611,7 @@ func TestPlane_EachNodeAndBuilderTakeTheFirstTypeOfTheListTheirLocationCanOrder(
 
 			h.built()
 
-			typeByLocation := map[string]string{}
-			for _, node := range h.byRole(controlplane.RoleNode) {
-				typeByLocation[node.Location] = node.ServerType
-			}
-			assert.Equal(t, tc.want, typeByLocation, "each location's node server type")
+			assert.Equal(t, tc.want, h.typeByLocation(), "each location's node server type")
 			assert.Equal(t, tc.wantBuilder, h.cloud.SpecFor(t, controlplane.RoleBuilder).ServerType, "the builder's server type")
 			assert.Equal(t, tc.wantBuilder, h.cloud.SpecFor(t, controlplane.RoleWorkerBuilder).ServerType, "the worker builder's server type")
 		})
@@ -656,11 +691,7 @@ func TestPlane_WithTheBuilderOnALargerDiskThanTheListsFirstTypeEachNodeTakesTheF
 	h.built()
 
 	require.Equal(t, "cx43", h.cloud.SpecFor(t, controlplane.RoleBuilder).ServerType, "precondition: the builder's server type")
-	typeByLocation := map[string]string{}
-	for _, node := range h.byRole(controlplane.RoleNode) {
-		typeByLocation[node.Location] = node.ServerType
-	}
-	assert.Equal(t, map[string]string{"fsn1": "cx43", "nbg1": "cx43", "hel1": "cx43"}, typeByLocation, "each location's node server type")
+	assert.Equal(t, map[string]string{"fsn1": "cx43", "nbg1": "cx43", "hel1": "cx43"}, h.typeByLocation(), "each location's node server type")
 	named := slices.DeleteFunc(h.eventsNaming("nbg1"), func(event string) bool { return !strings.Contains(event, "cx43") })
 	require.Len(t, named, 1, "the events naming the type nbg1's node took: %v", h.events)
 	assert.Contains(t, named[0], "160 GB", "the event names the cluster image's disk")
@@ -978,55 +1009,41 @@ func TestPlane_AGatewayInAnotherLocationWhoseFirstStartOutlivesItsCallIsReadStar
 	assert.Equal(t, 1, h.sent(gw.ID, cloudtest.StartServerCommand), "the starts sent at the gateway in %s once its start finished: %v", gw.Location, h.cloud.ActionsSent(gw.ID))
 }
 
-func TestPlane_AServerWhoseAttachOutlivesItsCallIsSentNoSecondAttach(t *testing.T) {
-	for _, tc := range []struct {
-		role controlplane.Role
-		opts []func(*harness)
-	}{
-		{role: controlplane.RoleGateway},
-		{role: controlplane.RoleBuilder},
-		{role: controlplane.RoleWorkerBuilder},
-		{role: controlplane.RoleServing, opts: []func(*harness){hosting}},
+// eachHeldAttach makes the calls of next for a server of each role whose attach to the network outlived its call, and
+// holds the attaches sent at the server to one.
+func eachHeldAttach(t *testing.T, next func(t *testing.T, h *harness, server controlplane.Server) error) {
+	t.Helper()
+	for role, opts := range map[controlplane.Role][]func(*harness){
+		controlplane.RoleGateway: nil, controlplane.RoleBuilder: nil, controlplane.RoleWorkerBuilder: nil, controlplane.RoleServing: {hosting},
 	} {
-		t.Run(string(tc.role), func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.cloud.HoldNext[tc.role] = cloudtest.AttachToNetworkCommand
-			require.ErrorIs(t, h.converge(), context.DeadlineExceeded, "the call whose attach of the %s outlived it", tc.role)
-			server := h.held(tc.role)
+		t.Run(string(role), func(t *testing.T) {
+			h := newHarness(t, opts...)
+			h.cloud.HoldNext[role] = cloudtest.AttachToNetworkCommand
+			require.ErrorIs(t, h.converge(), context.DeadlineExceeded, "the call whose attach of the %s outlived it", role)
+			server := h.held(role)
 
-			err := h.converge()
+			err := next(t, h, server)
 
-			require.NoError(t, err, "a call while the attach of the %s runs", tc.role)
-			assert.Equal(t, 1, h.sent(server.ID, cloudtest.AttachToNetworkCommand), "the attaches sent at the %s: %v", tc.role, h.cloud.ActionsSent(server.ID))
-			assert.Empty(t, h.cloud.Servers[server.ID].PrivateIPs, "the %s's addresses while its attach runs", tc.role)
+			require.NoError(t, err, "the calls after the one the attach of the %s outlived", role)
+			assert.Equal(t, 1, h.sent(server.ID, cloudtest.AttachToNetworkCommand), "the attaches sent at the %s: %v", role, h.cloud.ActionsSent(server.ID))
 		})
 	}
 }
 
+func TestPlane_AServerWhoseAttachOutlivesItsCallIsSentNoSecondAttach(t *testing.T) {
+	eachHeldAttach(t, func(t *testing.T, h *harness, server controlplane.Server) error {
+		err := h.converge()
+		assert.Empty(t, h.cloud.Servers[server.ID].PrivateIPs, "the server's addresses while its attach runs")
+		return err
+	})
+}
+
 func TestPlane_AServerWhoseAttachEndsBetweenTheListAndTheStepIsSentNoSecondAttachAndBuildsOn(t *testing.T) {
-	for _, tc := range []struct {
-		role controlplane.Role
-		opts []func(*harness)
-	}{
-		{role: controlplane.RoleGateway},
-		{role: controlplane.RoleBuilder},
-		{role: controlplane.RoleWorkerBuilder},
-		{role: controlplane.RoleServing, opts: []func(*harness){hosting}},
-	} {
-		t.Run(string(tc.role), func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.cloud.HoldNext[tc.role] = cloudtest.AttachToNetworkCommand
-			require.ErrorIs(t, h.converge(), context.DeadlineExceeded, "the call whose attach of the %s outlived it", tc.role)
-			server := h.held(tc.role)
-			h.cloud.EndAfterList[server.ID] = true
-
-			err := h.ensure()
-
-			require.NoError(t, err, "the call that listed the %s off its network before its attach ended", tc.role)
-			h.built()
-			assert.Equal(t, 1, h.sent(server.ID, cloudtest.AttachToNetworkCommand), "the attaches sent at the %s: %v", tc.role, h.cloud.ActionsSent(server.ID))
-		})
-	}
+	eachHeldAttach(t, func(t *testing.T, h *harness, server controlplane.Server) error {
+		h.cloud.EndAfterList[server.ID] = true
+		require.NoError(t, h.ensure(), "the call that listed the server off its network before its attach ended")
+		return h.settle(nil)
+	})
 }
 
 func TestPlane_ANodeWhoseAttachOrFirstStartOutlivesItsCallIsSentNoSecondOneAndHoldsBackNoOtherNode(t *testing.T) {
@@ -1320,8 +1337,7 @@ func TestPlane_TheProblemsOfARunningBuildCarryTheBuildersCPUAndDisk(t *testing.T
 }
 
 func TestPlane_ServesTheNodesThroughOneAPILoadBalancerInFsn1AndAnIngressLoadBalancerInEachLocation(t *testing.T) {
-	h := newHarness(t)
-	h.built()
+	h := builtHarness(t)
 
 	outputs, detail := h.plane.Outputs(h.read())
 
@@ -1430,8 +1446,7 @@ func TestPlane_AServerAttachThatLandedButFailedItsCallIsDoneOnTheNextCall(t *tes
 }
 
 func TestPlane_CreatesNoGatewayWhileAnIngressLoadBalancerHasNoPublicAddress(t *testing.T) {
-	h := newHarness(t)
-	h.withLoadBalancers()
+	h := balancedHarness(t)
 	h.cloud.LoadBalancers[h.ingressIn("hel1").ID].AssignedPublicIPv4 = ""
 
 	err := h.converge()

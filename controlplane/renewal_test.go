@@ -181,10 +181,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileASecondGatewayReadsNotServin
 	h.failing = []string{controlplane.GatewayAddresses["hel1"]}
 	from := len(h.events)
 
-	for range 45 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 45)
 	keptWhileDown := h.gatewayIDs()
 	held := slices.DeleteFunc(slices.Clone(h.events[from:]), func(e string) bool {
 		return !strings.HasPrefix(e, fmt.Sprintf("the renewal keeps gateway %d in fsn1 until the others serve: ", first.ID))
@@ -212,10 +209,7 @@ func TestPlane_AnUpgradePastTheRenewalPointReplacesEachGatewayOnceAndTheRenewalR
 
 	h.upgrade(func() {})
 	replacements := h.gatewayIDs()
-	for range 30 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 30)
 
 	deleted := h.deletedGateways(from)
 	require.Len(t, deleted, len(controlplane.Locations), "gateways deleted by the upgrade and the half hour after it")
@@ -253,10 +247,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileItCouldBuildNoReplacementAnd
 			tc.arrange(h)
 			gateways, writes, from := h.gatewayIDs(), h.cloud.Writes(), len(h.events)
 
-			for range 10 {
-				require.NoError(t, h.converge())
-				h.now = h.now.Add(time.Minute)
-			}
+			h.convergeEvery(time.Minute, 10)
 
 			assert.Equal(t, gateways, h.gatewayIDs(), "the gateways")
 			assert.Equal(t, writes, h.cloud.Writes(), "what the plane changed")

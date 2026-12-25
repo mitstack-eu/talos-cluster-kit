@@ -126,8 +126,7 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
 				"the ingress load balancer's label targets")
 			assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
-			health := e.Observe()
-			assert.Equal(t, contract.Present, health.State, "the cluster's health: %s", health.StatusDetail)
+			e.ObservePresent("once it settled")
 		})
 	}
 }

@@ -405,18 +405,22 @@ func TestAutoscaler_APoolTypeTheAutoscalerCannotUseIsRefusedBeforeAnyChangeNamin
 	})
 }
 
+// grownByTheAutoscaler is a settled cluster whose autoscaler ordered a server in each of groups.
+func grownByTheAutoscaler(t *testing.T, groups ...controlplane.Role) *robotclustertest.Env {
+	t.Helper()
+	e := settledAutoscaled(t)
+	for _, group := range groups {
+		e.OrderAsTheAutoscaler(group, e.WorkerImage())
+	}
+	return e
+}
+
 func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	image := e.WorkerImage()
-	e.OrderAsTheAutoscaler("steady-fsn1", image)
-	e.OrderAsTheAutoscaler("steady-fsn1", image)
+	e := grownByTheAutoscaler(t, "steady-fsn1", "steady-fsn1")
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
 
-	for range 5 {
-		passAMinute(e)
-		e.EnsureOrWait("a subscribe while a pod waits")
-	}
+	subscribeAMinute(e, 5, "a subscribe while a pod waits")
 	obs := e.Observe()
 
 	assert.Len(t, e.ByRole(controlplane.RoleCloudWorker), 2, "the autoscaler grows the pool, the operator never")
@@ -425,11 +429,7 @@ func TestAutoscaler_OrdersNoServerWhilePodsWaitAndAsksForNoRedrive(t *testing.T)
 
 func TestAutoscaler_ThePoolsStatusCountsTheCloudWorkersTheNodeReportReads(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	image := e.WorkerImage()
-	e.OrderAsTheAutoscaler("steady-fsn1", image)
-	e.OrderAsTheAutoscaler("steady-fsn1", image)
-	e.OrderAsTheAutoscaler("burst-cpx32-fsn1", image)
+	e := grownByTheAutoscaler(t, "steady-fsn1", "steady-fsn1", "burst-cpx32-fsn1")
 	reportAMinuteOn(e)
 
 	obs := e.Observe()
@@ -439,11 +439,7 @@ func TestAutoscaler_ThePoolsStatusCountsTheCloudWorkersTheNodeReportReads(t *tes
 
 func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	image := e.WorkerImage()
-	for range 6 {
-		e.OrderAsTheAutoscaler("burst-cpx32-fsn1", image)
-	}
+	e := grownByTheAutoscaler(t, slices.Repeat([]controlplane.Role{"burst-cpx32-fsn1"}, 6)...)
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
 	reportAMinuteOn(e)
 
@@ -570,11 +566,7 @@ func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetween
 
 func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTowardItsMaximum(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	image := e.WorkerImage()
-	for range 5 {
-		e.OrderAsTheAutoscaler("burst-cpx32-fsn1", image)
-	}
+	e := grownByTheAutoscaler(t, slices.Repeat([]controlplane.Role{"burst-cpx32-fsn1"}, 5)...)
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
 	r := e.Report()
 	nodes := r["nodes"].([]map[string]any)
@@ -594,10 +586,7 @@ func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTo
 
 func TestAutoscaler_RemovalDeletesEveryServerCarryingTheClustersLabelsAndNoOther(t *testing.T) {
 	t.Parallel()
-	e := settledAutoscaled(t)
-	image := e.WorkerImage()
-	e.OrderAsTheAutoscaler("steady-fsn1", image)
-	e.OrderAsTheAutoscaler("burst-cpx32-fsn1", image)
+	e := grownByTheAutoscaler(t, "steady-fsn1", "burst-cpx32-fsn1")
 	id := e.Cloud.NextID()
 	e.Cloud.Servers[id] = &controlplane.Server{ID: id, Name: "ci-box", Location: "fsn1", Status: controlplane.ServerRunning}
 

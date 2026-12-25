@@ -102,10 +102,7 @@ func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Obs
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
 	e.WaitingPods = []map[string]any{pod}
-	for range 5 {
-		passAMinute(e)
-		e.EnsureOrWait("a subscribe while the pod waits")
-	}
+	subscribeAMinute(e, 5, "a subscribe while the pod waits")
 	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
 	return e.Observe()
 }

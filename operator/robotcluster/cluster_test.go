@@ -384,9 +384,7 @@ func TestPlanReplacements_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForNa
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := k.PlanReplacements(context.Background(), sizeRequest(tc.params))
 
-			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "an upgrade asking for %v", tc.params)
-			assert.Equal(t, tc.class, refused.Class)
+			assertRefused(t, err, tc.class)
 			assert.ErrorContains(t, err, tc.text)
 		})
 	}
@@ -405,9 +403,7 @@ func TestEnsure_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForBeforeAnyCha
 
 	err := k.Ensure(context.Background(), sizeRequest(map[string]string{"controlPlaneSize": "1", robotcluster.ParamRobotServer: "1234567"}))
 
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused)
-	assert.Equal(t, "control-plane-size-undeclared", refused.Class, "the size is refused before the Robot login: %v", err)
+	assertRefused(t, err, "control-plane-size-undeclared")
 	assert.Zero(t, cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
 }
 
@@ -424,9 +420,7 @@ func TestPlanReplacements_RefusesASignerListThePolicyCannotHoldNamingTheEntry(t 
 
 	_, err := sizedCluster(3).PlanReplacements(context.Background(), sizeRequest(map[string]string{robotcluster.ParamSigners: entry}))
 
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the dry run of an upgrade shows the refusal the upgrade would meet")
-	assert.Equal(t, "invalid-param", refused.Class)
+	assertRefused(t, err, "invalid-param")
 	assert.ErrorContains(t, err, "holds 2 fields", "the refusal says what the entry lacks")
 }
 
@@ -447,9 +441,7 @@ func TestPlanReplacements_RefusesAControlPlaneSizeOtherThanTheOneTheRunningClust
 
 	_, err = k.PlanReplacements(ctx, sizeRequest(map[string]string{"controlPlaneSize": "1"}))
 
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "an upgrade of a three-server cluster asking for one server")
-	assert.Equal(t, "control-plane-size-fixed", refused.Class)
+	assertRefused(t, err, "control-plane-size-fixed")
 	assert.ErrorContains(t, err, "subscribed with controlPlaneSize 3, and a control plane keeps its size after subscribe")
 	_, err = k.PlanReplacements(ctx, sizeRequest(map[string]string{"controlPlaneSize": "3"}))
 	assert.NoError(t, err, "an upgrade asking for the size the cluster was subscribed with")
@@ -636,10 +628,9 @@ func TestConfig_RunnersScaleSetsTakeTheirMaximaFromThePublishedRoomOfThePoolsTyp
 
 			maxima := scaleSetMaxima(t, e)
 			e.ReportNodes()
-			obs := e.Observe()
+			obs := e.ObservePresent("with " + tc.name)
 
 			assert.Equal(t, tc.want, maxima, "the most runners each scale set runs, with %s", tc.name)
-			require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
 			if obs.Unhealthy != nil {
 				assert.NotEqual(t, controlplane.CauseRunnerRoomShort, obs.Unhealthy.Cause, "the health with %s: %s", tc.name, obs.Unhealthy.Detail)
 			}
@@ -652,9 +643,8 @@ func TestConfig_RunnersObserveLeadsItsDetailWithEachScaleSetsMaximumAndTheServer
 	e := settledRunners(t, cloudPoolOf("cx43", 20))
 
 	e.ReportNodes()
-	obs := e.Observe()
+	obs := e.ObservePresent("that runs a runner pool")
 
-	require.Equal(t, contract.Present, obs.State, "the observe: %s", obs.StatusDetail)
 	assert.True(t, strings.HasPrefix(obs.StatusDetail, "runners at once: small 40, medium 40 and large 20, on 20 cx43 holding 2, 2 and 1 each; nodes "),
 		"the detail leads with the scale sets' maxima, so the platform's short status line keeps them: %s", obs.StatusDetail)
 }
@@ -701,19 +691,17 @@ func TestConfig_RunnersKeepEachMaximumWhileHetznerSellsAListedTypeNowhereAndTheO
 
 	e.Cloud.SoldOut = []string{"cx53"}
 	e.ReportNodes()
-	oneOff := e.Observe()
+	oneOff := e.ObservePresent("while Hetzner sells no cx53")
 
 	e.Cloud.SoldOut = []string{"cx43", "cx53"}
 	e.EnsureOrWait("the subscribe while Hetzner sells only the cpx32")
 	e.ReportNodes()
-	bothOff := e.Observe()
+	bothOff := e.ObservePresent("while Hetzner sells only the cpx32")
 
 	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20, "mitstack-ci-large": 20}, sold, "the maxima while Hetzner sells every type, a cpx32 ordered for a small or medium job and a cx43 for a large one")
 	assert.Equal(t, sold, scaleSetMaxima(t, e), "a stock blip lowers no scale set's maximum below its busy runners")
-	require.Equal(t, contract.Present, oneOff.State, "the observe while Hetzner sells no cx53: %s", oneOff.StatusDetail)
 	assert.Nil(t, oneOff.Unhealthy, "the health while a cx43 on sale holds a large job")
 	assert.Contains(t, oneOff.StatusDetail, "cx53 is on sale in none of the pool's locations", "the observe notes the type off sale")
-	require.Equal(t, contract.Present, bothOff.State, "the observe while Hetzner sells only the cpx32: %s", bothOff.StatusDetail)
 	require.NotNil(t, bothOff.Unhealthy, "the health while no type on sale holds a large job: %s", bothOff.StatusDetail)
 	assert.Equal(t, controlplane.CauseRunnerRoomShort, bothOff.Unhealthy.Cause, "the health's cause: %s", bothOff.Unhealthy.Detail)
 	assert.True(t, strings.HasPrefix(bothOff.Unhealthy.Detail, "large jobs wait"), "the detail leads with the large size: %s", bothOff.Unhealthy.Detail)
@@ -743,11 +731,10 @@ func TestConfig_RunnersScaleSetsTakeTheRoomANodeReportMeasuresOfAPoolMemberAndTh
 	e.EnsureOrWait("the subscribe after the report measures the cx43")
 	e.Progress()
 	reportMeasuring(e, members[0].Name, cpx32Offers)
-	obs := e.Observe()
+	e.ObservePresent("in the room the subscribe rolled out")
 
 	assert.Equal(t, map[string]int{"mitstack-ci": 20, "mitstack-ci-medium": 20}, scaleSetMaxima(t, e),
 		"20 servers, each a cx43 the report measures offering a cpx32's 3950m and 7712Mi")
-	assert.Equal(t, contract.Present, obs.State, "the observe reads the room the subscribe rolled out: %s", obs.StatusDetail)
 }
 
 func withGatewayEgressPorts(ports []int) robotclustertest.Option {
@@ -901,9 +888,7 @@ func TestEnsure_RefusesASignerListThePolicyCannotHoldBeforeAnyChangeAndTheObserv
 			err := e.Ensure()
 			obs := e.Observe()
 
-			var refused *handler.Refused
-			require.ErrorAsf(t, err, &refused, "the upgrade to signers %q", tc.signers)
-			assert.Equal(t, "invalid-param", refused.Class, "the class of the refusal: %v", err)
+			assertRefused(t, err, "invalid-param")
 			assert.Contains(t, err.Error(), tc.names, "the refusal says why the policy cannot hold the list")
 			assert.Equal(t, writes, e.Cloud.Writes(), "a refused upgrade changes nothing in Hetzner Cloud")
 			assert.Equal(t, contract.Unknown, obs.State, "the observe of a cluster whose signer list cannot be read: %s", obs.StatusDetail)
@@ -936,11 +921,9 @@ func subscribedOnHel1(t *testing.T, opts ...robotclustertest.Option) *robotclust
 }
 
 // presentThroughHooks settles e through the hooks the platform sends and requires it to read present.
-func presentThroughHooks(t *testing.T, e *robotclustertest.Env) contract.Observation {
+func presentThroughHooks(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
 	final := e.SettleHooks(nil)
 	require.Equal(t, http.StatusOK, final.Status, "the settle's last answer: %s", final.Detail)
-	obs := e.Observe()
-	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
-	return obs
+	e.ObservePresent("once the hooks settled")
 }

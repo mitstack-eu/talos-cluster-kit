@@ -31,10 +31,7 @@ func patchesJobs(t *testing.T, doc map[string]any) bool {
 }
 
 func TestBuilder_CarriesNoRoleGrantingAPatchOnJobsInlineUnderEachOptionOfThePlane(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster that ships its telemetry", []func(*harness){telemetry}},
 		{"a cluster whose apps run on workers and that ships its telemetry", []func(*harness){appsOnWorkers, telemetry}},

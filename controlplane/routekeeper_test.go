@@ -165,9 +165,7 @@ func TestPlane_AnUpgradeThatReplacesEveryGatewayMovesTheRouteItselfWhileTheRoute
 				h.requireRouteOnARunningGateway()
 			})
 
-			for _, id := range h.gatewayIDs() {
-				assert.NotContains(t, old, id, "a gateway from before the upgrade")
-			}
+			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
 			assert.Equal(t, tc.stale, failed > 0, "%d passes failed", failed)
 			assert.Equal(t, tc.stale, adopted > 0, "the keeper took over a route the upgrade had set %d times", adopted)
 			assert.Empty(t, moves.String(), "the changes the keeper made to the route")
@@ -231,9 +229,7 @@ func TestPlane_AnUpgradeEndsWithARouteWhetherOrNotTheRouteKeeperSetsOneWhileTheU
 
 			assert.Equal(t, tc.sets, moves.Len() > 0, "what the keeper changed: %s", moves)
 			assert.Equal(t, tc.sets, refused != nil, "the call that found the keeper's route in place of its own: %v", refused)
-			for _, id := range h.gatewayIDs() {
-				assert.NotContains(t, old, id, "a gateway from before the upgrade")
-			}
+			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
 		})
 	}
 }

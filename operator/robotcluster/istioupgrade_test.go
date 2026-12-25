@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
@@ -133,9 +132,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		err := e.Ensure()
 
 		assert.Contains(t, obs.StatusDetail, robotcluster.ClassIstioMinorJump, "the observe names the refusal")
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe on an Istio minor jump")
-		assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
+		refused := refusedAs(t, err, robotcluster.ClassIstioMinorJump)
 		assert.Contains(t, refused.Detail, "Istio "+pinned, "the refusal names the Istio the release runs")
 		assert.Contains(t, refused.Detail, "Istio "+earlier, "the refusal names the Istio the cluster runs")
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
@@ -155,10 +152,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 
 		err := e.Ensure()
 
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe while ztunnel runs two minor releases behind")
-		assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
-		assert.Contains(t, refused.Detail, "Istio "+oldest, "the refusal names the oldest Istio the cluster runs")
+		assert.Contains(t, refusedAs(t, err, robotcluster.ClassIstioMinorJump).Detail, "Istio "+oldest, "the refusal names the oldest Istio the cluster runs")
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 	})
 
@@ -284,10 +278,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		e.AppHealth = map[string]string{"component-istiod": "Progressing"}
 		landed := len(e.GitHub.Landed(e.Repo()))
 
-		for range 3 {
-			passAMinute(e)
-			e.EnsureOrWait("the subscribe while istiod reads Progressing")
-		}
+		subscribeAMinute(e, 3, "the subscribe while istiod reads Progressing")
 		obs := e.Observe()
 
 		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
@@ -414,9 +405,7 @@ func TestUpdate_JudgesTheIstioMainHeldAtTheHeadItCarriesFromThoughMainMovesBefor
 
 	err := e.Ensure()
 
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the subscribe judging the files of the head it read, on Istio %s", earlier)
-	assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
+	assertRefused(t, err, robotcluster.ClassIstioMinorJump)
 	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 }
 
@@ -435,9 +424,7 @@ func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwo
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
 	_, err := e.Settle()
 
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the subscribe once no step is left")
-	assert.Equal(t, robotcluster.ClassIstioMinorJump, refused.Class)
+	assertRefused(t, err, robotcluster.ClassIstioMinorJump)
 	back := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, back, 1, "the pool's workers back at its minimum before the refusal")
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")

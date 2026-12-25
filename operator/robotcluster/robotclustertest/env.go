@@ -383,6 +383,14 @@ func (e *Env) Observe() contract.Observation {
 	return obs
 }
 
+// ObservePresent observes the cluster and requires it to read present.
+func (e *Env) ObservePresent(when string) contract.Observation {
+	e.T.Helper()
+	obs := e.Observe()
+	require.Equal(e.T, contract.Present, obs.State, "the cluster %s: %s", when, obs.StatusDetail)
+	return obs
+}
+
 // Settle sends a subscribe a minute as the fakes progress, until a refusal or the cluster reads present.
 func (e *Env) Settle() (contract.Observation, error) {
 	e.T.Helper()
@@ -1271,7 +1279,8 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
-		_, _ = w.Write([]byte(`{"full_name":"` + path + `"}`))
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": path})
 	}
 }
 

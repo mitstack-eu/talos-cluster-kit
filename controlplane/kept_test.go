@@ -159,10 +159,7 @@ func TestPlane_CreatesNoGatewayOnceNodesRunWhileTheClusterHasSentNoNodeReport(t 
 	h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) { return nil, nil }
 	h.lose("hel1")
 
-	for range 10 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 10)
 
 	assert.Empty(t, controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "hel1"), "gateways in hel1")
 	assert.Contains(t, strings.Join(h.plane.Problems(context.Background(), h.read()), "; "), "the cluster has sent no node report")

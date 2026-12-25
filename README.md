@@ -2219,8 +2219,9 @@ can.
 The token lies sealed in the cluster repository, as
 [How the token reaches the cluster](#how-the-token-reaches-the-cluster)
 describes. A rotated token reaches the keeper with the block's next subscribe or
-upgrade call, which seals it again. An Update of the cluster makes one. The keeper reads the Secret anew each time it turns to Hetzner,
-so its pod needs no restart.
+upgrade call, which seals it again. An Update of the cluster makes such a call.
+The keeper reads the Secret anew each time it turns to Hetzner, so its pod needs
+no restart.
 
 The setting lets two accounts read the token: the keeper's, and that of the
 Sealed Secrets controller that opens it. Both run on the control-plane nodes
@@ -2228,6 +2229,10 @@ alone. Three parts of every cluster may read any Secret already, and so this one
 too: Argo CD's application controller, CloudNativePG and istiod. In a cluster
 whose apps run on workers, those three run there too. Only a cluster whose
 runners isolate their CI jobs keeps them on the control plane.
+
+A cluster that hosts the platform runs more such parts: cert-manager, External
+Secrets, the Barman Cloud plugin and Traefik. Isolating CI jobs does not move
+those to the control plane.
 
 ### How you move the default route by hand
 
@@ -2608,8 +2613,8 @@ renders, with five fields changed:
 | Field | Talos | The kit | Why |
 |---|---|---|---|
 | `replicas` | 2 | One for each distinct location it is given | Each location holds one replica |
-| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns`, and `minDomains: 3` for three locations | The scheduler places no second replica in a location while another location has none, also while that other location has no node left |
-| `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout stops one replica before it starts the next, and the spread puts the new one in a location that has none |
+| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | The scheduler places no second replica of a release in a location while another location has none, also while that other location has no node left |
+| `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout never runs more replicas than locations, and the spread puts each new one in a location that has no new one yet |
 | `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
 | `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
 
@@ -2646,11 +2651,10 @@ cluster in three locations changes in these steps:
    template. The new replica count arrives in the same apply, so the
    Deployment controller first scales Talos's ReplicaSet up for a moment, and
    removes the extra pod again during the rollout. It starts the first new
-   replica in a location that runs neither of Talos's two, while both keep
-   answering.
+   replica in any of the locations, while Talos's two keep answering.
 3. Once that replica is Ready, the Deployment stops one of Talos's replicas
-   and starts the next new one in a location that has none. It does the same
-   for the last.
+   and starts the next new one in a location that has no new one yet. It does
+   the same for the last.
 4. At least two replicas answer throughout. A replica that stops waits five
    seconds before it shuts down, the `lameduck 5s` of the Corefile Talos
    created, and reads not ready meanwhile, as
@@ -2927,20 +2931,26 @@ changes, and these are the fields it sets:
 | Field | As the release carries it | Why |
 |---|---|---|
 | `replicas` | One for each zone, up to 3, and always 3 for Kyverno's admission controller | The other replicas carry on when a zone is lost |
-| `topologySpreadConstraints`, for every Deployment but Cilium's operator | Required over `topology.kubernetes.io/zone`, with `minDomains` equal to the replicas, so the scheduler places no two of the Deployment's pods in one zone. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering. Kyverno's admission controller has three replicas over two zones too. There it carries no `minDomains`, so one zone takes two of them | The rule binds a new pod alone. A pod anti-affinity also binds the pods already running, so an old pod in the last zone left would keep every new pod out of it when a cluster shrinks to one zone |
+| `topologySpreadConstraints`, for every Deployment but Cilium's operator | Required over `topology.kubernetes.io/zone`, with `minDomains` equal to the replicas, so the scheduler places no two pods of one release of the Deployment in one zone. `matchLabelKeys: [pod-template-hash]` has it count only the pods of one pod template. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering. Kyverno's admission controller has three replicas over two zones too. There it carries no `minDomains`, so one zone takes two of them | The rule binds a new pod alone. A pod anti-affinity also binds the pods already running, so an old pod in the last zone left would keep every new pod out of it when a cluster shrinks to one zone |
 | `podAntiAffinity`, for Cilium's operator | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | It also lets the operator start on a node that has no zone label yet, which the rule above does not |
 | `tolerations`, for every Deployment but Cilium's operator | The taint `mitstack.dev/job-isolation-unproven` beside the chart's own | [A dedicated worker carries it](docs/runner-services.md#how-a-dedicated-worker-proves-isolation-before-it-takes-jobs) until its zone's node rollout has run, and that rollout waits for every replica to serve |
 | `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
-| `strategy` | `RollingUpdate` with `maxSurge: 0`, and `maxUnavailable` one below the replicas | A rollout stops an old replica before it starts the new one, so the new one finds a zone free. One replica always serves, and the rollout still ends while a zone is down |
+| `strategy` | `RollingUpdate` with `maxSurge: 0`, and `maxUnavailable` one below the replicas | A rollout never runs more replicas than the Deployment asks for, so it needs no room for another one. One replica always serves, and the rollout still ends while a zone is down |
 
 Three Deployments keep the `strategy` of their own manifest. Kyverno's
 admission controller starts a new replica before it stops an old one, so enough
 of them answer throughout. The egress guard does the same, since the kit
 restarts it whenever a node's address changes, and two of its three replicas
-serve during each restart. Both count only the pods of one pod template in a
-zone, so a new pod may start beside an old one there. The Barman Cloud plugin
-keeps `Recreate`, since its own manifest says the CloudNativePG operator does
-not support a rolling update of the plugin yet.
+serve during each restart. The Barman Cloud plugin keeps `Recreate`, since its
+own manifest says the CloudNativePG operator does not support a rolling update
+of the plugin yet.
+
+The spread rule of every Deployment counts only the pods of one pod template,
+so a new pod may start beside an old one in a zone. Counting the old ones too
+would leave a rollout uneven. A Deployment asks for a new pod before Kubernetes
+marks the old one it replaces as deleted. For that moment every zone still
+seems to hold a pod, the scheduler may put two new ones in the same zone, and
+nothing moves a pod afterwards.
 
 Each Deployment also gets a PodDisruptionBudget of the same name. That budget
 limits how many of the Deployment's pods may be away before Kubernetes refuses
@@ -3066,10 +3076,15 @@ server does.
 in `apiserver_istiod_test.go` at the root applies the spread Deployments to a real
 Kubernetes scheduler and controller manager. It takes a zone away, rolls each
 Deployment out, drains a node in a second zone and brings the lost one back.
+Then it rolls each Deployment out once more.
 Beside it,
+`TestAPIServer_EachControllerOfAClusterThatShrinksFromThreeZonesToTwoRollsOutToOneInstanceInEachZoneLeft`,
 `TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideTheInstanceThatHeldTheZone`
 and `TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone` check
-the last zone left and a lost node whose zone has another.
+two zones left, the last zone left and a lost node whose zone has another.
+`TestAPIServer_ANewInstanceTakesNoZoneThatHoldsOneOfItsReleaseWhileOldInstancesStillCountInTheOthers`
+holds the moment of a rollout in which old pods still count, and checks where
+the scheduler puts the second new pod of each Deployment with three replicas.
 `TestRelease_TheThirdInstanceOfAnyPartWaitsForItsZoneWhileThatZoneIsLost`
 in `controlplane/release_test.go` finds every part of a release that runs three
 instances and checks that its third waits for its zone. The tests in
@@ -7645,8 +7660,8 @@ platform's origin. The platform sends one signal on that stream for each commit
 reported to it, naming the repository as `owner/name`. For each signal the
 listener does two things:
 
-1. It lists the Applications, at most 100 at a time so that its memory limit
-   holds however many there are. It picks each one that reads the named
+1. It lists the Applications, at most 100 at a time so that its memory does not
+   grow with their number. It picks each one that reads the named
    repository, in any of the URL forms Argo CD's own GitHub webhook accepts.
 2. It sets the annotation `argocd.argoproj.io/refresh: normal` on those
    Applications. Argo CD then reads the repository, compares it with the
@@ -8551,8 +8566,9 @@ enlarge the one that is there. The scheduler then places the instance, and the
 Update goes on by itself.
 
 The Collector waits in the same way on a full node, and it stops no app there to
-make room. Until it runs, that node's instances of Argo CD's application
-controller, OpenBao, the egress guard and the databases send no metrics.
+make room. Another worker does not help it, so make room on that node. Until it
+runs, that node's instances of Argo CD's application controller, OpenBao, the
+egress guard and the databases send no metrics.
 
 These tests hold what this section says. None of it has been read on a live
 cluster yet:
@@ -12760,7 +12776,9 @@ The run with `-zone-outage-check` takes its readings in this order:
    switches it on again. It prints how long the entrance still let visitors in,
    and compares its addresses before, during and after.
 4. It takes the cluster API's load balancer off the cluster's network for at
-   least ten minutes, and puts it back at the same address.
+   least ten minutes, and puts it back at the same address. Hetzner drops the
+   servers the balancer reaches over that network, so the check then names them
+   to it again.
 5. It switches off each control-plane node in turn, for at least three minutes.
 6. It switches off the servers and the entrance of each location in turn. The
    location whose gateway holds the outbound route goes last, which on a new

@@ -71,15 +71,19 @@ func TestUpgrade_SettlesWithinAMinuteOfArgoCDApplyingTheReleaseOnTheOneReportThe
 	release, committed := commitsSince(e, from), e.Now
 	require.Len(t, release, 1, "the commits that carry the release")
 	require.True(t, release[0].Asks, "the release's commit asks for the report that reads it back")
-	e.AppHealth = map[string]string{"component-traefik": "Progressing"}
+	const applying = "component-kyverno"
+	require.Contains(t, e.AwaitedApplications(), applying, "the Applications the request waits on")
+	e.AppHealth = map[string]string{applying: "Progressing"}
 
 	_, waiting := e.DrivenUntil("validate", func() bool { return e.Now.Sub(committed) >= 10*time.Minute })
 	early, healthy := e.ReportedBetween(committed, e.Now), e.Now
+	reports := len(e.Reports)
 	e.AppHealth = nil
 	e.Settled("validate")
 
 	assert.True(t, waiting.Pending, "the upgrade while Argo CD applies the release: %s", waiting.Detail)
 	assert.False(t, early, "a report arrived while an Application read Progressing")
+	assert.Len(t, e.Reports, reports+1, "the reports the upgrade settled on")
 	assert.LessOrEqual(t, e.Now.Sub(healthy), time.Minute, "from the last Application reading Healthy to the upgrade settled")
 	assert.Equal(t, release[0].SHA, e.GitHub.Head(e.Repo()), "main's head, which no request of its own moves on from the release's commit")
 	assertAsksForNothingInAQuietHour(e)

@@ -507,8 +507,8 @@ func (p Plane) readBeforeStart(ctx context.Context, gw Server, r GatewayReading)
 	return ""
 }
 
-// powerBackStep powers on a gateway that ran and is off, once an outage: a gateway already powered back on is powered
-// on again only when a report read it serving after that.
+// powerBackStep powers on a gateway that ran and is off. One already powered back on is powered on again only when a
+// report read it serving after that, or when no kept report reaches back to it, since it may have served then.
 func (p Plane) powerBackStep(ctx context.Context, st State, _ site) (Step, bool, error) {
 	for _, loc := range p.NodeLocations() {
 		gw, ok := st.GatewayIn(loc)
@@ -1147,8 +1147,11 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 
 // UnjudgedGateways names each gateway past its deadline, or powered back on, that is not read serving and that
 // Unhealthy does not judge failed, such as while the outside probe is stopped, with what a person can do about it, and
-// is empty when there is none.
+// is empty when there is none. It names no gateway of a cluster built with one, which nothing builds again.
 func (p Plane) UnjudgedGateways(ctx context.Context, st State) (string, error) {
+	if st.SingleGateway() {
+		return "", nil
+	}
 	var notes []string
 	for _, loc := range p.NodeLocations() {
 		gw, ok := st.GatewayIn(loc)

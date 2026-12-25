@@ -449,7 +449,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			detail += "; " + size
 		}
 	}
-	// The platform keeps a status line's first 300 bytes alone, so what the token reaches and the runners' maxima lead it.
+	// The platform keeps a status line's first 300 bytes alone, so what a person has to do leads it.
 	unjudged, err := p.UnjudgedGateways(ctx, st)
 	if err != nil {
 		return contract.Observation{}, err

@@ -48,6 +48,10 @@ func localClaim(t *testing.T, server *apiServer) {
 
 func TestAPIServer_ARemovalJobLeavesAWorkerHeardFromSinceAndANodeObjectOfAnotherUIDAloneAndDeletesTheOneItJudgedUnderTheRenderedRBAC(t *testing.T) {
 	server := startAPIServer(t)
+	status := func(heard time.Time) string {
+		return fmt.Sprintf(`"status":{"conditions":[{"type":"Ready","status":"Unknown","lastHeartbeatTime":%q}]}`, heard.UTC().Format(time.RFC3339))
+	}
+	server.admin(t, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Node","metadata":{"name":%q},%s}`, removedWorker, status(time.Now().Add(time.Hour))), "create", "-f", "-")
 	rendered, err := pools.RemovalJobs("fsn1-1", removedWorker)
 	require.NoError(t, err)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
@@ -63,10 +67,6 @@ func TestAPIServer_ARemovalJobLeavesAWorkerHeardFromSinceAndANodeObjectOfAnother
 	released := func() string {
 		return string(server.admin(t, nil, "get", "pvc", "data-db-0", "-n", "shop", "--ignore-not-found", "-o", "jsonpath={.metadata.name}{.metadata.deletionTimestamp}"))
 	}
-	status := func(heard time.Time) string {
-		return fmt.Sprintf(`"status":{"conditions":[{"type":"Ready","status":"Unknown","lastHeartbeatTime":%q}]}`, heard.UTC().Format(time.RFC3339))
-	}
-	server.admin(t, fmt.Appendf(nil, `{"apiVersion":"v1","kind":"Node","metadata":{"name":%q},%s}`, removedWorker, status(time.Now().Add(time.Hour))), "create", "-f", "-")
 
 	out, err := run()
 	require.NoError(t, err, out)

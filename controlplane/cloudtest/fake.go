@@ -69,8 +69,10 @@ type Fake struct {
 	// SoldOut holds the server types no location can order, and SoldOutIn the types each location cannot.
 	SoldOut   []string
 	SoldOutIn map[string][]string
-	// powerActions holds each server's power actions Hetzner finished, the newest last.
-	powerActions map[int64][]powerAction
+	// powerActions holds each server's power actions Hetzner finished, the newest last; FailPowerActions, when set, fails
+	// every read of them.
+	powerActions     map[int64][]powerAction
+	FailPowerActions error
 	// HoldNext, when set, keeps the next action of that command sent at a server of that role running past the caller's
 	// wait, as an action Hetzner takes longer over than a call's deadline, until FinishAction or FailAction ends it.
 	HoldNext map[controlplane.Role]string
@@ -614,12 +616,42 @@ func (f *Fake) LastPowerAction(_ context.Context, id int64) (string, time.Time, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("LastPowerAction")
+	if f.FailPowerActions != nil {
+		return "", time.Time{}, f.FailPowerActions
+	}
 	actions := f.powerActions[id]
 	if len(actions) == 0 {
 		return "", time.Time{}, nil
 	}
 	last := actions[len(actions)-1]
 	return last.command, last.at, nil
+}
+
+// RanAt reports whether the server ran at a time, by the newest power action Hetzner had finished on it by then.
+func (f *Fake) RanAt(id int64, at time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ran := false
+	for _, a := range f.powerActions[id] {
+		if !a.at.After(at) {
+			ran = a.command != controlplane.StopServerCommand
+		}
+	}
+	return ran
+}
+
+// ResetServer stands in for a person's reset of a running server, which boots it again.
+func (f *Fake) ResetServer(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.powerActions[id] = append(f.powerActions[id], powerAction{"reset_server", f.now()})
+}
+
+// ForgetPowerActions stands in for Hetzner's list of a server's actions once it no longer reaches back to them.
+func (f *Fake) ForgetPowerActions(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.powerActions, id)
 }
 
 // StopServer stands in for a power-off from Hetzner's side, which Hetzner records as a stop_server action.

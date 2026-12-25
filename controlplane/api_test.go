@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -268,6 +269,37 @@ func TestHetznerAdapter_AServerHasStartedOnceItsStartActionSucceeded(t *testing.
 
 		require.NoError(t, err)
 		assert.Equal(t, want, started, "a server whose finished action is %s", command)
+	}
+}
+
+func TestHetznerAdapter_NamesTheNewestFinishedActionThatStartedStoppedOrRestartedAServer(t *testing.T) {
+	action := func(id int, command, finished string) string {
+		return fmt.Sprintf(`{"id": %d, "command": %q, "status": "success", "progress": 100, "resources": [], "finished": "2026-12-01T%s:00Z"}`, id, command, finished)
+	}
+	for name, tc := range map[string]struct {
+		actions []string
+		want    string
+		at      int
+	}{
+		"a start after a stop":         {[]string{action(3, "stop_server", "10:00"), action(4, "start_server", "11:00")}, "start_server", 11},
+		"a stop":                       {[]string{action(3, "start_server", "10:00"), action(4, "stop_server", "11:00")}, "stop_server", 11},
+		"a shutdown":                   {[]string{action(3, "start_server", "10:00"), action(4, "shutdown_server", "11:00")}, "shutdown_server", 11},
+		"a reset":                      {[]string{action(3, "start_server", "10:00"), action(4, "reset_server", "11:00")}, "reset_server", 11},
+		"a reboot":                     {[]string{action(3, "start_server", "10:00"), action(4, "reboot_server", "11:00")}, "reboot_server", 11},
+		"an action that keeps it on":   {[]string{action(3, "start_server", "10:00"), action(4, "attach_to_network", "11:00")}, "start_server", 10},
+		"none that starts or stops it": {[]string{action(4, "attach_to_network", "11:00")}, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, _ := recordHetzner(t, map[string]string{"GET /servers/7/actions": `{"actions": [` + strings.Join(tc.actions, ",") + `]}`})
+
+			command, at, err := api.LastPowerAction(context.Background(), 7)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, command, "the command")
+			if tc.want != "" {
+				assert.Equal(t, time.Date(2026, 12, 1, tc.at, 0, 0, 0, time.UTC), at.UTC(), "when it finished")
+			}
+		})
 	}
 }
 

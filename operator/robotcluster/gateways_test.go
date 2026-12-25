@@ -314,6 +314,35 @@ func TestGatewayReports_NameTheProbesEarlierReadingNotServingOnlyWhenTwoInARowAt
 	}
 }
 
+func TestGatewayReports_SayWhetherAGatewayServedSinceATimeAndThatItMayHaveOnceNoKeptReportReachesBackToIt(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+	reading := func(minute int, passed bool) observe.NodeReport {
+		at := since.Add(time.Duration(minute) * time.Minute)
+		return observe.NodeReport{ReceivedAt: at, Body: fmt.Appendf(nil,
+			`{"gateways":[{"address":"10.0.0.3","passed":true,"probedAt":%[1]q},{"address":"10.0.0.2","passed":%[2]t,"reason":"refused","probedAt":%[1]q}]}`,
+			at.Add(-2*time.Minute).Format(time.RFC3339), passed)}
+	}
+	for name, tc := range map[string]struct {
+		reports []observe.NodeReport
+		want    bool
+	}{
+		"the newest reads it serving":                  {[]observe.NodeReport{reading(-5, true), reading(5, true)}, true},
+		"one before the newest reads it serving":       {[]observe.NodeReport{reading(-5, true), reading(5, true), reading(10, false)}, true},
+		"it served before then alone":                  {[]observe.NodeReport{reading(-5, true), reading(5, false), reading(10, false)}, false},
+		"one since then repeats a reading from before": {[]observe.NodeReport{reading(-5, true), reading(1, true), reading(5, false)}, false},
+		"every kept report was received since then":    {[]observe.NodeReport{reading(5, false), reading(10, false)}, true},
+		"no report was received since then":            {[]observe.NodeReport{reading(-5, true)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := heldReports(nil, tc.reports...).ReadGateway(context.Background(), "10.0.0.2", since)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.ServedSince)
+		})
+	}
+}
+
 func TestGatewayReports_ReadReportGivesTheNewestReportSinceATimeAtItsMadeAtAndFailsWhenTheReportsCannotBeRead(t *testing.T) {
 	t.Parallel()
 	since := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)

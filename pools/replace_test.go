@@ -51,6 +51,8 @@ type workers struct {
 	// objects names each Node object, down those that read not Ready, and pods each app pod's node.
 	objects, down map[string]bool
 	pods          map[string]string
+	// heard is when each node's kubelet last wrote to its Node object.
+	heard map[string]time.Time
 	// held names the pods a disruption budget allows no eviction of, attempts how often a drain Job runs before it
 	// fails, failed each Job's failed attempts, jobs each finished Job's health and failure each removal's message.
 	held     map[string]bool
@@ -76,7 +78,7 @@ func withWorkers(t *testing.T, builder ...func(*controlplane.ServerSpec)) (*site
 	s := newSite(t, builder...)
 	s.reach(pool2)
 	w := &workers{s: s, argo: testutil.BuildCluster(t), files: map[string][]byte{}, written: map[string][]byte{}, objects: map[string]bool{robot: true},
-		down: map[string]bool{}, pods: map[string]string{}, held: map[string]bool{}, attempts: 6, failed: map[string]int{}, jobs: map[string]string{}}
+		down: map[string]bool{}, pods: map[string]string{}, heard: map[string]time.Time{}, held: map[string]bool{}, attempts: 6, failed: map[string]int{}, jobs: map[string]string{}}
 	w.argo.Commit(map[string][]byte{"cluster/namespace.yaml": []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: mitstack-node\n")})
 	w.argo.Sync()
 	w.pods["shop/web-0"], w.pods["shop/web-1"] = w.worker("fsn1-1").Name, w.worker("nbg1-1").Name
@@ -114,7 +116,7 @@ func (w *workers) Commit(_ context.Context, path string, content []byte) error {
 func (w *workers) read(context.Context, time.Time) (*report.Read, error) {
 	for _, srv := range w.s.members() {
 		if srv.Status == controlplane.ServerRunning {
-			w.objects[srv.Name] = true
+			w.objects[srv.Name], w.heard[srv.Name] = true, w.s.tick()
 		}
 	}
 	if !w.paused {
@@ -140,6 +142,10 @@ func (w *workers) run(job string, env map[string]string) {
 	if step == pools.RemoveNodeStep && w.failure != "" {
 		w.failed[job]++
 		w.jobs[job] = "Degraded"
+		return
+	}
+	if listed := env["LISTED_AT"]; step == pools.RemoveNodeStep && listed != "" && w.heard[node].Format(time.RFC3339) > listed {
+		w.jobs[job] = "Healthy"
 		return
 	}
 	if step == pools.RemoveNodeStep {
@@ -740,6 +746,85 @@ func TestReplaceStep_WritesAFailedNodeRemovalAgainNamingWhyWithTheWorkerKept(t *
 		"the commits of a removal that failed once")
 	assert.Len(t, w.eventsNaming(w.failure), 1, "the events naming the removal's failure: %v", w.events)
 	assert.Equal(t, controlplane.ServerOff, s.cloud.Servers[old.ID].Status, "the worker whose Node object's removal failed")
+}
+
+func TestReplaceStep_ANodeRemovalWrittenOnceTheSuccessorStandsLeavesTheSuccessorsNodeObjectAloneAndIsTakenOutBeforeTheReplacementEnds(t *testing.T) {
+	s, w := withWorkers(t)
+	old, created := w.worker("fsn1-1"), len(s.cloud.ServerSpecs)
+	require.NoError(t, w.upgrade(pool2, "fsn1-1"))
+	require.NoError(t, w.replace(pool2, func() bool { return len(s.cloud.ServerSpecs) > created }))
+	successor := w.worker("fsn1-1")
+	require.NotEqual(t, old.ID, successor.ID, "precondition: the successor stands")
+	_, err := w.read(context.Background(), time.Time{})
+	require.NoError(t, err, "the report once Argo CD pruned the removal Job and the successor registered")
+	require.NoError(t, w.Commit(context.Background(), removePath, w.written[removePath]), "the file of an instance that read no server")
+
+	require.NoError(t, w.replace(pool2, nil))
+
+	assert.Equal(t, successor.ID, w.worker("fsn1-1").ID, "the worker in fsn1 once the replacement ended")
+	assert.False(t, w.removedWhileRunning, "the Job of the late file removed the running successor's Node object")
+	assert.Equal(t, []string{"write " + drainPath, "delete " + drainPath, "write " + removePath, "delete " + removePath, "write " + removePath, "delete " + removePath},
+		w.commits, "the commits up to the replacement's end")
+	assert.False(t, w.replacing(), "the network still records the replacement: %v", w.network().Labels)
+}
+
+func TestReplaceStep_ANodeRemovalAnEarlierReplacementLeftIsTakenOutBeforeTheRunningWorkerIsDrained(t *testing.T) {
+	s, w := withWorkers(t)
+	old := w.worker("fsn1-1")
+	left, err := pools.RenderWorkerJob(pools.RemoveNodeStep, "fsn1-1", old.Name)
+	require.NoError(t, err)
+	require.NoError(t, w.Commit(context.Background(), removePath, left))
+	require.NoError(t, w.upgrade(pool2, "fsn1-1"))
+
+	require.NoError(t, w.replace(pool2, nil))
+
+	assert.Equal(t, []string{"write " + removePath, "delete " + removePath, "write " + drainPath, "delete " + drainPath, "write " + removePath, "delete " + removePath},
+		w.commits, "the commits, whose first is the earlier replacement's")
+	assert.False(t, w.removedWhileRunning, "the earlier replacement's Job removed the Node object of the running worker")
+	assert.NotContains(t, s.cloud.Servers, old.ID, "the replaced worker's server")
+}
+
+func TestReplaceStep_ANodeObjectTheKubeletWroteToAfterItsRemovalWasWrittenIsRemovedByALaterOneBeforeItsServerGoes(t *testing.T) {
+	s, w := withWorkers(t)
+	old := w.worker("fsn1-1")
+	require.NoError(t, w.upgrade(pool2, "fsn1-1"))
+	require.NoError(t, w.replace(pool2, func() bool { return len(w.commits) == 3 }))
+	w.heard[old.Name] = s.tick()
+	var deleted, objectWentFirst bool
+
+	require.NoError(t, w.replace(pool2, func() bool {
+		if _, stands := s.cloud.Servers[old.ID]; !stands && !deleted {
+			deleted, objectWentFirst = true, !w.objects[old.Name]
+		}
+		return false
+	}))
+
+	assert.Equal(t, []string{"write " + drainPath, "delete " + drainPath, "write " + removePath, "delete " + removePath, "write " + removePath, "delete " + removePath},
+		w.commits, "the commits, whose first removal left the Node object")
+	assert.True(t, objectWentFirst, "the old server stood until its Node object was gone")
+	assert.NotEqual(t, old.ID, w.worker("fsn1-1").ID, "the worker in fsn1")
+}
+
+// removalOfAnEarlierRelease is a removal Job whose release names no time in it.
+const removalOfAnEarlierRelease = `apiVersion: batch/v1
+kind: Job
+metadata: {name: mitstack-remove-node-fsn1-1, namespace: mitstack-node}
+spec: {template: {spec: {containers: [{name: remove-node, env: [{name: STEP, value: remove-node}, {name: NODE, value: %s}]}]}}}
+`
+
+func TestReplaceStep_ANodeRemovalAnEarlierReleaseWroteCarriesTheReplacementOnAndIsWrittenNoSecondTime(t *testing.T) {
+	_, w := withWorkers(t)
+	old := w.worker("fsn1-1")
+	require.NoError(t, w.upgrade(pool2, "fsn1-1"))
+	require.NoError(t, w.replace(pool2, func() bool { return len(w.commits) == 3 }))
+	require.NoError(t, w.Commit(context.Background(), removePath, fmt.Appendf(nil, removalOfAnEarlierRelease, old.Name)))
+	w.commits = w.commits[:3]
+
+	require.NoError(t, w.replace(pool2, nil))
+
+	assert.Equal(t, []string{"write " + drainPath, "delete " + drainPath, "write " + removePath, "delete " + removePath}, w.commits, "the commits")
+	assert.False(t, w.removedWhileRunning, "a Node object went while its server ran")
+	assert.NotEqual(t, old.ID, w.worker("fsn1-1").ID, "the worker in fsn1")
 }
 
 func TestReplaceStep_NamesADrainJobArgoCDHasNotAppliedYet(t *testing.T) {

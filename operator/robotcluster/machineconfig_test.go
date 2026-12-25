@@ -59,7 +59,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	settled(e)
+	settledPresent(e)
 	return e
 }
 
@@ -197,6 +197,7 @@ func TestUpdate_HasTheRolloutGiveWorkersCrunOnlyOnAClusterWhoseRunnersIsolateJob
 			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
 			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
+			assert.Equal(t, "10.0.0.99,10.0.0.97,10.0.0.98", env["API_NODES"], "the control-plane nodes' addresses the Job's script gives each worker")
 		})
 	}
 }
@@ -440,8 +441,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs := settled(e)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	settledPresent(e)
 }
 
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFailedPastIt(t *testing.T) {
@@ -1300,10 +1300,8 @@ func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServ
 	e := standingCluster(t)
 	verifying := behindReadingKubelets(t, e, nil)
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, slices.Concat(controlplane.Locations, controlplane.Locations), e.ZonesRun(),
 		"each zone takes the release, then each zone's control-plane node the kubelet authority once every kubelet reads verified")
 	assert.Len(t, verifying, len(e.ByRole(controlplane.RoleNode)), "the control-plane nodes whose API server verifies kubelets: %v", verifying)
@@ -1318,10 +1316,8 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedNami
 	stuck := map[string]bool{worker: true}
 	verifying := behindReadingKubelets(t, e, stuck)
 
-	obs, err := e.Settle()
+	obs := settledPresent(e)
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
 	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")

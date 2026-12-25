@@ -2,8 +2,8 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
-// or go run . -label <run> -teardown
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location [-update-readings | -zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// or go run . -label <run> -teardown [-keep-github]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
 package main
@@ -19,6 +19,7 @@ import (
 	"os/signal"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -54,6 +55,12 @@ type inputs struct {
 	autoscaler     bool
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
+	// updateReadings reads the page and the API through an Update, and switches nothing off.
+	updateReadings bool
+	// zoneOutage reads the page and the API through an Update, and then with each location switched off in turn.
+	zoneOutage bool
+	// wayBack deletes the web entrances an older commit never made, and reads what that commit then does.
+	wayBack bool
 	// telemetry ships the cluster's telemetry to the run's stand-in.
 	telemetry bool
 	// podSecurityRules checks the pod-security rules on the cluster, or readies it for the update that brings them.
@@ -63,6 +70,8 @@ type inputs struct {
 	// gatewayEgressPorts are the TCP ports the gateways forward beside 443; nil leaves 443 alone.
 	gatewayEgressPorts []int
 	teardown           bool
+	// keepGitHub has a teardown send GitHub no delete and name what a person has to delete there.
+	keepGitHub bool
 	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
 	toolsImage string
 	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
@@ -84,13 +93,28 @@ type inputs struct {
 	attack bool
 }
 
+// untilStopped ends the context on each signal that stops a run, so the run puts back what it switched off and then ends
+// by itself.
+func untilStopped() (context.Context, context.CancelFunc) {
+	signals := []os.Signal{os.Interrupt, syscall.SIGTERM}
+	// A run started to outlive its terminal has this signal ignored.
+	if !signal.Ignored(syscall.SIGHUP) {
+		signals = append(signals, syscall.SIGHUP)
+	}
+	// Go ends a process whose output nobody reads any more, unless something takes this signal. Ignoring it instead would
+	// pass that on to every program the run starts.
+	signal.Notify(make(chan os.Signal, 1), syscall.SIGPIPE)
+	return signal.NotifyContext(context.Background(), signals...)
+}
+
 func main() {
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	if len(os.Args) > 1 && os.Args[1] == standInCommand {
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 		code := serveStandIn(ctx, os.Args[2:], os.Stderr)
 		stop()
 		os.Exit(code)
 	}
+	ctx, stop := untilStopped()
 	code := cli(os.Args[1:], os.Getenv, os.Stderr, func(_ context.Context, in inputs) error { return run(ctx, in) })
 	stop()
 	os.Exit(code)
@@ -114,6 +138,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		})
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
+	flags.BoolVar(&in.updateReadings, "update-readings", false, "read the page and the API during the Update to -commit, and switch nothing off")
+	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page and the API during the Update to -commit, then with each location switched off in turn")
+	flags.BoolVar(&in.wayBack, "way-back-check", false, "delete the web entrances outside the first location, then report what the older -commit does with the cluster")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")
 	flags.BoolVar(&in.podSecurityRules, "pod-security-rules", false, "check that the cluster refuses an app's account a change of its "+
 		"namespace's Pod Security level and a privileged pod, or, on a commit without those rules, leave an app running for the update that brings them")
@@ -123,6 +150,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 			return err
 		})
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
+	flags.BoolVar(&in.keepGitHub, "keep-github", false, "with -teardown, delete nothing at GitHub and name the repository and the image versions a person has to delete")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
 	flags.StringVar(&in.reachHosts, "reach-hosts", "", `a file of the hosts the stand-in's reach route serves, one "<block> <host> <port>" a line`)
@@ -147,6 +175,10 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	}
 	if in.attack && in.reachHosts == "" {
 		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
+	}
+	refusals = append(refusals, checkOutageFlags(in)...)
+	if in.keepGitHub && !in.teardown {
+		refusals = append(refusals, "-keep-github changes what -teardown deletes, so it takes -teardown beside it")
 	}
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))

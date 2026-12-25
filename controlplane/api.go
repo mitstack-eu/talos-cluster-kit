@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // API is every Hetzner Cloud call the plane makes; each list takes a label selector, and each delete treats a
@@ -171,8 +173,6 @@ type LoadBalancer struct {
 	Name, Location  string
 	Labels          map[string]string
 	PublicInterface bool
-	// PublicIPv4 is the address the load balancer serves from the internet, empty while its public interface is off.
-	PublicIPv4 string
 	// AssignedPublicIPv4 is the IPv4 address Hetzner assigned the load balancer, whether or not its public interface is on.
 	AssignedPublicIPv4 string
 	PrivateIPs         map[int64]string
@@ -240,7 +240,7 @@ const (
 )
 
 // Endpoint is Hetzner's Cloud API, which a block never takes from a request.
-const Endpoint = "https://api.hetzner.cloud/v1"
+const Endpoint = "https://" + components.CloudAPIHost + "/v1"
 
 // Calls holds the two parts of how the adapter reaches Hetzner, both from its block: HTTP sends every call, and
 // PollBackoff says how long to wait before each ask about an action, given how many asks came before it.
@@ -962,9 +962,6 @@ func loadBalancerFromHcloud(lb *hcloud.LoadBalancer) LoadBalancer {
 	}
 	if lb.PublicNet.IPv4.IP != nil {
 		out.AssignedPublicIPv4 = lb.PublicNet.IPv4.IP.String()
-	}
-	if lb.PublicNet.Enabled {
-		out.PublicIPv4 = out.AssignedPublicIPv4
 	}
 	for _, pn := range lb.PrivateNet {
 		if pn.Network != nil && pn.IP != nil {

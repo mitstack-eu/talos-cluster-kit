@@ -60,6 +60,8 @@ type Fake struct {
 	FailCreate map[controlplane.Role]error
 	// FailLBStep, when set, fails the next load balancer call of that name with it.
 	FailLBStep map[string]error
+	// LoadBalancerLimit, when set, is how many load balancers the project may hold before Hetzner refuses another.
+	LoadBalancerLimit int
 	// FailAttach, when set, fails the next attach of a server of that role with it once the attach has landed.
 	FailAttach map[controlplane.Role]error
 	// FailRoute, when set, fails the next route call of that name, "add" or "delete", with it.
@@ -83,6 +85,8 @@ type Fake struct {
 	Metrics      map[int64]controlplane.Metrics
 	FailMetrics  error
 	MetricsReads []MetricsRead
+	// Unmeasured names each running gateway Hetzner holds no sample of, as one whose host is gone.
+	Unmeasured map[int64]bool
 }
 
 type powerAction struct {
@@ -121,7 +125,7 @@ func New(now func() time.Time) *Fake {
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
 		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
-		EndAfterList: map[int64]bool{},
+		EndAfterList: map[int64]bool{}, Unmeasured: map[int64]bool{},
 	}
 }
 
@@ -676,7 +680,20 @@ func (f *Fake) ServerMetrics(_ context.Context, id int64, start, end time.Time) 
 	if f.FailMetrics != nil {
 		return controlplane.Metrics{}, f.FailMetrics
 	}
-	return f.Metrics[id], nil
+	if given, ok := f.Metrics[id]; ok {
+		return given, nil
+	}
+	return f.measured(id, end), nil
+}
+
+// measured is the one CPU sample Hetzner would hold a minute before end of a gateway that runs, unless Unmeasured names it.
+func (f *Fake) measured(id int64, end time.Time) controlplane.Metrics {
+	m := controlplane.Metrics{Step: time.Minute}
+	s := f.Servers[id]
+	if s != nil && s.Status == controlplane.ServerRunning && role(s.Labels) == controlplane.RoleGateway && !f.Unmeasured[id] {
+		m.Series = map[string][]controlplane.MetricPoint{"cpu": {{At: end.Add(-time.Minute), Value: 1}}}
+	}
+	return m
 }
 
 func (f *Fake) DeleteServer(_ context.Context, id int64) error {
@@ -820,6 +837,9 @@ func (f *Fake) ListLoadBalancers(_ context.Context, sel string) ([]controlplane.
 func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.LoadBalancerLimit > 0 && len(f.LoadBalancers) >= f.LoadBalancerLimit {
+		return controlplane.LoadBalancer{}, fmt.Errorf("resource_limit_exceeded: load balancer limit of %d", f.LoadBalancerLimit)
+	}
 	f.write(true)
 	lb := &controlplane.LoadBalancer{
 		ID: f.id(), Name: spec.Name, Location: spec.Location, Labels: maps.Clone(spec.Labels), PublicInterface: spec.PublicInterface,
@@ -832,9 +852,6 @@ func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalan
 		lb.TargetSelectors = []string{spec.TargetSelector}
 	}
 	lb.AssignedPublicIPv4 = fmt.Sprintf("198.51.100.%d", lb.ID%250)
-	if spec.PublicInterface {
-		lb.PublicIPv4 = lb.AssignedPublicIPv4
-	}
 	f.LoadBalancers[lb.ID] = lb
 	f.LBSpecs = append(f.LBSpecs, spec)
 	return *lb, nil
@@ -883,7 +900,7 @@ func (f *Fake) DisableLoadBalancerPublicInterface(_ context.Context, id int64) e
 	if len(lb.PrivateIPs) == 0 {
 		return fmt.Errorf("load_balancer_not_attached_to_network: load balancer %d", id)
 	}
-	lb.PublicInterface, lb.PublicIPv4 = false, ""
+	lb.PublicInterface = false
 	return nil
 }
 
@@ -1086,12 +1103,13 @@ func (f *Fake) Selected(t testing.TB, selector string) []controlplane.Server {
 	return servers
 }
 
-// OnlyLoadBalancer returns the one load balancer selector matches, failing unless exactly one does.
-func (f *Fake) OnlyLoadBalancer(t testing.TB, selector string) controlplane.LoadBalancer {
+// LoadBalancerIn returns the one load balancer in loc that selector matches, failing unless exactly one does.
+func (f *Fake) LoadBalancerIn(t testing.TB, selector, loc string) controlplane.LoadBalancer {
 	t.Helper()
-	lbs, err := f.ListLoadBalancers(context.Background(), selector)
+	all, err := f.ListLoadBalancers(context.Background(), selector)
 	require.NoError(t, err)
-	require.Len(t, lbs, 1, "load balancers matching %s", selector)
+	lbs := controlplane.LoadBalancersIn(all, loc)
+	require.Len(t, lbs, 1, "load balancers in %s matching %s", loc, selector)
 	return lbs[0]
 }
 

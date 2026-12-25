@@ -195,7 +195,7 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 
 // buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
 // which component held it, then fails.
-func buildCluster(ctx context.Context, in inputs) error {
+func buildCluster(ctx context.Context, in inputs) (result error) {
 	dir := stateDir(in.label)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -227,6 +227,17 @@ func buildCluster(ctx context.Context, in inputs) error {
 	var upgrade engineUpgrade
 	if in.harbor && askOperation(true, before.State) == robotcluster.OperationUpgrade {
 		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
+	}
+	// The commit counts as begun and the reads start only once OpenBao is ready, so neither covers the time before the
+	// Update.
+	built, err := beginCommit(dir, in.commit)
+	if err != nil {
+		return err
+	}
+	outage := newZoneOutage(in, hc, dir)
+	defer func() { result = outage.end(ctx, result) }()
+	if err := outage.start(ctx, built); err != nil {
+		return err
 	}
 	deadline := time.Now().Add(ensureDeadline)
 	var unfinished error
@@ -267,6 +278,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 			}
 			if obs.State == contract.Present {
 				say("the cluster stands: %s", obs.StatusDetail)
+				if err := standsAt(dir, in.commit); err != nil {
+					return err
+				}
 				break
 			}
 			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
@@ -297,11 +311,13 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unanswered++
 		}
 	}
+	outage.updated(ctx)
 	access, err := openAccess(ctx, in)
 	if err != nil {
 		return errors.Join(unfinished, err)
 	}
 	defer access.close()
+	stood := unfinished == nil
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
 		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access, upgrade))
@@ -314,7 +330,11 @@ func buildCluster(ctx context.Context, in inputs) error {
 	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkTelemetry(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkEgressGuard(ctx, in, access))
-	return errors.Join(unfinished, checkPodSecurityRules(ctx, in, access))
+	unfinished = errors.Join(unfinished, checkPodSecurityRules(ctx, in, access))
+	outage.check(ctx, access, stood, func(ctx context.Context) (contract.Observation, error) {
+		return cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+	})
+	return unfinished
 }
 
 // harborIngress is the ingress load balancer a run with Harbor names Harbor by, read before each call since the kit

@@ -1036,6 +1036,9 @@ func (e *Env) argoCD() (json.RawMessage, error) {
 		app["revision"] = cmp.Or(e.AppRevision[fmt.Sprint(app["name"])], head)
 		if s, ok := e.Apps[fmt.Sprint(app["name"])]; ok {
 			app["health"], app["sync"] = s.Health, s.Sync
+			if s.LastSync != "" {
+				app["operation"] = map[string]any{"phase": s.LastSync}
+			}
 		}
 		resources, _ := app["resources"].([]any)
 		for _, r := range resources {

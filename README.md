@@ -43,10 +43,12 @@ A node boots from a disk image that embeds its whole machine configuration, so
 the server needs no user data. The nodes have no public address. A gateway in
 each location is the cluster's only server with one: it forwards the nodes'
 DNS, NTP and HTTPS, each further port its block opens, and HTTP to the
-cluster's ingress load balancer. It
+cluster's ingress load balancers. It
 records that traffic, and serves the image mirror and the
-larger manifests over TLS on the private network. The table names the parts in
-the order a block uses them.
+larger manifests over TLS on the private network. One more port there reaches
+Hetzner's Cloud API alone, for
+[the part that moves the default route](#what-moves-the-default-route-off-a-lost-gateway).
+The table names the parts in the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
@@ -62,10 +64,11 @@ the order a block uses them.
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
-| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway beside each, and an API and an ingress load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
-| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache` and `cmd/process-list` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
+| `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway and an ingress load balancer beside each, and an API load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `Plane.IngressTrust`, `Plane.IngressWait`, `Plane.WorkerStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
+| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache`, `cmd/process-list`, `cmd/worker-image`, `cmd/route-keeper` and `cmd/egress-report` into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
+| `routekeeper` | Moves the default route off a lost gateway from inside the cluster, as [the section on the route](#what-moves-the-default-route-off-a-lost-gateway) explains. `cmd/route-keeper` runs it | `Keeper`, `Keeper.Pass`, `Lease`, `Passthrough`, `Kubernetes` |
 | `testutil` | Holds the fixtures, fakes and decoders this module's tests and a block's tests share | `NewCluster`, `NewTools`, `Golden` |
 
 For example, this renders the configuration a Cloud cluster's image embeds,
@@ -110,12 +113,13 @@ gateway is built from a gateway list, the images it mirrors and the manifests
 it serves to the nodes, which the kit release pins. Those images include the
 tools image each kit release publishes under its own tag, so an upgrade onto any
 new kit release replaces each gateway. `gateway.List.Mark` gives the gateway's
-`mitstack.dev/gateway-list` label from that list and the ports. With no port
-beyond 443 the label is the list's digest alone, so a block that leaves
-`GatewayEgressPorts` unset adds nothing to it. A change of the ports beyond
-443 changes the label. The block's next upgrade brings a running cluster to
-the kit release the block pins, and it replaces each gateway with one that
-forwards the new ports.
+`mitstack.dev/gateway-list` label from that list, the ports beyond 443 and the
+port each gateway [passes on to Hetzner's Cloud API](#what-moves-the-default-route-off-a-lost-gateway).
+A change of any of them changes the label. The label of a gateway that forwards
+port 80 to an ingress load balancer in each of several locations also ends in
+`.each-lb`. The block's next upgrade brings a running cluster to the kit release
+the block pins, and it replaces each gateway with one that forwards the new
+ports.
 
 A Cloud cluster renders once with an empty `Node`, because every node boots
 from one snapshot and takes its name from Hetzner's metadata service. A
@@ -186,7 +190,7 @@ these documents, each named by its Talos kind:
 |---|---|
 | The cluster's keys | Every key document, through Talos's `NewBundleFromConfig` |
 | The cluster's name and the API's first address, the private load balancer every node reaches Kubernetes through | `KubeClusterConfig`, the cluster section |
-| The API's other addresses, one load balancer in each further location | The machine's `certSANs`, the names its API certificate holds |
+| The API's other addresses, one for each control-plane node | The machine's `certSANs`, which on a control-plane node are the names its API certificate holds |
 | The subscription, the mitstack subscription the cluster was created for, the private network the nodes share, and the node's own labels | `KubeNodeConfig`: the subscription and the node's own labels from its Kubernetes labels, the network from the subnet its kubelet binds to |
 | Whether apps stay off the control plane | The control-plane taint in `KubeNodeConfig` |
 | The Kubernetes version | The kubelet image in `KubeletConfig` |
@@ -1022,6 +1026,37 @@ A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
 [the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
 
+### How the nodes reach the API when a location is lost
+
+The API load balancer runs in `fsn1` alone, so a cluster with a node in each
+location has further ways to its API. Each control-plane node runs an API
+server, and its own private address is its location's internal entrance to the
+API. `controlplane.NodeAddresses` fixes that address: `10.0.0.99` in `fsn1`,
+`10.0.0.97` in `nbg1` and `10.0.0.98` in `hel1`.
+
+- A worker's API endpoint is the name `kubernetes-api.mitstack.internal`. Its
+  configuration gives that name four addresses, the load balancer's and each
+  control-plane node's. The kubelet and Cilium reach the API through KubePrism,
+  the API proxy Talos runs on each node. Its source code shows that it tries the
+  name's addresses in turn for each new connection. So a new connection waits
+  about four seconds on a load balancer that does not answer before it tries a
+  node. No failover has measured that yet.
+- A control-plane node keeps the load balancer's address as its endpoint. Its
+  proxy also tries the API server on the node itself.
+- Each API server's certificate names all four addresses.
+
+A cluster built before the addresses were fixed keeps the address each node
+has. The rollout Job hands each running node the control-plane nodes' own
+addresses beside the fixed ones, with no reinstall. The Job that builds the
+autoscaler's worker image runs only once every node has them, and reads them
+from a control-plane node, so a later worker boots with them.
+
+Such a cluster may hold a fixed address on another server or load balancer. On
+every cluster the plane therefore creates a new control-plane node stopped and
+off the network. It reads which server or load balancer of the project holds
+the address, and joins the node at an address Hetzner picks when one does. An
+event then names the holder. The new node boots only once it has its address.
+
 ### How a cluster that never enrolled takes a new release
 
 This section builds on
@@ -1144,23 +1179,48 @@ serving. With two of three deleted, it stops.
 ### Which public address a load balancer holds
 
 A Hetzner load balancer's public interface is the switch that lets it take
-traffic from the internet. The plane keeps it on for the ingress load balancer
-and turns it off on the API load balancer, which then serves only the private
-network. Hetzner still assigns the API load balancer a public IPv4 address.
+traffic from the internet. The plane creates each ingress load balancer with it
+on. It turns it off on the API load balancer, which then serves only the private
+network.
 
 The state `Plane.Read` returns holds each load balancer as a
-`controlplane.LoadBalancer` with two fields for that address:
+`controlplane.LoadBalancer`. Its field `AssignedPublicIPv4` is the public IPv4
+address Hetzner returns for it, and `PublicInterface` says whether the interface
+is on. The plane reads them from `ipv4.ip` and `enabled` in the `public_net`
+object Hetzner's Cloud API returns. It keeps the address whether or not the
+interface is on. That Hetzner still returns one while the interface is off is
+unproven on a real load balancer, for the API load balancer as for the others.
 
-| Field | What it holds | Who reads it |
-|---|---|---|
-| `PublicIPv4` | The address the load balancer serves from the internet, and "" while its public interface is off | `State.IngressAddresses`, and so `publicIpByLocation` and Traefik's published address |
-| `AssignedPublicIPv4` | The IPv4 address Hetzner assigned the load balancer, whether or not its public interface is on | A block that reports every public address its cluster holds, so the platform can scan each one |
+When Hetzner returns an address for the API load balancer, a block reports it as
+a public address. Whether the load balancer answers there from the internet is
+untested, so the block leaves that answer to the platform's scan.
 
-The plane reads both from the `public_net` object Hetzner's Cloud API returns.
-The address comes from `ipv4.ip`, and the plane copies it into `PublicIPv4`
-only when `enabled` is true. Whether the API load balancer answers on its
-assigned address from the internet is untested, so a block reports it as a
-public address and leaves the answer to the platform's scan.
+A person can turn an ingress load balancer's public interface off in Hetzner's
+console, and only a person turns it on again, because the plane never does.
+An Update finishes all the same. It replaces every gateway and gives each node
+the release's machine configuration. `Unhealthy` then names each such load
+balancer and its location with the cause `CauseIngressInterfaceOff`, until the
+interface is on.
+
+As long as Hetzner returns the load balancer's address, that address stays in
+`publicIpByLocation`, on every Ingress and in each gateway's port 80 rule.
+Visitors then find it again once the interface is on.
+
+An ingress load balancer for which Hetzner returns no address holds the Update,
+whether its interface is on or off. The Update does not finish, the machine
+configuration's rollout does not start, and the status names the load balancer
+and its location. A new gateway could not be told the address, so while a
+gateway is still to be replaced, the Update refuses before it deletes the first
+one.
+
+A Subscribe of such a cluster waits too, whichever location the load balancer is
+in. Earlier releases failed it instead when the address in `fsn1` was missing.
+While nothing else on the cluster needs a change, the waiting Subscribe writes
+nothing to Hetzner or to the cluster's repository. It names the load balancer
+and its location, and finishes once the address is back. A person has to repair
+the load balancer at Hetzner, since the plane never switches a public interface
+on. Whether Hetzner keeps the address of a real load balancer whose interface
+is off is unproven.
 
 ## How the gateways are kept
 
@@ -1181,10 +1241,18 @@ node report since its creation reads its mirror answering. A gateway no report
 has read does not serve. `ReadGateway` gives the plane that reading, with `At`,
 the time it was taken, which `report.GatewayReadAt` reads: the outside probe's
 `probedAt`, else the body's `madeAt`, else the time the platform received the
-report. The route is a problem only while its gateway is off its address or a
-report reads its mirror failing, since a new cluster sends its first report
-once it is built. Each call does one of the following,
-as the cluster needs:
+report. The route is a problem only while its gateway is off its address, a
+report reads its mirror failing, or the gateway is gone since its last report.
+A gateway no report has read yet is no problem, since a new cluster sends its
+first report only once it is built.
+
+A gateway is gone once the last report that read it serving is older than
+`ReportSilence`, 14 minutes, and Hetzner's metrics hold no sample of its
+processor for the last five minutes. Old reports alone never move the route,
+since reports also stop when only the platform is unreachable. A gateway whose
+server runs while its system hangs still has samples, so only
+[the route keeper](#what-moves-the-default-route-off-a-lost-gateway) moves the
+route off it. Each call does one of the following, as the cluster needs:
 
 1. It moves the default route off a gateway that does not serve, to one that
    does, by deleting the route and adding it again.
@@ -1358,6 +1426,10 @@ catalogue type lists each cause word for word.
 | `CauseGatewayOverdue` | Built from this release's list, running past its deadline, and not read serving by the newest node report since its creation | The plane replaces it |
 | `CauseGatewayFailedAgain` | A successor that failed from the same list as the gateway it replaced | The plane leaves it, and an upgrade to a release with a new list replaces it |
 | `CauseEarlierGatewayDown` | Built from an earlier list, and still down after its power-on | An upgrade replaces it |
+
+`CauseIngressInterfaceOff` names no gateway but an ingress load balancer
+[whose public interface is off](#which-public-address-a-load-balancer-holds). It
+comes last, so while another failure stands, `Unhealthy` names that one instead.
 
 Each node pulls through the gateways' mirrors with no fallback to a public
 registry, so a gateway built once nodes run keeps every image the cluster
@@ -1635,17 +1707,17 @@ workers with the apps, and so does Argo CD once the release lands. Each member
 mounts the certificate cert-manager issues, so the members start only once a
 worker has joined and runs cert-manager.
 
-Traefik runs where apps run, so `AppsOnWorkers` also moves the ingress load
-balancer's targets. Off, it targets the nodes by their label. On, it targets
-each address in `WorkerAddresses` and no control-plane node, so the nodes
-that hold etcd and the Kubernetes API take no internet traffic. A worker
+Traefik runs where apps run, so `AppsOnWorkers` also moves the targets of every
+ingress load balancer. Off, each targets the nodes by their label. On, each
+targets every address in `WorkerAddresses` and no control-plane node, so the
+nodes that hold etcd and the Kubernetes API take no internet traffic. A worker
 address must sit in a vSwitch subnet of the network, as Hetzner's [load
 balancer FAQ](https://docs.hetzner.com/networking/load-balancers/faq/) requires
 of a private target. The plane adds the target only once the block has
-coupled that subnet, and removes any control-plane target the load balancer
+coupled that subnet, and removes any control-plane target a load balancer
 holds.
 
-`IngressTargetsCloudPool` points the ingress load balancer at the Cloud
+`IngressTargetsCloudPool` points every ingress load balancer at the Cloud
 pool's workers by their label instead of at the control-plane nodes. Hetzner
 lets a load balancer reach a Cloud server by label over the private network,
 so these workers need no vSwitch subnet. A cluster with no worker outside
@@ -1659,27 +1731,35 @@ ingress then sends traffic to the dedicated server and to the pool's workers,
 so it still has a worker to send traffic to while any one of them is stopped.
 
 While the pool has no worker and the plane names no worker address, the plane
-reports a problem, and it keeps any control-plane target the load balancer
+reports a problem, and it keeps any control-plane target a load balancer
 holds until a worker joins. An empty pool is no problem when the plane also
 names a worker address, since that worker still takes the traffic. It also reports
 a problem when `IngressTargetsCloudPool` is set without `AppsOnWorkers`, since
 apps would then run on control-plane nodes the ingress no longer reaches.
 
-The load balancer forwards ports 80 and 443 to Traefik's NodePorts 30080 and
+A cluster has one ingress load balancer in each location its nodes run in, with
+the same ports and the same targets, so a visitor can come in through any of
+them. Each forwards ports 80 and 443 to Traefik's NodePorts 30080 and
 30081, where Traefik's two entry points listen: `web` for HTTP and `websecure`
 for HTTPS. On both ports it sends a PROXY protocol header, which carries the
 client's address. Traefik sees the load balancer's private address as the
-sender, and each entry point believes the header from that one address alone.
+sender, and each entry point believes the header from those addresses alone.
 
-`components/render/traefik-values.yaml` is the one place that private address
-is written, as the sender each entry point trusts. Helm renders the values file
+`components/render/traefik-values.yaml` is the one place those private addresses
+are written, as the senders each entry point trusts, in the order of the
+locations: `10.0.0.4` in `fsn1`, `10.0.0.242` in `nbg1` and `10.0.0.243` in
+`hel1`. Helm renders the values file
 into `components/traefik/traefik.yaml`, and each gateway hands the nodes that
-rendered file exactly as the repository holds it. The Go code reads the address
-from the rendered file. `IngressLoadBalancerAddress` in `components/hosting.go`
-reads the one trusted sender there and refuses a render that trusts more than
-one host. `ingressAddress` in `controlplane/plane.go` is set to
-`IngressLoadBalancerAddress`, and the ingress load balancer joins the cluster's
-private network at that address.
+rendered file exactly as the repository holds it. The Go code reads the
+addresses from the rendered file. `IngressLoadBalancerAddresses` in
+`components/hosting.go` reads the trusted senders there and refuses a render
+that trusts a range. Each ingress load balancer joins the cluster's private
+network at the address of its location.
+
+Every cluster gets the same rendered file. A cluster with one control-plane node,
+or with the single gateway an old release built, therefore trusts all three
+addresses while only `10.0.0.4` holds a load balancer. No other machine of the
+kit ever gets one of the other two addresses.
 
 Traefik reads a PROXY header from any other sender, drops it and keeps the
 sender's own address as the client's. A gateway, a builder, a node or any other
@@ -1689,6 +1769,83 @@ Traefik too. It sends a PROXY header of its own so that each check reaches
 Traefik in the same form a visitor's request arrives in from the load balancer.
 Those checks come from an untrusted sender, so Traefik drops their header and
 still serves each request, and the report still reads each app's answer.
+
+### How a running cluster gains its other ingress load balancers
+
+A cluster built by a release that kept one ingress load balancer has it in
+`fsn1`. That cluster keeps running as it is until its next Update, which adds
+the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
+address, its ports and its targets throughout. When a gateway is lost before that
+Update, the plane builds a new one that forwards port 80 to the address in
+`fsn1` alone, and the Update later replaces it together with the other gateways.
+A gateway forwards port 80 so that cert-manager, whose traffic leaves the
+cluster through a gateway, reaches an app's public hostname there. A cluster
+with one control-plane node keeps one ingress load balancer.
+
+A load balancer that sends visitors to a Traefik that does not trust it would
+have its header dropped, and every app would see the load balancer's address as
+the visitor's. The Update therefore opens the new ones last:
+
+1. The plane creates each new load balancer with no port and no target.
+2. It replaces the gateways, so each forwards port 80 to all three public
+   addresses.
+3. The block commits the release, whose Traefik trusts all three senders, and
+   Argo CD rolls it out. Traefik starts the new pod on a node before it stops
+   the old one, and the old one still takes new requests for ten seconds after
+   it is told to stop.
+4. `Plane.IngressTrust`, a function the block sets, returns what is still missing
+   from the proof that every Traefik runs that release, or an empty text once
+   nothing is. The module `operator/robotcluster` reads that proof in
+   the newest node report, which names the commit Traefik's Application last
+   synced. The proof holds once three things are true. The report was made after
+   that commit, the Traefik in that commit trusts every address, and the
+   Application reads `Synced` and `Healthy` with its last sync `Succeeded`.
+   Argo CD reads a DaemonSet as healthy only once each node runs its current
+   pod, so the proof covers every node.
+5. The plane adds ports 80 and 443 and then the targets.
+6. `publicIpByLocation` lists the address of each new load balancer once it has
+   both ports and a target.
+
+An Update that stops between two steps reads the cluster again on its next call
+and carries on from there. While the proof is missing, `Plane.Problems` names no
+empty load balancer. `Plane.IngressWait` says which one waits and why, and the
+module reports the cluster as `Unknown` with that text until the proof arrives.
+When reading the proof fails, the module still takes every other step first,
+such as building a lost gateway or putting back a dedicated server's setting, and
+then returns that failure. A plane that hosts no platform runs no Traefik, so its
+Update opens each new load balancer at once. `Plane.Problems` names the port 80,
+port 443 and target such a load balancer still lacks until the next steps add
+them, and goes on naming them while Hetzner refuses those steps.
+
+Hetzner can refuse a new load balancer, for example when the project has reached
+its limit. The plane therefore asks for one only when no other step is left, so
+a lost node, gateway or worker is built again first, and the Update then ends
+with Hetzner's reason. The Update replaces no gateway until every load balancer
+stands, since a new gateway has to know all three addresses. A lost gateway
+built again before then knows only the addresses that stand, so the Update
+replaces it once more afterwards. If that gateway stops serving before then, the
+plane replaces it like any failed gateway.
+
+While Hetzner refuses, the Update stays unfinished. `operator/robotcluster` then
+commits none of the new release's manifests, so its security fixes wait too, and
+it brings no node to the new machine configuration and builds no new worker
+image. The plane also renews no gateway's certificate and replaces no
+control-plane node that still stands.
+
+A block that runs workers of its own sets `Plane.WorkerStep`, a function that
+returns their next step, and the plane takes that step before it asks for a load
+balancer in `nbg1` or `hel1`. One of those two that stands and lacks a port or
+every target waits for the same steps, while the one in `fsn1` is repaired ahead
+of them. A load balancer that is open takes a new worker as a target at once.
+
+A block on `operator/robotcluster` whose clusters have three control-plane nodes
+declares one resource for each load balancer: `ingress-load-balancer-fsn1`,
+`ingress-load-balancer-nbg1` and `ingress-load-balancer-hel1`. An Update fails
+while the block leaves one out. A block whose clusters have one control-plane
+node declares `ingress-load-balancer-fsn1` alone, since the other two never
+exist there.
+
+### How long Traefik lets a request take to arrive
 
 Traefik also limits how long one request may take to arrive, its whole body
 included. On `websecure`, the entry point for port 443, which the registry and
@@ -1724,19 +1881,23 @@ whose header never ends. Traefik has not yet chosen an app for either, so each
 holds only the client's connection to Traefik, on port 443 for up to fifteen
 minutes.
 
-Traefik writes the ingress load balancer's public address into the status of
-every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
+### Which address an Ingress names, and how its certificate is checked
+
+Traefik writes the public address of the ingress load balancer in `fsn1` into
+the status of every Ingress it serves. Argo CD v3.5.5 reads an Ingress whose status holds no
 address as Progressing, which means still starting, so without that address
 no app behind an Ingress ever reads Healthy. The chart's own setting copies
 each node's `ExternalIP` address there, and a node of the kit holds none, since
 only a gateway has a public address. `Set.PublishingIngress` in `components`
 therefore replaces that setting with Traefik's `ingressEndpoint.ip` argument,
 which names one address. It refuses a second address, naming it, and it
-refuses to render with no address at all.
+refuses to render with no address at all. The status names the address in `fsn1`
+alone because every cluster has that load balancer for its whole life.
 
-The address has one source. `State.IngressAddresses` in `controlplane` reads
-it from the ingress load balancer Hetzner holds. `Plane.Outputs` gives it to
-the block as `publicIpByLocation`, and `Plane.Release` gives it to Traefik, as
+The addresses have one source. `State.IngressAddresses` in `controlplane` reads
+them from the ingress load balancers Hetzner holds. `Plane.Outputs` gives all of
+them to the block as `publicIpByLocation`, and `Plane.Release` gives the one in
+`fsn1` to Traefik, as
 [the section on how a running cluster takes a release](#how-a-running-cluster-takes-a-releases-components)
 describes. The gateways serve Traefik's manifest without an address, since one
 tools image is built for every cluster. A new cluster's Traefik therefore
@@ -1751,10 +1912,10 @@ reaches in the app's namespace. That pod sits behind a ClusterIP Service,
 since an app's quota allows no NodePort Service. Before Let's Encrypt
 validates, cert-manager fetches the challenge itself from the app's public
 hostname on port 80. That fetch leaves through the gateway, which forwards
-port 80 to the ingress load balancer's public address alone, unless the block
+port 80 to the ingress load balancers' public addresses alone, unless the block
 names port 80 among the outbound ports it opens. Hetzner fixes a
-server's user data when it creates the server, so only a cluster built on
-v0.27.0 or later has a gateway that forwards port 80 at all. The Cilium policy `mitstack-hosting-flows`
+server's user data when it creates the server, so a gateway built before
+v0.27.0 forwards port 80 only once an Update has replaced it. The Cilium policy `mitstack-hosting-flows`
 in `components/hosting/flows.yaml` lets every pod in the `cert-manager`
 namespace look names up through Cilium's DNS proxy. It also lets those pods
 reach `acme-v02.api.letsencrypt.org` on 443. On 80 they reach any name they
@@ -1766,7 +1927,7 @@ lists that policy's flows for each set of pods.
 The gateway still decides where a fetch on 80 may go outside the cluster's
 private network. A server on that network, other than the cluster's own nodes,
 is reached without the gateway, so a hostname that points at one passes. A
-hostname that points at the cluster's ingress load balancer passes too. A hostname that points at another
+hostname that points at any of the cluster's ingress load balancers passes too. A hostname that points at another
 server, which forwards the challenge to the cluster, passes only when the block
 names port 80 in `Plane.GatewayEgressPorts`. The gateways then forward 80 to
 every outside address for every pod whose own policy admits it.
@@ -1828,6 +1989,78 @@ zone, so the cluster's server is the only one it can ask.
 `api.go` holds the Hetzner Cloud client behind the `API` interface. The
 package's tests run against the fake in `controlplane/cloudtest`, which a
 block's tests can share.
+
+### What moves the default route off a lost gateway
+
+A cluster with a gateway in each location loses its way out when the gateway
+its default route names is lost, until the route names another. Two parts move
+it. The detail `Outputs` gives opens with the one that covers the cluster, either
+"its release carries a route keeper" or "health checks guard its way out". It
+names the keeper only once every gateway is built as this release builds one,
+since an earlier one may lack the port the keeper calls through. It reads the
+release, never whether a keeper's pod runs:
+
+| Part | Where it runs | When it acts |
+|---|---|---|
+| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The next call that repairs the cluster moves the route |
+| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
+
+The route keeper exists because a block's program may itself run on the cluster
+that lost its way out, and then reaches Hetzner no more. A gateway that still
+runs answers at its private address whatever the default route names. So each
+gateway passes port 8443 of that address on to `api.hetzner.cloud` port 443,
+and to nothing else. Its firewall takes that port from the cluster's own
+network alone, and `systemd-socket-proxyd` looks the name up for each
+connection. TLS runs from the keeper to Hetzner, so the gateway sees no token.
+
+The keeper, `cmd/route-keeper`, holds one connection open through the route's
+gateway and checks again when it drops, or after a minute. Once three checks
+in a row fail, it moves the route to the first gateway through which Hetzner
+answers, in location order:
+
+- **One keeper changes the route at a time.** It first takes the Lease
+  `kube-system/route-keeper`, which another keeper may take once its holder has
+  left it unrenewed for 30 seconds. etcd keeps the lock with one control-plane
+  node lost.
+- **The keeper changes only the route it judged.** With the lock held, it reads
+  the network again. When an upgrade or another keeper has moved the route
+  meanwhile, it leaves the route there.
+- **A failed read of the network says nothing about a gateway.** The keeper logs
+  it, changes nothing, and does not count it as a failed check.
+- **It never moves the route back by itself.** A route whose gateway answers
+  stays, whoever set it.
+- **A missing route counts as a failing one.** Hetzner refuses a second default
+  route, so a move deletes the old one first. When the add then fails, the next
+  check adds the route. The cluster has no way out between the two.
+
+Four cases add to the keeper's minute:
+
+- The gateway still runs but lost its own way out. The open connection then
+  stands, so the keeper notices only at its next check, up to 75 seconds later.
+- The pod that last moved the route no longer runs, because its node is lost or
+  an upgrade replaced it. Its Lease stays behind, and another keeper waits 30
+  seconds from when it first sees that Lease, however old the Lease is.
+- Something else moved the route shortly before. A keeper reads the network
+  every two minutes, so it can watch the earlier gateway for that long.
+- Hetzner refuses a call because the project's hourly limit is spent. The
+  keeper then sends no API call for 10 seconds, twice as long after each further
+  refusal up to 10 minutes, or until the time Hetzner gives when that is sooner.
+  A refusal between a move's delete and its add leaves the cluster without a
+  default route for that pause.
+
+A keeper judges the gateway from its own node. When the private network breaks
+between two locations only, the keepers in them can disagree, and each can move
+the route in turn. A keeper keeps the lock for its 30 seconds after a move, so
+those turns come no faster than that. The health check judges a gateway by its
+image mirror, the keeper by whether Hetzner answers through it. When one
+gateway has lost its mirror and another its way out, the two can therefore
+also move the route in turn.
+
+The keeper reads the autoscaler's Hetzner token from its Secret, so it runs
+only where that token already is, and a cluster without the autoscaler has the
+health check alone. Its account may get that one Secret and take that one
+Lease. Its pod has no privilege on the node and a read-only root, and its
+network policy lets it reach the gateways' port 8443 and the API server alone.
 
 ### The order a cluster boots in
 
@@ -1901,7 +2134,7 @@ where the last row says.
 | Disk encryption | `STATE` and `EPHEMERAL` are LUKS2 volumes, each under a key Talos derives from the node's UUID and the volume's name. `EPHEMERAL`'s key also takes the random salt its node's `STATE` holds. Talos 1.14's disk image holds neither volume, so every node formats and encrypts both on its first boot, under its own UUID and its own salt. The keys protect a disk that leaves its server, and not against whoever holds the Hetzner project's token | `systemVolumeDocuments` |
 | User volumes | Each user volume the set names, `local-path-provisioner` on every cluster and OpenBao's in the hosting set, is a directory Talos mounts at `/var/mnt/<name>` | `userVolumeDocuments` |
 | Service-account issuer | Every service-account token names `Cluster.ServiceAccountIssuer` as its issuer, which Talos passes to the API server as `--service-account-issuer`. `Render` refuses a control-plane node's cluster with no issuer, or with one that is not https, has no host, or carries a query or fragment. [How AWS comes to trust a cluster's tokens](#how-aws-comes-to-trust-a-clusters-tokens) says why | `adapt` in `nodeconfig/documents.go`, `checkIssuer` in `nodeconfig/nodeconfig.go` |
-| Worker nodes | A worker joins through the first private API load balancer and carries no manifest and no Talos API access, since only a control-plane node applies either. Its secrets are the Talos and Kubernetes CA certificates, the trustd and bootstrap tokens and the discovery identity. It holds no CA key, so neither the etcd authority's key nor the service-account signing key | `RenderWorker`, `documents` |
+| Worker nodes | A worker joins through a name its own static hosts give the API load balancer's address and each control-plane node's, as [the section on a lost location](#how-the-nodes-reach-the-api-when-a-location-is-lost) explains, and carries no manifest and no Talos API access, since only a control-plane node applies either. Its secrets are the Talos and Kubernetes CA certificates, the trustd and bootstrap tokens and the discovery identity. It holds no CA key, so neither the etcd authority's key nor the service-account signing key | `RenderWorker`, `documents` |
 
 A control-plane node's configuration holds every key of the cluster, its
 certificate authorities included, but no admin client certificate. Talos's etcd
@@ -7080,8 +7313,8 @@ The deny list holds the ranges the guard never passes a tunnel to, whatever
 the reach set names. The install gives the writer four fixed ranges: Talos's
 pod range `10.244.0.0/16`, its service range `10.96.0.0/12`, the cluster
 network `10.0.0.0/16`, and the control-plane endpoint `10.0.0.3/32`. The API
-load balancer has no public interface, so that private address is the
-endpoint's only one. The writer adds each address of each node as a range of
+load balancer has no public interface, so that private address is its only
+one. The writer adds each address of each node as a range of
 one address. It reads each node's internal and external address from
 Kubernetes. It then reads every address each node holds from Talos, which
 names a public address Kubernetes may not list. When Talos cannot be read, the
@@ -7140,10 +7373,10 @@ then names an image the cluster cannot pull. The block commits after that.
 
 `Plane.GatewaysAwaitRelease` tells the block whether the cluster has yet to
 take the release. It reads true while some location's gateway was built from
-an earlier list or other egress ports, so its `mitstack.dev/gateway-list` label
-differs from the one `gateway.List.Mark` gives this release. It also reads true for a cluster with no network and
-for one built with a single gateway, since neither has taken the release. A
-location that lost its gateway awaits nothing, since the plane builds its next
+an earlier release's image list, for other egress ports or for fewer ingress
+load balancers, so its `mitstack.dev/gateway-list` label differs from the one
+this release gives a gateway. It also reads true for a cluster with no network and for one built with
+a single gateway, since neither has taken the release. A location that lost its gateway awaits nothing, since the plane builds its next
 gateway from this release's list. Once it reads false, the carriage waits only
 on a gateway of this list that is missing or does not serve yet, such as one
 that fails its probe. `GatewaysServeRelease` holds only while
@@ -7209,11 +7442,10 @@ release published, which each component's handover Job runs. `Release.Files`
 refuses a release whose tools image is not named by digest.
 
 `Plane.Release` takes the state because a hosting cluster's Traefik publishes
-the ingress load balancer's address, which only Hetzner holds. Each call
+the address of the ingress load balancer in `fsn1`, which only Hetzner holds. Each call
 renders Traefik with the address the state gives, so a load balancer that was
 replaced changes Traefik's file, and the block's next commit carries the new
-address. While the state holds no ingress load balancer with a public
-address, `Plane.Release` returns an error that wraps `ErrNoIngressAddress` and
+address. While the state holds no public address for that load balancer, `Plane.Release` returns an error that wraps `ErrNoIngressAddress` and
 names the location and the value the state holds, for example:
 
 ```text
@@ -9349,8 +9581,10 @@ adds the `cluster-autoscaler` component:
    worker still stands. The old steady workers of such a pool therefore
    stay until the pool size changes.
 8. The autoscaler, the labeller, the retirer and the ranker read the token
-   from the Secret `kube-system/cluster-autoscaler-hcloud`, which a Role lets
-   their one service account alone read.
+   from the Secret `kube-system/cluster-autoscaler-hcloud`. Besides their one
+   service account, only the token wait Job's and
+   [the route keeper's](#what-moves-the-default-route-off-a-lost-gateway) may
+   read it, each through a Role of its own.
 9. The autoscaler, the labeller, the retirer and the ranker run as four
    containers of one pod, each on a read-only root. They share one writable `/tmp`, an
    `emptyDir` volume in memory that holds at most 32 MiB. The retirer's
@@ -10993,7 +11227,7 @@ each one missing, before it makes anything. It never prints a key's value.
 |---|---|
 | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
 | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
-| `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
+| `GITHUB_SCRATCH_TOKEN` | A token with the scopes `repo`, `delete_repo` and `read:org` in that organisation, and `read:packages` and `delete:packages` in the kit's own, whose package holds the run's tools image |
 | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
 | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
 | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from |
@@ -11012,9 +11246,9 @@ organisation already holds a repository of that name without both topics, the
 command refuses, since the kit would write into it. Every other repository in
 the organisation is left alone, and the teardown deletes only the repository
 carrying both topics.
-The token's `delete_repo` and `delete:packages` scopes still reach every
-repository and package of the organisation, so an organisation that holds
-real work trusts the command's own filters alone.
+The token's `delete_repo` scope still reaches every repository of the
+organisation, and its `delete:packages` scope every package of the kit's own.
+An organisation that holds real work trusts the command's own filters alone.
 
 The nodes run the kit's tools image, the container holding the kit's own setup
 programs. The kit names that image by its digest, a hash of its exact content,
@@ -11030,10 +11264,10 @@ access to the kit can dispatch it, so a fork's pull request never pushes one.
 
 The command takes that image as `-tools-image` and refuses any other: another
 run's tag, another commit's, one named without its digest, or one outside the
-`talos-cluster-kit-tools` package of the organisation `GITHUB_SCRATCH_OWNER`
-names, since the teardown deletes the run's version there alone. The CI pushes
-to the kit's own organisation, so the command takes its image only while
-`GITHUB_SCRATCH_OWNER` names that organisation. The nodes pull the image with
+kit's own `talos-cluster-kit-tools` package, since the CI pushes there and the
+teardown deletes the run's version there alone. The command reads that package
+from `tools.Image`, the one place the kit names its tools image, so
+`GITHUB_SCRATCH_OWNER` may name any organisation. The nodes pull the image with
 no login, so the command also refuses one it cannot read with none.
 
 Work from the kit's root in a bash shell that has `go`, `git`, `gh`, `docker`
@@ -11528,8 +11762,9 @@ cluster's own labels, and by the label `mitstack.dev/helper-of=sub_<label>`
 that a Robot worker's helper carries in place of a subscription label. In GitHub it deletes the repository marked with the
 run's subscription id `sub_<label>`, and each tools image version whose every
 tag is the run's. A version that also carries another tag, such as a release,
-stays, and the teardown names it. The teardown deletes the whole package only
-when every version in it is the run's. At Scaleway it empties the bucket
+stays, and the teardown names it. The teardown never deletes the package itself.
+GitHub refuses to delete a package's last version, so a teardown fails with
+GitHub's answer when the package holds no version but the run's. At Scaleway it empties the bucket
 `<label>-harbor`, then deletes it, but only when the bucket carries the tag
 `mitstack.dev/loop=<label>`. A bucket of that name without the tag stays, and
 the teardown fails naming it. It leaves every other run's resources alone.
@@ -11545,6 +11780,181 @@ When a count is not zero, the teardown fails and keeps
 `~/.cache/scratch-cluster/<label>/`, since the kit needs the keys there to
 delete the cluster. Read the error, fix what it names, and run the teardown
 again with the same label until every count reads zero.
+
+An account that may not delete repositories tears a run down with
+`-keep-github`:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -teardown -keep-github)
+```
+
+This deletes the same at Hetzner and Scaleway, and sends GitHub no delete at
+all. `GITHUB_SCRATCH_TOKEN` then needs only the scopes `repo`, `read:org` and
+`read:packages`, since the teardown still reads what stands at GitHub. Its last
+lines name the run's repository and each image version whose every tag is the
+run's, and say that a person has to delete them. GitHub's count is then not
+zero until somebody has. The teardown exits with status 0 once Hetzner and
+Scaleway read zero, and removes `~/.cache/scratch-cluster/<label>/`, since the
+cluster its keys belong to is gone. When anything stands at Hetzner or
+Scaleway, or a provider cannot be read, it exits with status 1 and keeps that
+directory.
+
+A new build with the same label may not finish while the repository left behind
+holds `openbao-init.asc`, the file with an earlier cluster's OpenBao root token
+and recovery key. The Job that sets OpenBao up starts no new store while that
+file stands. Delete the repository first, or give the build another label.
+
+### How a scratch run measures the loss of a location
+
+A cluster with a node and a web entrance in each of the three locations should
+keep serving its visitors while one location is gone. A web entrance is an
+ingress load balancer, and visitors arrive through one in each location. With
+`-zone-outage-check`, a scratch run switches each location off in turn and
+prints what the cluster's visitors and its own pods notice. With
+`-update-readings`, a run reads what they notice of an update alone, and
+switches nothing off. With `-way-back-check`, a run reads what happens when a
+cluster goes back to an older commit.
+
+Three runs under one label take every reading. The variables are those of
+[the scratch run itself](#how-you-prove-a-component-change-on-a-scratch-cluster),
+with `before` and `before_image` for the commit before the change:
+
+```bash
+cd cmd/scratch-cluster
+go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location
+go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -every-location -zone-outage-check
+go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location -way-back-check
+```
+
+All three flags need `-every-location`, and a run takes one of them. Add
+`-harbor-on-disk` to all three runs to read Harbor during each outage too.
+
+To update the cluster to a commit in between, add a run with `-update-readings`
+between the first two. It takes only the first reading of the list below, the
+one during the update. One failed read of the page fails that run, and it exits
+with 0 when the page answered throughout and the cluster stands.
+
+The rest of this section uses these words:
+
+- A **part** is one program the cluster runs, as a Deployment, a StatefulSet or
+  a pod of its own. Some parts run several instances and let one of them act.
+- A **gateway** is a server that passes the cluster's calls on to the outside.
+  The nodes have no public address of their own.
+- The **outbound route** is the entry in the cluster's private network that
+  sends those calls to one gateway.
+- The **jump host** is a small server of the run's own. The run reaches the
+  cluster's API through it.
+- The **stand-in** is a second server of the run's own, which answers the
+  cluster in place of the mitstack platform.
+
+The check puts one small page on the cluster, in the namespace
+`zone-outage-check`, with an instance in each location. A reader pod runs beside
+it on every node. The namespace has a network policy of its own, and the check
+changes none of the cluster's. What that leaves out of a reader's reach is
+reported as not taken.
+
+The run with `-zone-outage-check` takes its readings in this order:
+
+1. During the whole update, it reads the page every second through every web
+   entrance, over HTTP and HTTPS, and the cluster's API every second. An
+   entrance the update adds is read from its first answer on.
+2. Once the cluster stands, it prints the ready pods in each location of every
+   Deployment and StatefulSet that asks for three instances. A pod then asks
+   each gateway to pass one call on to Hetzner's API.
+3. It switches off the public side of one entrance for two minutes and
+   switches it on again. It prints how long the entrance still let visitors in,
+   and compares its addresses before, during and after.
+4. It takes the cluster API's load balancer off the cluster's network for at
+   least ten minutes, and puts it back at the same address.
+5. It switches off each control-plane node in turn, for at least three minutes.
+6. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
+   of `hel1`. The API's load balancer goes with the location it stands in. Each
+   outage lasts at least three minutes and at most twelve.
+
+After each of the last three steps, the next one starts only once every node is
+Ready and the kit reads the cluster whole again. The check allows 30 minutes
+for that, and stops when it takes longer.
+
+During every outage of steps 4 to 6 it reads the page and the API, from outside
+and from a pod in each location that still has a node. It times how long a new
+pod takes to run there. It names the nodes that stayed Ready, and prints each
+node's longest time without a heartbeat. A node sends its heartbeats over its
+own way to the API, so that time shows how long a switch to another way took.
+The check follows the heartbeats through the API too, so a gap in its own
+reading can make that time look longer.
+
+While a whole location is off it reads more:
+
+- It times when each part with one active instance has moved. When the gateway
+  of the outbound route went with the location, it also prints how long the
+  outside was gone for a pod elsewhere.
+- It reads from the Sentinels' logs when a Redis had a new writer. Sentinel is
+  the program that picks one.
+- It asks each gateway that is on to pass a call on to Hetzner's API.
+- It asks the supporting parts for one piece of work each: opening a new sealed
+  secret, making a volume, syncing one change through Argo CD, and issuing a
+  certificate. With Harbor on, it pushes and pulls one layer.
+- It prints the ready pods in each location before it switches the location on,
+  and again once the parts have all their instances back, for which it allows
+  ten minutes.
+
+While the API's load balancer is off, the check reads the API at a control-plane
+node that is on, through the same jump host. It checks the node's certificate as
+it checks the load balancer's, and goes back to the load balancer afterwards.
+When no node answers that way, the load balancer stays on and its outage is
+reported as not taken.
+
+The check does not read how soon the kit's route keeper, which moves the
+outbound route to another gateway, does so. The keeper's token reaches a whole
+Hetzner project, and a scratch run holds servers there that the cluster does not
+own, so none runs on a scratch cluster.
+
+When Hetzner refuses to switch something on again, the check keeps trying for up
+to 30 minutes. When that does not help, the check fails and takes no further
+outage, so it never switches off a second thing while the first is still off.
+
+A long silence of the page or the API during an outage does not fail the run by
+itself. The run prints when the silence began and how long it lasted, and fails
+only when the last three reads of the outage went unanswered too. A silence that
+ends before the outage does is therefore yours to judge.
+
+A reading that finds a problem starts with `FAILED:`, one the run could not
+take with `NOT TAKEN:`, and either ends the run with exit status 1. The table
+says which findings fail the run.
+
+| Fails the run | Is printed only |
+|---|---|
+| One failed read of the page during the update | A read slower than two seconds, and a failed read of the API during the update |
+| The page or the API silent for the last three reads of an outage | Any silence that ended before, with its time and length |
+| No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
+| A node outside the outage that is not Ready at its end | A node's longest time without a heartbeat |
+| A node that was not Ready for a moment while the API's load balancer or one control-plane node was off | The same during the outage of a location |
+| A gateway a pod reaches, but that does not pass its call on | When a Redis had a new writer |
+| A part of three without a ready instance in each location after the update | The same count during an outage and after it |
+| An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | A single active instance that does not move |
+| Anything the check cannot switch on again, or a cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
+
+The run with `-way-back-check` first deletes the entrances outside `fsn1`. It
+then takes the readings of an update while the kit goes to the older commit, and
+prints how that ends. An older kit may refuse the cluster with the error class
+`ambiguous-cluster`, because it holds several of something that kit makes once.
+That refusal is a reading and fails nothing. Any other error fails the run.
+
+The check touches only resources that carry the cluster's own labels. The jump
+host and the stand-in stay on, because the readings go through them. Both are in
+`fsn1`, and they are all of the run that stays on there during its outage.
+
+Stop a run with Ctrl-C. It then first switches on what it had switched off, so
+let it end by itself. It does the same when its terminal closes. When a run is
+killed all the same, the next run with any of the three flags first switches on
+what it left off, which it reads from `zone-outage-off.json` in the run's
+directory.
+That file is the one record of what the check switched off, so delete it by hand
+only once everything it names is on again in Hetzner or deleted there.
+
+The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
+the cluster is in `zoneoutageparts.go` beside it. `zoneoutageapi.go` holds what
+is read of the API's load balancer, the nodes, the gateways and Redis.
 
 ### How a scratch run proves the cluster's telemetry
 
@@ -11673,9 +12083,9 @@ it is sent. A service that sent no line, and whose file Talos last wrote before
 those 58 minutes, is printed with the file's time and passes.
 
 The run reads `machine.logging` with a Talos identity of its own, which it
-makes for one Job and deletes after it, pass or fail, and when you interrupt
-the run with Ctrl-C. A run that is killed, or whose terminal closes, leaves the
-identity until the teardown deletes the cluster. The run reaches the cluster's
+makes for one Job and deletes after it, pass or fail, and when you stop the run
+with Ctrl-C or close its terminal. A run that is killed leaves the identity
+until the teardown deletes the cluster. The run reaches the cluster's
 API through an `ssh -N` process, which such a run leaves behind too, with
 `-telemetry` or without. Find it with `pgrep -af 'ssh -N'` and end it with
 `kill`.
@@ -11776,8 +12186,8 @@ more on each.
    | Key | What it holds |
    |---|---|
    | `HCLOUD_SCRATCH_TOKEN` | The API token of the Hetzner scratch project |
-   | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in, which must be the kit's own |
-   | `GITHUB_SCRATCH_TOKEN` | A token of that organisation, with the scopes `repo`, `delete_repo`, `read:packages`, `delete:packages` and `read:org` |
+   | `GITHUB_SCRATCH_OWNER` | The GitHub organisation the cluster's private repository is made in |
+   | `GITHUB_SCRATCH_TOKEN` | A token with the scopes `repo`, `delete_repo` and `read:org` in that organisation, and `read:packages` and `delete:packages` in the kit's own, whose package holds the run's tools image |
    | `SCW_SCRATCH_ACCESS_KEY` | The access key of the Scaleway scratch project |
    | `SCW_SCRATCH_SECRET_KEY` | Its secret key |
    | `MITSTACK_EGRESS_IPV4` | Your workstation's public IPv4 address, the only address the run's jump host admits SSH from. The jump host is the small server through which the run reaches the cluster's API |
@@ -12145,7 +12555,7 @@ load balancer sends ports 80 and 443 to Traefik's own ports 8000 and 8443 here,
 where on a cluster it sends them to NodePorts 30080 and 30081.
 
 Run this proof before a kit release that changes Traefik's PROXY trust or the
-ingress load balancer's address. Every resource carries the label
+private address of an ingress load balancer. Every resource carries the label
 `mitstack.dev/loop` with the name you give the run. The run costs a few cents
 and takes about ten minutes, and its last step deletes everything it made and
 lists the label empty.
@@ -12277,8 +12687,8 @@ export loop=traefik-trust
    ```
 
 3. Create the network, a firewall that takes nothing on the servers' public
-   addresses, the load balancer at the trusted address, the Traefik host as its
-   private target, and the forger.
+   addresses, the load balancer at the first trusted address, the Traefik host as
+   its private target, and the forger.
 
    ```bash
    net=$(hcloud POST /networks "$(jq -nc --argjson l "$label" --arg n "$loop-net" --arg r "$network" --arg s "$subnet" \
@@ -12290,7 +12700,7 @@ export loop=traefik-trust
        {protocol:"tcp",listen_port:443,destination_port:8443,proxyprotocol:true}]}')")
    lb=$(jq -er .load_balancer.id <<< "$lb_json") && lb_public=$(jq -er .load_balancer.public_net.ipv4.ip <<< "$lb_json")
    act <<< "$lb_json"
-   hcloud POST "/load_balancers/$lb/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "${trust%/32}" '{network:$n,ip:$ip}')" | act
+   hcloud POST "/load_balancers/$lb/actions/attach_to_network" "$(jq -nc --argjson n "$net" --arg ip "${trust%%/32*}" '{network:$n,ip:$ip}')" | act
    server() {
      local json id
      json=$(hcloud POST /servers "$(jq -nc --argjson l "$label" --arg n "$loop-$1" --arg i "$2" --rawfile u "$4" --argjson fw "$fw" \
@@ -12343,7 +12753,7 @@ export loop=traefik-trust
    ```
 
    A `-kit` row naming `203.0.113.7` means the render trusts more than the
-   ingress load balancer. The release must not go out until a fix makes that
+   ingress load balancers' addresses. The release must not go out until a fix makes that
    row name the gateway's address. A visitor's row naming a private address
    means the load balancer's header was not believed, and the release waits
    on that too.

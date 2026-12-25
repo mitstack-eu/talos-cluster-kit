@@ -146,7 +146,7 @@ func examplePlanes() ([]controlplane.Plane, controlplane.State, error) {
 	return []controlplane.Plane{hosting, onDisk, tenant}, controlplane.State{
 		Networks: []controlplane.Network{{ID: 1}}, Firewalls: []controlplane.Firewall{{ID: 1}},
 		LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-			controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}},
+			controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: "203.0.113.10"}}},
 	}, nil
 }
 

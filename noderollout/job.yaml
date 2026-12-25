@@ -141,6 +141,8 @@ spec:
               value: {{ printf "%q" .IsolateJobs }}
             - name: HOLD_TAINT
               value: {{ printf "%q" .HoldTaint }}
+            - name: API_NODES
+              value: {{ printf "%q" .APINodes }}
             - name: PROBE_IMAGE
               value: {{ printf "%q" .Image }}
             - name: PROBE_NAMESPACE

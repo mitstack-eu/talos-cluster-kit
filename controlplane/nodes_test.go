@@ -298,7 +298,7 @@ func TestPlane_ANodeWhosePowerOffOutlivesItsCallIsReadPoweringOffAndReplacedOnce
 	err := h.ensure()
 
 	require.NoError(t, err, "a call while the node's power-off runs")
-	assert.Equal(t, []string{controlplane.StopServerCommand}, h.cloud.ActionsSent(old.ID), "the actions sent at the node")
+	assert.Equal(t, []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand, controlplane.StopServerCommand}, h.cloud.ActionsSent(old.ID), "the actions sent at the node")
 	assert.Contains(t, h.problems(), "powering off, since Hetzner still runs its stop_server action on it", "the problems while the node's power-off runs")
 	h.cloud.FinishAction(old.ID)
 	require.NoError(t, h.replace(c, nil), "the replacement once the node's power-off finished")
@@ -316,7 +316,7 @@ func TestPlane_ANodeWhosePowerOffEndsBetweenTheListAndTheStepIsSentNoSecondPower
 	err := h.ensure()
 
 	require.NoError(t, err, "the call that listed the node running before its power-off ended")
-	assert.Equal(t, []string{controlplane.StopServerCommand}, h.cloud.ActionsSent(old.ID), "the actions sent at the node")
+	assert.Equal(t, []string{cloudtest.AttachToNetworkCommand, cloudtest.StartServerCommand, controlplane.StopServerCommand}, h.cloud.ActionsSent(old.ID), "the actions sent at the node")
 	require.NoError(t, h.replace(c, nil), "the replacement once the node's power-off finished")
 	assert.NotEqual(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 after its replacement")
 }
@@ -324,6 +324,7 @@ func TestPlane_ANodeWhosePowerOffEndsBetweenTheListAndTheStepIsSentNoSecondPower
 func TestPlane_ANodeWhosePowerBackOnOutlivesItsCallIsReadStartingAndItsReplacementWithdrawnOnceItFinishes(t *testing.T) {
 	h, c := withCluster(t)
 	old, other := h.nodeIn("fsn1"), h.nodeIn("nbg1")
+	starts := h.sent(old.ID, cloudtest.StartServerCommand)
 	require.NoError(t, h.replace(c, func() bool { return h.cloud.Servers[old.ID].Status == controlplane.ServerOff }, "fsn1"))
 	c.unhealthy = []string{other.Name}
 	h.cloud.HoldNext[controlplane.RoleNode] = cloudtest.StartServerCommand
@@ -332,12 +333,12 @@ func TestPlane_ANodeWhosePowerBackOnOutlivesItsCallIsReadStartingAndItsReplaceme
 	err := h.ensure()
 
 	require.NoError(t, err, "a call while the node's power-back-on runs")
-	assert.Equal(t, 1, h.sent(old.ID, cloudtest.StartServerCommand), "the starts sent at the node: %v", h.cloud.ActionsSent(old.ID))
+	assert.Equal(t, starts+1, h.sent(old.ID, cloudtest.StartServerCommand), "the starts sent at the node: %v", h.cloud.ActionsSent(old.ID))
 	assert.Contains(t, h.problems(), "starting, since Hetzner still runs its start_server action on it", "the problems while the node's power-back-on runs")
 	h.cloud.FinishAction(old.ID)
 	err = h.replace(c, nil)
 	assert.Equal(t, redundant.ClassBelowMinimum, refusalClass(t, err), "the refusal once the node's power-back-on finished")
-	assert.Equal(t, 1, h.sent(old.ID, cloudtest.StartServerCommand), "the starts sent at the node once its power-back-on finished: %v", h.cloud.ActionsSent(old.ID))
+	assert.Equal(t, starts+1, h.sent(old.ID, cloudtest.StartServerCommand), "the starts sent at the node once its power-back-on finished: %v", h.cloud.ActionsSent(old.ID))
 	assert.Equal(t, controlplane.ServerRunning, h.nodeIn("fsn1").Status, "the node in fsn1 once its power-back-on finished")
 	assert.False(t, h.replacing(), "the network still carries the refused replacement's mark: %v", h.network().Labels)
 }

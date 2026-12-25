@@ -262,7 +262,7 @@ func TestNewTelemetryCheck_LooksForTheVeryPodsTheRunsClusterIsGiven(t *testing.T
 	require.NoError(t, err)
 	plane.GatewayCA = &ca
 	release, err := plane.Release(controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: testIngress.address.String()}}}})
+		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: testIngress.address.String()}}}})
 	require.NoError(t, err)
 	given, err := renderedCopies(release.Components)
 	require.NoError(t, err)

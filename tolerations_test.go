@@ -173,7 +173,7 @@ func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 		LeaseResource: "storage.backup-bucket"}
 	// A hosting plane's Traefik publishes the ingress load balancer's address, so its release needs one.
 	ingress := controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}}}
+		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: "203.0.113.10"}}}}
 	release, err = hosting.Release(ingress)
 	require.NoError(t, err)
 	out[deployKeyCredentials] = testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes

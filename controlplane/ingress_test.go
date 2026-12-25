@@ -1,11 +1,14 @@
 package controlplane_test
 
-// A plane whose apps run on workers sends the ingress load balancer's traffic to its workers, never its control plane.
+// Each location's ingress load balancer sends its traffic to the servers that run apps, and one an Update adds takes
+// none until every Traefik trusts it.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -44,9 +47,9 @@ func TestPlane_TheIngressTargetsEachWorkerAndNoControlPlaneNodeWhenAppsRunOnWork
 		wantAddresses []string
 		wantDetail    string
 	}{
-		{name: "a plane that runs apps itself", nodes: true, wantDetail: "an API and an ingress load balancer in fsn1 reach them"},
+		{name: "a plane that runs apps itself", nodes: true, wantDetail: "an API load balancer in fsn1 and an ingress load balancer in fsn1, nbg1, hel1 reach them"},
 		{name: "a plane whose apps run on workers", opts: []func(*harness){appsOnWorkers}, wantAddresses: []string{workerAddress},
-			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2"},
+			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
@@ -76,7 +79,7 @@ func TestPlane_AClusterBuiltBeforeAppsRanOnWorkersLosesItsControlPlaneIngressTar
 	h.plane.AppsOnWorkers, h.plane.WorkerAddresses = true, []string{workerAddress}
 	require.NoError(t, h.cloud.AddVSwitchSubnet(ctx, h.network().ID, vswitchID, workerSubnet))
 
-	assert.Len(t, h.plane.Problems(ctx, h.read()), 2, "the problems of an ingress on the control plane and not the worker")
+	assert.Len(t, h.plane.Problems(ctx, h.read()), 2*len(controlplane.Locations), "the problems of each ingress on the control plane and not the worker")
 	require.NoError(t, h.converge())
 
 	ingress := h.loadBalancer(controlplane.RoleIngress)
@@ -141,10 +144,10 @@ func TestPlane_TheIngressTargetsTheCloudPoolsWorkersByLabelWhenThePlaneSaysSo(t 
 		wantDetail    string
 	}{
 		{name: "a plane whose apps run on the Cloud pool's workers alone", opts: []func(*harness){appsOnCloudPool},
-			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer the Cloud pool's workers"},
+			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the Cloud pool's workers"},
 		{name: "a plane whose apps run on a Robot worker and the Cloud pool's workers",
 			opts: []func(*harness){appsOnWorkers, alsoOnCloudPool}, wantAddresses: []string{workerAddress},
-			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer the Cloud pool's workers and the workers at " + workerAddress},
+			wantDetail: "an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the Cloud pool's workers and the workers at " + workerAddress},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
@@ -251,4 +254,438 @@ func TestPlane_APlaneWhoseAppsRunOnARobotWorkerBuildsAndReadsAsItsGoldenRecords(
 	got, err := json.MarshalIndent(record, "", "  ")
 	require.NoError(t, err)
 	testutil.Golden(t, "testdata/robot-worker-ingress.golden", append(got, '\n'))
+}
+
+const traefikBehind = "the newest node report reads Traefik on an earlier release"
+
+// builtWithOneIngress is a cluster an earlier release built with one ingress load balancer, in fsn1, whose Traefik does
+// not yet trust the ones an Update adds.
+func builtWithOneIngress(t *testing.T, opts ...func(*harness)) *harness {
+	t.Helper()
+	h := newHarness(t, append([]func(*harness){withReports}, opts...)...)
+	h.built()
+	for _, loc := range controlplane.Locations[1:] {
+		require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
+	}
+	h.relabelGateways("an-earlier-list")
+	h.untrusted, h.steps = traefikBehind, nil
+	return h
+}
+
+func (h *harness) ingressWait() string {
+	h.t.Helper()
+	wait, err := h.plane.IngressWait(context.Background(), h.read())
+	require.NoError(h.t, err)
+	return wait
+}
+
+func (h *harness) publicIPs() map[string]string {
+	h.t.Helper()
+	outputs, _ := h.plane.Outputs(h.read())
+	return publicByLocation(h.t, outputs)
+}
+
+// requireFirstEntranceUnchanged holds the load balancer visitors already use to its id, addresses, services and targets.
+func (h *harness) requireFirstEntranceUnchanged(want controlplane.LoadBalancer) {
+	h.t.Helper()
+	require.Equal(h.t, want, h.loadBalancer(controlplane.RoleIngress), "the ingress load balancer in fsn1")
+}
+
+func (h *harness) requireClosed(locations ...string) {
+	h.t.Helper()
+	for _, loc := range locations {
+		lb := h.ingressIn(loc)
+		require.Empty(h.t, lb.Services, "the services of the ingress load balancer in %s", loc)
+		require.Empty(h.t, slices.Concat(lb.TargetSelectors, lb.TargetIPs), "the targets of the ingress load balancer in %s", loc)
+	}
+}
+
+func (h *harness) requireOpen(like controlplane.LoadBalancer) {
+	h.t.Helper()
+	for _, loc := range controlplane.Locations {
+		lb := h.ingressIn(loc)
+		require.Equal(h.t, like.Services, lb.Services, "the services of the ingress load balancer in %s", loc)
+		require.Equal(h.t, like.TargetSelectors, lb.TargetSelectors, "the label targets of the ingress load balancer in %s", loc)
+		require.Equal(h.t, like.TargetIPs, lb.TargetIPs, "the address targets of the ingress load balancer in %s", loc)
+	}
+}
+
+func (h *harness) firewallIn(loc string) string {
+	h.t.Helper()
+	config := decodeCloudConfig(h.t, gatewayParts(h.t, h.cloud.UserData[h.gatewayIn(loc).ID])[0])
+	return config.file(h.t, "/etc/nftables.conf").Content
+}
+
+func TestPlane_AClusterAnEarlierReleaseBuiltKeepsItsOneIngressLoadBalancerAndReadsNoProblemUntilItsUpdate(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first, before := h.loadBalancer(controlplane.RoleIngress), h.cloud.Writes()
+
+	require.NoError(t, h.converge())
+
+	assert.Equal(t, before, h.cloud.Writes(), "changes without an Update: %v", h.steps)
+	assert.Empty(t, h.problems(), "the plane's problems")
+	assert.Empty(t, h.ingressWait(), "what the plane waits on")
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation")
+}
+
+func TestPlane_AnUpdateAddsEmptyIngressLoadBalancersThenGatewaysThatKnowThemAndOpensThemOnceTraefikTrustsThem(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first, earlier := h.loadBalancer(controlplane.RoleIngress), h.gatewayIDs()
+
+	h.upgrade(func() {
+		h.requireFirstEntranceUnchanged(first)
+		if len(h.stillStanding(earlier)) < len(earlier) {
+			h.requireClosed("nbg1", "hel1")
+		}
+	})
+
+	assert.Empty(t, h.stillStanding(earlier), "the gateways of the earlier list")
+	for _, loc := range controlplane.Locations {
+		assert.Contains(t, h.firewallIn(loc), h.port80Rule(), "the firewall of the gateway in %s", loc)
+	}
+	h.requireClosed("nbg1", "hel1")
+	assert.Empty(t, h.problems(), "the plane's problems while the new load balancers are empty")
+	assert.Equal(t, fmt.Sprintf("the ingress load balancer %d in nbg1 takes no visitor until every Traefik trusts it: %s", h.ingressIn("nbg1").ID, traefikBehind),
+		h.ingressWait(), "what the plane waits on")
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation while the new load balancers are empty")
+
+	h.untrusted = ""
+	require.NoError(t, h.converge())
+
+	h.requireFirstEntranceUnchanged(first)
+	h.requireOpen(first)
+	assert.Empty(t, h.problems(), "the plane's problems once every load balancer is open")
+	assert.Empty(t, h.ingressWait(), "what the plane waits on once every load balancer is open")
+	assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4, "nbg1": h.ingressIn("nbg1").AssignedPublicIPv4, "hel1": h.ingressIn("hel1").AssignedPublicIPv4},
+		h.publicIPs(), "publicIpByLocation once every load balancer is open")
+}
+
+func TestPlane_AnUpdateThatStopsAtAnIngressLoadBalancersStepAndRunsAgainFinishesWithTheFirstEntranceServing(t *testing.T) {
+	for _, step := range []string{"attach", "add-service", "add-target"} {
+		t.Run(step, func(t *testing.T) {
+			h := builtWithOneIngress(t, hosting)
+			first := h.loadBalancer(controlplane.RoleIngress)
+			intact := func() { h.requireFirstEntranceUnchanged(first) }
+			failure := errors.New("hetzner answered 503 to the " + step)
+			h.cloud.FailLBStep[step] = failure
+			stopped := func() error {
+				h.beginUpgrade()
+				if err := h.settle(nil); err != nil {
+					return err
+				}
+				h.untrusted = ""
+				return h.converge()
+			}
+			require.ErrorIs(t, stopped(), failure, "the Update that stops")
+			intact()
+			assert.Equal(t, map[string]string{"fsn1": first.AssignedPublicIPv4}, h.publicIPs(), "publicIpByLocation where the Update stopped")
+
+			h.upgrade(intact)
+			h.untrusted = ""
+			h.drive("opening the load balancers", func() bool { return h.problems() == "" }, intact)
+
+			h.requireOpen(first)
+			assert.Len(t, h.read().LoadBalancers[controlplane.RoleIngress], len(controlplane.Locations), "the ingress load balancers")
+		})
+	}
+}
+
+func TestPlane_AnUpdateSentAgainAtEveryStepFinishesWithTheFirstEntranceServing(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first, earlier := h.loadBalancer(controlplane.RoleIngress), h.gatewayIDs()
+	h.plane.Upgrading = true
+
+	h.drive("the Update sent again at every step", func() bool { return h.problems() == "" && h.untrusted == "" }, func() {
+		h.requireFirstEntranceUnchanged(first)
+		if len(h.stillStanding(earlier)) == 0 {
+			h.untrusted = ""
+		}
+	})
+
+	h.requireOpen(first)
+	assert.Len(t, h.deletedGateways(0), len(controlplane.Locations), "the gateways the Update replaced: %v", h.events)
+}
+
+func TestPlane_AGatewayLostBeforeTheUpdateIsBuiltAgainWithNoNewIngressLoadBalancerAndTheUpdateReplacesItToo(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first := h.loadBalancer(controlplane.RoleIngress)
+	unchanged := func() { h.requireFirstEntranceUnchanged(first) }
+	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+
+	h.drive("building the gateway in nbg1 again", func() bool { return h.problems() == "" }, unchanged)
+	rebuilt, before := h.gatewayIn("nbg1"), len(h.read().LoadBalancers[controlplane.RoleIngress])
+	h.upgrade(unchanged)
+	h.untrusted = ""
+	require.NoError(t, h.converge())
+
+	assert.Equal(t, 1, before, "the ingress load balancers before the Update")
+	assert.NotEqual(t, rebuilt.ID, h.gatewayIn("nbg1").ID, "the gateway in nbg1 after the Update")
+	for _, loc := range controlplane.Locations {
+		assert.Contains(t, h.firewallIn(loc), h.port80Rule(), "the firewall of the gateway in %s after the Update", loc)
+	}
+	h.requireOpen(first)
+}
+
+func TestPlane_TheStatusNamesTheEmptyIngressLoadBalancersWhileTheGatewaysAwaitALaterRelease(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	h.upgrade(func() {})
+
+	h.plane.GatewayEgressPorts = []int{80}
+
+	assert.Empty(t, h.ingressWait(), "what the plane waits on, since only an Update brings Traefik's trust")
+	_, detail := h.plane.Outputs(h.read())
+	assert.Contains(t, detail, "the ones in nbg1, hel1 take no visitor until an Update brings the Traefik that trusts them", "the status detail")
+}
+
+func TestPlane_TheAddedIngressLoadBalancersDeletedWhileEveryGatewayAwaitsALaterReleaseAreBuiltAgain(t *testing.T) {
+	h := newHarness(t, hosting, withReports)
+	h.built()
+	h.plane.GatewayEgressPorts = []int{80}
+	for _, loc := range controlplane.Locations[1:] {
+		require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
+	}
+
+	problems := h.problems()
+	require.NoError(t, h.converge())
+
+	for _, loc := range controlplane.Locations[1:] {
+		assert.Contains(t, problems, "no ingress load balancer in "+loc+" carries this subscription's labels")
+	}
+	h.requireOpen(h.loadBalancer(controlplane.RoleIngress))
+}
+
+func TestPlane_TheRouteLeavesALostGatewayWhileHetznerRefusesANewIngressLoadBalancer(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	h.beginUpgrade()
+	failure := errors.New("the project is at its load balancer limit")
+	h.cloud.FailLBStep["attach"] = failure
+	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn(controlplane.GatewayLocation).ID))
+
+	err := h.converge()
+
+	require.ErrorIs(t, err, failure, "the call that adds the load balancer")
+	routes := h.network().Routes
+	require.Len(t, routes, 1, "the network's routes")
+	assert.NotEqual(t, controlplane.GatewayAddress, routes[0].Gateway, "the gateway the default route names")
+}
+
+func TestPlane_AnUpdateAtTheLoadBalancerLimitBuildsALostGatewayAgainAndReplacesNoOtherUntilHetznerAcceptsTheNewOnes(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	first := h.loadBalancer(controlplane.RoleIngress)
+	h.beginUpgrade()
+	h.cloud.LoadBalancerLimit = len(h.cloud.LoadBalancers) + 1
+	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+	kept := h.gatewayIDs()
+
+	var refused error
+	for range 5 {
+		refused = h.converge()
+		h.now = h.now.Add(reportEvery)
+		h.cloud.Advance(h.buildTakes, h.imageTakes)
+	}
+
+	assert.ErrorContains(t, refused, "creating the cluster's ingress load balancer in hel1: resource_limit_exceeded", "the call once no node step is left")
+	assert.Len(t, h.gatewaysIn("nbg1"), 1, "the gateways in the location that lost its own")
+	assert.Equal(t, kept, h.stillStanding(kept), "the gateways left in place while no new one could know every load balancer")
+
+	h.cloud.LoadBalancerLimit = 0
+	h.upgrade(func() { h.requireFirstEntranceUnchanged(first) })
+	h.untrusted = ""
+	require.NoError(t, h.converge())
+
+	h.requireOpen(first)
+	assert.Empty(t, h.stillStanding(kept), "the earlier gateways once Hetzner accepted the load balancers")
+}
+
+func TestPlane_AnUpdateWithOneEntrancesPublicInterfaceOffReplacesEveryGatewayAndKeepsEveryAddress(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			h, earlier := builtFromAnEarlierList(t, hosting, withReports)
+			published, off := h.publicIPs(), h.ingressIn(loc).ID
+			require.NoError(t, h.cloud.DisableLoadBalancerPublicInterface(context.Background(), off))
+
+			h.upgrade(func() {
+				require.Equal(t, published, h.publicIPs(), "publicIpByLocation during the Update")
+			})
+			cause, detail, err := h.plane.Unhealthy(context.Background(), h.read())
+
+			require.NoError(t, err)
+			assert.Contains(t, cause, "public interface is off", "the cause the status names")
+			assert.Contains(t, detail, fmt.Sprintf("load balancer %d in %s", off, loc), "the load balancer the status names")
+			assert.Empty(t, h.plane.RolloutBlockers(context.Background(), h.read()), "what keeps the machine configuration's rollout from starting")
+			assert.False(t, h.ingressIn(loc).PublicInterface, "the interface a person switched off")
+			assert.Empty(t, h.stillStanding(earlier), "the gateways of the earlier list")
+			for _, gateway := range controlplane.Locations {
+				for _, address := range published {
+					assert.Contains(t, h.firewallIn(gateway), address, "the firewall of the gateway in %s", gateway)
+				}
+			}
+			plane, err := h.plane.WithGatewayCA()
+			require.NoError(t, err)
+			assert.Equal(t, []string{testutil.PublishedAddressArg + published[controlplane.GatewayLocation]},
+				testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", h.releaseOf(plane).Components)), "the address Traefik writes on every Ingress")
+		})
+	}
+}
+
+func TestPlane_TheAPILoadBalancersPublicInterfaceHoldsTheUpdateAndTheRolloutWhileItIsOn(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	api := h.loadBalancer(controlplane.RoleAPI).ID
+	h.cloud.LoadBalancers[api].PublicInterface = true
+	want := []string{fmt.Sprintf("load balancer %d's public interface is on, want off", api)}
+
+	assert.Equal(t, want, h.plane.Problems(context.Background(), h.read()), "problems")
+	assert.Equal(t, want, h.plane.RolloutBlockers(context.Background(), h.read()), "what keeps the rollout from starting")
+}
+
+func TestPlane_AnIngressLoadBalancerHoldsTheUpdateAndTheRolloutOnlyOnceItHasNoAddressWhetherItsPublicInterfaceIsOnOrOff(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		for _, on := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s with its interface on %t", loc, on), func(t *testing.T) {
+				h := newHarness(t, withReports)
+				h.built()
+				lb := h.cloud.LoadBalancers[h.ingressIn(loc).ID]
+				lb.PublicInterface = on
+				want := []string{fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, loc)}
+
+				problems, blockers := h.plane.Problems(context.Background(), h.read()), h.plane.RolloutBlockers(context.Background(), h.read())
+				lb.AssignedPublicIPv4 = ""
+				problemsWithout, blockersWithout := h.plane.Problems(context.Background(), h.read()), h.plane.RolloutBlockers(context.Background(), h.read())
+
+				assert.Empty(t, problems, "the problems while it has an address")
+				assert.Empty(t, blockers, "what keeps the rollout from starting while it has an address")
+				assert.Equal(t, want, problemsWithout, "the problems without an address")
+				assert.Equal(t, want, blockersWithout, "what keeps the rollout from starting without an address")
+			})
+		}
+	}
+}
+
+func TestPlane_AnUpdateRemovesNoGatewayWhileAnIngressLoadBalancerHoldsNoAddress(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			h, earlier := builtFromAnEarlierList(t, hosting, withReports)
+			h.cloud.LoadBalancers[h.ingressIn(loc).ID].AssignedPublicIPv4 = ""
+
+			h.plane.Upgrading = true
+			err := h.settle(nil)
+
+			assert.ErrorContains(t, err, "the ingress load balancer in "+loc+" has no public address", "the Update's answer")
+			assert.Equal(t, earlier, h.stillStanding(earlier), "the gateways left in place")
+		})
+	}
+}
+
+func TestPlane_AnUpdateOpensEveryIngressLoadBalancerOfAClusterThatHostsNoPlatformWithoutAskingForTraefiksTrust(t *testing.T) {
+	h := builtWithOneIngress(t)
+	first := h.loadBalancer(controlplane.RoleIngress)
+
+	h.upgrade(func() { h.requireFirstEntranceUnchanged(first) })
+
+	h.requireOpen(first)
+}
+
+// atWorkersRepair is hel1's ingress load balancer as the one step that repairs a lost worker finds it.
+func (h *harness) atWorkersRepair() controlplane.LoadBalancer {
+	h.t.Helper()
+	var found []controlplane.LoadBalancer
+	h.plane.WorkerStep = func(context.Context) (controlplane.Step, bool, error) {
+		return controlplane.Step{What: "repair the lost worker", Run: func(context.Context) error {
+			found = append(found, h.ingressIn("hel1"))
+			return nil
+		}}, len(found) == 0, nil
+	}
+	require.NoError(h.t, h.converge())
+	require.Len(h.t, found, 1, "the repairs of the lost worker")
+	return found[0]
+}
+
+func TestPlane_AnIngressLoadBalancerLeftHalfMadeIsFinishedOnceTheLostWorkersAreRepaired(t *testing.T) {
+	for name, ports := range map[string]int{"with no port": 0, "with port 80 alone": 1, "with both ports and no target": 2} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, hosting, withReports, appsOnWorkers)
+			h.built()
+			lb := h.cloud.LoadBalancers[h.ingressIn("hel1").ID]
+			lb.Services, lb.TargetIPs = lb.Services[:ports:ports], nil
+			half := h.ingressIn("hel1")
+
+			atRepair := h.atWorkersRepair()
+			require.NoError(t, h.converge())
+
+			assert.Equal(t, half, atRepair, "the load balancer when the lost worker is repaired")
+			h.requireOpen(h.loadBalancer(controlplane.RoleIngress))
+		})
+	}
+}
+
+func TestPlane_AnOpenIngressLoadBalancerTakesANewWorkerBeforeALostOneIsRepaired(t *testing.T) {
+	h := newHarness(t, hosting, withReports, appsOnWorkers)
+	h.built()
+	h.plane.WorkerAddresses = []string{workerAddress, "10.0.1.3"}
+
+	assert.Equal(t, h.plane.WorkerAddresses, h.atWorkersRepair().TargetIPs, "the load balancer's targets when the lost worker is repaired")
+}
+
+func TestPlane_AnIngressLoadBalancerMissingAWebPortIsAProblemUntilItIsAdded(t *testing.T) {
+	h := newHarness(t)
+	h.built()
+	lb := h.ingressIn("hel1")
+	h.cloud.LoadBalancers[lb.ID].Services = lb.Services[:1]
+
+	problems, published := h.problems(), h.publicIPs()
+	require.NoError(t, h.converge())
+
+	assert.Equal(t, fmt.Sprintf("load balancer %d serves no port 443", lb.ID), problems)
+	assert.NotContains(t, published, "hel1", "publicIpByLocation while the port is missing")
+	assert.Empty(t, h.problems(), "the plane's problems once the port is added")
+}
+
+func TestPlane_AnIngressLoadBalancerDeletedFromARunningClusterIsAProblemUntilItIsBuiltAgainInItsLocation(t *testing.T) {
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			h := newHarness(t, hosting, withReports)
+			h.built()
+			require.NoError(t, h.cloud.DeleteLoadBalancer(context.Background(), h.ingressIn(loc).ID))
+
+			problems := h.problems()
+			require.NoError(t, h.converge())
+
+			assert.Equal(t, "no ingress load balancer in "+loc+" carries this subscription's labels", problems)
+			assert.Empty(t, h.problems(), "the plane's problems once it is built again")
+			h.requireOpen(h.loadBalancer(controlplane.RoleIngress))
+		})
+	}
+}
+
+func TestPlane_AnIngressLoadBalancerStaysEmptyWhileTraefiksTrustCannotBeReadAndTheWaitNamesWhy(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	h.upgrade(func() {})
+	unread := errors.New("the cluster repository answered 503")
+	h.plane.IngressTrust = func(context.Context) (string, error) { return "", unread }
+
+	err := h.ensure()
+	_, waitErr := h.plane.IngressWait(context.Background(), h.read())
+
+	assert.NoError(t, err, "the call, whose block still has steps of its own to take")
+	assert.ErrorIs(t, waitErr, unread, "the wait a block reads once no step is left")
+	assert.Contains(t, h.problems(), unread.Error(), "the plane's problems")
+	h.requireClosed("nbg1", "hel1")
+}
+
+func TestPlane_ALostGatewayIsBuiltAgainWhileTraefiksTrustCannotBeRead(t *testing.T) {
+	h := builtWithOneIngress(t, hosting)
+	h.upgrade(func() {})
+	unread := errors.New("the cluster repository answered 503")
+	h.plane.IngressTrust = func(context.Context) (string, error) { return "", unread }
+	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+
+	for range 3 {
+		require.NoError(t, h.converge())
+		h.now = h.now.Add(reportEvery)
+		h.cloud.Advance(h.buildTakes, h.imageTakes)
+	}
+
+	assert.Len(t, h.gatewaysIn("nbg1"), 1, "the gateways in nbg1")
+	h.requireClosed("nbg1", "hel1")
 }

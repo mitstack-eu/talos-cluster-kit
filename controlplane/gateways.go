@@ -22,11 +22,12 @@ import (
 
 // The causes a cluster reads unhealthy with, word for word as the catalogue type lists them under failures.
 const (
-	CauseSingleGateway      = "the cluster was built by an older release that cannot be upgraded in place; rebuild the cluster"
-	CauseGatewayDown        = "a gateway the block powered back on after an outage does not serve, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
-	CauseGatewayOverdue     = "a gateway runs past its deadline and the newest node report since its creation does not read it serving, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
-	CauseGatewayFailedAgain = "a gateway the block built from the same list to replace one that failed has failed too, so the block leaves it; read its console log, and upgrade to a release with a new list to replace it"
-	CauseEarlierGatewayDown = "a server the block powered back on after an outage does not serve; read its console log and replace it with an upgrade"
+	CauseSingleGateway       = "the cluster was built by an older release that cannot be upgraded in place; rebuild the cluster"
+	CauseGatewayDown         = "a gateway the block powered back on after an outage does not serve, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
+	CauseGatewayOverdue      = "a gateway runs past its deadline and the newest node report since its creation does not read it serving, so the block replaces it from the same list once a node report reads the other gateways serving; read its console log for why it failed"
+	CauseGatewayFailedAgain  = "a gateway the block built from the same list to replace one that failed has failed too, so the block leaves it; read its console log, and upgrade to a release with a new list to replace it"
+	CauseEarlierGatewayDown  = "a server the block powered back on after an outage does not serve; read its console log and replace it with an upgrade"
+	CauseIngressInterfaceOff = "an ingress load balancer's public interface is off, so no visitor reaches the cluster through it; turn it on in Hetzner's console"
 )
 
 // KeyGatewayUpgrade on the network names the list an upgrade replaces the gateways with, so a re-drive carries the
@@ -139,8 +140,32 @@ func (p Plane) gatewayList() (gateway.List, error) {
 	return list, nil
 }
 
-// gatewayMark is the KeyGatewayList label of a gateway the plane builds from list, which a stale gateway lacks.
-func (p Plane) gatewayMark(list gateway.List) string { return list.Mark(p.GatewayEgressPorts) }
+// everyIngressMark ends the KeyGatewayList label of a gateway that forwards port 80 to each location's ingress load
+// balancer, so an upgrade replaces one built when the cluster had the first alone.
+const everyIngressMark = ".each-lb"
+
+// gatewayMark is the KeyGatewayList label of a gateway an upgrade leaves in place, which a stale gateway lacks.
+func (p Plane) gatewayMark(list gateway.List) string {
+	return p.markKnowing(list, len(p.NodeLocations()))
+}
+
+// markKnowing is the KeyGatewayList label of a gateway built from list that knows as many load balancers as ingress.
+func (p Plane) markKnowing(list gateway.List, ingress int) string {
+	mark := list.Mark(p.GatewayEgressPorts)
+	if ingress > 1 && ingress == len(p.NodeLocations()) {
+		mark += everyIngressMark
+	}
+	return mark
+}
+
+// ofThisList reports whether gw is built from the list mark names, whichever load balancers stood when it was built.
+func ofThisList(gw Server, mark string) bool {
+	return strings.TrimSuffix(gw.Labels[KeyGatewayList], everyIngressMark) == strings.TrimSuffix(mark, everyIngressMark)
+}
+
+func knowsEveryIngress(gw Server) bool {
+	return strings.HasSuffix(gw.Labels[KeyGatewayList], everyIngressMark)
+}
 
 // zoneStep creates the gateway of a location that has none, once nodes run from a node report since the loss, attaches
 // each gateway at its address, and takes the record of a loss off once the location has its gateway again.
@@ -230,7 +255,7 @@ func (p Plane) builtGatewayStep(ctx context.Context, st State, s site) (Step, bo
 		p.routeStep,
 		p.powerBackStep,
 		p.failedStep,
-		p.onceEveryLocationHasItsGateway(p.replaceStep),
+		p.onceEveryLocationHasItsGateway(p.onceEveryIngressStands(p.replaceStep)),
 		p.onceEveryLocationHasItsGateway(p.renewStep),
 	} {
 		if step, ok, err := next(ctx, st, s); err != nil || ok {
@@ -258,28 +283,57 @@ func runsAtItsAddress(gw Server, network Network) bool {
 }
 
 // serving reports whether a gateway runs at its address and a report since its creation reads its mirror answering,
-// so one no report has read does not serve, as waitingOn judges it.
+// so one no report has read does not serve, as waitingOn judges it, nor does one gone since that report.
 func (p Plane) serving(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return false, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && r.Serving, err
+	if err != nil || !r.Read || !r.Serving {
+		return false, err
+	}
+	gone, err := p.goneSince(ctx, gw, r.At)
+	return err == nil && !gone, err
 }
 
-// readFailing reports whether a gateway is off its address or a report since its creation reads its mirror failing,
-// which alone makes its route a problem, since a cluster sends its first report once it is built.
+// readFailing reports whether a gateway is off its address, gone since a report read it serving, or read failing by a
+// report since its creation, which alone make its route a problem, since a cluster sends its first report once it is built.
 func (p Plane) readFailing(ctx context.Context, gw Server, network Network) (bool, error) {
 	if !runsAtItsAddress(gw, network) {
 		return true, nil
 	}
 	r, err := p.reading(ctx, gw, gw.Created)
-	return r.Read && !r.Serving, err
+	if err != nil || !r.Read {
+		return false, err
+	}
+	if !r.Serving {
+		return true, nil
+	}
+	return p.goneSince(ctx, gw, r.At)
 }
 
-func defaultRouteOf(n Network) (Route, bool) {
+// ReportSilence is how old a reading may grow before it alone no longer shows a gateway serving: three missed reports,
+// less the minute by which a health check may come early.
+const ReportSilence = 3*report.Interval - time.Minute
+
+// goneSince reports a gateway last read serving at read as gone once that is older than ReportSilence and Hetzner holds
+// no recent sample of it, since reports also stop when the platform alone is unreachable.
+func (p Plane) goneSince(ctx context.Context, gw Server, read time.Time) (bool, error) {
+	now := p.now()
+	if now.Sub(read) < ReportSilence {
+		return false, nil
+	}
+	m, err := p.API.ServerMetrics(ctx, gw.ID, now.Add(-report.Interval), now)
+	if err != nil {
+		return false, fmt.Errorf("reading whether Hetzner still measures %s, which no node report names since %s: %w",
+			gatewayName(gw), stampOf(read), err)
+	}
+	return len(m.Series[seriesCPU]) == 0, nil
+}
+
+func DefaultRouteOf(n Network) (Route, bool) {
 	for _, r := range n.Routes {
-		if r.Destination == defaultRoute {
+		if r.Destination == DefaultRoute {
 			return r, true
 		}
 	}
@@ -312,7 +366,7 @@ func (p Plane) routeTarget(ctx context.Context, st State, network Network, skip 
 
 // routeStep adds the default route when it is missing and moves it off a gateway that does not serve.
 func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, error) {
-	route, has := defaultRouteOf(s.network)
+	route, has := DefaultRouteOf(s.network)
 	if has {
 		if gw, ok := st.gatewayAt(route.Gateway); ok {
 			up, err := p.serving(ctx, gw, s.network)
@@ -327,32 +381,50 @@ func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, err
 	}
 	if !has {
 		return Step{"add the network's default route via the gateway in " + target.Location, func(ctx context.Context) error {
-			return p.addRoute(ctx, s.network, target, "the network had none")
+			return p.routeVia(ctx, s.network, Route{}, target, "the network had none")
 		}}, true, nil
 	}
 	return p.moveRoute(s.network, route, target, "the gateway at "+route.Gateway+" does not serve"), true, nil
 }
 
-// moveRoute deletes the route before it adds the new one, since Hetzner refuses a second route to the same destination;
-// when the add fails, the next call finds no route and adds it.
 func (p Plane) moveRoute(network Network, from Route, to Server, why string) Step {
 	return Step{"move the network's default route from " + from.Gateway + " to the gateway in " + to.Location, func(ctx context.Context) error {
-		if err := p.API.DeleteRoute(ctx, network.ID, from); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
-		}
-		if err := p.addRoute(ctx, network, to, why); err != nil {
-			return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: %w", from.Gateway, err)
-		}
-		return nil
+		return p.routeVia(ctx, network, from, to, why)
 	}}
 }
 
-func (p Plane) addRoute(ctx context.Context, network Network, to Server, why string) error {
+func (p Plane) routeVia(ctx context.Context, network Network, from Route, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := p.API.AddRoute(ctx, network.ID, Route{Destination: defaultRoute, Gateway: address}); err != nil {
-		return fmt.Errorf("adding the default route via %s: %w", address, err)
+	if err := RouteVia(ctx, p.API, network.ID, from, address); err != nil {
+		return err
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
+	return nil
+}
+
+// RouteAPI is the part of Hetzner's Cloud API that changes a network's routes.
+type RouteAPI interface {
+	AddRoute(ctx context.Context, networkID int64, r Route) error
+	DeleteRoute(ctx context.Context, networkID int64, r Route) error
+}
+
+// RouteVia gives the network a default route via gateway and deletes from first, zero when the network has none, since
+// Hetzner refuses a second route to the same destination.
+func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) error {
+	had := from != Route{}
+	if had {
+		if err := api.DeleteRoute(ctx, networkID, from); err != nil {
+			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
+		}
+	}
+	err := api.AddRoute(ctx, networkID, Route{Destination: DefaultRoute, Gateway: gateway})
+	switch {
+	case err != nil && had:
+		return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: adding the default route via %s: %w",
+			from.Gateway, gateway, err)
+	case err != nil:
+		return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	}
 	return nil
 }
 
@@ -520,14 +592,13 @@ func (p Plane) failedStep(ctx context.Context, st State, s site) (Step, bool, er
 	if st.lacksGateway(p.NodeLocations()) {
 		return Step{}, false, nil
 	}
-	list, err := p.gatewayList()
+	upgrade, err := p.replacement(st, s.network)
 	if err != nil {
 		return Step{}, false, err
 	}
-	mark := p.gatewayMark(list)
 	for _, loc := range p.NodeLocations() {
 		gw, _ := st.GatewayIn(loc)
-		if gw.Labels[KeyGatewayList] != mark {
+		if !ofThisList(gw, upgrade.digest) {
 			continue
 		}
 		f, err := p.failure(ctx, gw, s.network)
@@ -537,11 +608,15 @@ func (p Plane) failedStep(ctx context.Context, st State, s site) (Step, bool, er
 		case f.firstUnserved || f.servedAgain:
 			return p.unservedStep(gw, f), true, nil
 		case f.cause == "":
-			if step, ok, err := p.endReplacementStep(ctx, gw, s.network, mark); err != nil || ok {
+			// Ending a replacement the upgrade began would have the upgrade begin it anew on every call.
+			if upgrade.active && gw.Labels[KeyGatewayList] != upgrade.digest {
+				continue
+			}
+			if step, ok, err := p.endReplacementStep(ctx, gw, s.network, upgrade.digest); err != nil || ok {
 				return step, ok, err
 			}
 		case gw.Labels[KeyGatewayReplaces] == "":
-			return p.replaceGateway(ctx, st, s, removal{gw: gw, plan: mark, why: "which " + f.what, keeper: "the block",
+			return p.replaceGateway(ctx, st, s, removal{gw: gw, plan: upgrade.digest, why: "which " + f.what, keeper: "the block",
 				record: func(ctx context.Context) error { return p.recordFailed(ctx, s.network, gw) }})
 		}
 	}
@@ -772,10 +847,14 @@ type removal struct {
 }
 
 // replaceGateway moves the route off a gateway, then deletes it once the guard reads the others serving since it began,
-// and refuses on every call until then while Hetzner can order no successor, since the location would stay without one.
+// and refuses on every call until then while Hetzner can order no successor or an ingress load balancer holds no address
+// for it to know, since the location would stay without one.
 func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) (Step, bool, error) {
 	old := r.gw
 	if _, err := (&OrderableTypes{API: p.API}).First(ctx, string(RoleGateway), GatewayServerTypes, old.Location); err != nil {
+		return Step{}, false, err
+	}
+	if _, err := p.ingressPublicAddresses(st, s.network); err != nil {
 		return Step{}, false, err
 	}
 	if p.oneLocation() {
@@ -788,7 +867,7 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 			}
 		}
 	}
-	if route, ok := defaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
+	if route, ok := DefaultRouteOf(s.network); ok && route.Gateway == gatewayAddressOf(old) {
 		target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
 		if err != nil {
 			return Step{}, false, err
@@ -914,10 +993,9 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 
 // createGatewayAs creates the gateway, as the successor of a running one when succ is set.
 func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
-	ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-	ingressAddr, err := netip.ParseAddr(ingress.PublicIPv4)
+	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {
-		return fmt.Errorf("the ingress load balancer has no public address: %w", err)
+		return err
 	}
 	list, err := p.gatewayList()
 	if err != nil {
@@ -930,11 +1008,11 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 	if succ != nil {
 		standby = netip.MustParseAddr(succ.standby)
 	}
-	rendered, err := p.renderGateway(loc, ingressAddr, p.now(), *p.GatewayCA, list, nil, standby)
+	rendered, err := p.renderGateway(loc, ingress, p.now(), *p.GatewayCA, list, nil, standby)
 	if err != nil {
 		return err
 	}
-	spec, err := p.gatewaySpec(ctx, &OrderableTypes{API: p.API}, loc, rendered, s, p.gatewayMark(list))
+	spec, err := p.gatewaySpec(ctx, &OrderableTypes{API: p.API}, loc, rendered, s, p.markKnowing(list, len(ingress)))
 	if err != nil {
 		return err
 	}
@@ -1025,7 +1103,26 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 	if cause, detail, err := p.runnerCacheDown(ctx); err != nil || cause != "" {
 		return cause, detail, err
 	}
-	return p.kubeletsUnverified(ctx)
+	if cause, detail, err := p.kubeletsUnverified(ctx); err != nil || cause != "" {
+		return cause, detail, err
+	}
+	// It comes last, since a person may have switched the interface off on purpose, and that must hide no other failure.
+	cause, detail = st.ingressInterfaceOff()
+	return cause, detail, nil
+}
+
+// ingressInterfaceOff names each ingress load balancer whose public interface is off, which only a person switches.
+func (st State) ingressInterfaceOff() (cause, detail string) {
+	var off []string
+	for _, loc := range Locations {
+		if lb, ok := st.LoadBalancerIn(RoleIngress, loc); ok && !lb.PublicInterface {
+			off = append(off, fmt.Sprintf("load balancer %d in %s", lb.ID, loc))
+		}
+	}
+	if len(off) == 0 {
+		return "", ""
+	}
+	return CauseIngressInterfaceOff, "the public interface is off on ingress " + strings.Join(off, " and ")
 }
 
 // unhealthy names a failed gateway's cause, with how its replacement stands or why the plane leaves it.
@@ -1034,9 +1131,9 @@ func (f gatewayFailure) unhealthy(gw Server, digest string, oneLocation bool) (c
 	switch {
 	case f.cause == "":
 		return "", ""
-	case gw.Labels[KeyGatewayList] != digest && f.cause == CauseGatewayDown:
+	case !ofThisList(gw, digest) && f.cause == CauseGatewayDown:
 		return CauseEarlierGatewayDown, detail
-	case gw.Labels[KeyGatewayList] != digest:
+	case !ofThisList(gw, digest):
 		return "", ""
 	case gw.Labels[KeyGatewayReplaces] != "":
 		return CauseGatewayFailedAgain, fmt.Sprintf("%s; it replaced gateway %s, which failed from the same list, so the block leaves it in place",

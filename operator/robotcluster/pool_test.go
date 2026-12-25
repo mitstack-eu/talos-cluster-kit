@@ -113,7 +113,11 @@ func cloudWorkersCreated(e *robotclustertest.Env) int {
 }
 
 func ingressLoadBalancer(e *robotclustertest.Env) controlplane.LoadBalancer {
-	return e.Cloud.OnlyLoadBalancer(e.T, e.Plane().RoleSelector(controlplane.RoleIngress))
+	return ingressIn(e, controlplane.GatewayLocation)
+}
+
+func ingressIn(e *robotclustertest.Env, loc string) controlplane.LoadBalancer {
+	return e.Cloud.LoadBalancerIn(e.T, e.Plane().RoleSelector(controlplane.RoleIngress), loc)
 }
 
 // eventsAbout is each event that holds part.
@@ -324,22 +328,21 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	before, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
-	image, ingress := workerImage(e), ingressLoadBalancer(e)
+	image, ingress := workerImage(e), map[string]controlplane.LoadBalancer{}
+	for _, loc := range controlplane.Locations {
+		ingress[loc] = ingressIn(e, loc)
+	}
 	withCloudPool("cpx32,cx43", "fsn1,nbg1", 2)(e)
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
-	retargeted := ingressLoadBalancer(e)
-	assert.Equal(t, append(slices.Clone(ingress.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
-		"the ingress load balancer's label targets, which gain the Cloud pool's workers")
-	retargeted.TargetSelectors = ingress.TargetSelectors
-	assert.Equal(t, ingress, retargeted, "the ingress load balancer apart from its label targets")
-	delete(before, ingress.ID)
 	workers, after := cloudWorkers(e), e.Cloud.Resources()
-	delete(after, ingress.ID)
+	for loc, lb := range ingress {
+		lb.TargetSelectors = append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker))
+		assert.Equal(t, lb, ingressIn(e, loc), "the ingress load balancer in %s, which gains the Cloud pool's workers and changes in nothing else", loc)
+		delete(before, lb.ID)
+		delete(after, lb.ID)
+	}
 	var locations []string
 	for _, w := range workers {
 		locations = append(locations, w.Location)
@@ -468,7 +471,10 @@ func TestUpgrade_ReadsTheClusterUnknownUntilANodeReportAfterTheWorkersCreationNa
 	e := subscribedOnHel1(t)
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 	e.Unenrolled = true
-	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the ingress load balancer at the Cloud pool")
+	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the first ingress load balancer at the Cloud pool")
+	for _, loc := range controlplane.Locations[1:] {
+		require.NoError(t, e.Post("subscribe").Err(), "the subscribe that points the ingress load balancer in %s at the Cloud pool", loc)
+	}
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe that creates the workers")
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe the settle check re-drives once the workers stand")
 	e.Progress()
@@ -498,18 +504,17 @@ func TestObserve_ACloudWorkerMemberReadsPresentWhileItsServerStandsAndAbsentOnce
 	e.Driven("upgrade")
 	observer, observed := e.Cluster.Observers()[robotcluster.ResourceCloudWorker]
 	require.True(t, observed, "the cluster declares an observer for the cloud-worker entry")
-	member := contract.ResourceRef{Name: robotcluster.MemberName("fsn1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
-	other := contract.ResourceRef{Name: robotcluster.MemberName("nbg1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
+	reading := func(slot string) contract.Observation {
+		obs, err := observer.ObserveResource(t.Context(), contract.ResourceRef{Name: robotcluster.MemberName(slot), Type: robotcluster.TypeServer, Desired: e.Desired()})
+		require.NoError(t, err, slot)
+		return obs
+	}
 
-	standing, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
+	standing := reading("fsn1-1")
 	fsn1 := controlplane.ServersIn(cloudWorkers(e), "fsn1")
 	require.Len(t, fsn1, 1)
 	require.NoError(t, e.Cloud.DeleteServer(t.Context(), fsn1[0].ID))
-	gone, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
-	kept, err := observer.ObserveResource(t.Context(), other)
-	require.NoError(t, err)
+	gone, kept := reading("fsn1-1"), reading("nbg1-1")
 
 	assert.Equal(t, contract.Present, standing.State, "the fsn1 member while its server stands: %s", standing.StatusDetail)
 	assert.Equal(t, contract.Absent, gone.State, "the fsn1 member once its server is deleted: %s", gone.StatusDetail)

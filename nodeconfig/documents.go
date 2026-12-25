@@ -180,9 +180,20 @@ func (c Cluster) documents(role machine.Type, n Node) []config.Document {
 	docs = append(docs, c.userVolumeDocuments()...)
 	// Only a control-plane node applies manifests, so a worker holds none of the keys the hosting set's carry.
 	if !role.IsControlPlane() {
+		docs = append(docs, c.apiHostDocuments()...)
 		return append(docs, c.jobIsolationDocuments()...)
 	}
 	return append(docs, c.manifestDocuments()...)
+}
+
+func (c Cluster) apiHostDocuments() []config.Document {
+	docs := make([]config.Document, 0, len(c.APIAddresses))
+	for _, addr := range c.APIAddresses {
+		host := network.NewStaticHostConfigV1Alpha1(addr.String())
+		host.Hostnames = []string{APIHost}
+		docs = append(docs, host)
+	}
+	return docs
 }
 
 // jobIsolation names the containerd customization that lets crun, which the worker image's extension adds, give a

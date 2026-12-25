@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
@@ -141,6 +142,9 @@ type Rollout struct {
 	// WorkerConfig is what a worker booted from the release's worker image names its configuration by, which the Job
 	// reads as the release's since the release renders the same one; empty has it read only the release's own name so.
 	WorkerConfig string
+	// APINodes are the addresses the plane builds its control-plane nodes at, which each worker reaches the API at beside
+	// those running now, so it still finds a node replaced after the rollout.
+	APINodes []netip.Addr
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -200,6 +204,13 @@ func Job(r Rollout) ([]byte, error) {
 	if r.Nodes < 1 {
 		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)
 	}
+	if len(r.APINodes) == 0 {
+		return nil, fmt.Errorf("the rollout of zone %s names no control-plane node's address, so its workers would reach the API through the load balancer alone", r.Zone)
+	}
+	apiNodes := make([]string, len(r.APINodes))
+	for i, addr := range r.APINodes {
+		apiNodes[i] = addr.String()
+	}
 	return tmpl.Execute(job, map[string]string{
 		"Name":           JobName(release, r.Zone),
 		"Namespace":      nodeconfig.TalosAPINamespace,
@@ -221,6 +232,7 @@ func Job(r Rollout) ([]byte, error) {
 		"IsolateJobs":    strconv.FormatBool(r.IsolatesJobs),
 		"HoldTaint":      nodeconfig.JobIsolationHold,
 		"WorkerConfig":   r.WorkerConfig,
+		"APINodes":       strings.Join(apiNodes, ","),
 	})
 }
 

@@ -42,7 +42,7 @@ func inputs(t *testing.T) gateway.Inputs {
 	return gateway.Inputs{
 		Address: netip.MustParseAddr("10.0.0.2"),
 		Network: netip.MustParsePrefix("10.0.0.0/16"),
-		Ingress: netip.MustParseAddr("198.51.100.7"),
+		Ingress: []netip.Addr{netip.MustParseAddr("198.51.100.7"), netip.MustParseAddr("203.0.113.8")},
 		TLS:     testutil.GatewayTLS(t),
 		List:    list,
 		Tools:   tools,
@@ -78,10 +78,12 @@ func TestList_MarkChangesOnlyWithTheListOrTheEgressPortsBeyondHTTPS(t *testing.T
 
 	opened := list.Mark([]int{80, 443})
 
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443, 443}} {
-		assert.Equal(t, list.Digest(), list.Mark(ports), "a gateway forwarding %s keeps the list's own mark", name)
+	unset := list.Mark(nil)
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443, 443}} {
+		assert.Equal(t, unset, list.Mark(ports), "a gateway forwarding %s keeps the mark of one with no port set", name)
 	}
-	assert.NotEqual(t, list.Digest(), opened, "opening port 80 marks the gateway stale")
+	assert.NotEqual(t, list.Digest(), unset, "a gateway marked with the list's digest alone passes no call on to Hetzner's API, so it is stale")
+	assert.NotEqual(t, unset, opened, "opening port 80 marks the gateway stale")
 	assert.Equal(t, opened, list.Mark([]int{443, 80, 80}), "the same ports reordered or repeated keep the mark")
 	assert.NotEqual(t, opened, list.Mark([]int{80, 443, 8080}), "adding 8080 marks the gateway stale")
 	assert.NotEqual(t, opened, other.Mark([]int{80, 443}), "another list with the same ports marks the gateway stale")
@@ -159,7 +161,7 @@ func TestRender_ForwardsTheEgressPortsToEveryOutsideAddressBesideHTTPSAndNamesTh
 			header, _, _ := strings.Cut(string(got), "\npackage_update:")
 			prose := strings.ReplaceAll(header, "\n# ", " ")
 			assert.Contains(t, prose, "HTTPS, TCP "+tc.header+" to every outside address", "the header names the forwarded ports")
-			assert.NotContains(t, prose, "load balancer alone", "the header")
+			assert.NotContains(t, prose, "load balancers alone", "the header")
 			wantRule := "tcp dport { " + strings.Join(tc.want, ", ") + " } accept"
 			want := strings.Replace(strings.Replace(string(unset), "tcp dport { 443 } accept", wantRule, 1), unsetHeader, header, 1)
 			assert.Equal(t, want, string(got), "the cloud-config forwarding %v to every outside address", tc.ports)
@@ -183,10 +185,10 @@ func TestRender_DropsEveryPacketToALinkLocalAddressBeforeAnyRuleForwardsANewFlow
 	}
 }
 
-func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
-	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr 198.51.100.7 tcp dport 80 accept\n"
+func TestRender_ForwardsPort80ToEachIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
+	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr { 198.51.100.7, 203.0.113.8 } tcp dport 80 accept\n"
 	in := inputs(t)
-	in.Ingress = netip.Addr{}
+	in.Ingress = nil
 	withIngress, err := gateway.Render(inputs(t))
 	require.NoError(t, err)
 
@@ -201,7 +203,8 @@ func TestRender_ForwardsPort80ToTheIngressLoadBalancerAloneAndNowhereWithoutOne(
 func TestRender_RefusesInputsItCannotServe(t *testing.T) {
 	valid := inputs(t)
 	for want, change := range map[string]func(*gateway.Inputs){
-		"ingress address 10.0.0.4 is inside network 10.0.0.0/16": func(in *gateway.Inputs) { in.Ingress = netip.MustParseAddr("10.0.0.4") },
+		"ingress address 10.0.0.4 is inside network 10.0.0.0/16": func(in *gateway.Inputs) { in.Ingress = append(in.Ingress, netip.MustParseAddr("10.0.0.4")) },
+		"ingress address invalid IP names no host":               func(in *gateway.Inputs) { in.Ingress = []netip.Addr{{}} },
 		"192.168.0.2 is not inside network 10.0.0.0/16":          func(in *gateway.Inputs) { in.Address = netip.MustParseAddr("192.168.0.2") },
 		"the gateway has no list; build one with NewList":        func(in *gateway.Inputs) { in.List = gateway.List{} },
 		"the list does not mirror the tools image":               func(in *gateway.Inputs) { in.Tools.Digest = "sha256:" + strings.Repeat("f", 64) },
@@ -248,6 +251,21 @@ func TestRender_AGatewayAtAStandbyAddressServesTheMirrorAtTheRoutedAddressAndThe
 	assert.Contains(t, writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf"), "ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 443 accept", "the mirror's rule")
 }
 
+func TestRender_PassesTheCloudAPIPortOfEachOfItsAddressesToHetznersCloudAPIAloneFromTheClustersNetworkAlone(t *testing.T) {
+	socket := writtenFileOf(t, standbyInputs(t), "/etc/systemd/system/mitstack-cloud-api.socket")
+	rules := writtenFileOf(t, standbyInputs(t), "/etc/nftables.conf")
+
+	assert.Equal(t, []string{"ListenStream=10.0.0.2:8443", "ListenStream=10.0.0.240:8443"},
+		regexp.MustCompile(`(?m)^ListenStream=.*$`).FindAllString(socket, -1), "the addresses the gateway listens at")
+	assert.Contains(t, socket, "\nFreeBind=true\n", "the socket listens before the network has given the gateway its address")
+	assert.Equal(t, []string{"ip saddr 10.0.0.0/16 ip daddr { 10.0.0.2, 10.0.0.240 } tcp dport 8443 accept"},
+		regexp.MustCompile(`(?m)\S.*\b8443\b.*$`).FindAllString(rules, -1), "the firewall's rules naming the port")
+	assert.Equal(t, "/usr/lib/systemd/systemd-socket-proxyd api.hetzner.cloud:443", unit(t, "mitstack-cloud-api.service")["ExecStart"],
+		"the proxy is given a name, which it looks up for each connection")
+	enabled := enabledUnits(t, standbyInputs(t))
+	assert.Less(t, slices.Index(enabled, any("nftables")), slices.Index(enabled, any("mitstack-cloud-api.socket")), "the port opens once the firewall stands")
+}
+
 func TestRender_LeavesTheFirewallToNftablesAndRunsEveryContainerOnTheHostNetwork(t *testing.T) {
 	var daemon map[string]any
 	require.NoError(t, json.Unmarshal([]byte(writtenFile(t, "/etc/docker/daemon.json")), &daemon))
@@ -269,20 +287,7 @@ func TestRender_SendsMirrorPullsToTheRegistryAndRefusesEveryOtherMethod(t *testi
 
 	assert.Contains(t, caddyfile, "@pull method GET HEAD\n")
 	assert.NotContains(t, caddyfile, "handle /v2/*", "a handle block runs respond before reverse_proxy, so every pull answers 405")
-	var block []string
-	inRoute := false
-	for line := range strings.Lines(caddyfile) {
-		line = strings.TrimSpace(line)
-		switch {
-		case line == "route /v2/* {":
-			inRoute = true
-		case inRoute && line == "}":
-			inRoute = false
-		case inRoute && !strings.HasPrefix(line, "#"):
-			block = append(block, line)
-		}
-	}
-	assert.Equal(t, []string{"reverse_proxy @pull 127.0.0.1:5000", "respond 405"}, block,
+	assert.Regexp(t, `route /v2/\* \{\s+reverse_proxy @pull 127\.0\.0\.1:5000\s+respond 405\s+\}`, caddyfile,
 		"the /v2/ route does not try the registry for a pull before refusing")
 }
 
@@ -634,15 +639,6 @@ func TestPrepareScript_InstallsTalosctlAndKubectlFromTheToolsImageWithTheirPinsW
 	assert.True(t, mirrored >= 0 && read > mirrored, "the tools image is read from the mirror by its digest once the mirror holds it: %v", calls)
 }
 
-func TestPrepareScript_StopsBeforeTheMirrorIsCompleteNamingTalosctlWhenTheToolsImageCarriesAnotherOne(t *testing.T) {
-	another := `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) printf 'another talosctl' > "$3"; exit ;; esac`
-
-	run := prepareWith(t, nil, map[string]string{"docker": another}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, 0, time.Second, "the copy of /usr/local/bin/talosctl out of the tools image", "/usr/local/bin/talosctl in the tools image does not have sha256 "+sha256Of("bytes of /usr/local/bin/talosctl"))
-	assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
-}
-
 func TestPrepareScript_CopiesEveryManifestTheDefaultAndTheHostingSetServeOutOfTheToolsImageWithItsListedSHA256(t *testing.T) {
 	require.Subset(t, components.HostingServed().Served, components.Default().Served, "the hosting set serves every manifest the default set does")
 
@@ -698,26 +694,13 @@ func assertPoweredOff(t *testing.T, run prepareRun, took, bound time.Duration, s
 	assert.Equal(t, string(console), string(issue), "the login prompt's issue file shows the failure again on every later boot")
 }
 
-func TestPrepareScript_PowersTheGatewayOffNamingTheCopyOutOfTheToolsImageWhenTalosctlsCopyHangs(t *testing.T) {
-	hanging := `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) exec sleep 60 ;; esac`
-
-	run := prepareWith(t, []string{"EXTRACT_SECONDS=1"}, map[string]string{"docker": hanging}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, run.took, 1*time.Second+scriptAllowance, "the copy of /usr/local/bin/talosctl out of the tools image", "did not copy out of the tools image within 1s")
-	assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingTheManifestTheToolsImageLacks(t *testing.T) {
-	lacking := `case "$*" in *argocd.yaml*) echo 'Error response from daemon: Could not find the file /stub/argocd.yaml in container' >&2; exit 1 ;; esac`
-
-	run := prepareWith(t, nil, map[string]string{"docker": lacking}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, 0, time.Second, "the copy of /stub/argocd.yaml out of the tools image", "Could not find the file /stub/argocd.yaml")
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingWhyItCouldNotOpenOrRemoveTheToolsContainer(t *testing.T) {
-	read := "the read of " + testutil.ToolsImage + " from the gateway's image mirror"
+func TestPrepareScript_PowersTheGatewayOffNamingTheStageThatFailedOrHungAndWhy(t *testing.T) {
+	read, talosctl := "the read of "+testutil.ToolsImage+" from the gateway's image mirror", "the copy of /usr/local/bin/talosctl out of the tools image"
 	for name, c := range map[string]struct{ settings, docker, stage, why string }{
+		"another talosctl": {"", `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) printf 'another talosctl' > "$3"; exit ;; esac`, talosctl, "/usr/local/bin/talosctl in the tools image does not have sha256 " + sha256Of("bytes of /usr/local/bin/talosctl")},
+		"a hung talosctl":  {"EXTRACT_SECONDS=1", `case "$*" in "cp mitstack-gateway-tools:/usr/local/bin/talosctl "*) exec sleep 60 ;; esac`, talosctl, "did not copy out of the tools image within 1s"},
+		"no manifest":      {"", `case "$*" in *argocd.yaml*) echo 'Error response from daemon: Could not find the file /stub/argocd.yaml in container' >&2; exit 1 ;; esac`, "the copy of /stub/argocd.yaml out of the tools image", "Could not find the file /stub/argocd.yaml"},
+		"a hung image":     {"COPY_SECONDS=1", "exec sleep 60", "the copy of " + cilium, "did not copy into the gateway's image mirror within 1s"},
 		"no tools image":   {"TOOLS_IMAGE=", "", "its start", "tools.env names no tools image"},
 		"a failed read":    {"", `case $1 in create) echo 'Error response from daemon: manifest unknown' >&2; exit 1 ;; esac`, read, "manifest unknown"},
 		"a hung read":      {"EXTRACT_SECONDS=1", `case $1 in create) exec sleep 60 ;; esac`, read, "did not read from the gateway's image mirror within 1s"},
@@ -727,15 +710,11 @@ func TestPrepareScript_PowersTheGatewayOffNamingWhyItCouldNotOpenOrRemoveTheTool
 			run := prepareWith(t, []string{c.settings}, map[string]string{"docker": c.docker}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
 
 			assertPoweredOff(t, run, run.took, time.Second+scriptAllowance, c.stage, c.why)
+			if c.stage == talosctl {
+				assert.NoFileExists(t, filepath.Join(run.dir, "bin", "talosctl"))
+			}
 		})
 	}
-}
-
-func TestPrepareScript_PowersTheGatewayOffNamingTheImageWhoseCopyHangs(t *testing.T) {
-	run := prepareWith(t, []string{"COPY_SECONDS=1"}, map[string]string{"docker": "exec sleep 60"},
-		sha256Of("bytes of /stub/argocd.yaml"), cilium)
-
-	assertPoweredOff(t, run, run.took, 1*time.Second+scriptAllowance, "the copy of "+cilium, "did not copy into the gateway's image mirror within 1s")
 }
 
 func TestPrepareScript_FinishesALargeListCopiedSlowlyButSteadilyWithinEachCopysBound(t *testing.T) {

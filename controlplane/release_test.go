@@ -5,7 +5,6 @@ package controlplane_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -43,16 +42,17 @@ func manifestNames(manifests []components.Manifest) []string {
 	return out
 }
 
-// withLoadBalancers takes the plane as far as its two load balancers, which hold their addresses from their creation.
+// withLoadBalancers takes the plane as far as its load balancers, the last of them serving.
 func (h *harness) withLoadBalancers() {
 	h.t.Helper()
-	for range 20 {
-		if len(h.cloud.LBSpecs) == 2 {
+	last := controlplane.Locations[len(controlplane.Locations)-1]
+	for range 40 {
+		if lb, ok := h.read().LoadBalancerIn(controlplane.RoleIngress, last); ok && len(lb.Services) == 2 {
 			return
 		}
 		require.NoError(h.t, h.ensure())
 	}
-	require.Len(h.t, h.cloud.LBSpecs, 2, "the load balancers the plane created")
+	h.t.Fatalf("the plane finished no ingress load balancer in %s", last)
 }
 
 func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
@@ -79,30 +79,23 @@ func traefikArgs(t *testing.T, release rollout.Release) []string {
 	return args
 }
 
-func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
+func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
 	h := newHarness(t, hosting)
 	h.withLoadBalancers()
-	for range 20 {
-		if h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID] != "" {
-			break
-		}
-		require.NoError(t, h.ensure())
+	var joined []string
+	for _, loc := range controlplane.Locations {
+		address := h.ingressIn(loc).PrivateIPs[h.network().ID]
+		require.NotEmpty(t, address, "the address on the cluster's network of the ingress load balancer in %s", loc)
+		joined = append(joined, address+"/32")
 	}
-	joined := h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID]
-	require.NotEmpty(t, joined, "the ingress load balancer's address on the cluster's network")
 
 	release := h.release()
 
-	var proxyArgs []string
-	for _, arg := range traefikArgs(t, release) {
-		if strings.Contains(arg, "proxyProtocol") {
-			proxyArgs = append(proxyArgs, arg)
-		}
-	}
 	assert.ElementsMatch(t, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined + "/32",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined + "/32",
-	}, proxyArgs, "the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancer at %s", joined)
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+	}, testutil.TraefikArgs(t, testutil.Manifest(t, "traefik", release.Components), "proxyProtocol"),
+		"the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancers at %v", joined)
 }
 
 // A fresh cluster's first release and a replaced load balancer's next one name the address for an Ingress in any namespace.
@@ -114,25 +107,22 @@ func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNe
 	built := h.loadBalancer(controlplane.RoleIngress)
 	outputAddress := func() string {
 		outputs, _ := plane.Outputs(h.read())
-		var byLocation map[string]string
-		require.NoError(t, json.Unmarshal([]byte(outputs["publicIpByLocation"]), &byLocation))
-		require.Len(t, byLocation, 1, "the locations the plane outputs an address for")
-		return byLocation[controlplane.GatewayLocation]
+		return publicByLocation(t, outputs)[controlplane.GatewayLocation]
 	}
 
 	first, firstOutput := h.releaseOf(plane), outputAddress()
-	h.cloud.LoadBalancers[built.ID].PublicIPv4 = replacement
+	h.cloud.LoadBalancers[built.ID].AssignedPublicIPv4 = replacement
 	second, secondOutput := h.releaseOf(plane), outputAddress()
 
-	require.NotEqual(t, replacement, built.PublicIPv4, "the address the load balancer was built with")
-	assert.Equal(t, built.PublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
+	require.NotEqual(t, replacement, built.AssignedPublicIPv4, "the address the load balancer was built with")
+	assert.Equal(t, built.AssignedPublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + firstOutput}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", first.Components)),
 		"what Traefik writes into an Ingress's status on the cluster's first release")
 	assert.Equal(t, replacement, secondOutput, "the address the plane outputs once the load balancer is replaced")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + replacement}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", second.Components)),
 		"what Traefik writes into an Ingress's status once the load balancer is replaced")
 	for _, m := range second.Components {
-		assert.NotContains(t, string(m.Bytes), built.PublicIPv4, "the replaced load balancer's address in %s", m.Name)
+		assert.NotContains(t, string(m.Bytes), built.AssignedPublicIPv4, "the replaced load balancer's address in %s", m.Name)
 	}
 	for _, arg := range traefikArgs(t, second) {
 		assert.False(t, strings.HasPrefix(arg, "--providers.kubernetesingress.namespaces"), "Traefik serves the Ingresses of some namespaces alone: %s", arg)
@@ -147,7 +137,7 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 		{"a plane whose state holds no ingress load balancer yet", func(h *harness) controlplane.State { return h.read() }},
 		{"an ingress load balancer that holds no public address", func(h *harness) controlplane.State {
 			h.withLoadBalancers()
-			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].PublicIPv4 = ""
+			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].AssignedPublicIPv4 = ""
 			return h.read()
 		}},
 	} {
@@ -220,7 +210,7 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 			plane := h.gatewayPlane(t)
 			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
 			require.NoError(t, err)
-			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).PublicIPv4)})
+			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).AssignedPublicIPv4)})
 			require.NoError(t, err)
 			var carriedAtBuild []components.Manifest
 			for _, m := range slices.Concat(built.Served, built.Inline) {
@@ -956,19 +946,68 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 	assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with the same ports")
 }
 
-func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithTheListsDigest(t *testing.T) {
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
+func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGateway(t *testing.T) {
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
-			h := builtHarness(t, withReports)
-			digest, err := h.plane.GatewayListDigest()
-			require.NoError(t, err)
-			h.relabelGateways(digest)
+			h := newHarness(t, withReports)
+			h.built()
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
 			h.upgrade(func() {})
 
 			assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with %v", ports)
+		})
+	}
+}
+
+func TestPlane_AnUpgradeReplacesOnceEachGatewayBuiltBeforeItPassedCallsOnToHetznersCloudAPI(t *testing.T) {
+	h := newHarness(t, withReports)
+	h.built()
+	digest, err := h.plane.GatewayListDigest()
+	require.NoError(t, err)
+	h.relabelGateways(digest)
+	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+
+	h.upgrade(func() {})
+	replaced := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h.upgrade(func() {})
+
+	for _, id := range replaced {
+		assert.NotContains(t, old, id, "a gateway that passes no call on")
+	}
+	assert.Equal(t, replaced, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after a second upgrade")
+}
+
+func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGatewayStand(t *testing.T) {
+	autoscaled := func(h *harness) { h.plane.Autoscaler = autoscaledPool() }
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+		want bool
+		says string
+	}{
+		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its release carries a route keeper, nodes "},
+		{"three locations without it", nil, false, "health checks guard its way out, nodes "},
+		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
+			false, "health checks guard its way out, nodes "},
+		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "nodes "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
+			h.built()
+
+			release := h.releaseOf(h.plane)
+			_, detail := h.plane.Outputs(h.read())
+
+			assert.Equal(t, tc.want, slices.Contains(manifestNames(release.Components), components.RouteKeeperName), "the release holds the keeper")
+			assert.True(t, strings.HasPrefix(detail, tc.says), "the detail, which the platform cuts short, opens with %q: %s", tc.says, detail)
+			h.relabelGateways("an-earlier-list")
+			_, stale := h.plane.Outputs(h.read())
+			assert.NotContains(t, stale, "route keeper", "the detail while the gateways lack the port a keeper calls through")
+			h.relabelGateways("")
+			_, single := h.plane.Outputs(h.read())
+			assert.NotContains(t, single, "its way out", "the detail of a cluster built with one gateway, which no other stands in for")
 		})
 	}
 }

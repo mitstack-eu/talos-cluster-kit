@@ -42,7 +42,7 @@ func assertDedicatedServerGolden(t *testing.T, opts ...robotclustertest.Option) 
 	})}, opts...)...)
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-	obs := settled(e)
+	obs := settledPresent(e)
 	var golden strings.Builder
 	section(&golden, "steps to present", steps.Steps())
 	section(&golden, "created", createdLines(e.Created))
@@ -121,7 +121,7 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 
 			settled(e)
 			require.Len(t, e.ByRole(controlplane.RoleCloudWorker), tc.wantMembers, "the Cloud pool's members")
-			ingress := e.Cloud.OnlyLoadBalancer(t, e.Plane().RoleSelector(controlplane.RoleIngress))
+			ingress := ingressLoadBalancer(e)
 			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
 				"the ingress load balancer's label targets")
 			assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")

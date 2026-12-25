@@ -107,15 +107,17 @@ func TestSubscribe_TheImageServerWaitsForTheGatewayToHoldItsAddress(t *testing.T
 	assert.NotEqual(t, controlplane.GatewayAddress, installs[0].ImageServer, "the image server's address")
 }
 
-func TestSubscribe_TheIngressLoadBalancerTargetsTheRobotWorkerAndNoControlPlaneNode(t *testing.T) {
+func TestSubscribe_EachIngressLoadBalancerTargetsTheRobotWorkerAndNoControlPlaneNode(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	plane := e.Plane()
 
-	ingress := e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleIngress))
-	assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
-	assert.Empty(t, ingress.TargetSelectors, "the ingress load balancer's label targets")
-	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleAPI)).TargetSelectors,
+	for _, loc := range controlplane.Locations {
+		ingress := ingressIn(e, loc)
+		assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the address targets of the ingress load balancer in %s", loc)
+		assert.Empty(t, ingress.TargetSelectors, "the label targets of the ingress load balancer in %s", loc)
+	}
+	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.LoadBalancerIn(t, plane.RoleSelector(controlplane.RoleAPI), controlplane.GatewayLocation).TargetSelectors,
 		"the API load balancer's label targets")
 }
 

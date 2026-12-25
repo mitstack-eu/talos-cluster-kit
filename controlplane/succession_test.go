@@ -162,9 +162,7 @@ func TestPlane_ASuccessorWhoseAliasFailsAfterTheGatewayWasDetachedTakesTheRouted
 }
 
 func TestPlane_AnUpgradeOfAPlaneInThreeLocationsWhoseReportsReadTheStandbysReplacesEachGatewayAtItsOwnAddressWithNoSuccessor(t *testing.T) {
-	h := builtHarness(t, withReports, func(h *harness) { h.probesStandbys = true })
-	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
-	h.relabelGateways("an-earlier-list")
+	h, old := builtFromAnEarlierList(t, withReports, func(h *harness) { h.probesStandbys = true })
 
 	h.upgrade(func() {})
 

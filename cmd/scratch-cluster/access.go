@@ -68,15 +68,24 @@ func runSelectors(in inputs) []string {
 
 func accessName(in inputs) string { return string(in.label) + "-access" }
 
-// findAPI is the cluster's network, and the address its API load balancer answers at on it.
-func findAPI(ctx context.Context, hc *hcloud.Client, in inputs) (*hcloud.Network, string, error) {
-	const network, balancer = "finding the cluster's one network", "finding the cluster's API load balancer on its network"
+func findNetwork(ctx context.Context, hc *hcloud.Client, in inputs) (*hcloud.Network, error) {
+	const what = "finding the cluster's one network"
 	networks, err := hc.Network.AllWithOpts(ctx, hcloud.NetworkListOpts{ListOpts: hcloud.ListOpts{LabelSelector: clusterSelector(in)}})
 	if err != nil {
-		return nil, "", fmt.Errorf("%s: %w", network, err)
+		return nil, fmt.Errorf("%s: %w", what, err)
 	}
 	if len(networks) != 1 {
-		return nil, "", fmt.Errorf("%s: %d found", network, len(networks))
+		return nil, fmt.Errorf("%s: %d found", what, len(networks))
+	}
+	return networks[0], nil
+}
+
+// findAPI is the cluster's network, and the address its API load balancer answers at on it.
+func findAPI(ctx context.Context, hc *hcloud.Client, in inputs) (*hcloud.Network, string, error) {
+	const balancer = "finding the cluster's API load balancer on its network"
+	network, err := findNetwork(ctx, hc, in)
+	if err != nil {
+		return nil, "", err
 	}
 	lbs, err := hc.LoadBalancer.AllWithOpts(ctx, hcloud.LoadBalancerListOpts{ListOpts: hcloud.ListOpts{
 		LabelSelector: clusterSelector(in) + "," + controlplane.KeyRole + "=" + string(controlplane.RoleAPI)}})
@@ -86,17 +95,33 @@ func findAPI(ctx context.Context, hc *hcloud.Client, in inputs) (*hcloud.Network
 	if len(lbs) != 1 || len(lbs[0].PrivateNet) == 0 {
 		return nil, "", fmt.Errorf("%s: %d found", balancer, len(lbs))
 	}
-	return networks[0], lbs[0].PrivateNet[0].IP.String(), nil
+	return network, lbs[0].PrivateNet[0].IP.String(), nil
 }
 
-// openAccess makes or reuses the jump host, opens the tunnel to the API load balancer, and writes the admin kubeconfig
-// beside the run's keys for a person to read the cluster with too.
+// openAccess opens the tunnel to the API load balancer and writes the admin kubeconfig beside the run's keys, for a
+// person to read the cluster with too.
 func openAccess(ctx context.Context, in inputs) (*access, error) {
 	hc := hetzner(in)
 	network, apiAddress, err := findAPI(ctx, hc, in)
 	if err != nil {
 		return nil, err
 	}
+	return openAccessTo(ctx, hc, in, network, apiAddress, filepath.Join(stateDir(in.label), "kubeconfig"))
+}
+
+// openNodeAccess opens the tunnel to one control-plane node, under the name its own certificate carries.
+func openNodeAccess(ctx context.Context, in inputs, address string) (*access, error) {
+	hc := hetzner(in)
+	network, err := findNetwork(ctx, hc, in)
+	if err != nil {
+		return nil, err
+	}
+	return openAccessTo(ctx, hc, in, network, address, "")
+}
+
+// openAccessTo makes or reuses the jump host and opens a tunnel through it to the API server at apiAddress, which must
+// answer under that address; kubeconfig is the file it keeps the credential in, empty for none.
+func openAccessTo(ctx context.Context, hc *hcloud.Client, in inputs, network *hcloud.Network, apiAddress, kubeconfig string) (*access, error) {
 	dir := stateDir(in.label)
 	keyFile := filepath.Join(dir, "access_ed25519")
 	public, err := keptSSHKey(keyFile)
@@ -119,8 +144,11 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(filepath.Join(dir, "kubeconfig"), config, 0o600); err != nil {
-		return nil, err
+	if kubeconfig != "" {
+		if err := os.WriteFile(kubeconfig, config, 0o600); err != nil {
+			return nil, err
+		}
+		say("the kubeconfig is at %s", kubeconfig)
 	}
 	kube, err := kubeClient(config)
 	if err != nil {
@@ -130,7 +158,7 @@ func openAccess(ctx context.Context, in inputs) (*access, error) {
 	if err := a.openTunnel(ctx, keyFile, filepath.Join(dir, "known_hosts"), host, local, apiAddress); err != nil {
 		return nil, err
 	}
-	say("tunnel to the API at %s through %s; kubeconfig at %s", apiAddress, host, filepath.Join(dir, "kubeconfig"))
+	say("tunnel to the API at %s through %s", apiAddress, host)
 	var version struct {
 		GitVersion string `json:"gitVersion"`
 	}
@@ -415,7 +443,12 @@ func (a *access) watchJob(ctx context.Context, namespace, name string, within ti
 // watch follows the object called name in the collection at path until ended says it ended or within passes.
 func (a *access) watch(ctx context.Context, path, what, name string, within time.Duration,
 	ended func(object json.RawMessage) (bool, error)) error {
-	path += fmt.Sprintf("?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d", url.QueryEscape(name), int(within.Seconds()))
+	return a.stream(ctx, path+fmt.Sprintf("?watch=true&fieldSelector=metadata.name%%3D%s&timeoutSeconds=%d", url.QueryEscape(name), int(within.Seconds())),
+		what, ended)
+}
+
+// stream hands ended each object the watch at path sends, until ended says it is done.
+func (a *access) stream(ctx context.Context, path, what string, ended func(object json.RawMessage) (bool, error)) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
 		return err

@@ -51,17 +51,17 @@ func TestDockerfiles_EachImageTheKitBuildsNamesANonRootUserInItsLastStage(t *tes
 	}
 }
 
-// Each cache's pod runs package-cache, the worker image Job worker-image, and the node report and the egress guard's
-// policy writer egress-report, by its name.
-func TestToolsDockerfile_BuildsPackageCacheWorkerImageAndEgressReportInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
+// Each cache's pod runs package-cache, the worker image Job worker-image, the route keeper route-keeper, and the node
+// report and the egress guard's policy writer egress-report, by its name.
+func TestToolsDockerfile_BuildsPackageCacheWorkerImageRouteKeeperAndEgressReportInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 
-	for _, binary := range []string{"package-cache", "worker-image"} {
+	for _, binary := range []string{"package-cache", "worker-image", "route-keeper"} {
 		assert.Regexp(t, `(?m)^RUN .*go build .*-o /`+binary+` \./cmd/`+binary+`$`, string(dockerfile), "the golang stage builds %s from the kit's source", binary)
 	}
 	assert.Regexp(t, `(?m)^RUN .*go build -C cmd/egress-report .*-o /egress-report \.$`, string(dockerfile), "the golang stage builds egress-report in its own module")
-	for _, binary := range []string{"package-cache", "worker-image", "egress-report"} {
+	for _, binary := range []string{"package-cache", "worker-image", "route-keeper", "egress-report"} {
 		assert.Regexp(t, `(?m)^COPY --from=machine-config /`+binary+` /usr/local/bin/`+binary+`$`, string(dockerfile), "the image runs %s by its name", binary)
 	}
 }
@@ -114,7 +114,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 5, builds, "the stage builds machine-config, package-cache, process-list, worker-image and egress-report")
+	assert.Equal(t, 6, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper and egress-report")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

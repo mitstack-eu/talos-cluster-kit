@@ -928,7 +928,7 @@ func (e *Env) Report() map[string]any {
 		probed = append(probed, controlplane.GatewayStandbys[:]...)
 	}
 	for _, addr := range probed {
-		gateways = append(gateways, map[string]any{"address": addr, "passed": e.gatewayServes(addr), "reason": "no answer within 5s"})
+		gateways = append(gateways, map[string]any{"address": addr, "passed": e.gatewayServes(addr), "reason": "no answer within 5s", "probedAt": e.Now.UTC().Format(time.RFC3339Nano)})
 	}
 	openBao := []map[string]any{}
 	if e.Params[robotcluster.ParamHostsPlatform] == "true" {

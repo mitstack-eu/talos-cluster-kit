@@ -294,9 +294,12 @@ func TestPlane_RenewsTheOtherLocationsGatewaysWhileOneLocationCanOrderNoSuccesso
 
 func TestPlane_LeavesAFailedGatewayPastItsRenewalPointToTheReplacementOfAFailedGatewayAndSettles(t *testing.T) {
 	h := builtHarness(t, withReports)
-	list := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
-	h.reachRenewal()
+	failed := h.gatewayIn(controlplane.GatewayLocation)
+	list := failed.Labels[controlplane.KeyGatewayList]
 	h.failing = []string{controlplane.GatewayAddress, controlplane.GatewayAddresses["hel1"]}
+	h.now = h.renewalPoint(failed).Add(-2 * reportEvery)
+	require.NoError(t, h.converge(), "a reading before the renewal point")
+	h.reachRenewal()
 
 	require.NoError(t, h.converge())
 	settled := h.cloud.Writes()

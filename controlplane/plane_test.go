@@ -72,6 +72,10 @@ type harness struct {
 	images        []report.ImageRef
 	reportsStopAt time.Time
 	noImageList   bool
+	// probesStopAt is when the outside probe stops, so each later report repeats its last reading of a gateway, and
+	// probed holds each reading the plane took of an address, one per time it was probed.
+	probesStopAt time.Time
+	probed       map[string][]controlplane.GatewayReading
 	// reportsNeedAGateway stops the node reports while no gateway runs at its address, as in one location, where a
 	// report reaches the platform only through the gateway.
 	reportsNeedAGateway bool

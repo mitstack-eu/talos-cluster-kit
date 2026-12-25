@@ -57,26 +57,56 @@ func withReports(h *harness) {
 	}
 	h.plane.ReadGateway = func(_ context.Context, address string, since time.Time) (controlplane.GatewayReading, error) {
 		received := h.reportReceived()
+		probed := received
+		if !h.probesStopAt.IsZero() && probed.After(h.probesStopAt) {
+			probed = h.probesStopAt
+		}
 		if !received.After(since) {
 			return controlplane.GatewayReading{Detail: "no node report was received since " + since.Format(time.RFC3339)}, nil
 		}
 		detail := "the node report received at " + received.Format(time.RFC3339)
-		if slices.Contains(h.unread, address) || !h.probesStandbys && slices.Contains(controlplane.GatewayStandbys[:], address) {
+		// The report then gives up the probe's last reading and names why it has none, under no time it was probed.
+		if received.Sub(probed) > 15*time.Minute {
+			return controlplane.GatewayReading{Read: true, At: received, Detail: detail + " reads that the outside probe stopped"}, nil
+		}
+		if slices.Contains(h.unread, address) || !probed.After(since) || !h.probesStandbys && slices.Contains(controlplane.GatewayStandbys[:], address) {
 			return controlplane.GatewayReading{Detail: detail + " names no gateway at " + address}, nil
 		}
 		if slices.Contains(h.failing, address) {
-			return controlplane.GatewayReading{Read: true, At: received, Detail: detail + " reads its mirror not answering"}, nil
+			return h.failedReading(address, since, controlplane.GatewayReading{Read: true, At: probed, Detail: detail + " reads its mirror not answering"}), nil
 		}
 		for _, gw := range h.byRole(controlplane.RoleGateway) {
 			command, stoppedAt, err := h.cloud.LastPowerAction(context.Background(), gw.ID)
 			require.NoError(h.t, err)
 			ranAtReport := gw.Status == controlplane.ServerRunning || command == controlplane.StopServerCommand && stoppedAt.After(received)
 			if ranAtReport && slices.Contains(addressesOf(gw), address) && !gw.Created.Add(h.servesAfter).After(received) {
-				return controlplane.GatewayReading{Read: true, Serving: true, At: received, Detail: detail}, nil
+				return h.probedReading(address, controlplane.GatewayReading{Read: true, Serving: true, At: probed, Detail: detail}), nil
 			}
 		}
-		return controlplane.GatewayReading{Read: true, At: received, Detail: detail + " reads no answer from " + address}, nil
+		return h.failedReading(address, since, controlplane.GatewayReading{Read: true, At: probed, Detail: detail + " reads no answer from " + address}), nil
 	}
+}
+
+func (h *harness) probedReading(address string, r controlplane.GatewayReading) controlplane.GatewayReading {
+	if h.probed == nil {
+		h.probed = map[string][]controlplane.GatewayReading{}
+	}
+	h.probed[address] = append(slices.DeleteFunc(h.probed[address], func(earlier controlplane.GatewayReading) bool { return earlier.At.Equal(r.At) }), r)
+	return r
+}
+
+// failedReading is r with when the probe's reading before it, since then, found the gateway not serving too.
+func (h *harness) failedReading(address string, since time.Time, r controlplane.GatewayReading) controlplane.GatewayReading {
+	for _, earlier := range h.probed[address] {
+		switch {
+		case !earlier.At.After(since) || !earlier.At.Before(r.At):
+		case earlier.Serving:
+			r.FailedBefore = time.Time{}
+		default:
+			r.FailedBefore = earlier.At
+		}
+	}
+	return h.probedReading(address, r)
 }
 
 func (h *harness) gatewayIn(loc string) controlplane.Server {
@@ -474,9 +504,10 @@ func TestCluster_RunsTheNodeReportAndTheOutsideProbeOnceEveryReportInterval(t *t
 			schedules[testutil.Field(t, job, "metadata", "name").(string)] = testutil.Field(t, job, "spec", "schedule")
 		}
 	}
-	every := fmt.Sprintf("*/%d * * * *", int(report.Interval/time.Minute))
-	assert.Equal(t, every, schedules["mitstack-node-report"], "the node report's schedule")
-	assert.Equal(t, every, schedules["mitstack-mesh-probe"], "the outside probe's schedule")
+	minutes := int(report.Interval / time.Minute)
+	assert.Equal(t, fmt.Sprintf("*/%d * * * *", minutes), schedules["mitstack-node-report"], "the node report's schedule")
+	assert.Equal(t, fmt.Sprintf("%d-59/%d * * * *", minutes-2, minutes), schedules["mitstack-mesh-probe"],
+		"the outside probe's schedule, two minutes before each report")
 }
 
 func locationOf(address string) string {
@@ -871,6 +902,8 @@ func TestPlane_NamesAReplacementRunningPastItsDeadlineUnhealthyAndKeepsWaitingWi
 	replacement := upgradeToFailingReplacement(h)
 	others := []int64{h.gatewayIn("nbg1").ID, h.gatewayIn("hel1").ID}
 	deadline := replacement.Created.Add(gateway.Deadline)
+	h.now = deadline.Add(-reportEvery)
+	require.NoError(t, h.converge(), "a reading before the deadline")
 	h.now = deadline.Add(time.Minute)
 
 	require.NoError(t, h.converge())
@@ -918,6 +951,8 @@ var gatewayFailures = []struct {
 	{"running past its deadline without serving", controlplane.CauseGatewayOverdue, func(h *harness, gw controlplane.Server) {
 		h.failing = append(h.failing, controlplane.GatewayAddresses[gw.Location])
 		h.now = gw.Created.Add(gateway.Deadline)
+		require.NoError(h.t, h.converge(), "the first reading not serving")
+		h.now = h.now.Add(reportEvery)
 	}},
 	{"down after its one power-on", controlplane.CauseGatewayDown, func(h *harness, gw controlplane.Server) {
 		h.cloud.StopServer(gw.ID)
@@ -1112,12 +1147,13 @@ func TestPlane_DeletesNoGatewayAndMovesNoRouteWhileNoNodeReportReadsTheGatewaysP
 			assert.Equal(t, gateways, h.gatewayIDs(), "the gateways")
 			assert.Empty(t, h.deletedGateways(from), "gateways deleted")
 			assert.Equal(t, routes, h.network().Routes, "the route, which moves to no gateway without a reading")
-			events := strings.Join(h.events[from:], "\n")
-			for _, loc := range []string{"nbg1", "hel1"} {
-				assert.Contains(t, events, fmt.Sprintf("%q has no reading", fmt.Sprintf("gateway %d in %s", h.gatewayIn(loc).ID, loc)),
-					"the refusal names the gateway in %s", loc)
+			note := h.unjudged()
+			for _, loc := range controlplane.Locations {
+				gw := h.gatewayIn(loc)
+				assert.Contains(t, note, fmt.Sprintf("gateway %d in %s", gw.ID, loc), "the note names the gateway in %s", loc)
+				_, began := controlplane.RemovalBegan(gw, gw.Labels[controlplane.KeyGatewayList])
+				assert.False(t, began, "a replacement of the gateway in %s begun without a reading", loc)
 			}
-			assert.Contains(t, events, "refused:redundancy-below-minimum")
 		})
 	}
 }
@@ -1513,11 +1549,89 @@ func TestPlane_ReplacesTheFailedOnlyGatewayOfAPlaneInOneLocationOnceNamingTheOut
 	}
 }
 
-func TestPlane_JudgesTheOnlyGatewayOfAPlaneInOneLocationFailedOnlyOnTwoConsecutiveReadingsNotServing(t *testing.T) {
+func TestPlane_JudgesAGatewayPastItsDeadlineFailedOnlyOnTwoReadingsInARowNotServing(t *testing.T) {
+	for _, plane := range planesInOneAndThreeLocations {
+		t.Run(plane.name, func(t *testing.T) {
+			h := builtHarness(t, plane.option)
+			gw := h.gatewayIn(controlplane.GatewayLocation)
+			list := gw.Labels[controlplane.KeyGatewayList]
+			h.now = gw.Created.Add(gateway.Deadline)
+
+			for _, reading := range []struct {
+				failing []string
+				says    string
+			}{
+				{[]string{controlplane.GatewayAddress}, "one reading not serving"},
+				{nil, "a reading serving"},
+				{[]string{controlplane.GatewayAddress}, "a reading not serving that follows one serving"},
+			} {
+				h.failing = reading.failing
+				require.NoError(t, h.converge())
+				cause, _ := h.unhealthy()
+				assert.Empty(t, cause, "the cause after %s", reading.says)
+				_, began := controlplane.RemovalBegan(h.gatewayIn(controlplane.GatewayLocation), list)
+				assert.False(t, began, "a replacement begun after %s", reading.says)
+				h.now = h.now.Add(reportEvery)
+			}
+
+			cause, detail := h.unhealthy()
+			assert.Equal(t, controlplane.CauseGatewayOverdue, cause, "the cause after a second reading in a row not serving")
+			assert.Contains(t, detail, "the outside probe read it not serving twice in a row, at ")
+		})
+	}
+}
+
+func TestPlane_ARepeatedReadingOfAProbeThatStoppedNeverJudgesAGatewayFailed(t *testing.T) {
+	for _, plane := range planesInOneAndThreeLocations {
+		t.Run(plane.name, func(t *testing.T) {
+			h := builtHarness(t, plane.option)
+			gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
+			h.now = gw.Created.Add(gateway.Deadline)
+			h.failing, h.probesStopAt = []string{controlplane.GatewayAddress}, h.reportReceived()
+
+			h.convergeEvery(reportEvery, 5)
+
+			_, began := controlplane.RemovalBegan(h.gatewayIn(controlplane.GatewayLocation), gw.Labels[controlplane.KeyGatewayList])
+			assert.False(t, began, "a replacement begun on one reading that keeps coming back")
+			assert.Empty(t, h.deletedGateways(from), "gateways deleted on one reading that keeps coming back")
+			cause, _ := h.unhealthy()
+			assert.Empty(t, cause, "the cause while the probe is stopped")
+			assert.Contains(t, h.unjudged(), fmt.Sprintf("gateway %d in fsn1", gw.ID), "the note while the probe is stopped")
+
+			h.probesStopAt = time.Time{}
+			cause, _ = h.unhealthy()
+			assert.Equal(t, controlplane.CauseGatewayOverdue, cause, "the cause once the probe reads it not serving again")
+			assert.NotContains(t, h.unjudged(), fmt.Sprintf("gateway %d in fsn1", gw.ID), "the note once it is judged failed")
+		})
+	}
+}
+
+func TestPlane_JudgesARunningGatewayFailedAfterItsPowerOnOnlyOnTwoReadingsNotServing(t *testing.T) {
+	for _, plane := range planesInOneAndThreeLocations {
+		t.Run(plane.name, func(t *testing.T) {
+			h := builtHarness(t, plane.option)
+			gw := h.gatewayIn(controlplane.GatewayLocation)
+			h.cloud.StopServer(gw.ID)
+			require.NoError(t, h.converge(), "the power-on")
+			h.failing = []string{controlplane.GatewayAddress}
+
+			h.now = h.now.Add(reportEvery)
+			require.NoError(t, h.converge())
+			first, _ := h.unhealthy()
+			h.now = h.now.Add(reportEvery)
+			second, _ := h.unhealthy()
+
+			assert.Empty(t, first, "the cause after one reading not serving since the power-on")
+			assert.Equal(t, controlplane.CauseGatewayDown, second, "the cause after two")
+		})
+	}
+}
+
+func TestPlane_ReplacesTheOnlyGatewayOfAPlaneInOneLocationOnTheSecondOfTwoReadingsInARowNotServing(t *testing.T) {
 	h := builtHarness(t, oneLocation)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
-	gatewayFailures[0].fail(h, gw)
+	h.failing, h.now = []string{controlplane.GatewayAddress}, gw.Created.Add(gateway.Deadline)
 	require.NoError(t, h.converge())
 	assert.Empty(t, h.deletedGateways(from), "gateways deleted on the first reading not serving")
 	cause, _ := h.unhealthy()
@@ -1564,6 +1678,14 @@ func (h *harness) unhealthy() (cause, detail string) {
 	return cause, detail
 }
 
+// unjudged is what the plane says now of each gateway not read serving that it does not judge failed.
+func (h *harness) unjudged() string {
+	h.t.Helper()
+	note, err := h.plane.UnjudgedGateways(context.Background(), h.read())
+	require.NoError(h.t, err)
+	return note
+}
+
 // unhealthyDetailsUntilDeleted steps the plane one call at a time until it deletes a gateway and gives each detail
 // Unhealthy names in between.
 func (h *harness) unhealthyDetailsUntilDeleted(from int) []string {
@@ -1586,9 +1708,8 @@ func (h *harness) unhealthyDetailsUntilDeleted(from int) []string {
 func TestPlane_UnhealthyNamesTheReplacementOfTheOnlyGatewayOfAPlaneInOneLocationAsAShortOutageAndNoOtherGateway(t *testing.T) {
 	h := builtHarness(t, oneLocation)
 	gw, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
+	assert.Empty(t, h.unjudged(), "the note while the gateway serves")
 	gatewayFailures[0].fail(h, gw)
-	require.NoError(t, h.converge())
-	h.now = h.now.Add(reportEvery)
 
 	details := h.unhealthyDetailsUntilDeleted(from)
 
@@ -1617,7 +1738,7 @@ func TestPlane_UnhealthySaysAPlaneInThreeLocationsReplacesAFailedGatewayOnceTheO
 	}
 }
 
-func TestPlane_APlaneInThreeLocationsDeletesAFailedGatewayOnTheReportAfterItsFirstReadingNotServing(t *testing.T) {
+func TestPlane_APlaneInThreeLocationsDeletesAFailedGatewayOnTheReportAfterItsSecondReadingNotServing(t *testing.T) {
 	h := builtHarness(t, withReports)
 	failed, from := h.gatewayIn(controlplane.GatewayLocation), len(h.events)
 
@@ -1627,6 +1748,6 @@ func TestPlane_APlaneInThreeLocationsDeletesAFailedGatewayOnTheReportAfterItsFir
 	require.NoError(t, h.converge())
 
 	deleted := h.deletedGateways(from)
-	require.Len(t, deleted, 1, "gateways deleted by the report after the first one not serving, which the guard reads the others by")
+	require.Len(t, deleted, 1, "gateways deleted by the report after the second one not serving, which the guard reads the others by")
 	assert.True(t, strings.HasPrefix(deleted[0], fmt.Sprintf("deleted gateway %d in fsn1, which ", failed.ID)), "the deletion: %s", deleted[0])
 }

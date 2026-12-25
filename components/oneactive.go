@@ -62,6 +62,8 @@ var oneActiveManifests = []oneActiveManifest{
 		{container: "ranker", lease: AutoscalerName + "-ranker", carriesCommand: true}}},
 	{name: "mitstack-node-report", deployment: EgressPolicyWriter, onSomeClusters: true, programs: []leasedProgram{
 		{container: "egress-policy", lease: EgressPolicyWriter, carriesCommand: true}}},
+	{name: "mitstack-push-listener", deployment: "mitstack-push-listener", programs: []leasedProgram{
+		{container: "push-listener", lease: "mitstack-push-listener", carriesCommand: true}}},
 }
 
 // argoCDProgram names the pod of the chart's StatefulSet, which an earlier release of the kit runs without the Lease.

@@ -80,15 +80,16 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
+	listener, err := report.PushListenerManifests(p.reportInputs())
+	if err != nil {
+		return rollout.Release{}, err
+	}
+	own = append(own, components.Manifest{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: listener})
 	set, beside, err := set.OneActiveAcrossZones(nodes, p.NodeLocations(), slices.Concat(own, autoscaler), toolsImage())
 	if err != nil {
 		return rollout.Release{}, err
 	}
 	own, autoscaler = beside[:len(own)], beside[len(own):]
-	listener, err := report.PushListenerManifests(p.reportInputs())
-	if err != nil {
-		return rollout.Release{}, err
-	}
 	telemetry, err := set.TelemetryCollector(p.Telemetry, p.Subscription)
 	if err != nil {
 		return rollout.Release{}, err
@@ -131,8 +132,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		return rollout.Release{}, err
 	}
 	carried, err := components.ServingWhileStopping(slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS,
-		escrow, snapshots, openBaoSetup, serviceProbe, harbor, autoscaler, routeKeeper,
-		[]components.Manifest{{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: listener}}))
+		escrow, snapshots, openBaoSetup, serviceProbe, harbor, autoscaler, routeKeeper))
 	if err != nil {
 		return rollout.Release{}, err
 	}

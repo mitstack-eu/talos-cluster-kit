@@ -2685,8 +2685,8 @@ one Service `barman-cloud`.
 
 Two instances of some programs must not act at once, and those programs hold
 no election of their own. They are Sealed Secrets, the local path provisioner,
-the cluster autoscaler's three helpers, the egress guard's policy writer and
-Argo CD's application controller.
+the cluster autoscaler's three helpers, the egress guard's policy writer, the
+push listener and Argo CD's application controller.
 The kit starts each of them through `run-with-lease`, a small program of its
 own in `cmd/run-with-lease`. It waits until its pod
 holds a Lease, starts the part's program, and passes stop signals and the exit
@@ -2704,6 +2704,7 @@ a cluster yet.
 | The local path provisioner, which makes a volume on a node's own disk | One instance in each zone, up to three | Another takes over within about 40 seconds, and a new volume waits until then |
 | The cluster autoscaler, with its labeller, retirer and ranker | One instance in each zone of the control plane, up to three. The autoscaler elects its own leader, and each helper has a Lease of its own | Another takes each over within about 40 seconds. Until then no server is ordered or removed |
 | The [egress guard's](#how-a-copy-reaches-the-outside-through-the-egress-guard) policy writer, `mitstack-egress-policy`, on a cluster that hosts the platform | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds. Until then the guard keeps its last policy, deny list and token, and [the token lasts longer than that](#how-long-the-guards-token-lasts-when-the-policy-writer-is-lost) |
+| The push listener, `mitstack-push-listener`, which [has Argo CD read a repository as a commit lands](#how-argo-cd-hears-of-a-commit-at-once) | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds and has Argo CD read every repository, so it finds a commit of that time then |
 | Argo CD's application controller | One instance in total, also on one zone | It starts on another node after about a minute and a half. What runs goes on running, and no new commit is applied until then |
 | Argo CD's notifications controller | One instance in total, without a Lease | It starts on another node after about a minute and a half |
 | The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | One instance on every node, which [scrapes that node alone](#what-the-cluster-copy-scrapes). The Collector's own election picks the one that also reads the cluster's events and state | Another takes over within about 20 seconds. The events of that time reach no backend |
@@ -2787,7 +2788,7 @@ control-plane nodes, so the zones of those nodes count for them:
 
 | Controller | Zones that count |
 |---|---|
-| The approver, the cluster autoscaler and the egress guard's policy writer | Those of the control-plane nodes alone, where they run |
+| The approver, the cluster autoscaler, the egress guard's policy writer and the push listener | Those of the control-plane nodes alone, where they run |
 | The CloudNativePG operator and istiod, on a cluster whose runners isolate their jobs | Those of the control-plane nodes alone, since [each may read every namespace's Secrets](docs/runner-services.md#where-the-readers-of-every-secret-run) |
 | Cilium's operator | Those of every control-plane node, together with those of the workers the next table counts, since it runs on any node |
 
@@ -7506,8 +7507,11 @@ each manifest object once, so a cluster gains the wiring at its build alone.
 Argo CD reads each repository on a timer, so left alone it finds a commit up to
 three minutes after the commit landed. The push listener shortens that to
 seconds. The platform tells it which repository a commit landed in, and it asks
-Argo CD to read that repository at once. It runs as one pod, from the Deployment
-`mitstack-push-listener` in the namespace `mitstack-node`.
+Argo CD to read that repository at once. It runs from the Deployment
+`mitstack-push-listener` in the namespace `mitstack-node`, with one instance in
+each zone of the control plane, of which
+[one at a time](#the-parts-of-which-one-instance-acts-at-a-time) holds the
+stream.
 
 The listener reaches the cluster through Argo CD, as part of the release in the
 cluster repository, and nobody switches it on. A new cluster gets it with its
@@ -7556,13 +7560,14 @@ The listener makes up for the ways a signal can be missed:
 | It opens a stream with no last signal to name, or the platform sent nothing, not even a keepalive, for over a day | It refreshes every Application, since it cannot know what it missed |
 | A refresh fails for one of the Applications | It still refreshes the others, then ends the stream without counting the signal as applied, so the platform sends it again on the next one. With no last signal to name, it refreshes every Application on the next stream instead, and then counts the failed signal as applied. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
 
-After a restart the listener has no last signal to name until the platform names
-a first commit. Until then it refreshes every Application on each new stream, at
+After a restart, or once another instance takes over, the listener has no last
+signal to name until the platform names a first commit. Until then it refreshes every Application on each new stream, at
 most once in three minutes, and a commit that lands between two of those streams
 can wait for the timed read.
 
-The pod's log names each refresh it asked for, each repository no Application
-reads, and why a stream failed, on one line each.
+The log of the instance that holds the stream names each refresh it asked for,
+each repository no Application reads, and why a stream failed, on one line each.
+The Lease `mitstack-push-listener` names that instance.
 
 While the listener is down, apps keep running and every commit still arrives,
 up to three minutes late, because Argo CD's timed read stays as the backstop.

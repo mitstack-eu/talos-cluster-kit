@@ -280,7 +280,7 @@ func (h *harness) problems() string {
 	return strings.Join(h.plane.Problems(context.Background(), h.read()), "; ")
 }
 
-func TestPlane_AConfirmedUpgradeReplacesTheNamedNodeFromTheKeptSnapshotOnceItsEtcdMemberAndNodeObjectAreGone(t *testing.T) {
+func TestPlane_AConfirmedUpgradeReplacesTheNamedNodeOnceItsEtcdMemberAndNodeObjectAreGoneAndALateRemovalSparesItsSuccessor(t *testing.T) {
 	h, c := withCluster(t)
 	old, network := h.nodeIn("fsn1"), h.network()
 	kept := map[string]int64{"nbg1": h.nodeIn("nbg1").ID, "hel1": h.nodeIn("hel1").ID}
@@ -312,6 +312,7 @@ func TestPlane_AConfirmedUpgradeReplacesTheNamedNodeFromTheKeptSnapshotOnceItsEt
 	// The same removal reaches the repository once more, now that the successor serves.
 	c.argo.Commit(map[string][]byte{path: c.sent[path]})
 	c.sync(h.now.Add(2 * reportEvery))
+	require.NoError(t, h.ensure(), "a call that finds the late removal in the repository")
 	assert.Equal(t, "Healthy", c.jobs[etcd.JobName(old.Name)], "the late removal's Job")
 	assert.Equal(t, []bool{true, true}, []bool{c.members[successor.Name], c.objects[successor.Name]}, "the successor's etcd member and Node object once the late Job ran")
 }

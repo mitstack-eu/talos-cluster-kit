@@ -7,7 +7,7 @@ import (
 )
 
 // AfterReadOf restarts the cluster on a Hetzner client that runs meanwhile after each answer on how server stands, the
-// plane's last read before it commits a member removal; a Restart meanwhile makes begins an instance without it.
+// plane's last read before it commits a member removal. An instance that meanwhile starts has the client without it.
 func (e *Env) AfterReadOf(server int64, meanwhile func()) {
 	e.interpose(func(api controlplane.API, run func()) controlplane.API {
 		return afterRead{API: api, server: server, run: run}

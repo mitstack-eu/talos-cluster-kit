@@ -217,6 +217,9 @@ type Env struct {
 	// fewestServing is the fewest etcd members any report read healthy, once servingRead.
 	fewestServing int
 	servingRead   bool
+	// joined holds each report body read since the Argo CD state became joinedArgoCD, joined with it and keyed by the body as sent.
+	joined       map[string]json.RawMessage
+	joinedArgoCD json.RawMessage
 	// workerZone is the location of the dedicated server the install adopted.
 	workerZone string
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
@@ -1002,13 +1005,24 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 	}
 	kept := e.Reports[max(0, len(e.Reports)-ReportsKept):]
 	out := make([]observe.NodeReport, 0, len(kept))
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.joined == nil || !bytes.Equal(e.joinedArgoCD, argocd) {
+		e.joined, e.joinedArgoCD = map[string]json.RawMessage{}, argocd
+	}
 	for _, r := range kept {
-		var body map[string]json.RawMessage
-		if err := json.Unmarshal(r.Body, &body); err != nil {
-			return nil, err
+		joined, known := e.joined[string(r.Body)]
+		if !known {
+			var body map[string]json.RawMessage
+			if err := json.Unmarshal(r.Body, &body); err != nil {
+				return nil, err
+			}
+			body["argocd"] = argocd
+			joined, _ = json.Marshal(body)
+			e.joined[string(r.Body)] = joined
 		}
-		body["argocd"] = argocd
-		r.Body, _ = json.Marshal(body)
+		// A caller owns what it reads, so it gets its own copy.
+		r.Body = bytes.Clone(joined)
 		out = append(out, r)
 	}
 	return out, nil

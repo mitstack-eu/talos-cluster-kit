@@ -169,7 +169,11 @@ func TestStandInSignals_TakesACommitFromTheRunAlone(t *testing.T) {
 
 	refused := s.call(http.MethodPost, commitsPath, `{"repository":"scratch-owner/one","commit":"`+landedCommit+`"}`, otherAddress)
 	unnamed := s.call(http.MethodPost, commitsPath, `{"commit":"`+landedCommit+`"}`, runAddress)
+	ownerless := s.call(http.MethodPost, commitsPath, `{"repository":"one","commit":"`+landedCommit+`"}`, runAddress)
+	shortened := s.call(http.MethodPost, commitsPath, `{"repository":"scratch-owner/one","commit":"`+landedCommit[:7]+`"}`, runAddress)
 
 	assert.Equal(t, http.StatusForbidden, refused.Code)
 	assert.Equal(t, http.StatusBadRequest, unnamed.Code, "a commit that names no repository")
+	assert.Equal(t, http.StatusBadRequest, ownerless.Code, "a repository without its owner")
+	assert.Equal(t, http.StatusBadRequest, shortened.Code, "a commit id cut short")
 }

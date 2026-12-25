@@ -634,6 +634,30 @@ func envVariable(t *testing.T, env any, namespace string) string {
 	return name + "=" + fmt.Sprint(testutil.Field(t, env, "value"))
 }
 
+// argoCDWaveDelay is how long Argo CD waits after each sync wave but the last while no setting changes it, as
+// delayBetweenSyncWaves in its controller/sync.go states.
+const argoCDWaveDelay = 2 * time.Second
+
+// syncWaves applies the named manifest of release wave by wave, each wave in file order, waits between two waves as
+// Argo CD does, and calls applied after each object. It leaves out the CiliumNetworkPolicy, whose type the bare API
+// server lacks.
+func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, applied func(doc map[string]any)) {
+	t.Helper()
+	params := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes), "ConfigMap", "argocd-cmd-params-cm")
+	require.NotContains(t, params["data"], "controller.sync.wave.delay.seconds", "the kit leaves Argo CD's wait between waves at its default")
+	docs := slices.DeleteFunc(testutil.Documents(t, testutil.Manifest(t, name, release).Bytes),
+		func(doc map[string]any) bool { return doc["kind"] == "CiliumNetworkPolicy" })
+	slices.SortStableFunc(docs, func(a, b map[string]any) int { return testutil.SyncWave(t, a) - testutil.SyncWave(t, b) })
+
+	for i, doc := range docs {
+		if i > 0 && testutil.SyncWave(t, docs[i-1]) != testutil.SyncWave(t, doc) {
+			time.Sleep(argoCDWaveDelay)
+		}
+		s.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+		applied(doc)
+	}
+}
+
 // builtInObjects are the objects of rendered in a built-in API group, in Talos's order, which leaves out each kind whose
 // CRD the bare API server lacks, after a Namespace for each namespace they name that another manifest creates.
 func builtInObjects(t *testing.T, rendered []byte) []byte {

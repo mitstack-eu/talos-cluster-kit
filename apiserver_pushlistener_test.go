@@ -143,21 +143,18 @@ func TestAPIServer_ThePushListenerAsksForANormalRefreshAloneAndIsRefusedEveryOth
 	require.NoError(t, err, "minting its own token printed:\n%s", out)
 }
 
-func TestAPIServer_ThePushListenersManifestAppliedObjectByObjectInFileOrderLetsNoSpecChangeThroughOnceItsRoleLands(t *testing.T) {
-	server := argoServer(t, renderedOf(t, jobsRelease(t), "mitstack-cluster-tokens"), "cluster")
+func TestAPIServer_ThePushListenersManifestSyncedWaveByWaveAsArgoCDDoesLetsNoSpecChangeThroughOnceItsRoleLands(t *testing.T) {
+	release := jobsRelease(t)
+	server := argoServer(t, renderedOf(t, release, "mitstack-cluster-tokens"), "cluster")
 	landed := false
 
-	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "mitstack-push-listener", jobsRelease(t)).Bytes) {
-		if doc["kind"] == "CiliumNetworkPolicy" {
-			continue
-		}
-		server.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+	server.syncWaves(t, release, "mitstack-push-listener", func(doc map[string]any) {
 		if landed = landed || doc["kind"] == "Role" && testutil.Field(t, doc, "metadata", "namespace") == "argocd"; !landed {
-			continue
+			return
 		}
 		out, err := server.patchApplication(t, "cluster", specChange)
 		require.Error(t, err, "a spec change once the %v landed printed:\n%s", doc["kind"], out)
-	}
+	})
 
 	require.True(t, landed, "the listener's right over Applications is a Role in argocd")
 	assert.EventuallyWithT(t, func(c *assert.CollectT) {

@@ -23,6 +23,7 @@ spec:
         image: docker.io/library/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
         securityContext:
           allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
           capabilities:
             drop: [ALL]
         resources:

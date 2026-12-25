@@ -1,0 +1,101 @@
+{{- range .Jobs }}
+---
+# Argo CD runs this Job after each sync of OpenBao's component, in the wave before or after the one OpenBao's rollout
+# Job runs in. It logs in as the setup Job does, whose account, role and network flows it shares.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ .Name }}
+  namespace: {{ $.Namespace }}
+  labels:
+    mitstack.dev/rendered-by: talos-cluster-kit
+  annotations:
+    argocd.argoproj.io/hook: PostSync
+    argocd.argoproj.io/sync-wave: "{{ .Wave }}"
+    argocd.argoproj.io/hook-delete-policy: BeforeHookCreation,HookSucceeded
+spec:
+  # Kubernetes waits 10, 20, 40 and 80 seconds before the tries it adds, which a leader election or a reload that has yet
+  # to reach a standby needs.
+  backoffLimit: 4
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $.Setup }}
+        mitstack.dev/app: {{ $.App }}
+    spec:
+      affinity:
+        nodeAffinity:
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: {{ $.BurstLabel }}
+                    operator: DoesNotExist
+      serviceAccountName: {{ $.ServiceAccount }}
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: engine
+          image: {{ $.Image }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          command:
+            - bash
+            - -c
+            - |
+{{ indent 14 $.Script }}
+          env:
+            - name: MITSTACK_ENGINE_STEP
+              value: {{ .Step }}
+            - name: MITSTACK_OPENBAO_ADDR
+              value: {{ $.OpenBaoAddress }}
+            - name: MITSTACK_OPENBAO_MEMBERS
+              value: {{ $.Members }}
+            - name: MITSTACK_OPENBAO_CA
+              value: /etc/mitstack/openbao-ca/ca.crt
+            - name: MITSTACK_OPENBAO_JWT_FILE
+              value: /var/run/secrets/openbao/token
+            - name: MITSTACK_OPENBAO_SETUP_ROLE
+              value: {{ $.Role }}
+            - name: MITSTACK_HARBOR_ENGINE
+              value: {{ $.Engine }}
+            - name: MITSTACK_HARBOR_ENGINE_SHA256
+              value: {{ printf "%q" $.EngineSHA256 }}
+            - name: MITSTACK_HARBOR_ENGINE_VERSION
+              value: {{ $.EngineVersion }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: openbao-ca
+              mountPath: /etc/mitstack/openbao-ca
+              readOnly: true
+            - name: openbao-token
+              mountPath: /var/run/secrets/openbao
+              readOnly: true
+      volumes:
+        - name: openbao-ca
+          configMap:
+            name: openbao-ca
+        - name: openbao-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 600
+{{- end }}

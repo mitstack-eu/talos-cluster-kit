@@ -48,7 +48,7 @@ func harborOnDisk(chart string) (string, error) {
 			Metadata struct{ Name string }
 		}
 		if err := yaml.Unmarshal([]byte(doc), &head); err != nil {
-			return "", fmt.Errorf("Harbor's chart holds a document that is not YAML: %w", err)
+			return "", fmt.Errorf("the Harbor chart holds a document that is not YAML: %w", err)
 		}
 		at := slices.IndexFunc(harborDiskEdits, func(e harborDiskEdit) bool { return e.kind == head.Kind && e.name == head.Metadata.Name })
 		if at < 0 {
@@ -56,10 +56,10 @@ func harborOnDisk(chart string) (string, error) {
 		}
 		var root yaml.Node
 		if err := yaml.Unmarshal([]byte(doc), &root); err != nil {
-			return "", fmt.Errorf("Harbor's %s %s: %w", head.Kind, head.Metadata.Name, err)
+			return "", fmt.Errorf("the Harbor chart's %s %s: %w", head.Kind, head.Metadata.Name, err)
 		}
 		if err := harborDiskEdits[at].edit(root.Content[0]); err != nil {
-			return "", fmt.Errorf("Harbor's %s %s: %w", head.Kind, head.Metadata.Name, err)
+			return "", fmt.Errorf("the Harbor chart's %s %s: %w", head.Kind, head.Metadata.Name, err)
 		}
 		encoded, err := encodeYAML(&root)
 		if err != nil {
@@ -71,7 +71,7 @@ func harborOnDisk(chart string) (string, error) {
 	for at, count := range edited {
 		if count != 1 {
 			e := harborDiskEdits[at]
-			return "", fmt.Errorf("Harbor's chart renders the %s %s %d times, where its registry's storage needs it once", e.kind, e.name, count)
+			return "", fmt.Errorf("the Harbor chart renders the %s %s %d times, where its registry's storage needs it once", e.kind, e.name, count)
 		}
 	}
 	return strings.Join(docs, "---\n"), nil

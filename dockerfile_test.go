@@ -1,4 +1,4 @@
-// The tools image builds machine-config with the Go release the module's go.mod names.
+// The tools image builds its Go programs with the Go release the module's toolchain line names.
 package talosclusterkit
 
 import (
@@ -14,22 +14,41 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestToolsDockerfile_BuildsMachineConfigWithTheGoReleaseTheModuleNamesPinnedByDigest(t *testing.T) {
+// The CI template builds and tests on the toolchain line's release, so the shipped programs match what CI proved.
+func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedByDigest(t *testing.T) {
 	mod, err := os.ReadFile("go.mod")
 	require.NoError(t, err)
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
+	toolchain := regexp.MustCompile(`(?m)^toolchain go(\S+)$`).FindSubmatch(mod)
+	require.NotNil(t, toolchain, "go.mod names the Go release it builds with on its toolchain line")
+
+	for _, stage := range []string{"machine-config", "harbor-engine"} {
+		builder := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(\S+)-alpine@sha256:[0-9a-f]{64} AS ` + stage + `$`).FindSubmatch(dockerfile)
+
+		require.NotNil(t, builder, "tools/Dockerfile builds %s in a golang stage pinned by its digest", stage)
+		assert.Equal(t, string(toolchain[1]), string(builder[1]), "the %s stage runs the Go release go.mod's toolchain line names", stage)
+	}
 	goDirective := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
-	require.NotNil(t, goDirective, "go.mod names its Go release")
-
-	builder := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(\S+)-alpine@sha256:[0-9a-f]{64} AS machine-config$`).FindSubmatch(dockerfile)
-
-	require.NotNil(t, builder, "tools/Dockerfile builds machine-config in a golang stage pinned by its digest")
-	assert.Equal(t, string(goDirective[1]), string(builder[1]), "the golang stage runs the Go release go.mod names")
+	require.NotNil(t, goDirective, "go.mod names the oldest Go a block importing the kit may build with")
 	program, err := os.ReadFile("cmd/egress-report/go.mod")
 	require.NoError(t, err)
 	assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
-		"egress-report's module names the Go release the stage runs, which builds it with no toolchain download")
+		"egress-report's module asks for the root's Go, so the stage builds it with no toolchain download")
+}
+
+// The settings scan refuses an image that runs as root unless its Dockerfile names the user, even when its base names one.
+func TestDockerfiles_EachImageTheKitBuildsNamesANonRootUserInItsLastStage(t *testing.T) {
+	for _, file := range []string{"tools/Dockerfile", "runner/Dockerfile", "kyverno-background-controller/Dockerfile", "cluster-autoscaler/Dockerfile"} {
+		dockerfile, err := os.ReadFile(file)
+		require.NoError(t, err)
+		stages := regexp.MustCompile(`(?m)^FROM `).Split(string(dockerfile), -1)
+		users := regexp.MustCompile(`(?m)^USER (\S+)$`).FindAllStringSubmatch(stages[len(stages)-1], -1)
+
+		require.NotEmpty(t, users, "%s names the user its last stage runs as", file)
+		user := strings.Split(users[len(users)-1][1], ":")[0]
+		assert.NotContains(t, []string{"0", "root"}, user, "%s runs as a user other than root", file)
+	}
 }
 
 // Each cache's pod runs package-cache, the worker image Job worker-image, the push listener push-listener, and the node

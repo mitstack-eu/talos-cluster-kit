@@ -3,6 +3,7 @@ package components
 import (
 	"bytes"
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,8 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
+	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
@@ -23,6 +26,15 @@ const (
 	harborEngineSource = tools.ScriptDir + "/" + HarborEngine
 	openBaoPluginDir   = "/openbao/plugins"
 	openBaoConfigKey   = "extraconfig-from-values.hcl"
+	// HarborEngineRegisterJob and HarborEngineSettleJob run before and after OpenBao's rollout Job.
+	HarborEngineRegisterJob = "mitstack-openbao-engine-register"
+	HarborEngineSettleJob   = "mitstack-openbao-engine-settle"
+)
+
+var (
+	//go:embed openbao-setup/openbao-engine.yaml
+	openBaoEngineTemplate string
+	openBaoEngine         = tmpl.Must("the Harbor engine's Jobs around OpenBao's rollout", openBaoEngineTemplate)
 )
 
 // HarborEngineSHA256 and HarborEngineVersion are the pins the tools image builds the engine to, which OpenBao's
@@ -66,8 +78,38 @@ func (s Set) RunningHarborEngine(in *HarborInputs, toolsImage string) (Set, erro
 		return Set{}, fmt.Errorf("the OpenBao manifest holds the configuration's checksum %d times, want on its ConfigMap and its pod template", n)
 	}
 	served[i].Bytes = bytes.ReplaceAll(out, []byte(was), []byte(sum))
+	if served[i].Hooks, err = openBaoEngineJobs(toolsImage); err != nil {
+		return Set{}, err
+	}
 	s.Served = served
 	return s, nil
+}
+
+// openBaoEngineJobs renders the Jobs that register the engine's hash before OpenBao's rollout Job moves the first
+// member, and that have every member answer with that engine once the last one moved.
+func openBaoEngineJobs(toolsImage string) ([]byte, error) {
+	var members []string
+	for i := range OpenBaoMembers {
+		_, host := OpenBaoMember(i)
+		members = append(members, "https://"+host+":8200")
+	}
+	return tmpl.Execute(openBaoEngine, map[string]any{
+		// OpenBao's rollout Job names no wave, so it runs in wave 0.
+		"Jobs":           []map[string]string{{"Name": HarborEngineRegisterJob, "Step": "register", "Wave": "-1"}, {"Name": HarborEngineSettleJob, "Step": "settle", "Wave": "1"}},
+		"Namespace":      openbaoinit.DeployKeyNamespace,
+		"ServiceAccount": openbaoinit.SetupServiceAccount,
+		"Setup":          OpenBaoSetupName,
+		"App":            OpenBaoName,
+		"BurstLabel":     BurstLabel,
+		"Image":          toolsImage,
+		"Script":         openbaoinit.EngineRolloutScript(),
+		"OpenBaoAddress": OpenBaoActiveAddress,
+		"Members":        strings.Join(members, " "),
+		"Role":           openbaoinit.SetupRole,
+		"Engine":         HarborEngine,
+		"EngineSHA256":   HarborEngineSHA256(),
+		"EngineVersion":  HarborEngineVersion(),
+	})
 }
 
 // engineCopier is the init container that copies the engine into the plugin directory, as OpenBao's own user, so

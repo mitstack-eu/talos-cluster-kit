@@ -25,7 +25,6 @@ var (
 	BuildImageScript         = buildImageScript
 	BootstrapFirstNodeScript = bootstrapFirstNodeScript
 	ServingFile              = servingFile
-	WithoutCommentLines      = withoutCommentLines
 	ReleaseMark              = releaseMark
 )
 

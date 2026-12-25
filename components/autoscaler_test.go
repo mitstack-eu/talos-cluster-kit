@@ -447,9 +447,15 @@ func TestAutoscaler_TheLabellerRunsInTheAutoscalersPodWithItsTokenAndLabelsEachJ
 				"the labeller runs as the autoscaler's service account, so no second account holds the token")
 		}
 	}
-	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
-	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
-		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the labeller sets a node's provider ID and labels with a patch")
+}
+
+func TestAutoscaler_LetsTheLabellerPatchANodeAndTheRetirerDeleteOneAndMayChangeNoServicesEndpoints(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+
+	rules := testutil.Field(t, testutil.Named(t, manifestDocs(t, manifests), "ClusterRole", components.AutoscalerName), "rules")
+
+	assert.Contains(t, rules, map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"}, "verbs": []any{"watch", "list", "get", "update", "patch", "delete"}})
+	assert.NotContains(t, fmt.Sprint(rules), "endpoints", "a Service's endpoints decide where its traffic goes")
 }
 
 // scriptContainer is the environment of the container name of the autoscaler's pod, which runs the tools image's script
@@ -496,9 +502,6 @@ func TestAutoscaler_TheRetirerRunsInTheAutoscalersPodWithItsTokenTheWorkerImageA
 		"it removes a worker not Ready for as long as the autoscaler lets one start or register")
 	assert.Equal(t, components.SteadyAnchorNamespace, env["ANCHOR_NAMESPACE"])
 	assert.Equal(t, components.SteadyAnchorLabel, env["ANCHOR_LABEL"], "the label it releases a worker's anchor by")
-	role := testutil.Named(t, docs, "ClusterRole", components.AutoscalerName)
-	assert.Contains(t, testutil.Field(t, role, "rules"), map[string]any{"apiGroups": []any{""}, "resources": []any{"nodes"},
-		"verbs": []any{"watch", "list", "get", "update", "patch", "delete"}}, "the retirer deletes the Node object of a server that is gone")
 	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods"}, "verbs": []any{"patch", "delete"}}},
 		anchorGrants(t, docs), "the retirer relabels an anchor and deletes a released one in the anchors' namespace and nowhere else")
 }

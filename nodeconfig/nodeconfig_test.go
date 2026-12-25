@@ -84,7 +84,7 @@ func TestRenderWorker_IsAWorkerTalosAcceptsThatJoinsThroughThePrivateAPIEndpoint
 	require.NoError(t, err)
 	cfg, err := configloader.NewFromBytes(got)
 	require.NoError(t, err)
-	_, err = cfg.Validate(diskImage{})
+	_, err = cfg.ValidateAsClient(diskImage{})
 	require.NoError(t, err, "Talos's schema refuses the worker configuration")
 	assert.Equal(t, machine.TypeWorker, cfg.Machine().Type())
 	assert.Equal(t, "https://10.0.0.3:6443", cfg.K8sClusterConfig().ClusterEndpoint().String(), "the first location's private API load balancer")
@@ -133,18 +133,6 @@ func heldSecrets(t *testing.T, config []byte) []string {
 	walk("", bundle)
 	slices.Sort(held)
 	return held
-}
-
-func TestRender_WithoutForwardingLogsLeavesOutTheLogDestinationAndNothingElse(t *testing.T) {
-	quiet := testutil.NewCluster(t)
-	quiet.ForwardsLogs = false
-	forwarding, err := nodeconfig.Render(testutil.NewCluster(t), nodeconfig.Node{})
-	require.NoError(t, err)
-
-	got, err := nodeconfig.Render(quiet, nodeconfig.Node{})
-
-	require.NoError(t, err)
-	assert.Equal(t, withoutLogParts(testutil.Documents(t, forwarding)), testutil.Documents(t, got))
 }
 
 const commentedManifest = `# The objects below are a fixture.
@@ -270,18 +258,6 @@ func TestRender_CarriesEachInlineManifestWithoutYAMLCommentsAsTalosReadsTheirFil
 		require.Contains(t, original, name, "the inline manifests the cluster names")
 		assert.Empty(t, testutil.InlineFaults(t, original[name], []byte(doc["manifest"].(string))), "the inline manifest %s", name)
 	}
-}
-
-// withoutLogParts drops the log destination, which carries each service's lines and the kernel's.
-func withoutLogParts(docs []map[string]any) []map[string]any {
-	var kept []map[string]any
-	for _, doc := range docs {
-		if machine, ok := doc["machine"].(map[string]any); ok {
-			delete(machine, "logging")
-		}
-		kept = append(kept, doc)
-	}
-	return kept
 }
 
 func TestRender_PullsEveryImageOfTheComponentSetFromEveryGatewaysMirror(t *testing.T) {
@@ -942,11 +918,6 @@ func renderedNodes(t *testing.T) []renderedNode {
 			c.AppsOnWorkers = true
 			return c
 		}},
-		{name: "a Cloud control-plane node forwarding no log", render: controlPlane(nodeconfig.Node{}), cluster: func() nodeconfig.Cluster {
-			c := testutil.NewCluster(t)
-			c.ForwardsLogs = false
-			return c
-		}},
 		{name: "a dedicated control-plane node", render: controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), cluster: func() nodeconfig.Cluster {
 			return testutil.NewCluster(t, testutil.WithProfile(nodeconfig.Metal))
 		}},
@@ -995,24 +966,28 @@ func TestRerender_GivesARunningNodeTheConfigurationThisReleaseRendersForItUnderI
 	}
 }
 
-func TestRerender_ForwardingLogsGivesARunningNodeForwardingNoneItsLogDestinationWithoutAReboot(t *testing.T) {
+func TestRerender_TakesTheLogDestinationAnEarlierReleaseGaveARunningNodeAwayWithoutAReboot(t *testing.T) {
 	for _, render := range []struct {
 		name   string
 		render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
 	}{{"a control-plane node", nodeconfig.Render}, {"a worker", nodeconfig.RenderWorker}} {
 		t.Run(render.name, func(t *testing.T) {
 			cluster := testutil.NewCluster(t)
-			cluster.ForwardsLogs = false
-			running, err := render.render(cluster, nodeconfig.Node{})
+			current, err := render.render(cluster, nodeconfig.Node{})
 			require.NoError(t, err)
-			cluster.Release, cluster.ForwardsLogs = release, true
-			forwarding, err := render.render(cluster, nodeconfig.Node{})
+			running := editDocuments(t, current, func(doc map[string]any) {
+				if machine, ok := doc["machine"].(map[string]any); ok {
+					machine["logging"] = map[string]any{"destinations": []any{map[string]any{"endpoint": "tcp://127.0.0.1:5170", "format": "json_lines"}}}
+				}
+			})
+			cluster.Release = release
+			want, err := render.render(cluster, nodeconfig.Node{})
 			require.NoError(t, err)
 
-			gained, err := nodeconfig.Rerender(running, release, nodeconfig.ForwardingLogs())
+			got, err := nodeconfig.Rerender(running, release)
 
 			require.NoError(t, err, "the log destination is a setting Talos takes while the node runs")
-			assert.Equal(t, testutil.Documents(t, forwarding), testutil.Documents(t, gained), "the node that gains the log destination")
+			assert.Equal(t, testutil.Documents(t, want), testutil.Documents(t, got))
 		})
 	}
 }
@@ -1510,13 +1485,13 @@ func TestWorkerCluster_GivesAWorkerOfEachProfileTheConfigurationAnInstallRenders
 		{"a worker of a cluster that runs each CI job in its own user namespace", 1, nodeconfig.WorkerProfile{RunsCIJobs: true, IsolatesJobs: true}},
 		{"a worker the cluster's autoscaler orders", 1, nodeconfig.WorkerProfile{Autoscaled: true}},
 		{"an autoscaled worker of three locations that keep apps off the control plane", 3,
-			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true, ForwardsLogs: true}},
+			nodeconfig.WorkerProfile{RunsCIJobs: true, Autoscaled: true, AppsOnWorkers: true}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			installed := testutil.NewCluster(t, testutil.WithLocations(tc.locations))
 			installed.RunsCIJobs, installed.IsolatesJobs = tc.profile.RunsCIJobs, tc.profile.IsolatesJobs
-			installed.Autoscaled, installed.AppsOnWorkers, installed.ForwardsLogs = tc.profile.Autoscaled, tc.profile.AppsOnWorkers, tc.profile.ForwardsLogs
+			installed.Autoscaled, installed.AppsOnWorkers = tc.profile.Autoscaled, tc.profile.AppsOnWorkers
 			controlPlane, err := nodeconfig.Render(installed, nodeconfig.Node{})
 			require.NoError(t, err)
 			installed.Release = release
@@ -1678,7 +1653,7 @@ func TestRerender_OfAWorkerBootedFromTheReleasesImageChangesItsAnnotationAloneAn
 		{Autoscaled: true},
 		{AppsOnWorkers: true},
 		{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true},
-		{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true, AppsOnWorkers: true, ForwardsLogs: true},
+		{RunsCIJobs: true, IsolatesJobs: true, Autoscaled: true, AppsOnWorkers: true},
 	} {
 		t.Run(fmt.Sprintf("%+v", profile), func(t *testing.T) {
 			controlPlane, err := nodeconfig.Render(testutil.NewCluster(t, testutil.WithLocations(3)), nodeconfig.Node{})
@@ -1687,12 +1662,8 @@ func TestRerender_OfAWorkerBootedFromTheReleasesImageChangesItsAnnotationAloneAn
 			require.NoError(t, err)
 			booted, err := nodeconfig.RenderWorker(cluster, nodeconfig.Node{})
 			require.NoError(t, err)
-			var opts []nodeconfig.RerenderOption
-			if profile.ForwardsLogs {
-				opts = append(opts, nodeconfig.ForwardingLogs())
-			}
 
-			given, err := nodeconfig.Rerender(booted, release, opts...)
+			given, err := nodeconfig.Rerender(booted, release)
 
 			require.NoError(t, err)
 			renamed := strings.Replace(string(booted), imageConfig, release, 1)

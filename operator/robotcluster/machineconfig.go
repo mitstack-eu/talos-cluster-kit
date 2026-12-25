@@ -201,7 +201,7 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		return nodeRollout{}, err
 	}
 	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: carried.ToolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read,
-		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(), ForwardsLogs: p.ForwardsLogs(),
+		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(),
 		IsolatesJobs: p.WorkerBuild().Profile.IsolatesJobs, WorkerConfig: workerConfig})
 	if errors.Is(err, noderollout.ErrGateCannotPass) {
 		r.problem += ", and " + err.Error()

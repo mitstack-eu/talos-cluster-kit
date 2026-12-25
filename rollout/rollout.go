@@ -153,8 +153,8 @@ func ownedByCarriage(p string) bool {
 	return inCluster && isYAML && strings.HasPrefix(app, ApplicationPrefix) && check.DNS1123Label(app) == nil
 }
 
-// carriedCache keeps each component as the repository holds it, by its digest and the tools image, since splitting the
-// set's documents decodes every one of them and a block reads the set on every call.
+// carriedCache keeps each component as the repository holds it, by its digest, its hooks and the tools image, since
+// splitting the set's documents decodes every one of them and a block reads the set on every call.
 var carriedCache sync.Map
 
 func (r Release) carried() ([]carried, error) {
@@ -216,7 +216,7 @@ func (r Release) carry(m components.Manifest) (carried, error) {
 	if err := check.DNS1123Label(c.handoverJob().Name); err != nil {
 		return carried{}, fmt.Errorf("the component %s cannot name an Application and its handover Job: %w", m.Name, err)
 	}
-	key := m.Name + "\x00" + m.SHA256() + "\x00" + r.ToolsImage
+	key := m.Name + "\x00" + m.SHA256() + "\x00" + r.ToolsImage + "\x00" + string(m.Hooks)
 	if kept, ok := carriedCache.Load(key); ok {
 		return kept.(carried), nil
 	}
@@ -270,7 +270,7 @@ func (c carried) withMarker(stated []byte, heads []documentHead, wave int) carri
 func keepCarried(m components.Manifest) ([]byte, []documentHead, error) {
 	var out bytes.Buffer
 	var heads []documentHead
-	for _, doc := range splitDocuments(m.Bytes) {
+	for _, doc := range append(SplitDocuments(m.Bytes), SplitDocuments(m.Hooks)...) {
 		var head documentHead
 		if err := yaml.Unmarshal(doc, &head); err != nil {
 			return nil, nil, fmt.Errorf("the component %s: %w", m.Name, err)
@@ -377,9 +377,9 @@ func (h documentHead) kitHookForEverySync() bool {
 	return false
 }
 
-// splitDocuments cuts a YAML stream at each line that is only a document marker, which a block scalar cannot hold at
+// SplitDocuments cuts a YAML stream at each line that is only a document marker, which a block scalar cannot hold at
 // the start of a line.
-func splitDocuments(stream []byte) [][]byte {
+func SplitDocuments(stream []byte) [][]byte {
 	var docs [][]byte
 	var current []byte
 	for line := range bytes.Lines(stream) {
@@ -508,7 +508,7 @@ func (c carried) readApplication(apps []reportedApplication) (applied, problems 
 		case l.Sync != synced:
 			problems = append(problems, fmt.Sprintf("%s lists %s %s", c.app, l.object, l.Sync))
 		default:
-			applied = append(applied, l.object.String())
+			applied = append(applied, l.String())
 		}
 	}
 	for _, o := range c.objects {

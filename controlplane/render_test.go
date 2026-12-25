@@ -29,6 +29,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/image"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/serve"
@@ -118,22 +119,11 @@ func builderConfiguration(t *testing.T, h *harness) []map[string]any {
 	return testutil.Documents(t, []byte(config.Content))
 }
 
-func TestInstall_GivesEachNodeOfAClusterShippingItsTelemetryItsLogDestinationAndNoneToOneShippingNone(t *testing.T) {
-	for name, tc := range map[string]struct {
-		opts    []func(*harness)
-		logging any
-	}{
-		"a cluster bound to a Cockpit": {[]func(*harness){telemetry},
-			map[string]any{"destinations": []any{map[string]any{"endpoint": fmt.Sprintf("tcp://127.0.0.1:%d", components.ServiceLogPort), "format": "json_lines"}}}},
-		"a cluster shipping no telemetry": {},
-	} {
-		t.Run(name, func(t *testing.T) {
-			docs := builderConfiguration(t, installedOnce(t, tc.opts...))
+func TestInstall_GivesNoNodeOfAClusterShippingItsTelemetryALogDestinationSinceTheCollectorReadsTalossLogFiles(t *testing.T) {
+	docs := builderConfiguration(t, installedOnce(t, telemetry))
 
-			assert.Equal(t, tc.logging, testutil.Field(t, docs[0], "machine").(map[string]any)["logging"], "where Talos sends each service's lines and the kernel's")
-			assert.Empty(t, testutil.Kind(docs, "KmsgLogConfig"), "a kernel log sink would send each kernel line a second time")
-		})
-	}
+	assert.NotContains(t, testutil.Field(t, docs[0], "machine"), "logging", "a destination would send each service's lines a second time")
+	assert.Empty(t, testutil.Kind(docs, "KmsgLogConfig"), "a kernel log sink would send each kernel line a second time")
 }
 
 func inlineManifests(t *testing.T, config []map[string]any) map[string][]map[string]any {
@@ -524,8 +514,7 @@ func TestGateway_MirrorsTheClustersImagesByDigestAndCopiesTheirManifestsOutOfThe
 }
 
 func TestGateway_ALostGatewaysRebuildCopiesItsToolsAndManifestsOutOfTheToolsImageItMirrors(t *testing.T) {
-	h := newHarness(t, withReports)
-	h.built()
+	h := builtHarness(t, withReports)
 	lost := h.gatewayIn("hel1").ID
 
 	h.lose("hel1")
@@ -596,20 +585,10 @@ func TestBuilder_UserDataIsOneCloudConfigDocumentWithinHetznersLimit(t *testing.
 	assert.Len(t, docs, 1, "YAML documents in the builder's user data")
 }
 
-func TestWithoutCommentLines_LeavesOutEachLineButTheFirstThatHoldsOnlyAComment(t *testing.T) {
-	script := "#!/usr/bin/env bash\n# Builds the image.\nset -euo pipefail\n\n  # an indented comment\n\t# a tabbed comment\n" +
-		"echo '# a quoted hash'\nrun # a trailing comment\n"
-
-	got := controlplane.WithoutCommentLines(script)
-
-	assert.Equal(t, "#!/usr/bin/env bash\nset -euo pipefail\n\necho '# a quoted hash'\nrun # a trailing comment\n", got,
-		"WithoutCommentLines(%q)", script)
-}
-
 func TestBuilder_CarriesTheBuildScriptWithItsCommentLinesLeftOut(t *testing.T) {
 	shipped := shippedBuildImageScript(t)
 
-	assert.Equal(t, controlplane.WithoutCommentLines(controlplane.BuildImageScript), shipped, "the build script the builder's user data carries")
+	assert.Equal(t, tmpl.WithoutCommentLines(controlplane.BuildImageScript), shipped, "the build script the builder's user data carries")
 }
 
 func TestBuilder_UserDataOverHetznersLimitFailsTheRender(t *testing.T) {
@@ -875,8 +854,7 @@ func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsI
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
 			h.withLoadBalancers()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			plane := h.gatewayPlane(t)
 			set, err := plane.BuildSet(t.Context(), testStart, "enrolment-token")
 			require.NoError(t, err)
 

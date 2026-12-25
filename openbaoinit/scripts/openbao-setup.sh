@@ -3,7 +3,8 @@
 # adopts a root token its owner sealed into the cluster repository: it writes that role with it, commits a fresh root
 # token in its place, then revokes it. It writes the known value the node report reads when OpenBao holds none, and last
 # it deletes the secrets of each app removed from the cluster.
-# Usage: openbao-setup.sh after openbao-lib.sh, with the variables main names set as the CronJob mitstack-openbao-setup sets them.
+# Usage: openbao-setup.sh after openbao-lib.sh and openbao-engine.sh, with the variables main names set as the CronJob
+# mitstack-openbao-setup sets them.
 # It exists so a kit release changes OpenBao's policies and roles on a running cluster, as ADR 0135 records, and so a
 # removed app leaves no secret behind, which no app's own policy may delete.
 set -euo pipefail
@@ -19,13 +20,6 @@ readonly REMOVED_FOR=86400
 # replacement is the init file that would record it once this run has built it.
 fresh_pending=""
 replacement=""
-
-# step makes one try, since the CronJob's next run is this Job's retry.
-step() {
-  local what=$1
-  shift
-  "$@" || fail "$what failed, so this run ends and the next one tries again"
-}
 
 is_root() {
   printf '%s' "$1" | jq -e '.data.policies | index("root") != null' > /dev/null
@@ -214,16 +208,6 @@ adopt() {
   say "revoked the root token in $MITSTACK_ROOT_TOKEN_PATH and removed it"
 }
 
-log_in() {
-  local request answer
-  request=$(jq -cn --arg role "$MITSTACK_OPENBAO_SETUP_ROLE" --rawfile jwt "$MITSTACK_OPENBAO_JWT_FILE" '{role: $role, jwt: ($jwt | rtrimstr("\n"))}') ||
-    fail "reading the service account token at $MITSTACK_OPENBAO_JWT_FILE failed"
-  answer=$(bao POST auth/kubernetes/login "$request") ||
-    fail "OpenBao refused this Job's login through the role $MITSTACK_OPENBAO_SETUP_ROLE, so it wrote nothing. A store an earlier kit release initialised holds no such role until its owner seals its root token with openbao-seal-root and commits it as $MITSTACK_ROOT_TOKEN_PATH, as the kit's README sets out"
-  token=$(printf '%s' "$answer" | jq -er '.auth.client_token | select(test("^[A-Za-z0-9._-]+$"))') ||
-    fail "OpenBao's answer to the login holds no token, so this Job wrote nothing"
-}
-
 # keep_known_value has OpenBao refuse the write once a version exists, so no run replaces the value.
 keep_known_value() {
   local refused=0
@@ -247,33 +231,6 @@ check_pushers() {
       and (.project | type == "string" and test("^[a-z0-9]+([._-][a-z0-9]+)*$")))
     and (map(.repository) | length == (unique | length))' > /dev/null ||
     fail "MITSTACK_HARBOR_PUSHERS is no list of GitHub repository ids and Harbor projects, so this Job wrote no GitHub login"
-}
-
-# mounted_engine prints the version the Harbor engine is mounted at, unversioned for a mount OpenBao lists with an
-# empty or no plugin_version, and nothing when the engine is not mounted.
-mounted_engine() {
-  local mounts
-  mounts=$(bao GET sys/mounts) || return
-  printf '%s' "$mounts" | jq -r '(.data // .)["harbor/"] | if . == null then "" elif (.plugin_version // "") == "" then "unversioned" else .plugin_version end'
-}
-
-keep_engine() {
-  local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
-  step "registering the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION" bao POST "$catalog" "$(jq -cn --arg sha256 "$MITSTACK_HARBOR_ENGINE_SHA256" \
-    --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
-  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
-  if [ -z "$running" ]; then
-    step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
-      --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
-  elif [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
-    step "moving the Harbor engine to $MITSTACK_HARBOR_ENGINE_VERSION" bao POST sys/mounts/harbor/tune \
-      "$(jq -cn --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{plugin_version: $version}')" > /dev/null
-    step "reloading the Harbor engine" bao POST sys/plugins/reload/backend '{"mounts":["harbor/"]}' > /dev/null
-    if [ "$running" != unversioned ]; then
-      step "deleting the Harbor engine $running from the catalog" delete_absent "$catalog?version=$running"
-    fi
-    say "moved the Harbor engine from $running to $MITSTACK_HARBOR_ENGINE_VERSION"
-  fi
 }
 
 keep_github_login() {
@@ -466,7 +423,7 @@ main() {
   if [ -e "$work/repository/$MITSTACK_ROOT_TOKEN_PATH" ]; then
     adopt
   fi
-  log_in
+  log_in "A store an earlier kit release initialised holds no such role until its owner seals its root token with openbao-seal-root and commits it as $MITSTACK_ROOT_TOKEN_PATH, as the kit's README sets out"
   auths=$(step "reading OpenBao's auth methods" bao GET sys/auth) || exit 1
   accessor=$(step "reading the Kubernetes auth accessor" accessor_in "$auths") || exit 1
   write_declared "$accessor"

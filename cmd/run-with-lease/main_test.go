@@ -151,10 +151,9 @@ func (s *leaseServer) holder() string {
 	return *s.lease.Spec.HolderIdentity
 }
 
-func (s *leaseServer) lastWrite() time.Time {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.written
+func (s *leaseServer) lastWrite() (at time.Time) {
+	s.change(func() { at = s.written })
+	return at
 }
 
 // awaitRenewal returns once the Lease is written again.
@@ -166,9 +165,8 @@ func (s *leaseServer) awaitRenewal(t *testing.T) {
 
 // askedForPods counts the requests for pods, and reports whether a watch of them is open.
 func (s *leaseServer) askedForPods() (count int, watching bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.podRequests, s.watching > 0
+	s.change(func() { count, watching = s.podRequests, s.watching > 0 })
+	return count, watching
 }
 
 // instance is one running lease holder.
@@ -307,12 +305,11 @@ func TestRun_AnInstanceThatFindsAnotherHoldingItsLeaseStopsItsProgramAndLeavesTh
 	i := server.start(t, "first", j.untilStopped("first"), nil)
 	eventually(t, j.holds("first-started"), "the first instance runs its program")
 
-	server.mu.Lock()
 	other := "other_127.0.0.9"
-	server.lease.Spec.HolderIdentity = &other
-	server.version++
-	server.lease.ResourceVersion = fmt.Sprint(server.version)
-	server.mu.Unlock()
+	server.change(func() {
+		server.version++
+		server.lease.Spec.HolderIdentity, server.lease.ResourceVersion = &other, fmt.Sprint(server.version)
+	})
 
 	assert.NotZero(t, i.exitCode(t))
 	assert.Equal(t, []string{"first-started", "first-ended"}, j.lines())
@@ -381,9 +378,7 @@ func freePort(t *testing.T) string {
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	defer func() { _ = l.Close() }()
-	_, port, err := net.SplitHostPort(l.Addr().String())
-	require.NoError(t, err)
-	return port
+	return fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
 }
 
 func status(url string) int {

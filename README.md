@@ -9619,7 +9619,10 @@ status. You reproduce a failed build with a throwaway configuration.
 
 A lost control-plane node leaves its etcd member and its Node object behind.
 `etcd.RemoveMemberJob` renders a Job that looks up the member by hostname,
-removes it, and only then deletes the Node. It renders the Job only when
+removes it, and only then deletes the Node. The Job leaves both alone when a
+new node already holds that name, as
+[the section on a control-plane node's successor](#how-the-member-removal-job-spares-a-successor)
+explains. It renders the Job only when
 block-kit's redundancy guard finds a majority of the members serving without
 the lost one, by the etcd members `RemoveMember.Report` reads healthy. The block
 passes the newest node report as a `report.Read` and the time the replacement
@@ -9750,6 +9753,7 @@ removals := &controlplane.Removals{
 	// Held lists each path on the default branch that etcd.IsRemovalPath or pools.IsRemovalPath reads as a removal.
 	Held: func(ctx context.Context) ([]string, error) { return listRemovals(ctx) },
 	// Commit writes content at path on the default branch, and takes the file out when content is nil.
+	// It fails once that branch holds a commit of anyone else that Held did not read.
 	Commit: func(ctx context.Context, path string, content []byte) error { return commit(ctx, path, content) },
 }
 ```
@@ -9795,10 +9799,78 @@ writes a removal while a report still lists the Job. The plane also takes the
 file out before it deletes the server. The cluster's own Application syncs
 with self-heal on. Once the Job is deleted, the cluster lacks an object the
 file in the repository still declares, and self-heal is expected to apply the
-file again, which would run the Job against the new node of the same name. No
-run has shown that, and the plane's order keeps it from arising. For the same
-reason, when the old server is gone while the repository still holds a
-removal, the plane takes the file out before it creates the successor.
+file again, which no run has shown. The Job would then run against the new node
+of the same name and leave it alone, as the next section explains. The plane
+also takes the file out while it carries a replacement on: when the old server
+is gone and the repository still holds a removal, the file goes before the
+plane creates the successor.
+
+### How the member removal Job spares a successor
+
+A successor has the name of the node it replaces, and so have its etcd member
+and its Node object. Two requests for one cluster can overlap, for example when
+the operator that serves them is replaced in the middle of a call. The plane,
+the part of the kit that decides each removal, may then commit one for the older
+request after the newer request ended the replacement. Two guards keep that
+commit from harming the successor.
+
+The first is the commit itself. `Commit` lands the file only on the main branch
+that `Held` read. Once another commit landed in between, GitHub refuses it, and
+the call fails without a refusal class. The caller sends it again, and that call
+reads everything anew. A repository that often gets other commits delays a
+removal only when one lands in the moment between those two steps.
+
+The second is in the Job, since a request may stall before it reads the
+repository, and since self-heal may run the Job of an unchanged file again. The
+file names two values. Both come from the node report the plane decided on,
+which a pod on one of the cluster's nodes makes about every five minutes:
+
+- **`MEMBER_ID`:** the id of the node's etcd member, empty when the report no
+  longer lists the member. etcd gives each member a new id, so a successor never
+  has this one. When the name holds another member, the Job completes and
+  changes nothing.
+- **`REPORTED_AT`:** when that pod made the report. The replaced node was
+  already off then, so its kubelet writes nothing to the Node object after that
+  time. When the object's creation or the last heartbeat of its Ready condition
+  is later, the Job completes and changes nothing.
+
+Otherwise the Job removes the member under its id, and deletes the Node object
+under the uid it read. An object registered in between stays. When a Job
+completed and the old member still stands, the plane takes the file out and
+writes it again from a newer report. The plane also writes no removal from a
+report newer than its list of servers, since that report may read a successor
+the list does not show. The next call lists the servers again, and writes it
+once its list is newer than the report.
+
+These times come from the clocks of three machines:
+
+- **The replaced node** writes the heartbeat. When its clock was ahead, the Job
+  may leave the old member and object alone until a report with a later time.
+- **The successor** writes a heartbeat too. When its clock is behind
+  `REPORTED_AT`, its member id still tells the Job that it is not the old node,
+  once it joined etcd.
+- **The node whose pod makes the report** gives `REPORTED_AT`. When its clock is
+  ahead, the report looks newer than the list of servers, and the plane waits.
+  When its clock is behind, the old node's heartbeat may look later than the
+  report, and the Job leaves the old member alone until a later report.
+
+Four limits remain:
+
+- While the clock of the reporting node is ahead by more than the age of its
+  newest report, the plane writes no removal. Ahead by the five minutes between
+  two reports or more, the replacement waits for as long as the clock is wrong.
+  The replaced node stays off meanwhile, and `Problems` names the wait. No run
+  has shown this on a real cluster.
+
+- A successor that registered its Node object under the old one's uid, and has
+  neither joined etcd nor sent a heartbeat yet, is not recognised. It loses the
+  object, and its kubelet registers again once it restarts.
+- A file that lands after the replacement ended stays in the repository until
+  the next replacement of a control-plane node takes it out. Its Job leaves the
+  successor alone each time. When the scheduler starts it on the successor
+  itself, the Job fails at its first check and changes nothing either.
+- A file written by a release before this rule names neither value, and its Job
+  removes whichever member holds the name.
 
 ## How a block takes node pools
 
@@ -9994,7 +10066,7 @@ takes one of these changes:
 5. It takes the drain file out and writes the removal Job at
    `cluster/mitstack-remove-node-<key>.yaml`. That Job releases each claim on
    a local volume of the worker, then deletes its Node object. It leaves both
-   alone when [a kubelet wrote to the object since](#how-the-removal-job-spares-a-successor).
+   alone when [a kubelet wrote to the object since](#how-a-workers-removal-job-spares-its-successor).
    A removal Job that fails, or that leaves an object the node report still
    lists, is taken out and written again. For a failed one, the event names its
    last words.
@@ -10023,7 +10095,7 @@ file first, and creates the successor only in the step that takes the removal
 file out, since Argo CD would run a held Job again against the new server of
 the same name.
 
-### How the removal Job spares a successor
+### How a worker's removal Job spares its successor
 
 A successor has the name of the worker it replaces, and so has its Node object.
 Two requests for one cluster can overlap, for example when an operator is
@@ -12899,7 +12971,7 @@ calls the kit, and lists the Cloud workers it found. At its end it prints:
 
 The successor's node has the old worker's name, and the Job that removes the old
 Node object must
-[spare the successor's](#how-the-removal-job-spares-a-successor). It compares
+[spare the successor's](#how-a-workers-removal-job-spares-its-successor). It compares
 the time at which the kit found the old server off or gone with the last heartbeat
 in the Node object. The machine that runs the kit writes the first time, and each
 node writes its own heartbeats, so clocks that differ could mislead the Job. The

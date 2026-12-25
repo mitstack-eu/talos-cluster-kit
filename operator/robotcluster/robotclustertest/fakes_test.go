@@ -258,7 +258,7 @@ func TestEnv_TrackMembersKeepsTheMemberAndNodeObjectOfAStoppedNodeUntilAnEtcdRem
 	e.SyncArgo()
 	after := e.Report()
 
-	assert.Equal(t, []map[string]any{{"hostname": node.Name, "healthy": false}}, before["etcd"].(map[string]any)["members"], "the members of the stopped node before the removal")
+	assert.Equal(t, []map[string]any{{"id": fmt.Sprintf("%016x", node.ID), "hostname": node.Name, "healthy": false}}, before["etcd"].(map[string]any)["members"], "the members of the stopped node before the removal")
 	assert.Empty(t, after["etcd"].(map[string]any)["members"], "the members once the removal Job ran")
 	assert.Contains(t, nodeNames(before), node.Name, "the Node objects before the removal")
 	assert.NotContains(t, nodeNames(after), node.Name, "the Node objects once the removal Job ran")

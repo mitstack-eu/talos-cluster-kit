@@ -306,7 +306,7 @@ func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachCo
 	files, err := h.releaseOf(plane).Files(testutil.InitRepository)
 	require.NoError(t, err)
 	removal, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: tools.Image, StepStart: testStart, Guard: redundanttest.Guard,
-		Report: report.Read{At: testStart, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}})
+		Report: report.Read{At: testStart, Body: []byte(`{"etcd":{"members":[{"id":"a48f107742a8605c","hostname":"shop-node-fsn1","healthy":true},{"id":"25afe91c7e8956f1","hostname":"shop-node-nbg1","healthy":false},{"id":"9341865dff9e2b03","hostname":"shop-node-hel1","healthy":true}]}}`)}})
 	require.NoError(t, err)
 	rendered := [][]byte{removal}
 	for _, m := range slices.Concat(built.Served, built.Inline, unhosted.Inline) {

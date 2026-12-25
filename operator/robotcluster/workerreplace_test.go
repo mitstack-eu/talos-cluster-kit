@@ -4,7 +4,6 @@ package robotcluster_test
 // deletion, and refuses one a guard or a disruption budget holds.
 
 import (
-	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -57,7 +56,7 @@ func cloudWorker(e *robotclustertest.Env, key string) controlplane.Server {
 }
 
 // workerJobCommits is each write and take-out of a Cloud worker's replacement file, in commit order.
-func workerJobCommits(e *robotclustertest.Env) []string { return commitsOf(e, pools.IsRemovalPath) }
+func workerJobCommits(e *robotclustertest.Env) []string { return e.CommitsOf(pools.IsRemovalPath) }
 
 func recordsWorkerReplacement(e *robotclustertest.Env) bool {
 	return slices.ContainsFunc(slices.Collect(maps.Keys(e.Network().Labels)), func(label string) bool {
@@ -171,35 +170,18 @@ func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacemen
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
 }
 
-// lateSuccessor runs meanwhile once, just before Hetzner takes the order of a Cloud worker.
-type lateSuccessor struct {
-	controlplane.API
-	meanwhile func()
-}
-
-func (l lateSuccessor) CreateServers(ctx context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {
-	if specs[0].Labels[controlplane.KeyRole] == string(pools.RoleCloudWorker) {
-		l.meanwhile()
-	}
-	return l.API.CreateServers(ctx, specs...)
-}
-
 func TestSubscribe_ASuccessorWhoseOrderReachesHetznerAfterANewInstanceWroteItsNodeRemovalAgainKeepsItsNodeObjectAndEndsTheReplacement(t *testing.T) {
 	t.Parallel()
 	e, old := replacingFsn1(t, "cpx32", "fsn1,nbg1", 2)
-	creates, nbg1, cloudAPI := len(e.Cloud.ServerSpecs), cloudWorker(e, "nbg1-1"), e.Config.CloudAPI
+	creates, nbg1 := len(e.Cloud.ServerSpecs), cloudWorker(e, "nbg1-1")
 	written := func() bool { _, held := e.GitHub.RepoFiles(e.Repo())[removePath]; return held }
 	var writtenAgain bool
-	e.Config.CloudAPI = func(token string) controlplane.API {
-		return lateSuccessor{API: cloudAPI(token), meanwhile: func() {
-			e.Config.CloudAPI = cloudAPI
-			e.Restart()
-			_, last := e.DrivenUntil("subscribe", written)
-			writtenAgain = written()
-			assert.True(t, writtenAgain, "precondition: the new instance wrote the removal again: %s", last.Detail)
-		}}
-	}
-	e.Restart()
+	e.BeforeOrderOf(pools.RoleCloudWorker, func() {
+		e.Restart()
+		_, last := e.DrivenUntil("subscribe", written)
+		writtenAgain = written()
+		assert.True(t, writtenAgain, "precondition: the new instance wrote the removal again: %s", last.Detail)
+	})
 
 	e.SettledUpgrade()
 

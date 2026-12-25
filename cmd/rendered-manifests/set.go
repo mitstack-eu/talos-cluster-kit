@@ -38,7 +38,7 @@ const (
 	location     = "fsn1"
 	digest       = "@sha256:" + fingerprint + fingerprint
 	// healthyReport is a node report whose members all serve, which the one-shot Jobs render from.
-	healthyReport = `{"etcd":{"members":[{"hostname":"` + hostname + `","healthy":true}]},` +
+	healthyReport = `{"etcd":{"members":[{"id":"0123456789abcdef","hostname":"` + hostname + `","healthy":true}]},` +
 		`"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]},` +
 		`"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`
 )

@@ -88,7 +88,7 @@ func renderManifests(t *testing.T) map[string][]byte {
 	require.NoError(t, err)
 	out["report with runners"] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
 	began := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
-	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}
+	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"id":"a48f107742a8605c","hostname":"shop-node-fsn1","healthy":true},{"id":"25afe91c7e8956f1","hostname":"shop-node-nbg1","healthy":false},{"id":"9341865dff9e2b03","hostname":"shop-node-hel1","healthy":true}]}}`)}
 	removeMember, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: testutil.ToolsImage, Report: healthy, StepStart: began, Guard: redundanttest.Guard})
 	require.NoError(t, err)
 	out["etcd remove-member"] = removeMember

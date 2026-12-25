@@ -5,8 +5,10 @@ package robotcluster_test
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -21,7 +23,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
-	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,35 +47,7 @@ func nodeIn(e *robotclustertest.Env, loc string) controlplane.Server {
 }
 
 // removalCommits is each write and take-out of an etcd member's removal, in commit order.
-func removalCommits(e *robotclustertest.Env) []string { return commitsOf(e, etcd.IsRemovalPath) }
-
-// commitsOf is each write and take-out of a path kept selects, in commit order.
-func commitsOf(e *robotclustertest.Env, kept func(string) bool) (out []string) {
-	for _, c := range e.GitHub.Commits(e.Repo()) {
-		for _, path := range c.Written {
-			if kept(path) {
-				out = append(out, "write "+path)
-			}
-		}
-		for _, path := range c.TakenOut {
-			if kept(path) {
-				out = append(out, "delete "+path)
-			}
-		}
-	}
-	return out
-}
-
-// newestMembers reads the newest report through report.Read, as the kit's redundancy guard does.
-func newestMembers(e *robotclustertest.Env) []report.Member {
-	e.T.Helper()
-	read := report.Read{Body: e.Reports[len(e.Reports)-1].Body}
-	etcdMembers, err := read.EtcdMembers()
-	require.NoError(e.T, err)
-	openBao, _, err := read.OpenBaoMembers()
-	require.NoError(e.T, err)
-	return append(etcdMembers, openBao...)
-}
+func removalCommits(e *robotclustertest.Env) []string { return e.CommitsOf(etcd.IsRemovalPath) }
 
 func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNetworkTheRepositoryAndTheOtherNodes(t *testing.T) {
 	t.Parallel()
@@ -187,7 +160,7 @@ func TestUpgrade_AConfirmedReplacementOfAHostingClustersNodeTakesNoHetznerSnapsh
 			assert.Empty(t, e.Cloud.ServerSpecs[creates].UserData, "the successor's user data")
 			assert.Equal(t, snapshots, slices.Sorted(maps.Keys(e.Cloud.Snapshots)), "the Hetzner snapshots after the replacement")
 			assert.Equal(t, files, e.GitHub.RepoFiles(e.Repo()), "the cluster repository, the Sealed Secrets certificate and key among its files")
-			members := newestMembers(e)
+			members := e.NewestMembers()
 			assert.Len(t, members, 2*len(controlplane.Locations), "the etcd and OpenBao members the newest report reads")
 			for _, m := range members {
 				assert.True(t, m.Reading != nil && m.Reading.Serving, "member %s after the replacement", m.Name)
@@ -242,6 +215,77 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
 	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+}
+
+// removalDue is a replacement of the node in fsn1 whose next step writes the removal of its etcd member.
+func removalDue(t *testing.T) (*robotclustertest.Env, controlplane.Server) {
+	t.Helper()
+	e := builtWithFsn1OnCpx22(t)
+	old := nodeIn(e, "fsn1")
+	upgrade, _ := e.DrivenUntil("upgrade", func() bool { return nodeIn(e, "fsn1").Status == controlplane.ServerOff })
+	require.NoError(t, upgrade.Err(), "the upgrade")
+	due := func() bool {
+		e.Now = e.Now.Add(6 * time.Minute)
+		e.ReportNodes()
+		return strings.Contains(e.Observe().StatusDetail, "its next step is to write the removal of "+old.Name)
+	}
+	for sent := 0; !due(); sent++ {
+		require.Less(t, sent, 20, "the subscribes sent before the removal is due: %s", e.Observe().StatusDetail)
+		require.NoError(t, e.Post("subscribe").Err(), "a subscribe while the replacement runs")
+	}
+	require.Empty(t, removalCommits(e), "precondition: the removals committed so far")
+	return e, old
+}
+
+// requireSentAgain requires the answer the platform sends the call again for, never one that ends the replacement.
+func requireSentAgain(t *testing.T, answer robotclustertest.Answer) {
+	t.Helper()
+	require.Equal(t, http.StatusInternalServerError, answer.Status, "the answer's status: %s", answer.Detail)
+	require.NotContains(t, answer.Detail, "refused:", "the answer")
+}
+
+func TestSubscribe_ARemovalWhoseCommitComesAfterANewInstanceEndedTheReplacementIsRefusedByGitHubAndAnsweredToBeSentAgain(t *testing.T) {
+	t.Parallel()
+	e, old := removalDue(t)
+	var ended robotclustertest.Answer
+	e.AfterReadOf(old.ID, func() {
+		e.Restart()
+		_, ended = e.DrivenUntil("subscribe", nil)
+	})
+
+	late := e.Post("subscribe")
+	head := e.GitHub.Head(e.Repo())
+	e.Settled("subscribe")
+
+	require.True(t, ended.Status == http.StatusOK && ended.Err() == nil && !ended.Pending, "precondition: the new instance ended the replacement between the old one's read and its commit: %+v", ended)
+	requireSentAgain(t, late)
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "main after the call that follows the late one")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits, all the new instance's: %v", removalCommits(e))
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 after its replacement")
+	assert.Equal(t, []int64{old.ID}, e.RemovedStanding(), "the servers that stood while a Job removed their etcd member and Node object")
+}
+
+func TestSubscribe_ARepositoryThatOtherCommitsReachBeforeEachRemovalCommitHoldsTheRemovalBackOnlyWhileTheyDo(t *testing.T) {
+	t.Parallel()
+	const landings = 3
+	e, old := removalDue(t)
+	landed := 0
+	e.AfterReadOf(old.ID, func() {
+		if landed < landings {
+			landed++
+			e.GitHub.Plant(e.Repo(), "apps/another.yaml", fmt.Sprintf("commit: %d\n", landed))
+		}
+	})
+
+	for range landings {
+		requireSentAgain(t, e.Post("subscribe"))
+	}
+	require.Empty(t, removalCommits(e), "the removals committed while other commits landed first")
+	e.Settled("subscribe")
+
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 once no other commit lands first")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits: %v", removalCommits(e))
+	assert.Equal(t, fmt.Sprintf("commit: %d\n", landings), e.GitHub.RepoFiles(e.Repo())["apps/another.yaml"], "the file the other commits wrote")
 }
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.

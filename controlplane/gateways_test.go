@@ -1196,13 +1196,11 @@ func TestPlane_KeepsAGatewayAReportReadsServingJustAfterItsDeadlineAndEndsItsRep
 			h := builtHarness(t, withReports)
 			mark, err := h.plane.OneIngressMark()
 			require.NoError(t, err)
-			list := mark + knows
-			h.relabelGateways(list)
+			h.relabelGateways(mark + knows)
 			gw := h.gatewayIn(controlplane.GatewayLocation)
 			gatewayFailures[0].fail(h, gw)
 			require.NoError(t, h.converge())
-			_, began := controlplane.RemovalBegan(h.gatewayIn(controlplane.GatewayLocation), list)
-			require.True(t, began, "the replacement begun on the call past the deadline")
+			require.NotEmpty(t, h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyRemovalBegan], "the replacement begun on the call past the deadline")
 			from := len(h.events)
 
 			h.failing = nil
@@ -1214,8 +1212,7 @@ func TestPlane_KeepsAGatewayAReportReadsServingJustAfterItsDeadlineAndEndsItsRep
 			kept := h.gatewayIn(controlplane.GatewayLocation)
 			assert.Equal(t, gw.ID, kept.ID, "the gateway read serving after its deadline")
 			assert.Empty(t, h.deletedGateways(from), "gateways deleted")
-			_, began = controlplane.RemovalBegan(kept, list)
-			assert.False(t, began, "a replacement still under way on a gateway that serves")
+			assert.NotContains(t, kept.Labels, controlplane.KeyRemovalBegan, "a replacement still under way on a gateway that serves")
 			cause, detail := h.unhealthy()
 			assert.Empty(t, cause, detail)
 		})

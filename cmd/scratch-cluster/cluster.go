@@ -233,7 +233,12 @@ func buildCluster(ctx context.Context, in inputs) error {
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
 	readout := newCertificateReadout(say, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
 	defer readout.close()
+	following, stopFollowing := context.WithCancel(ctx)
+	defer stopFollowing()
+	news := followReports(following, in, say)
 	for {
+		// The ask about to start reads any report received before it.
+		forgetReport(news)
 		if ingress, err = harborIngress(ctx, hc, in); err != nil {
 			return err
 		}
@@ -288,7 +293,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
 			break
 		}
-		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {
+		if err := askAgainOnReport(ctx, askDelay(err, redrive, unanswered, atOnce), news, say); err != nil {
 			return err
 		}
 		if redrive {
@@ -297,6 +302,7 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unanswered++
 		}
 	}
+	stopFollowing()
 	access, err := openAccess(ctx, in)
 	if err != nil {
 		return errors.Join(unfinished, err)

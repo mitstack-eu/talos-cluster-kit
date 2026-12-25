@@ -83,7 +83,8 @@ type standIn struct {
 	// keepArrivals adds one push's counts to those the next start reads back; nil keeps none.
 	keepArrivals func([]arrival) error
 
-	// reachHold is how long the reach route holds a fetch whose after names the current set.
+	// reachHold is how long the reach route holds a fetch whose after names the current set, and the run's fetch of the
+	// next report is held.
 	reachHold time.Duration
 	// onHold, when set, is called as a fetch starts to hold.
 	onHold func()
@@ -105,6 +106,7 @@ func newStandIn(subscription string, run netip.Addr, logf func(format string, ar
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
 	s.mux.HandleFunc("POST /v1/cluster-report-lists", s.takeLists)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
+	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports/next", s.serveNextReport)
 	s.mux.HandleFunc("POST /v1/cluster-leases", s.lease)
 	taken := func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxReportBody))
@@ -329,13 +331,21 @@ func keepReports(file string) func(reports []storedReport) error {
 	}
 }
 
-func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
+// fromTheRun is whether the run's own address reads its own subscription, having answered 403 or 404 when false.
+func (s *standIn) fromTheRun(w http.ResponseWriter, r *http.Request) bool {
 	if source(r) != s.run {
 		answer(w, http.StatusForbidden, map[string]string{"error": "only the run's own address reads the node reports"})
-		return
+		return false
 	}
 	if r.PathValue("subscription") != s.subscription {
 		w.WriteHeader(http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
+	if !s.fromTheRun(w, r) {
 		return
 	}
 	s.mu.Lock()

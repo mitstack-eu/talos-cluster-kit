@@ -63,5 +63,8 @@ func follower(env func(string) string, cmd report.Runner, log io.Writer) (*repor
 func streamClient() *http.Client {
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.DisableKeepAlives = true
-	return &http.Client{Transport: transport}
+	return &http.Client{Transport: transport, CheckRedirect: refuseRedirect}
 }
+
+// refuseRedirect keeps the token at the platform's origin, since Go sends it on to another port or scheme of the same host.
+func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

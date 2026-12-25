@@ -184,7 +184,7 @@ func (f *PushFollow) open(ctx context.Context) (io.ReadCloser, error) {
 		f.lastID, f.lastFull = "", time.Time{}
 	}
 	reason, _ := io.ReadAll(io.LimitReader(resp.Body, refusalLimit))
-	return nil, fmt.Errorf("the signal stream answered %d: %s", resp.StatusCode, strings.Join(strings.Fields(string(reason)), " "))
+	return nil, fmt.Errorf("the signal stream answered %d: %s", resp.StatusCode, oneLine(string(reason)))
 }
 
 func (f *PushFollow) apply(ctx context.Context, what, repository string) error {
@@ -259,6 +259,9 @@ func (s commitSignal) repository() (string, error) {
 	return landed.Repository, nil
 }
 
+// logf writes one line for each entry, so nothing a signal or an answer holds can pass for an entry of its own.
 func (f *PushFollow) logf(format string, args ...any) {
-	_, _ = fmt.Fprintf(f.Log, "push listener: "+format+"\n", args...)
+	_, _ = fmt.Fprintln(f.Log, "push listener:", oneLine(fmt.Sprintf(format, args...)))
 }
+
+func oneLine(text string) string { return strings.Join(strings.Fields(text), " ") }

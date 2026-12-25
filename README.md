@@ -12388,7 +12388,8 @@ labels, the labels that say how strict the cluster is with the pods in it, as
 describes. The second is `mitstack-disallow-privileged-pods`, a policy that
 Kyverno, the cluster's admission controller, holds each new pod to. It refuses a
 pod that runs privileged, shares its server's processes, memory or network, or
-adds a kernel right other than `NET_BIND_SERVICE`.
+adds a kernel right other than `NET_BIND_SERVICE`. The run also shows that Pod
+Security, the check Kubernetes itself makes, still refuses a pod beside them.
 
 The run reads from the commit it builds whether the rules are in it, and that
 decides which of two checks it makes. Both first wait until Argo CD reads every
@@ -12423,13 +12424,12 @@ On a commit with the rules, the run checks them:
    also asks for an ordinary label and for a pod that meets the rules, and both
    must be admitted. All four are dry runs, requests the API server judges and
    does not carry out.
-3. As the cluster's administrator, it asks for the pod `pod-security-restricted`,
-   the one that
-   [the node report tries](#how-the-report-tries-each-admission-rule) because it
-   breaks Pod Security and none of the kit's rules. This too is a dry run. Pod
-   Security must refuse it at its `restricted` level, for the missing
-   `allowPrivilegeEscalation: false`, and Kyverno must have no part in the
-   refusal.
+3. As the cluster's administrator, it asks in a dry run for the pod
+   `pod-security-restricted`, which
+   [the node report tries](#how-the-report-tries-each-admission-rule) too. That
+   pod breaks Pod Security and none of the kit's rules. The refusal must name
+   Pod Security's `restricted` level and the missing
+   `allowPrivilegeEscalation: false`, and must not name Kyverno.
 4. It deletes one of the app's pods, and a new one must start.
 5. The README's commands must print nothing, so each namespace holds the labels
    its repository states. The run prints each namespace's level.

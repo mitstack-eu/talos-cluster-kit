@@ -596,7 +596,7 @@ bash.
 
 `cmd/scratch-cluster/podsecurity_test.go` tests another check of the scratch
 run, the one its flag `-pod-security-rules` switches on. The README describes
-that check, and the two rules it proves, under
+that check, and what it proves of the two rules and of Pod Security, under
 [How you prove a component change on a scratch cluster](../README.md#how-you-prove-a-component-change-on-a-scratch-cluster).
 The tests run it against a small stand-in for the cluster's API, which refuses in
 the words the real rules use. They cover a cluster before and after the update

@@ -206,7 +206,8 @@ func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakes
 	three := []string{"fsn1", "hel1", "nbg1"}
 	set, beside := renderAutoscaler(t)
 	nodeReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
-		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n", EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev"}})
+		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n",
+		EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}})
 	require.NoError(t, err)
 	beside = append(beside, components.Manifest{Name: "mitstack-node-report", Bytes: nodeReport})
 	set, beside, err = set.OneActiveAcrossZones(three, three, beside, testutil.ToolsImage)

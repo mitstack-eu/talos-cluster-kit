@@ -12835,15 +12835,16 @@ The page uses the setting that
 The path `/page-by-pod` reaches the same instances without that setting, as an
 app that does not use it is reached. Every reading of the page from outside is
 taken both ways, once a second each. A line about the second way says "the page
-at its pods' addresses". One run thus shows what the setting saves. The check
-judges both ways by the same rules, so either of them can fail the run.
+at its pods' addresses". One run thus shows what the setting saves. For
+both ways, one failed read during the update fails the run. A failed read during
+an outage fails it only when the page is still silent as the outage ends.
 
 An update can be read whole only once, so the run makes sure of its readings
 before the kit's first call. It waits up to five minutes until every entrance has
-answered both ways and the API has answered, and then up to five more until a pod in each location had
-an answer from outside. When one had none, the run stops with exit status 1, and
-a later run can still read the whole update. It stops at the same point in two
-more cases:
+answered both ways and the API has answered. It then waits up to five more until
+a pod in each location had an answer from outside. When either wait runs out,
+the run stops with exit status 1, and a later run can still read the whole
+update. It stops at the same point in two more cases:
 
 - An earlier run already began this update, so its first part went unread.
 - No earlier run left a standing cluster under this label.

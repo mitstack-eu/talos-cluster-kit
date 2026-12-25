@@ -58,7 +58,7 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 		}
 	}
 	server.StartTLS()
-	f :=following(t, server)
+	f := following(t, server)
 	f.Silence = 200 * time.Millisecond
 
 	for range 2 {
@@ -69,8 +69,8 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 }
 
 func TestFollower_SendsItsTokenNowhereAStreamRedirectsTo(t *testing.T) {
-	redirected := func(_ http.ResponseWriter, r *http.Request) { t.Errorf("a request followed the redirect with %v", r.Header) }
-	elsewhere := httptest.NewServer(http.HandlerFunc(redirected))
+	followed := func(http.ResponseWriter, *http.Request) { t.Error("a request followed the redirect") }
+	elsewhere := httptest.NewServer(http.HandlerFunc(followed))
 	t.Cleanup(elsewhere.Close)
 	platform := httptest.NewTLSServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
 

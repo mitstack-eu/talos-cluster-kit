@@ -1907,7 +1907,9 @@ When the probe has stopped, nothing new is learned of any gateway:
 - The cluster's status names each gateway that is past its deadline or was
   powered back on, and that nothing reads serving. It says what a person can
   do: read the gateway's console log in Hetzner, and delete the server there if
-  it failed. The block then builds another at the same address.
+  it failed. The block then builds another at the same address. The status
+  names no gateway of a cluster built before each location had one, since
+  nothing could build another.
 
 The last start comes from Hetzner's list of the server's actions:
 
@@ -2299,7 +2301,7 @@ alone.
 
 Without a keeper, calls to the outside stay unanswered for roughly 10 to 20
 minutes after the loss, until the health check and the repair after it. No
-failover has measured that yet either. When the block's program runs on the
+failover has measured that yet. When the block's program runs on the
 cluster itself, a cluster without a keeper gets its way out back only once the
 lost gateway runs again or a person moves the route, as
 [the steps by hand](#how-you-move-the-default-route-by-hand) say. Web and API

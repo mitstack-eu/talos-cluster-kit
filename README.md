@@ -4125,9 +4125,9 @@ lists every Job.
 
 An API server looks for new policies once a second and enforces one from then
 on. Argo CD waits 2 seconds after the policy's wave, which covers that in
-normal running. Talos applies the file once, at install, and does not wait, so
-the account can then hold the right for up to about a second before the policy
-limits it.
+normal running. Talos applies the file once, at install, and does not wait. The
+account can then hold the right before the policy limits it, for about a second
+in normal running and longer on an overloaded API server.
 
 While that manifest is missing or not yet synced, the question answers no.
 Each run that finds an older release's Job without a TTL then prints that one
@@ -4988,9 +4988,10 @@ the one in `mitstack-telemetry`, and create none. A plane that runs the lease jo
 `mitstack-telemetry-lease-finished-jobs` lets the account list and patch Jobs
 in `mitstack-node`. Ahead of the Role, in file order and in an earlier sync
 wave, the ValidatingAdmissionPolicy `mitstack-lease-finished-job-ttl` limits
-that patch as the report's own policy limits the report's. Until the manifest
-lands, every run prints that one line, the job's older failed pods stay, and
-Argo CD shows the component missing.
+that patch as the report's own policy limits the report's. The same short gap
+before the limit works exists when Talos installs the cluster. Until the
+manifest lands, every run prints that one line, the job's older failed pods
+stay, and Argo CD shows the component missing.
 
 No account of the Collector holds a right on Secrets, and each copy reads the
 token from the Secret mounted as a file and sends it under the export's header.
@@ -6860,13 +6861,14 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 | The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the listener |
 
 Argo CD applies objects in numbered groups, called sync waves, and by default
-waits 2 seconds after one wave before it starts the next. The policy and its
-binding are in an earlier wave than the Role. Each API server of the cluster
-looks for new policies by itself, once a second, and enforces one from then on.
-In normal running, every API server therefore already enforces the policy when
-the account gets its right to patch. Nothing checks that before the Role
-lands, so an API server that lags more than those 2 seconds, as an overloaded
-one may, can let a wrong patch through until it has caught up.
+waits 2 seconds after one wave before it starts the next. The policy, with the
+binding that switches it on, is in an earlier wave than the Role. Each API
+server of the cluster looks for new policies by itself, once a second, and
+enforces one from then on. In normal running, every API server therefore already
+enforces the policy when the account gets its right to patch. Nothing checks
+that before the Role lands, so an API server that lags more than those 2
+seconds, as an overloaded one may, can let a wrong patch through until it has
+caught up.
 
 The stream names only commits that somebody reported to the platform. The Go
 module in `operator/robotcluster`, which builds and updates a cluster, reports

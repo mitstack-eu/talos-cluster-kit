@@ -638,9 +638,8 @@ func envVariable(t *testing.T, env any, namespace string) string {
 // delayBetweenSyncWaves in its controller/sync.go states.
 const argoCDWaveDelay = 2 * time.Second
 
-// syncWaves applies the named manifest of release wave by wave, each wave in file order, waits between two waves as
-// Argo CD does, and calls applied after each object. It leaves out the CiliumNetworkPolicy, whose type the bare API
-// server lacks.
+// syncWaves applies the named manifest of release wave by wave with Argo CD's wait between two waves, without the
+// CiliumNetworkPolicy, whose type the bare API server lacks, and calls applied after each object.
 func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, applied func(doc map[string]any)) {
 	t.Helper()
 	params := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes), "ConfigMap", "argocd-cmd-params-cm")

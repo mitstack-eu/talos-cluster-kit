@@ -2295,7 +2295,7 @@ share a Lease, a Kubernetes lock object, and the one that holds it acts.
 | `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
 | `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
 | `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
-| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.12/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
 | `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
 | `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
 | `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
@@ -2554,14 +2554,14 @@ both give. They leave out `SYS_MODULE` of the chart's defaults, since Talos
 lets no Kubernetes workload load a kernel module, and `SYSLOG`, which neither
 page lists. The lists from the chart's template and default are the chart's
 own.
-[The chart's values at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L347-L432)
+[The chart's values at v1.19.12](https://github.com/cilium/cilium/blob/v1.19.12/install/kubernetes/cilium/values.yaml#L347-L432)
 say what each capability is for, and
-[its envoy values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml#L2831-L2850)
+[its envoy values](https://github.com/cilium/cilium/blob/v1.19.12/install/kubernetes/cilium/values.yaml#L2831-L2850)
 do the same for envoy, Cilium's proxy on each node.
 
 The chart's `apply-sysctl-overwrites` init container, which added `SYS_ADMIN`,
 is off through `sysctlfix.enabled: false`. Its program,
-[`sysctlfix` at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/tools/sysctlfix/main.go),
+[`sysctlfix` at v1.19.12](https://github.com/cilium/cilium/blob/v1.19.12/tools/sysctlfix/main.go),
 only writes a file into `/etc/sysctl.d` and restarts the systemd unit that reads
 it. Talos
 [runs its own init instead of systemd](https://docs.siderolabs.com/talos/v1.14/learn-more/philosophy),
@@ -2576,7 +2576,7 @@ Envoy's list swaps the chart's `SYS_ADMIN` for `BPF`, which lets a process
 use the kernel's BPF calls without the rest of `SYS_ADMIN`. Envoy's starter is
 the wrapper that starts envoy, and the chart's comment says envoy itself runs
 with none of these capabilities. `main` in
-[the starter's source at the commit the chart pins](https://github.com/cilium/proxy/blob/00e749f11f69334c625e53fc1ce2fc6c7f34a51f/starter/main.cc#L112-L119)
+[the starter's source at the commit the chart pins](https://github.com/cilium/proxy/blob/be3ad306cce229ce1db92133f22896ce20ebaae8/starter/main.cc#L112-L119)
 exits unless the starter holds `NET_ADMIN` and either `SYS_ADMIN` or `BPF`.
 The chart's comment says `BPF` needs Linux 5.8 or newer, and
 [Talos v1.14.4's release note](https://github.com/siderolabs/talos/releases/tag/v1.14.4)
@@ -2599,9 +2599,9 @@ renders no `mount-bpf-fs`.
 
 With that setting the chart also drops envoy's own mount of `/sys/fs/bpf`.
 The agent hands envoy that path as its BPF root, as `BpfRoot` in
-[its listener configuration at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/envoy/xds_server.go#L1012).
+[its listener configuration at v1.19.12](https://github.com/cilium/cilium/blob/v1.19.12/pkg/envoy/xds_server.go#L1012).
 Envoy opens Cilium's connection-tracking and address maps under it, in
-[`bpf_metadata.cc` of the proxy the chart pins](https://github.com/cilium/proxy/blob/00e749f11f69334c625e53fc1ce2fc6c7f34a51f/cilium/bpf_metadata.cc#L264-L291).
+[`bpf_metadata.cc` of the proxy the chart pins](https://github.com/cilium/proxy/blob/be3ad306cce229ce1db92133f22896ce20ebaae8/cilium/bpf_metadata.cc#L263-L290).
 `envoy.extraHostPathMounts` in the values gives envoy the mount.
 
 Beyond capabilities, all three workloads run on the node's network. The
@@ -6922,7 +6922,7 @@ account's token for AWS credentials at STS, then asks ECR's API for a pull
 token. Cilium admits a call by name only after its DNS proxy saw the lookup
 that returned the address, so the lookups go through the proxy. In the middle
 of a Cilium `matchPattern`, a `*` matches characters other than a dot
-([Cilium's FQDN selector at v1.19.11](https://github.com/cilium/cilium/blob/v1.19.11/pkg/policy/api/fqdn.go#L42-L61)).
+([Cilium's FQDN selector at v1.19.12](https://github.com/cilium/cilium/blob/v1.19.12/pkg/policy/api/fqdn.go#L42-L61)).
 `sts.*.amazonaws.com` therefore admits a regional endpoint such as
 `sts.eu-central-1.amazonaws.com`, and admits no name with a further label.
 

@@ -27,10 +27,10 @@
 # from one pinned chart or file, each checked against a published sha256.
 set -euo pipefail
 
-readonly cilium_version=1.19.11
-readonly cilium_chart_sha256=2c716515157815c04e398f7c1bcc73140af014c2f7d028085aecc675b6ef95a9
+readonly cilium_version=1.19.12
+readonly cilium_chart_sha256=f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2
 readonly cilium_chart_url="https://helm.cilium.io/cilium-${cilium_version}.tgz"
-readonly cilium_crd_sha256=ae742b7ad66ddb4af752b6ae9787f2d3bc4597e3f29df80417967767f9bf2a79
+readonly cilium_crd_sha256=4bf19efd96e3ef35b31cbed9faa12e5fb7504790778df9500144f7b88210422e
 readonly cilium_crd_url="https://raw.githubusercontent.com/cilium/cilium/v${cilium_version}/pkg/k8s/apis/cilium.io/client/crds/v2/ciliumclusterwidenetworkpolicies.yaml"
 
 readonly argocd_chart_version=10.10.5

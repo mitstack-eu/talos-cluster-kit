@@ -460,4 +460,10 @@ func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgent
 
 	assert.Contains(t, obs.StatusDetail, "Istio's node agents", "what the cluster says it holds")
 	assert.Contains(t, obs.StatusDetail, "location nbg1 has no Ready worker, so one of the three instances of istiod waits for it", "why")
+
+	e.Full = orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e)).Name
+	progressAMinute(e)
+	full := e.Observe().StatusDetail
+	assert.Regexp(t, `^location nbg1 has no node for istio-system/istiod: the scheduler says `, full, "why, before anything else, once the location's worker has no room")
+	assert.Contains(t, full, "Istio's node agents", "what the cluster says it holds")
 }

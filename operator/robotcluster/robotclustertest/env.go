@@ -108,9 +108,10 @@ type Env struct {
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
 	// Instances names each component whose Deployments with one instance in each location later node reports read: the
-	// instance of a location with no Ready worker waits for a node, and Argo CD reads the component Progressing, or
-	// Degraded under PastDeadline.
+	// instance of a location with no Ready worker but Full, which has room for none, waits for a node, and Argo CD reads
+	// the component Progressing, or Degraded under PastDeadline.
 	Instances    []string
+	Full         string
 	PastDeadline bool
 	// Images is the image list of each later node report, which lists none while it is nil.
 	Images []map[string]any

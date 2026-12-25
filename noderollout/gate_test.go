@@ -403,6 +403,43 @@ func TestNamesWaiting_NamesEachComponentThatWaitsForTheLocation(t *testing.T) {
 	assert.Equal(t, "location nbg1 has no Ready worker, so one of the three instances of each of kyverno and reports waits for it; the instances in the other locations serve", sentence)
 }
 
+func TestNamesUnplaced_NamesThePartTheLocationAndTheSchedulersReasonOfEachInstanceNoNodeTakes(t *testing.T) {
+	const reason = `0/4 nodes are available: 1 Insufficient memory, 3 node(s) didn't match pod topology spread constraints.`
+	three := kyverno(false, "fsn1", "hel1", "nbg1")
+	unspread := []components.Manifest{{Name: "kyverno"}}
+	full := []string{hel1Node, `{"name": "w-nbg1", "zone": "nbg1", "ready": true}, ` + hel1Node, waiting, waiting + `, "schedulingMessage": "` + reason + `"`}
+	says := ` has no node for kyverno/background: the scheduler says "` + reason + `"`
+	for name, tc := range map[string]struct {
+		release []components.Manifest
+		edits   []string
+		want    string
+	}{
+		"the third of three, whose location's worker is full": {three, full, "location nbg1" + says},
+		"the second of two": {kyverno(false, "fsn1", "nbg1"), append([]string{`background-7d9f8c6b5-bbbbb`, `other-7d9f8c6b5-bbbbb`}, full...), "location nbg1" + says},
+		"one of a part whose instances elect the one that writes": {kyverno(true, "fsn1", "hel1", "nbg1"), full, "location nbg1" + says},
+		"one the release ties to no location":                     {unspread, full, "the cluster" + says},
+		"one of a cluster whose workers share a location":         {unspread, append([]string{`"zone": "hel1"`, `"zone": "fsn1"`}, full[2:]...), "location fsn1" + says},
+		"one a report from before it carried the reason lists": {three, full[:2],
+			"location nbg1 has no node for kyverno/background: the node report gives no reason of the scheduler's"},
+		"the agent of a node with no room for it": {unspread, append([]string{`"name": "background-7d9f8c6b5-ccccc", "ownerKind": "ReplicaSet"`, `"name": "background-ccccc", "ownerKind": "DaemonSet",
+			"placement": {"nodeSelectorTerms": [{"matchFields": [{"key": "metadata.name", "operator": "In", "values": ["w-nbg1"]}]}]}`, `"kind": "Deployment"`, `"kind": "DaemonSet"`}, full...), "location nbg1" + says},
+		"two parts the scheduler answers alike": {append(three, components.Manifest{Name: "reports", Spread: []components.ZoneSpread{{Namespace: "kyverno", Deployment: "reports", Zones: []string{"nbg1"}}}}),
+			append(full, afterPods, `}, {"namespace": "kyverno", "name": "reports-7d9f8c6b5-ccccc", "ownerKind": "ReplicaSet", `+waiting+`, "schedulingMessage": "`+reason+`"`+afterPods,
+				`{"name": "component-argocd"`, `{"name": "component-reports", "health": "Progressing", "sync": "Synced", "resources": [{"kind": "Deployment", "namespace": "kyverno", "name": "reports", `+rolling+`}]}, {"name": "component-argocd"`),
+			"location nbg1" + strings.Replace(says, "background", "background and kyverno/reports", 1)},
+		"none, since the location has no worker, which NamesWaiting says": {release: three},
+		"none, since the instance was placed and crashes": {release: three,
+			edits: []string{waiting, `"node": "w-hel1", "phase": "Running", "ready": false, "containers": [{"name": "main", "state": "waiting", "reason": "CrashLoopBackOff"}]`}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := noderollout.NamesUnplaced(tc.release, edited(t, tc.edits...))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestRecordedBaseline_RefusesARolloutWhoseJobRecordsNone(t *testing.T) {
 	for _, tc := range []struct{ name, rendered string }{
 		{"no Job", "apiVersion: v1\nkind: ServiceAccount\nmetadata:\n  name: a\n"},

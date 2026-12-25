@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"log"
 	"maps"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -371,6 +372,29 @@ func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWo
 			e.SettlePresent()
 		})
 	}
+}
+
+func TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoesOnOnceTheLocationGetsAnotherWorker(t *testing.T) {
+	t.Parallel()
+	e := lacksWorkerInNbg1(t)
+	e.Full = orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e)).Name
+	behindNodes(e)
+	nodes, workers := len(e.Earlier), e.ByRole(controlplane.RoleCloudWorker)
+
+	_, waits := e.Driven("upgrade")
+
+	require.NoError(t, waits.Err(), "the upgrade")
+	waiting := waits.Observed(robotcluster.ResourceCluster)
+	require.NotNil(t, waiting, "the last answer's observe of the cluster")
+	assert.Equal(t, contract.Unknown, waiting.State, "the cluster while an instance waits: %s", waiting.StatusDetail)
+	assert.Regexp(t, `^location nbg1 has no node for [^:]*kyverno/kyverno-background-controller\b[^:]*: the scheduler says "`+regexp.QuoteMeta(robotclustertest.NoFit)+`"; `,
+		waiting.StatusDetail, "the part, its location and the reason, before anything else")
+	assert.Len(t, e.Earlier, nodes, "the nodes on the earlier machine configuration, none of which changes while an instance waits")
+	assert.Equal(t, workers, e.ByRole(controlplane.RoleCloudWorker), "the workers, two of which run the instances that serve")
+
+	orderAsTheAutoscaler(e, e.Plane().Name("steady-nbg1"), workerImage(e))
+	e.SettlePresent()
+	assert.Empty(t, e.Earlier, "the nodes on the earlier machine configuration once the location has room")
 }
 
 func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {

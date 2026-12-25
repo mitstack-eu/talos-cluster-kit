@@ -128,6 +128,13 @@ func (m *meshNodes) comeBack(t *testing.T, nodes ...string) {
 	}
 }
 
+// offer has node offer memory and room for pods, as its kubelet reports what the node has.
+func (m *meshNodes) offer(t *testing.T, node, memory, pods string) {
+	t.Helper()
+	m.admin(t, nil, "patch", "node", node, "--subresource=status", "--type=merge", "-p",
+		string(jsonOf(t, map[string]any{"status": map[string]any{"allocatable": map[string]any{"memory": memory, "pods": pods}}})))
+}
+
 // applyIstiod applies istiod's Deployment, its service account and its disruption budget where the set renders one, as
 // the release renders them for a cluster whose workers sit in workerZones.
 func (m *meshNodes) applyIstiod(t *testing.T, workerZones ...string) {
@@ -358,6 +365,38 @@ func TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZo
 			t.FailNow()
 		}
 	}
+}
+
+func TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorkerHasRoomForWhichLeavesTheOtherTwoAlone(t *testing.T) {
+	m := startMeshNodes(t, nodeZones...)
+	all := spreadNodes{workers: []string{"worker-1", "worker-2", "worker-3"}, controlPlane: []string{"cp-1", "cp-2", "cp-3"}}
+	m.offer(t, "worker-3", "1Gi", "0")
+	two := m.applySpread(t, "fsn1", "nbg1")
+	withFewerThan := func(least int) []string {
+		serving := byDeployment(servingOn(m.pods(t, "--all-namespaces")), nil)
+		return slices.DeleteFunc(slices.Sorted(maps.Keys(two)), func(name string) bool { return len(serving[name]) >= least })
+	}
+	m.await(t, func() bool { return len(withFewerThan(2)) == 0 }, "two instances of each controller")
+
+	three := m.applySpread(t, nodeZones...)
+
+	// Its manifest stops every instance before it starts the next, at each release that changes it.
+	delete(two, "plugin-barman-cloud")
+	assert.Never(t, func() bool { return !assert.Empty(t, withFewerThan(1), "the controllers no instance of which serves") }, 30*time.Second, time.Second, "a controller stops serving while the release rolls out")
+	m.await(t, func() bool {
+		updatedReadyAll := string(m.admin(t, nil, "get", "deployments", "--all-namespaces", "-o",
+			`jsonpath={range .items[*]}{.metadata.name}={.status.updatedReplicas}/{.status.readyReplicas}/{.status.replicas} {end}`))
+		return !slices.ContainsFunc(slices.Collect(maps.Keys(three)), func(name string) bool {
+			return len(all.of(name)) == len(all.workers) && all.of(name)[0] == "worker-1" && !strings.Contains(" "+updatedReadyAll, " "+name+"=3/2/3 ")
+		})
+	}, "two instances of each controller on workers serving as the release states them, and the third waiting")
+	serving := servingOn(m.pods(t, "--all-namespaces"))
+	assert.Never(t, func() bool { return !maps.Equal(serving, servingOn(m.pods(t, "--all-namespaces"))) }, 20*time.Second, time.Second, "an instance that serves is replaced while the third waits")
+	assert.Contains(t, string(m.admin(t, nil, "get", "pods", "-n", istioSystem, "-o", `jsonpath={.items[*].status.conditions[?(@.reason=="Unschedulable")].message}`)),
+		"Insufficient memory", "why istiod's third instance waits, in the scheduler's words")
+
+	m.offer(t, "worker-3", "16Gi", "110")
+	m.await(t, func() bool { return m.serveApart(t, three, all, nil) }, "three instances of each controller, one per zone, once worker-3 has room")
 }
 
 func TestAPIServer_ARolloutOfHarborEndsWithOneInstanceOfEachPartInEachOfThreeZones(t *testing.T) {

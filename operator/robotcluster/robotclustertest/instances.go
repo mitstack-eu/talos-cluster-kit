@@ -11,8 +11,11 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
+// NoFit is what the scheduler says of each instance that waits for a node.
+const NoFit = "0/6 nodes are available: 1 Insufficient memory, 5 node(s) didn't match pod topology spread constraints."
+
 // playInstances adds to report each instance of e.Instances' Deployments that take one location each, Ready where the
-// report reads a Ready worker and waiting for a node elsewhere, and keeps the ones that wait for argoCD to read.
+// report reads a Ready worker with room and waiting for a node elsewhere, and keeps the ones that wait for argoCD to read.
 func (e *Env) playInstances(report map[string]any) {
 	e.waiting = map[string]bool{}
 	if len(e.Instances) == 0 {
@@ -26,7 +29,7 @@ func (e *Env) playInstances(report map[string]any) {
 	for _, node := range report["nodes"].([]map[string]any) {
 		if name := node["name"].(string); !slices.Contains(workers, name) {
 			node["taints"] = []map[string]any{{"key": components.ControlPlaneLabel, "effect": "NoSchedule"}}
-		} else if node["ready"] == true {
+		} else if node["ready"] == true && name != e.Full {
 			worker[node["zone"].(string)] = name
 		}
 	}
@@ -40,7 +43,7 @@ func (e *Env) playInstances(report map[string]any) {
 				pod["node"], pod["phase"], pod["ready"] = node, "Running", true
 				pod["containers"] = []any{map[string]any{"name": "main", "state": "running"}}
 			} else {
-				pod["node"], pod["phase"], pod["ready"], pod["unschedulable"] = nil, "Pending", false, true
+				pod["node"], pod["phase"], pod["ready"], pod["unschedulable"], pod["schedulingMessage"] = nil, "Pending", false, true, NoFit
 				e.waiting[objectKey(deployment)] = true
 			}
 			pods = append(pods, pod)

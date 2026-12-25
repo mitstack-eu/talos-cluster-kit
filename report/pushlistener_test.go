@@ -415,10 +415,11 @@ func TestPushFollow_RunOpensAStreamAfterEachThatEndsAndAtMostOneInEveryRetry(t *
 	f, _, log := pushFollower(t, &fakeArgo{}, opening(streaming()), opening(refused(http.StatusServiceUnavailable)),
 		opening(func(http.ResponseWriter, *http.Request) { stop() }))
 
+	started := time.Now()
 	assert.ErrorIs(t, f.Run(ctx, retry), context.Canceled)
 
 	require.Len(t, opened, 3)
-	assert.GreaterOrEqual(t, opened[2].Sub(opened[0]), 2*retry*9/10, "three streams, one of them refused")
+	assert.GreaterOrEqual(t, opened[2].Sub(started), 2*retry, "three streams, one of them refused")
 	assert.Contains(t, log.String(), "503")
 }
 

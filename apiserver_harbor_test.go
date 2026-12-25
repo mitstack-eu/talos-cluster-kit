@@ -104,7 +104,7 @@ func TestAPIServer_TheThirdInstanceOfEachPartOfHarborAndOfCoreDNSWaitsForALostZo
 			dns, err := components.CoreDNS(nodeZones)
 			require.NoError(t, err)
 			parts := m.applyParts(t, append(harborOverZones(t), testutil.Documents(t, dns[0].Bytes)...))
-			require.Len(t, parts, 6, "Harbor's five parts and CoreDNS")
+			require.Len(t, parts, 7, "Harbor's five parts, its Redis and CoreDNS")
 			m.await(t, func() bool {
 				return !slices.ContainsFunc(parts, func(p zonePart) bool { return !standsIn(m.podsOf(t, p), 3, "1", "2", "3") })
 			}, "one instance of each part in each zone")

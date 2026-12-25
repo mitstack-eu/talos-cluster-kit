@@ -214,7 +214,10 @@ func TestAPIServer_OnlyArgoCDsApplicationControllerAndTheClustersAdminWriteAName
 
 func (s *apiServer) creates(t *testing.T, namespace, account, pod string) (string, error) {
 	t.Helper()
-	return s.asIn(t, namespace, account, nil, sent(pod, "create --dry-run=server -f -")...)
+	cmd := s.asInCommand(t, namespace, account, []string{"-i"}, "kubectl", "create", "--dry-run=server", "-f", "-")
+	cmd.Stdin = strings.NewReader(pod)
+	out, err := cmd.CombinedOutput()
+	return string(out), err
 }
 
 func podDocument(name, namespace, fields, context, image string) string {

@@ -6829,7 +6829,8 @@ Argo CD's chart sets it to 120 seconds, plus up to 60 seconds that Argo CD adds
 at random, and `pushlistener_test.go` fails when a chart update changes either.
 
 The listener holds no secret. It mints a ten-minute token of its own service
-account for two audiences, the platform's origin and `cluster-signals`. Three
+account for two audiences, the platform's origin and `cluster-signals`. It sends
+that token to the platform's origin alone, so it follows no redirect. Three
 objects, all named `mitstack-push-listener`, keep the account to its one task:
 
 | Object | What it leaves the listener |

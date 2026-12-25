@@ -6870,21 +6870,25 @@ since the commit has landed and the timed read finds it.
 
 ### How a step asks for a node report at once
 
-An Update waits on a node report before it deletes a gateway, builds the next
-one or moves on. Reports leave the cluster every five minutes, so each such
-wait could last that long. A step that begins to wait therefore asks the
-cluster for a report, which arrives within about a minute. Every cluster built
-through `operator/robotcluster` does this from the release that carries it,
-with nothing to set. A block that drives `controlplane.Plane` itself has to set
-`Plane.AwaitReport` and commit what `Ask.Manifests` renders. Until it does, its
-steps wait for the five-minute report.
+An Update waits on a node report at three points of each gateway's replacement:
+before it deletes the gateway, before it builds the next one, and before it
+goes on once that one serves. Reports leave the cluster every five minutes, so
+each such wait could last that long. Each of these three steps therefore asks
+the cluster for a report as it begins to wait. That report is expected within
+about a minute, which the test harness shows and no live cluster has measured
+yet. The Update's other waits, such as those for a replaced node, a replaced
+Cloud worker and the end of a release, still take the five-minute report.
+
+Every cluster built through `operator/robotcluster` does this from the release
+that carries it, with nothing to set. A block that drives `controlplane.Plane`
+itself has to set `Plane.AwaitReport` and commit what `Ask.Manifests` renders.
+Until it does, its steps wait for the five-minute report.
 
 A step asks through `Plane.AwaitReport`, with the time its report must be newer
 than. It can name a gateway too, and then asks for a report made once that
 gateway serves. The module in `operator/robotcluster` gathers what the steps of
 one call ask for. It writes that as `report.AskFile`, one file in the cluster
-repository, in one commit as the call ends. Any later step that waits on a
-report asks the same way.
+repository, in one commit as the call ends.
 
 The file holds a pair of Jobs for each report asked for:
 

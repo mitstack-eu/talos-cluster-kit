@@ -358,14 +358,7 @@ func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
 
 // askAgain waits wait, or until ctx ends.
 func askAgain(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return askAgainOnReport(ctx, wait, nil, nil)
 }
 
 // keptSecrets mints the cluster's keys once and keeps them, so the run can sign its own admin kubeconfig.

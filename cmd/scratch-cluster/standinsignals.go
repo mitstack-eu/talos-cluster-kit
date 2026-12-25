@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,6 +24,12 @@ const (
 	maxCommitReport   = 4 << 10
 )
 
+// The platform refuses a commit report whose repository or commit has another form.
+var (
+	fullRepositoryName = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9]|-[A-Za-z0-9]){0,38}/[A-Za-z0-9._-]{1,100}$`)
+	fullCommitID       = regexp.MustCompile(`^[0-9a-f]{40}$`)
+)
+
 // landedSignal is a commit the run's kit reported, as the stream names it.
 type landedSignal struct {
 	id         int64
@@ -38,8 +45,8 @@ func (s *standIn) takeCommit(w http.ResponseWriter, r *http.Request) {
 	}
 	var landed landedSignal
 	err := json.NewDecoder(io.LimitReader(r.Body, maxCommitReport)).Decode(&landed)
-	if err != nil || landed.Repository == "" || landed.Commit == "" {
-		answer(w, http.StatusBadRequest, map[string]string{"error": "the commit report must be a JSON object with repository and commit"})
+	if err != nil || !fullRepositoryName.MatchString(landed.Repository) || !fullCommitID.MatchString(landed.Commit) {
+		answer(w, http.StatusBadRequest, map[string]string{"error": "the commit report must be a JSON object with repository as owner/name and commit as a full lowercase commit id"})
 		return
 	}
 	s.mu.Lock()

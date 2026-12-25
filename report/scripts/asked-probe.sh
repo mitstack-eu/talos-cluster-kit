@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs the outside probe for a step that waits on its result, at once or as soon as the gateway at ASK_GATEWAY answers,
 # then marks the ConfigMap the probe wrote, which has the node report run.
-# Usage: ASK_KEY=<key> ASK_VALUE=<value> ASK_UNTIL=<epoch seconds> MESH_PROBE_CONFIGMAP=<name> POD_NAMESPACE=<namespace> [ASK_GATEWAY=<address> GATEWAYS="<address>[=<https url>|@<host[:port]>] ..." GATEWAY_CA=<pem>] asked-probe.sh <the probe's command>
+# Usage: ASK_KEY=<key> ASK_VALUE=<value> ASK_UNTIL=<epoch seconds> MESH_PROBE_CONFIGMAP=<name> POD_NAMESPACE=<namespace> [ASK_GATEWAY=<address> GATEWAYS="<address>[@<host[:port]>] ..." GATEWAY_CA=<pem>] asked-probe.sh <the probe's command>
 # It exists because the probe's CronJob runs every five minutes, and a step would wait that long for its next result.
 set -euo pipefail
 
@@ -14,7 +14,6 @@ url_of() {
   for entry in ${GATEWAYS:-}; do
     case $entry in
       "$1") echo "https://$1" ;;
-      "$1="*) echo "https://${entry#*=https://}" ;;
       "$1@"*) echo "https://${entry#*@}" ;;
     esac
   done

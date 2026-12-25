@@ -143,8 +143,8 @@ func fetchNextReport(ctx context.Context, in inputs, after time.Time) (time.Time
 	return next.ReceivedAt, nil
 }
 
-// askAgainOnReport waits as askAgain does, and ends the wait early at a report from news, as the platform wakes a parked
-// job, saying when the stand-in received it.
+// askAgainOnReport waits wait, or until ctx ends or news hands over a report, as the platform wakes a parked job, and then
+// says when the stand-in received it; without news, the wait alone counts.
 func askAgainOnReport(ctx context.Context, wait time.Duration, news <-chan time.Time, logf func(format string, args ...any)) error {
 	timer := time.NewTimer(wait)
 	defer timer.Stop()

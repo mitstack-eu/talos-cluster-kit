@@ -50,6 +50,8 @@ type outageWorld struct {
 	servers   map[int64]*worldServer
 	entrances map[int64]*worldEntrance
 	route     string
+	// networkLabels are where the kit records what an upgrade asked it to replace.
+	networkLabels map[string]string
 	// apiAddress is the API load balancer's address on the network, and empty while it is off it.
 	apiAddress string
 	apiTargets []object
@@ -451,7 +453,7 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 		return
 	case "/v1/networks":
 		w.keepRoute()
-		list("networks", []any{object{"id": 4, "ip_range": "10.0.0.0/8", "routes": []any{object{"destination": "0.0.0.0/0", "gateway": w.route}}}})
+		list("networks", []any{object{"id": 4, "labels": w.networkLabels, "ip_range": "10.0.0.0/8", "routes": []any{object{"destination": "0.0.0.0/0", "gateway": w.route}}}})
 		return
 	case "/v1/actions":
 		var done []any

@@ -2856,6 +2856,25 @@ Four limits follow from this form:
 - Over two zones, the loss of the zone with two Harbor servers stops Harbor's
   Redis until that zone is back.
 
+The first release with three Harbor servers also stops Harbor for a while. The
+one Redis goes before the new servers run. On a cluster with workers in three
+locations, each instance of Harbor's database is replaced too, and the one that
+writes goes last. Until both are back, a pull or a push can fail and
+Harbor's pages can answer with an error. Pods that already run keep running.
+
+`smartShutdownTimeout` is 0 in `components/harbor/setup.yaml`, so a database
+instance that stops ends its connections at once. With the operator's default it
+refuses new ones for up to 180 seconds first, and Harbor's core cannot start
+meanwhile. An Update of one test cluster ran with that default:
+
+| What was read from outside | What it showed |
+|---|---|
+| Harbor's health page | Not healthy for about six and a half minutes |
+| The registry's address `/v2/`, twice a second without a login | 57 wrong answers, the longest row of them over 39 seconds |
+
+Nobody pulled an image with a login in that time, so how long pulls failed is
+not known. How long Harbor stops with the 0 is not measured yet either.
+
 Harbor's documentation asks for a
 [highly available Redis of your own](https://goharbor.io/docs/2.15.0/install-config/harbor-ha-helm/)
 and its chart supports [Sentinel](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md).
@@ -3444,7 +3463,9 @@ the first with `-ephemeral-containers` added. It matches only an update of
 `pods/ephemeralcontainers`, skips the same namespaces, and makes the same
 checks, so its refusal opens with the first policy's name. Like the first
 policy, it judges every container of the pod, so a pod that already holds a
-container breaking the rule takes no debug container at all.
+container breaking the rule takes no debug container at all. An app's pod that
+ran privileged before the cluster had the rule keeps running, for example, and
+`kubectl debug` on it is refused.
 
 Kyverno also checks existing objects again on a schedule, a pass it calls
 its background scan. The second policy turns that scan off. The API server
@@ -7624,7 +7645,8 @@ platform's origin. The platform sends one signal on that stream for each commit
 reported to it, naming the repository as `owner/name`. For each signal the
 listener does two things:
 
-1. It lists the Applications and picks each one that reads the named
+1. It lists the Applications, at most 100 at a time so that its memory limit
+   holds however many there are. It picks each one that reads the named
    repository, in any of the URL forms Argo CD's own GitHub webhook accepts.
 2. It sets the annotation `argocd.argoproj.io/refresh: normal` on those
    Applications. Argo CD then reads the repository, compares it with the
@@ -8409,7 +8431,7 @@ What that Update adds depends on the cluster:
 |---|---|---|
 | Ingress load balancers | One, as before | Three in place of one, so Hetzner bills two more of type `lb11`. [The section on the ingress load balancers](#how-a-running-cluster-gains-its-other-ingress-load-balancers) says how they open |
 | Instances of each part | One, as before | One in each location with a node the part may run on, up to three. [This table](#the-controllers-the-release-spreads) and [the one after it](#the-parts-of-which-one-instance-acts-at-a-time) name the parts |
-| Extra CPU and memory the parts request | 20m and 48 MiB | As in the next table |
+| Extra CPU and memory the parts request | 20m and 48 MiB, and what the Collector asks when the cluster ships its telemetry | As in the next table |
 
 The next table is for a cluster with three control-plane nodes. It counts the
 requests in the manifests this release renders, less those of the release
@@ -8423,6 +8445,13 @@ thousandths of a CPU core, written `m`, and in MiB of memory.
 | Workers in all three locations, and the cluster autoscaler | 1,445m | 3,944 MiB |
 | Workers in all three locations, hosting the platform with Harbor and telemetry | 1,460m | 4,048 MiB |
 
+A cluster that ships its telemetry asks for more, by its number of nodes. The
+Collector's cluster copy ran one instance in all, which asked for 50m and 128
+MiB. It now runs one on every node, and each asks for 25m and 128 MiB. That is
+50m and 384 MiB more on a cluster of four nodes, and 100m and 640 MiB more on
+one of six. The last row of the table already counts it for six nodes, and the
+other rows leave it out.
+
 The largest single request is that of istiod's third instance, 500m and 2,048
 MiB, which one node must have free. The autoscaler's three instances, the route
 keeper, the approver and the push listener run on the control-plane nodes, so
@@ -8432,8 +8461,9 @@ nothing, so they use more than the table says. The setting
 control-plane node, and nothing on a cluster that runs the autoscaler.
 
 This check prints, for each location, the node with the most room and whether
-istiod's instance fits there. It counts only nodes that istiod may run on. It
-needs `kubectl` pointed at the cluster, `jq`, and an account that may get and
+istiod's instance fits there. It counts only nodes that istiod may run on. On a
+cluster that ships its telemetry, it also names each node without room for the
+Collector. It needs `kubectl` pointed at the cluster, `jq`, and an account that may get and
 list nodes, pods and Deployments. It reads only, and changes nothing on the
 cluster:
 
@@ -8463,28 +8493,36 @@ cluster:
           | any($spec.tolerations[]?; (.key // $taint.key) == $taint.key and (.effect // $taint.effect) == $taint.effect
               and (.operator == "Exists" or (.value // "") == ($taint.value // ""))));
     def location: .metadata.labels["topology.kubernetes.io/zone"] // "no location";
-    [$nodes[0].items[] | select(.metadata.labels["mitstack.dev/burst"] == null)] | group_by(location)[]
-    | (.[0] | location) as $location
-    | [.[] | select(takes) | .metadata.name as $name | [$pods[0].items[] | select(.spec.nodeName == $name)] as $here
-        | ($here | map(.spec | asks) | total) as $taken
-        | {$name, cpu: ((.status.allocatable.cpu | millis) - $taken.cpu), memory: ((.status.allocatable.memory | mebibytes) - $taken.memory),
-           serves: any($here[]; .metadata.namespace == "istio-system" and (.metadata.labels // {} | contains($deployment.selector.matchLabels)))}
-        | .fits = (.cpu >= $needs.cpu and .memory >= $needs.memory)] as $free
-    | if $free == [] then "\($location): no Ready node here takes istiod" else
-        ($free | sort_by(.fits, .memory) | last) as $most
-        | "\($location): \($most.name) has \($most.cpu | floor)m CPU and \($most.memory | floor) MiB of memory free, and "
-          + if any($free[]; .serves) then "istiod already runs in this location"
-            else "istiod\u0027s \($needs.cpu)m and \($needs.memory) MiB \(if $most.fits then "fit" else "do not fit" end)" end
-      end'
+    def room: .metadata.name as $name | [$pods[0].items[] | select(.spec.nodeName == $name)] as $here
+      | ($here | map(.spec | asks) | total) as $taken
+      | {$name, $here, cpu: ((.status.allocatable.cpu | millis) - $taken.cpu), memory: ((.status.allocatable.memory | mebibytes) - $taken.memory)};
+    def fits($asked): .cpu >= $asked.cpu and .memory >= $asked.memory;
+    def runs($part): any(.here[]; .metadata.labels["app.kubernetes.io/name"] == $part);
+    ([$nodes[0].items[] | select(.metadata.labels["mitstack.dev/burst"] == null)] | group_by(location)[]
+      | (.[0] | location) as $location
+      | [.[] | select(takes) | room | .fits = fits($needs)
+          | .serves = any(.here[]; .metadata.namespace == "istio-system" and (.metadata.labels // {} | contains($deployment.selector.matchLabels)))] as $free
+      | if $free == [] then "\($location): no Ready node here takes istiod" else
+          ($free | sort_by(.fits, .memory) | last) as $most
+          | "\($location): \($most.name) has \($most.cpu | floor)m CPU and \($most.memory | floor) MiB of memory free, and "
+            + if any($free[]; .serves) then "istiod already runs in this location"
+              else "istiod\u0027s \($needs.cpu)m and \($needs.memory) MiB \(if $most.fits then "fit" else "do not fit" end)" end
+        end),
+    ({cpu: 25, memory: 128} as $collector | [$nodes[0].items[] | room] | sort_by(.name)
+      | select(any(.[]; runs("mitstack-telemetry-node")))[] | select((fits($collector) or runs("mitstack-telemetry-cluster")) | not)
+      | "\(.name): \(.cpu | floor)m CPU and \(.memory | floor) MiB of memory free, and the telemetry Collector\u0027s \($collector.cpu)m and \($collector.memory) MiB do not fit")'
 )
 ```
 
-It prints a line for each location, such as:
+It prints a line for each location. When the cluster ships its telemetry, a line
+follows for each node that has no room for the Collector's instance there, a
+control-plane node included:
 
 ```text
 fsn1: worker-1 has 3500m CPU and 14336 MiB of memory free, and istiod already runs in this location
 hel1: worker-3 has 3000m CPU and 15360 MiB of memory free, and istiod's 500m and 2048 MiB fit
 nbg1: worker-2 has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 2048 MiB do not fit
+worker-4: 10m CPU and 9216 MiB of memory free, and the telemetry Collector's 25m and 128 MiB do not fit
 ```
 
 | Line | What to do before the Update |
@@ -8493,6 +8531,7 @@ nbg1: worker-2 has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 
 | `do not fit` | Add a worker in that location or enlarge one |
 | `already runs in this location` | Nothing for istiod. The other parts may still need room here, so compare as for `fit` |
 | `no Ready node here takes istiod` | Nothing when the cluster has no workers there on purpose, since the release then runs fewer instances. Else see to the worker |
+| `the telemetry Collector's … do not fit` | Make room on that node, or enlarge it. The Collector has to run on each node, so another worker does not help |
 
 Without that room, the Update does not refuse. It replaces the gateways,
 commits the release and opens the new load balancers. Then it waits, for as long
@@ -8511,12 +8550,17 @@ To let a waiting Update go on, add a worker in the location the status names, or
 enlarge the one that is there. The scheduler then places the instance, and the
 Update goes on by itself.
 
+The Collector waits in the same way on a full node, and it stops no app there to
+make room. Until it runs, that node's instances of Argo CD's application
+controller, OpenBao, the egress guard and the databases send no metrics.
+
 These tests hold what this section says. None of it has been read on a live
 cluster yet:
 
 | Test | What it shows |
 |---|---|
-| `TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsks` | The check runs as an account that may only read, against a real API server |
+| `TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsksAndNamesEachNodeTooFullForTheCollector` | The check runs as an account that may only read, against a real API server |
+| `TestAPIServer_TheCollectorsClusterCopyWaitsForRoomOnAFullNodeAndLeavesTheAppThatFillsItRunning` | Kubernetes' own scheduler leaves the Collector's instance waiting on a full node, and the app there keeps running |
 | `TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorkerHasRoomForWhichLeavesTheOtherTwoAlone` | Kubernetes' own scheduler and controllers keep one instance of each part serving during the rollout, then leave the two alone until the third has room |
 | `TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoesOnOnceTheLocationGetsAnotherWorker` | On a simulated Hetzner, an Update waits, names the part, and goes on once the location gets another worker |
 
@@ -12645,6 +12689,13 @@ go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-l
 
 All three flags need `-every-location`, and a run takes one of them. Add
 `-harbor-on-disk` to all three runs to read Harbor during each outage too.
+
+With Harbor on, the reads during an update include an image pull every second.
+The run logs in with the account the cluster's own nodes pull with, asks for a
+token, and reads the manifest of the small image that Harbor's own hourly check
+keeps there. It prints each gap with its start and length and never the login,
+and a gap fails no run. Harbor has to serve that image before the update
+starts, or the run stops before the kit's first call.
 
 To update the cluster to a commit in between, add a run with `-update-readings`
 between the first two. It takes only the first reading of the list below, the

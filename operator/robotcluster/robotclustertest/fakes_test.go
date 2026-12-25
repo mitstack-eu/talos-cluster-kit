@@ -16,6 +16,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
@@ -201,6 +202,51 @@ func TestEnv_TheClusterReadsOnlyTheNewestReportsThePlatformKeepsOldestFirst(t *t
 		require.NoError(t, json.Unmarshal(r.Body, &body))
 		assert.Equal(t, i+10, body.Sent, "report %d the cluster reads", i)
 	}
+}
+
+func TestEnv_TheClusterReadsEachReportAsItIsNowWithTheArgoCDStateOfTheMoment(t *testing.T) {
+	e := robotclustertest.New(t, sub, cloudOnly)
+	e.Apps = map[string]robotclustertest.AppState{"cluster": {Health: "Healthy", Sync: "Synced"}}
+	e.SendReport(map[string]any{"sent": 1, "argocd": "what the report itself read"})
+	e.SendReport(map[string]any{"sent": 2})
+	read := func() []observe.NodeReport {
+		reports, err := e.Config.NodeReports(t.Context(), e.Desired(), sub)
+		require.NoError(t, err)
+		require.Len(t, reports, 2, "the reports the cluster reads")
+		return reports
+	}
+	want := func(sent int, health string) string {
+		return fmt.Sprintf(`{"argocd":{"applications":[{"health":%q,"name":"cluster","operation":{"message":null,"phase":"Succeeded"},"resources":[],"revision":"","sync":"Synced"}]},"sent":%d}`, health, sent)
+	}
+
+	first := read()
+	assert.Equal(t, []string{want(1, "Healthy"), want(2, "Healthy")}, []string{string(first[0].Body), string(first[1].Body)}, "the first read")
+
+	copy(first[0].Body, "changed by the caller")
+	again := read()
+	assert.Equal(t, []string{want(1, "Healthy"), want(2, "Healthy")}, []string{string(again[0].Body), string(again[1].Body)}, "a read after a caller changed what it read")
+
+	e.Apps["cluster"] = robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}
+	degraded := read()
+	assert.Equal(t, []string{want(1, "Degraded"), want(2, "Degraded")}, []string{string(degraded[0].Body), string(degraded[1].Body)}, "a read after Argo CD's state changed")
+
+	e.Reports[0].Body = json.RawMessage(`{"sent":3}`)
+	replaced := read()
+	assert.Equal(t, []string{want(3, "Degraded"), want(2, "Degraded")}, []string{string(replaced[0].Body), string(replaced[1].Body)}, "a read after a report's body changed")
+}
+
+func TestEnv_ReadingAnUnchangedReportAgainDecodesNone(t *testing.T) {
+	const fields = 5000
+	e := robotclustertest.New(t, sub, cloudOnly)
+	report := map[string]any{}
+	for i := range fields {
+		report[fmt.Sprint("field-", i)] = i
+	}
+	e.SendReport(report)
+
+	perRead := testing.AllocsPerRun(10, func() { _, _ = e.Config.NodeReports(t.Context(), e.Desired(), sub) })
+
+	assert.Less(t, perRead, float64(fields), "allocations of a read of one unchanged report of %d fields, where decoding it makes one or more for each", fields)
 }
 
 // Go keeps a parallel test until its parent ends, with every cleanup it registered, so a fake a cleanup reaches would

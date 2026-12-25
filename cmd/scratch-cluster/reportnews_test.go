@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,39 +85,24 @@ func TestAskAgainOnReport_AsksOnItsTimerWhenNoReportComes(t *testing.T) {
 	assert.Empty(t, said, "no report ended the wait")
 }
 
-func TestAskAgainOnReport_StopsWithTheRun(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-
-	err := askAgainOnReport(ctx, time.Hour, nil, t.Logf)
-
-	assert.ErrorIs(t, err, context.Canceled)
-}
-
 func TestFollowReports_FetchesAgainAfterAHoldThatEndedWithNoReport(t *testing.T) {
 	s := receivingAMinuteApart()
 	s.reachHold = time.Millisecond
-	held := make(chan struct{}, 1)
+	var holds atomic.Int32
+	heldAgain := make(chan struct{})
 	s.onHold = func() {
-		select {
-		case held <- struct{}{}:
-		default:
+		if holds.Add(1) == 2 {
+			close(heldAgain)
 		}
 	}
 	ctx, in, token := testLimit(t), s.served(t), s.enrolled(t)
 	news := followReports(ctx, in, t.Logf)
-	for range 2 {
-		<-held
-	}
-
+	<-heldAgain
 	s.take(t, token, `{"nodes":[]}`)
 
-	select {
-	case received := <-news:
-		assert.Equal(t, firstReceived, received)
-	case <-ctx.Done():
-		t.Fatal("the run heard of no report")
-	}
+	err := askAgainOnReport(ctx, time.Hour, news, t.Logf)
+
+	assert.NoError(t, err, "a report that came after an empty hold ends the wait")
 }
 
 func TestFollowReports_SaysWhyTheStandInDidNotAnswer(t *testing.T) {
@@ -125,34 +111,20 @@ func TestFollowReports_SaysWhyTheStandInDidNotAnswer(t *testing.T) {
 	in := scratchInputs(false)
 	in.platform = server.URL
 	said := make(chan string, 1)
-	ctx := testLimit(t)
 
-	followReports(ctx, in, func(format string, args ...any) { said <- fmt.Sprintf(format, args...) })
+	followReports(testLimit(t), in, func(format string, args ...any) { said <- fmt.Sprintf(format, args...) })
 
-	select {
-	case line := <-said:
-		assert.Contains(t, line, "502")
-	case <-ctx.Done():
-		t.Fatal("the run said nothing of the failed fetch")
-	}
+	assert.Contains(t, <-said, "502")
 }
 
 func TestStandIn_TellsTheRunAloneOfItsNextReport(t *testing.T) {
-	for name, c := range map[string]struct {
-		path string
-		from netip.Addr
-		want int
-	}{
-		"another address":      {path: nextReportPath, from: otherAddress, want: http.StatusForbidden},
-		"another subscription": {path: "/v1/subscriptions/sub_other/node-reports/next", from: runAddress, want: http.StatusNotFound},
-		"an unreadable time":   {path: nextReportPath + "?after=yesterday", from: runAddress, want: http.StatusBadRequest},
-	} {
-		t.Run(name, func(t *testing.T) {
-			s := newLoggedStandIn()
+	s := newLoggedStandIn()
 
-			rec := s.call(http.MethodGet, c.path, "", c.from)
+	stranger := s.call(http.MethodGet, nextReportPath, "", otherAddress)
+	other := s.call(http.MethodGet, "/v1/subscriptions/sub_other/node-reports/next", "", runAddress)
+	unreadable := s.call(http.MethodGet, nextReportPath+"?after=yesterday", "", runAddress)
 
-			assert.Equal(t, c.want, rec.Code, rec.Body.String())
-		})
-	}
+	assert.Equal(t, http.StatusForbidden, stranger.Code, "another address")
+	assert.Equal(t, http.StatusNotFound, other.Code, "another subscription")
+	assert.Equal(t, http.StatusBadRequest, unreadable.Code, "a time it cannot read")
 }

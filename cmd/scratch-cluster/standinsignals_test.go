@@ -3,6 +3,7 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -57,11 +58,9 @@ func (l *loggedStandIn) reportCommit(t *testing.T, repository string) int64 {
 	t.Helper()
 	rec := l.call(http.MethodPost, commitsPath, `{"repository":"`+repository+`","commit":"`+landedCommit+`"}`, l.run)
 	require.Equal(t, http.StatusAccepted, rec.Code, rec.Body.String())
-	var taken struct {
-		ID int64 `json:"id"`
-	}
+	var taken map[string]int64
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &taken))
-	return taken.ID
+	return taken["id"]
 }
 
 func TestStandInSignals_TheKitsListenerRefreshesTheApplicationThatReadsTheRepositoryOfACommitTheKitReports(t *testing.T) {
@@ -73,24 +72,15 @@ func TestStandInSignals_TheKitsListenerRefreshesTheApplicationThatReadsTheReposi
 		"release": {"https://github.com/scratch-owner/mit7286-cluster"}, "other": {"https://github.com/scratch-owner/another"}}}
 	listener := &report.PushFollow{Origin: origin, Subscription: "sub_mit7286", Cluster: cluster, Client: &http.Client{},
 		Silence: time.Minute, Log: io.Discard, Now: time.Now}
-	ended := make(chan error, 1)
-	go func() { ended <- listener.Step(ctx) }()
-	refreshed := func() []string {
-		select {
-		case names := <-cluster.refreshed:
-			return names
-		case err := <-ended:
-			t.Fatalf("the stream ended: %v", err)
-		case <-ctx.Done():
-			t.Fatal("the listener refreshed nothing")
-		}
-		return nil
-	}
-	require.Equal(t, []string{"other", "release"}, refreshed(), "a listener that knows no signal refreshes every Application")
+	go func() {
+		defer close(cluster.refreshed)
+		_ = listener.Step(ctx)
+	}()
+	require.Equal(t, []string{"other", "release"}, <-cluster.refreshed, "a listener that knows no signal refreshes every Application")
 
 	require.NoError(t, events.ReportCommit(scratchContext(ctx, in), "scratch-owner/mit7286-cluster", landedCommit))
 
-	assert.Equal(t, []string{"release"}, refreshed())
+	assert.Equal(t, []string{"release"}, <-cluster.refreshed)
 }
 
 func TestStandInSignals_ReplaysOnlyTheCommitsAfterTheLastSignalAStreamNamesAndEachOnce(t *testing.T) {
@@ -145,7 +135,6 @@ func TestStandInSignals_ARestartedStandInNumbersACommitAfterEachOneBeforeIt(t *t
 func TestStandInSignals_StreamsToTheListenersOwnTokenAlone(t *testing.T) {
 	s, key, _ := reachingStandIn(t, nil)
 	now := s.now()
-	otherCluster := newClusterKey(t, "cluster-key-1")
 	for name, c := range map[string]struct {
 		token, path, lastID string
 		want                int
@@ -153,17 +142,12 @@ func TestStandInSignals_StreamsToTheListenersOwnTokenAlone(t *testing.T) {
 		"no token":                            {want: http.StatusUnauthorized},
 		"the guard's account":                 {token: key.token(t, guardSubject, streamAudience, now), want: http.StatusUnauthorized},
 		"a token for the reach route":         {token: key.token(t, listenerSubject, reachAudience, now), want: http.StatusUnauthorized},
-		"another cluster's listener":          {token: otherCluster.token(t, listenerSubject, streamAudience, now), want: http.StatusUnauthorized},
+		"another cluster's listener":          {token: newClusterKey(t, "cluster-key-1").token(t, listenerSubject, streamAudience, now), want: http.StatusUnauthorized},
 		"another cluster's route":             {token: key.token(t, listenerSubject, streamAudience, now), path: "/v1/cluster-signals/sub_other", want: http.StatusNotFound},
 		"a last signal id which is no number": {token: key.token(t, listenerSubject, streamAudience, now), lastID: "latest", want: http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
-			path := signalsPath
-			if c.path != "" {
-				path = c.path
-			}
-
-			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req := httptest.NewRequest(http.MethodGet, cmp.Or(c.path, signalsPath), nil)
 			req.RemoteAddr = "203.0.113.9:41000"
 			req.Header.Set("Authorization", "Bearer "+c.token)
 			req.Header.Set("Last-Event-ID", c.lastID)

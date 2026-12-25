@@ -12958,8 +12958,9 @@ The path `/page-by-pod` reaches the same instances without that setting, as an
 app that does not use it is reached. Every reading of the page from outside is
 taken both ways, once a second each. A line about the second way says "the page
 at its pods' addresses". One run thus shows what the setting saves. For
-both ways, one failed read during the update fails the run. A failed read during
-an outage fails it only when the page is still silent as the outage ends.
+both ways, one failed read during the update fails the run, except with
+`-way-back-check`, which only counts it. A failed read during an outage fails
+the run only when the page is still silent as the outage ends.
 
 An update can be read whole only once, so the run makes sure of its readings
 before the kit's first call. It waits up to five minutes until every entrance has

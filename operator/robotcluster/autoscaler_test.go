@@ -167,7 +167,7 @@ func TestAutoscaler_AClusterWhoseMainLacksTheTokenFileReadsAsHoldingNoSealedKeyA
 	said := e.Observe().StatusDetail
 	e.EnsureOrWait("the subscribe that seals the token")
 
-	assert.Contains(t, said, "main holds no sealed Hetzner key for the autoscaler yet", "why the cluster is not present")
+	assert.Contains(t, said, "main holds no sealed Hetzner key yet", "why the cluster is not present")
 	assert.Contains(t, said, tokenFile, "the file the next subscribe writes")
 	assert.NotContains(t, said, "the Hetzner key changed", "no key was held to change")
 	token, ok := sealedToken(e)

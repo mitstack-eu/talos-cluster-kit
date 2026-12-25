@@ -37,6 +37,7 @@ inline mitstack-node-report report/report.yaml unrecorded
 inline mitstack-node-topology topology/topology.yaml bad4c0641779e1a91f2a9c7e368b912171453ad3af720076f2f75919f54d3593
 inline mitstack-cluster-tokens manifests/cluster-tokens.yaml c4a5401309feac66569c9bb02fdf52bb4b45046c8dec4a5363d5b5a364762d56
 inline mitstack-cluster-application manifests/cluster-application.yaml 92e6347d03420f2609f3238107104fd76828f5957855013641259c78928a2aa6
+mirror docker.io/bitnami/sealed-secrets-controller:0.40.0@sha256:b1ff382e9300dc9e74991f3177b18cafc06ce43b5c21349c86adbdd1d1c177d3
 mirror docker.io/istio/install-cni:1.32.1-distroless@sha256:ffe623c9d4742a4694fa248b03341f533ad9e038debe78e289213d1bcbe9cd3a
 mirror docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5
 mirror docker.io/istio/ztunnel:1.32.1-distroless@sha256:9a372db65e04b6c864673db960f43855c18556aa662f88011dd04a99af63749e

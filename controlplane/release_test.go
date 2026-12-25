@@ -966,7 +966,10 @@ func TestPlane_AnUpgradeReplacesOnceEachGatewayBuiltBeforeItPassedCallsOnToHetzn
 	assert.Equal(t, replaced, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after a second upgrade")
 }
 
-func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGatewayStand(t *testing.T) {
+// routeKeeping asks for the route keeper by its own setting.
+func routeKeeping(h *harness) { h.plane.RouteKeeper = true }
+
+func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheSettingOrTheAutoscalerAndASecondGatewayStand(t *testing.T) {
 	autoscaled := func(h *harness) { h.plane.Autoscaler = autoscaledPool() }
 	for _, tc := range []struct {
 		name string
@@ -975,10 +978,14 @@ func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheAutoscalersTokenAndASecondGa
 		says string
 	}{
 		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its release carries a route keeper, nodes "},
-		{"three locations without it", nil, false, "health checks guard its way out, nodes "},
+		{"three locations with the setting alone", []func(*harness){routeKeeping}, true, "its release carries a route keeper, nodes "},
+		{"three locations with both", []func(*harness){routeKeeping, autoscaled}, true, "its release carries a route keeper, nodes "},
+		{"three locations with neither", nil, false, "health checks guard its way out, nodes "},
+		{"three locations hosting the platform with neither", []func(*harness){hosting}, false, "health checks guard its way out, nodes "},
 		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
 			false, "health checks guard its way out, nodes "},
 		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "nodes "},
+		{"one location with the setting", []func(*harness){oneLocation, routeKeeping}, false, "nodes "},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, append([]func(*harness){withReports}, tc.opts...)...)

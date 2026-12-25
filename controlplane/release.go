@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
@@ -21,8 +22,9 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // spread over the plane's node locations, the controllers spread over the zones their pods may run in, Argo CD and
 // istiod kept off the control plane of a plane with workers of its own, every reader of each namespace's Secrets on
 // the control plane of a plane that isolates jobs, istiod's copies over the nodes it may run on, the Talos secrets
-// CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, and the Job
-// keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads.
+// CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, the Job keeping
+// a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads, and the
+// push listener, which a builder's user data has no room for.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -83,6 +85,10 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		return rollout.Release{}, err
 	}
 	own, autoscaler = beside[:len(own)], beside[len(own):]
+	listener, err := report.PushListenerManifests(p.reportInputs())
+	if err != nil {
+		return rollout.Release{}, err
+	}
 	telemetry, err := set.TelemetryCollector(p.Telemetry, p.Subscription)
 	if err != nil {
 		return rollout.Release{}, err
@@ -125,7 +131,8 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		return rollout.Release{}, err
 	}
 	carried, err := components.ServingWhileStopping(slices.Concat(set.Served, set.Inline, own, signatures, guardFlows, telemetry, coreDNS,
-		escrow, snapshots, openBaoSetup, serviceProbe, harbor, autoscaler, routeKeeper))
+		escrow, snapshots, openBaoSetup, serviceProbe, harbor, autoscaler, routeKeeper,
+		[]components.Manifest{{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: listener}}))
 	if err != nil {
 		return rollout.Release{}, err
 	}

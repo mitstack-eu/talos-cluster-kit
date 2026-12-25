@@ -76,8 +76,7 @@ func grow(e *robotclustertest.Env, waiting int) []controlplane.Server {
 		}
 	}
 	require.NotEmpty(e.T, grown, "the subscribe created no worker for %d waiting pods", waiting)
-	_, settled := e.Driven("subscribe")
-	require.False(e.T, settled.Pending, "the cluster did not settle once the pool grew: %s", settled.Detail)
+	e.Settled("subscribe")
 	return grown
 }
 

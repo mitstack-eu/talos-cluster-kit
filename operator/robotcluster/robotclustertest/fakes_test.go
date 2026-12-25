@@ -69,11 +69,11 @@ func TestGitHub_RecordsEachCommitWithWhatItWroteTheContentItWroteWhatItTookOutAn
 	notes := 0
 	e.GitHub.OnCommit = func() []string { notes++; return []string{"note", string(rune('0' + notes))} }
 
-	_, err := github(e).CommitChanges(t.Context(), e.Repo(), e.GitHub.Head(e.Repo()), "the change",
+	sha, err := github(e).CommitChanges(t.Context(), e.Repo(), e.GitHub.Head(e.Repo()), "the change",
 		map[string]*string{"a.yaml": text("a: 2\n"), "b.yaml": nil, "c.yaml": text("c: 1\n")})
 
 	require.NoError(t, err, "the commit")
-	assert.Equal(t, []robotclustertest.Commit{{Message: "the change", Written: []string{"a.yaml", "c.yaml"}, TakenOut: []string{"b.yaml"},
+	assert.Equal(t, []robotclustertest.Commit{{Message: "the change", SHA: sha, Written: []string{"a.yaml", "c.yaml"}, TakenOut: []string{"b.yaml"},
 		Content: map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, Noted: []string{"note", "1"}}}, e.GitHub.Commits(e.Repo()))
 	assert.Equal(t, [][]string{{"a.yaml", "b.yaml", "c.yaml"}}, e.GitHub.Landed(e.Repo()), "the paths the commit changed")
 	assert.Equal(t, map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, e.GitHub.RepoFiles(e.Repo()), "main after the commit")

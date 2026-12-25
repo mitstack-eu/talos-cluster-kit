@@ -21,6 +21,7 @@
 # component's command line from Talos's process list for the security scan's kube-bench, and worker-image, which renders
 # a Cloud pool's worker builder from a control-plane node's keys and orders it, so it takes the control plane's packages,
 # and route-keeper, which moves the cluster's default route off a lost gateway from inside the cluster,
+# and push-listener, which has Argo CD read a repository as soon as the platform tells of a commit to it,
 # and egress-report, which maps each block's copies to their account for the node report and writes the egress guard's
 # policy, deny list and token. egress-report is a module of its own, since it decides by block-kit's names and rules and
 # the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it. The stage builds
@@ -65,6 +66,8 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /work
 COPY routekeeper/ routekeeper/
 COPY cmd/route-keeper/ cmd/route-keeper/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /route-keeper ./cmd/route-keeper
+COPY cmd/push-listener/ cmd/push-listener/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /push-listener ./cmd/push-listener
 COPY cmd/egress-report/ cmd/egress-report/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/egress-report -trimpath -ldflags="-s -w" -o /egress-report .
 RUN find components -name "*.go" -delete
@@ -127,6 +130,7 @@ COPY --from=machine-config /package-cache /usr/local/bin/package-cache
 COPY --from=machine-config /process-list /usr/local/bin/process-list
 COPY --from=machine-config /worker-image /usr/local/bin/worker-image
 COPY --from=machine-config /route-keeper /usr/local/bin/route-keeper
+COPY --from=machine-config /push-listener /usr/local/bin/push-listener
 COPY --from=machine-config /egress-report /usr/local/bin/egress-report
 COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease
 COPY --from=harbor-engine --chmod=0755 /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor

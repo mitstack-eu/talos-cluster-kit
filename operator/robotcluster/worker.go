@@ -23,7 +23,6 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotworker"
@@ -729,7 +728,7 @@ func (c convergence) imageServerJobStep(ctx context.Context, network controlplan
 	}
 	message := fmt.Sprintf("Order the image server of dedicated server %d's worker", c.req.params.robotServer)
 	return controlplane.Step{What: "commit Job " + name + ", which orders the worker's image server, to " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
-		if _, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), head, message+"\n\n"+observe.GitHubSubscriptionTrailer(gh.SubscriptionID()), changes); err != nil {
+		if err := gh.commit(ctx, head, message, changes); err != nil {
 			return fmt.Errorf("committing the image server Job to %s: %w", gh.Repo.FullName(), err)
 		}
 		return nil
@@ -769,10 +768,8 @@ func (c convergence) takeOutImageServerJobs(ctx context.Context, ended string) (
 	if len(changes) == 0 {
 		return controlplane.Step{}, false, nil
 	}
-	message := "Take out the image server Job of the " + ended + " worker\n\n" + observe.GitHubSubscriptionTrailer(gh.SubscriptionID())
 	return controlplane.Step{What: "take out the image server Job of the " + ended + " worker from " + gh.Repo.FullName(), Run: func(ctx context.Context) error {
-		_, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), head, message, changes)
-		return err
+		return gh.commit(ctx, head, "Take out the image server Job of the "+ended+" worker", changes)
 	}}, true, nil
 }
 

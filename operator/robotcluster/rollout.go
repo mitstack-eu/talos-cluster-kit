@@ -14,7 +14,6 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
@@ -424,8 +423,7 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 			changes[path] = nil
 		}
 	}
-	message := "Carry this release's component set to the cluster\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
-	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), c.head, message, changes); err != nil {
+	if err := g.commit(ctx, c.head, "Carry this release's component set to the cluster", changes); err != nil {
 		return fmt.Errorf("committing the release's component set to %s: %w", g.Repo.FullName(), err)
 	}
 	return nil

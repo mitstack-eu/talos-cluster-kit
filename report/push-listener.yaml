@@ -1,0 +1,197 @@
+# The push listener: one pod that holds a stream to the platform open and has Argo CD read a repository as soon as a
+# commit to it is named there. Its account may read the Applications and patch one, and the policy below, which syncs a
+# wave before that right, leaves of a patch only the annotation that asks Argo CD for a normal refresh. It opens every
+# connection itself, so its network policy admits nothing in and three destinations out. It mints its own ten-minute
+# token and holds no Secret.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [argoproj.io]
+        apiVersions: ["*"]
+        operations: [UPDATE]
+        resources: [applications]
+  matchConditions:
+    - name: the-push-listener
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Namespace }}:{{ .Name }}'
+  validations:
+    - expression: object.metadata.?annotations[?'{{ .Refresh }}'] == optional.of('normal')
+      message: the push listener asks for a normal refresh alone
+    - expression: >-
+        object.?spec == oldObject.?spec && object.?status == oldObject.?status && object.?operation == oldObject.?operation
+        && object.metadata.?labels == oldObject.metadata.?labels && object.metadata.?finalizers == oldObject.metadata.?finalizers
+        && object.metadata.?ownerReferences == oldObject.metadata.?ownerReferences
+        && object.metadata.?annotations.orValue({}).all(k, k == '{{ .Refresh }}'
+        || object.metadata.annotations[k] == oldObject.metadata.?annotations[?k].orValue(null))
+        && oldObject.metadata.?annotations.orValue({}).all(k, k in object.metadata.?annotations.orValue({}))
+        && oldObject.metadata.?managedFields.orValue([]).all(m, m.manager == '{{ .Name }}'
+        || m in object.metadata.?managedFields.orValue([]))
+        && object.metadata.?managedFields.orValue([]).all(m, m in oldObject.metadata.?managedFields.orValue([])
+        || m.manager == '{{ .Name }}' && m.fieldsV1.all(k, k == 'f:metadata')
+        && m.fieldsV1['f:metadata'].all(k, k == 'f:annotations')
+        && m.fieldsV1['f:metadata']['f:annotations'].all(k, k in ['.', 'f:{{ .Refresh }}']))
+      message: the push listener changes nothing on an Application but its refresh annotation
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: {{ .Name }}
+  validationActions: [Deny]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  description: "The push listener looks names up through Cilium's DNS proxy, reaches the API server on its port and the platform on {{ .OriginPort }}, and nothing reaches it."
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/name: {{ .Name }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: "6443", protocol: TCP}]
+{{- if .OriginRange }}
+    - toCIDR: [{{ printf "%q" .OriginRange }}]
+{{- else }}
+    - toFQDNs:
+        - matchName: {{ .OriginHost }}
+{{- end }}
+      toPorts:
+        - ports: [{port: "{{ .OriginPort }}", protocol: TCP}]
+  ingress:
+    - fromEndpoints: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [{{ .Name }}]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ .Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .ArgoCD }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [get, list, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .ArgoCD }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ .Namespace }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Name }}
+    spec:
+      serviceAccountName: {{ .Name }}
+      nodeSelector:
+        {{ .ControlPlaneLabel }}: ""
+      tolerations:
+        - key: {{ .ControlPlaneLabel }}
+          operator: Exists
+          effect: NoSchedule
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: push-listener
+          image: {{ .Image }}
+          command: [push-listener]
+          env:
+            - name: MITSTACK_PLATFORM_ORIGIN
+              value: {{ printf "%q" .Origin }}
+            - name: SUBSCRIPTION_ID
+              value: {{ printf "%q" .SubscriptionID }}
+            - name: HOME
+              value: /tmp
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir: {}

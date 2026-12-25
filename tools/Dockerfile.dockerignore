@@ -23,6 +23,7 @@
 !cmd/process-list/
 !cmd/worker-image/
 !cmd/route-keeper/
+!cmd/push-listener/
 !cmd/egress-report/
 !cmd/run-with-lease/
 !packagecache/

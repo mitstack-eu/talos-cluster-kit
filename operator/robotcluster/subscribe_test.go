@@ -307,10 +307,8 @@ func TestSubscribe_AWriteOutlivesARestartOfTheOperatorSinceItsHelperRunsIt(t *te
 	untilWrite(t, e)
 	e.Restart()
 
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle check after the restart")
-	require.False(t, settled.Pending, "the cluster did not settle after the restart: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Equal(t, 1, e.Installed(), "the writes, the one begun before the restart alone")
 	assert.Empty(t, e.Helpers(), "helpers standing once the write was taken")
@@ -332,10 +330,8 @@ func TestSubscribe_AWriteWhoseHelperNeverAnsweredIsRecordedLostAndWrittenFromThe
 	require.Equal(t, robotcluster.WorkerLost, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress once its mailbox expired empty")
 	assert.Empty(t, e.Helpers(), "helpers standing once the write was recorded lost")
 	assert.NotEmpty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a lost write keeps for the next")
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle check after the lost write")
-	require.False(t, settled.Pending, "the cluster did not settle after the lost write: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Equal(t, 1, e.Installed(), "the writes, the silent one having deposited nothing")
 	assert.Equal(t, 1, e.Reads(), "the hardware reads, which a lost write takes no second of")

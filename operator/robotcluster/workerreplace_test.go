@@ -37,8 +37,7 @@ func withCloudWorkers(t *testing.T, types, locations string, size int) *robotclu
 	t.Helper()
 	e := subscribedOnHel1(t, trackMembers)
 	withCloudPool(types, locations, size)(e)
-	_, grown := e.Driven("upgrade")
-	require.False(t, grown.Pending, "the upgrade that grows the Cloud pool did not settle: %s", grown.Detail)
+	e.SettledUpgrade()
 	require.Len(t, cloudWorkers(e), size, "the Cloud pool's workers")
 	return e
 }
@@ -157,12 +156,11 @@ func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacemen
 
 	e.Restart()
 	midway := e.Observe()
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	assert.Equal(t, contract.Unknown, midway.State, "the cluster while its Cloud worker fsn1-1 is off")
 	assert.Contains(t, midway.StatusDetail, "the Cloud worker fsn1-1 is under the replacement the upgrade asked for at ", "the replacement the observe names after the restart")
 	assert.Contains(t, midway.StatusDetail, "whose next step is to write "+removePath+" to the cluster repository", "the stage the observe names after the restart")
-	require.False(t, settled.Pending, "the replacement did not finish after the restart: %s", settled.Detail)
 	assert.NotEqual(t, old.ID, cloudWorker(e, "fsn1-1").ID, "the Cloud worker fsn1-1 after the replacement")
 	assert.Len(t, e.EventsWith("began replacing Cloud worker"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off Cloud worker"), 1, "the events of a power-off: %v", e.EventsSoFar())

@@ -109,6 +109,14 @@ func (p Plane) withHarborRegistry(set components.Set) (components.Set, error) {
 // clusterApplicationManifest names the cluster's own Application, through which every later release reaches it.
 const clusterApplicationManifest = "mitstack-cluster-application"
 
+// reportInputs is what the node report and the push listener render from, on a plane that holds its gateway CA.
+func (p Plane) reportInputs() report.Inputs {
+	return report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
+		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
+		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.SealsCloudToken(),
+		AutoscalerStatus: p.Autoscaler != nil, EgressGuard: p.egressGuard()}
+}
+
 // ownComponents renders the node report, the topology labeller, the cluster's credentials and the runner token of a plane
 // that asks for runners, with the data the cluster's own Application renders from. The report reads each gateway's
 // mirror under p.GatewayCA, so the plane must hold one. The labeller names poolWorkers beside the control-plane nodes,
@@ -117,10 +125,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 	if p.GatewayCA == nil {
 		return nil, nil, errors.New("the node report reads each gateway's mirror under the gateway CA, and the plane holds none")
 	}
-	reportManifests, err := report.Manifests(report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
-		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
-		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.SealsCloudToken(),
-		AutoscalerStatus: p.Autoscaler != nil, EgressGuard: p.egressGuard()})
+	reportManifests, err := report.Manifests(p.reportInputs())
 	if err != nil {
 		return nil, nil, err
 	}

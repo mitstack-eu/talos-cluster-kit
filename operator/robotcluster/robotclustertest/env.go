@@ -194,8 +194,9 @@ type Env struct {
 	// ArgoBehind holds Argo CD on what it last synced, as one that has not yet read main.
 	ArgoBehind bool
 
-	hooks *hooks
-	mu    sync.Mutex
+	hooks          *hooks
+	eventsCallback map[string]string
+	mu             sync.Mutex
 	// played holds each helper whose step PlayHelpers has run.
 	played   map[int64]bool
 	installs []InstallCall
@@ -1439,7 +1440,9 @@ func (gh *GitHub) serveGit(w http.ResponseWriter, r *http.Request, repo string) 
 	f.Config.Handler.ServeHTTP(rec, r)
 	if r.Method == http.MethodPatch && rec.Code == http.StatusOK {
 		gh.stamp(f.Head(), gh.now())
-		gh.landed(repo, commitOf(f.Message("main"), files, f.Main()))
+		moved := commitOf(f.Message("main"), files, f.Main())
+		moved.SHA = f.Head()
+		gh.landed(repo, moved)
 		maps.DeleteFunc(gh.files, func(path, _ string) bool { return strings.HasPrefix(path, repo+"/contents/") })
 		for path, content := range f.Main() {
 			gh.files[repo+"/contents/"+path] = content

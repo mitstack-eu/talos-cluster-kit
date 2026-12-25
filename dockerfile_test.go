@@ -53,17 +53,17 @@ func TestDockerfiles_EachImageTheKitBuildsNamesANonRootUserInItsLastStage(t *tes
 	}
 }
 
-// Each cache's pod runs package-cache, the worker image Job worker-image, the route keeper route-keeper, and the node
-// report and the egress guard's policy writer egress-report, by its name.
-func TestToolsDockerfile_BuildsPackageCacheWorkerImageRouteKeeperAndEgressReportInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
+// Each cache's pod runs package-cache, the worker image Job worker-image, the route keeper route-keeper, the push
+// listener push-listener, and the node report and the egress guard's policy writer egress-report, by its name.
+func TestToolsDockerfile_BuildsPackageCacheWorkerImageRouteKeeperPushListenerAndEgressReportInTheGoStageAndInstallsThemOnThePath(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 
-	for _, binary := range []string{"package-cache", "worker-image", "route-keeper"} {
+	for _, binary := range []string{"package-cache", "worker-image", "route-keeper", "push-listener"} {
 		assert.Regexp(t, `(?m)^RUN .*go build .*-o /`+binary+` \./cmd/`+binary+`$`, string(dockerfile), "the golang stage builds %s from the kit's source", binary)
 	}
 	assert.Regexp(t, `(?m)^RUN .*go build -C cmd/egress-report .*-o /egress-report \.$`, string(dockerfile), "the golang stage builds egress-report in its own module")
-	for _, binary := range []string{"package-cache", "worker-image", "route-keeper", "egress-report"} {
+	for _, binary := range []string{"package-cache", "worker-image", "route-keeper", "push-listener", "egress-report"} {
 		assert.Regexp(t, `(?m)^COPY --from=machine-config /`+binary+` /usr/local/bin/`+binary+`$`, string(dockerfile), "the image runs %s by its name", binary)
 	}
 }
@@ -134,7 +134,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 7, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, egress-report and run-with-lease")
+	assert.Equal(t, 8, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, push-listener, egress-report and run-with-lease")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

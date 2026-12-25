@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
@@ -149,7 +148,7 @@ func (g *githubAccess) commitRemoval(ctx context.Context, path string, content [
 		written := string(content)
 		changes[path], message = &written, write
 	}
-	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), head, message+"\n\n"+observe.GitHubSubscriptionTrailer(g.SubscriptionID()), changes); err != nil {
+	if err := g.commit(ctx, head, message, changes); err != nil {
 		return fmt.Errorf("committing %s to %s: %w", path, g.Repo.FullName(), err)
 	}
 	return nil

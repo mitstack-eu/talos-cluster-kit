@@ -176,3 +176,64 @@ func TestPlane_AnUpgradeThatReplacesEveryGatewayMovesTheRouteItselfWhileTheRoute
 		})
 	}
 }
+
+// withoutRoute runs once, between a delete of the default route and the add that follows it.
+type withoutRoute struct {
+	controlplane.API
+	run func()
+}
+
+func (w *withoutRoute) DeleteRoute(ctx context.Context, networkID int64, r controlplane.Route) error {
+	err := w.API.DeleteRoute(ctx, networkID, r)
+	if run := w.run; err == nil && run != nil {
+		w.run = nil
+		run()
+	}
+	return err
+}
+
+func TestPlane_AnUpgradeEndsWithARouteWhetherOrNotTheRouteKeeperSetsOneWhileTheUpgradeHasDeletedItsOwn(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		passes int
+		sets   bool
+	}{
+		{"the upgrade adds its route within two passes", 2, false},
+		{"the upgrade takes longer than three passes", 3, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := builtHarness(t, withReports, routeKeeping, func(h *harness) { h.servesAfter = 2 * time.Minute })
+			h.now = h.now.Add(h.servesAfter)
+			keeper, moves := keeperBeside(h)
+			passes := 0
+			keeper.Now = func() time.Time { return h.now.Add(time.Duration(passes) * time.Hour) }
+			gap := &withoutRoute{API: h.plane.API}
+			gap.run = func() {
+				require.Empty(t, h.network().Routes, "the routes between the upgrade's delete and its add")
+				for passes = 1; passes <= tc.passes; passes++ {
+					_, _ = keeper.Pass(t.Context())
+				}
+			}
+			h.plane.API = gap
+			h.plane.GatewayEgressPorts = []int{80}
+			old := h.gatewayIDs()
+			h.beginUpgrade()
+
+			var refused error
+			for calls := 0; gap.run != nil; calls++ {
+				require.Less(t, calls, 400, "no call moved the route")
+				refused = h.ensure()
+				h.now = h.now.Add(time.Minute)
+				h.cloud.Advance(h.buildTakes, h.imageTakes)
+			}
+			h.requireRouteOnARunningGateway()
+			h.drive("the upgrade", func() bool { return len(h.plane.Problems(t.Context(), h.read())) == 0 }, h.requireRouteOnARunningGateway)
+
+			assert.Equal(t, tc.sets, moves.Len() > 0, "what the keeper changed: %s", moves)
+			assert.Equal(t, tc.sets, refused != nil, "the call that found the keeper's route in place of its own: %v", refused)
+			for _, id := range h.gatewayIDs() {
+				assert.NotContains(t, old, id, "a gateway from before the upgrade")
+			}
+		})
+	}
+}

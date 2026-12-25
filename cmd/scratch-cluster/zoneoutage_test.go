@@ -110,9 +110,9 @@ func TestDescribeReads_NamesEachFailedSpanAndEachSlowAnswerWithItsTimeAndLength(
 	assert.Equal(t, 3, unanswered, "the failed reads")
 	assert.Equal(t, []string{
 		"the page: 6 reads, 3 unanswered, the slowest answer after 2.5s",
-		"the page went unanswered from 10:00:01 UTC until 10:00:03 UTC, for 2.0s and 2 reads: refused",
-		"the page answered slowly at 10:00:03 UTC, after 2.5s",
-		"the page went unanswered from 10:00:05 UTC and was still silent at the last read, for 0.0s and 1 reads: refused",
+		"the page went unanswered from 10:00:01.0 UTC until 10:00:03.0 UTC, for 2.0s and 2 reads: refused",
+		"the page answered slowly at 10:00:03.0 UTC, after 2.5s",
+		"the page went unanswered from 10:00:05.0 UTC and was still silent at the last read, for 0.0s and 1 reads: refused",
 	}, lines, "the lines")
 }
 
@@ -334,17 +334,23 @@ func TestZoneOutage_ProvesTheRouteKeeperOfAClusterThatRunsOneAndRepairsNothingFr
 }
 
 func TestZoneOutage_FailsARouteKeeperThatDoesNotMoveTheRoute(t *testing.T) {
-	for name, c := range map[string]struct{ quirk, fails string }{
-		"the route stays": {"the route keeper moves nothing",
+	const unsaid = "FAILED: the outbound route moved to 10.0.0.3 while fsn1 was off, and no route keeper's log says that it moved it"
+	const silent = "the route keepers say nothing of a move"
+	for name, c := range map[string]struct {
+		quirks []string
+		fails  string
+	}{
+		"the route moves, no keeper says it moved it, and the last look at the logs is cut short": {
+			[]string{silent, "the route keepers' logs are served once each"}, unsaid},
+		"the route stays": {[]string{"the route keeper moves nothing"},
 			"FAILED: the route keeper did not move the outbound route off 10.0.0.2 within 3s after fsn1 was switched off"},
-		"the route moves and no keeper says it moved it": {"the route keepers say nothing of a move",
-			"FAILED: the outbound route moved to 10.0.0.3 while fsn1 was off, and no route keeper's log says that it moved it"},
-		"the route moves and no keeper's log is served": {"the route keepers' logs are not served",
+		"the route moves and no keeper says it moved it": {[]string{silent}, unsaid},
+		"the route moves and no keeper's log is served": {[]string{"the route keepers' logs are not served"},
 			"NOT TAKEN: when the route keeper moved the outbound route while fsn1 was off: "},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			w := newOutageWorld(t, "a route keeper runs", c.quirk)
+			w := newOutageWorld(t, append(c.quirks, "a route keeper runs")...)
 			z := w.check(t)
 			z.times.readLimit = time.Second
 
@@ -701,8 +707,10 @@ func TestZoneOutageStart_ARunWithoutAnUpdatePassesOnlyAsAnOutageCheckOfAClusterT
 			"no Update to read, since the cluster already stands at " + commit, false},
 		"an outage check after a run that stopped within the Update": {outages, stopped, "an earlier run already began this Update", true},
 		"an outage check of a cluster no run left standing":          {outages, builtCommits{}, "no earlier run left a standing cluster", true},
-		"a run that reads an Update alone":                           {readings, stands, "the cluster already stands at " + commit, true},
-		"the way back":                                               {wayBack, stands, "the cluster already stands at " + commit, true},
+		"a run that reads what new settings do at the same commit": {readings, stands,
+			"the cluster already stands at " + commit + ", so what follows is what this run's settings change", false},
+		"a run that reads an Update after one that stopped within it": {readings, stopped, "an earlier run already began this Update", true},
+		"the way back": {wayBack, stands, "the cluster already stands at " + commit, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := newOutageWorld(t)
@@ -752,6 +760,130 @@ func TestUpdateReadings_JudgeTheReadsOfTheUpdateAndSwitchNothingOff(t *testing.T
 				assert.ErrorContains(t, err, c.says, "the run's end")
 			}
 			assert.NotContains(t, w.said(), "NOT TAKEN", "a reading the run was not asked for")
+		})
+	}
+}
+
+// outgoingLog is a reader's log with a call to the outside every 200 milliseconds from from to to, each unanswered that
+// began within gone.
+func outgoingLog(from, to time.Time, gone func(time.Time) bool) string {
+	var log strings.Builder
+	for at := from; !at.After(to); at = at.Add(200 * time.Millisecond) {
+		ended := "12 0 404"
+		if gone(at) {
+			ended = "900 28 timed out 000"
+		}
+		fmt.Fprintf(&log, "READ %d outbound %s\n", at.UnixMilli(), ended)
+	}
+	return log.String()
+}
+
+func TestUpdateReadings_NameEachGapInTheOutgoingCallsOfAPodInEachLocation(t *testing.T) {
+	stamp := func(at time.Time) string { return at.UTC().Format("15:04:05.0") + " UTC" }
+	for name, c := range map[string]struct {
+		// late is how long after the Update began each reader of nbg1 logged its first call.
+		late  time.Duration
+		quirk string
+		fails string
+	}{
+		"each reader calls throughout":               {},
+		"a second reader covers what the first lost": {quirk: "a second reader runs in nbg1", late: 10 * time.Second},
+		"no reader of a location calls throughout": {late: 10 * time.Second,
+			fails: "NOT TAKEN: outgoing calls from a pod in nbg1 during the Update: its first call began 10.0s after the Update did"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newOutageWorld(t, c.quirk)
+			if c.quirk != "" {
+				w.storePod(outageNamespace, "reader-second", "node-nbg1", "DaemonSet", outageReader, object{appLabel: outageReader})
+			}
+			z := w.check(t)
+			z.in.zoneOutage, z.in.updateReadings = false, true
+			require.NoError(t, z.start(t.Context(), builtCommits{Stands: "older"}))
+			began := z.updateBegan
+			first, second := began.Add(5*time.Second).Truncate(200*time.Millisecond), began.Add(20*time.Second).Truncate(200*time.Millisecond)
+			w.mu.Lock()
+			w.readerLog = func(pod string) string {
+				from := began.Truncate(200 * time.Millisecond)
+				if c.late > 0 && strings.HasSuffix(pod, "nbg1") {
+					from = began.Add(c.late)
+				}
+				return outgoingLog(from, began.Add(30*time.Second), func(at time.Time) bool {
+					return !at.Before(first) && at.Before(first.Add(600*time.Millisecond)) || at.Equal(second)
+				})
+			}
+			w.mu.Unlock()
+
+			err := z.end(t.Context(), nil)
+
+			for _, location := range []string{"fsn1", "hel1", "nbg1"} {
+				if location == "nbg1" && c.fails != "" {
+					continue
+				}
+				said := "during the Update, outgoing calls from a pod in " + location
+				assert.Contains(t, w.said(), said+" went unanswered from "+stamp(first)+" until "+stamp(first.Add(600*time.Millisecond))+", for 0.6s and 3 reads: ")
+				assert.Contains(t, w.said(), said+" went unanswered from "+stamp(second)+" until "+stamp(second.Add(200*time.Millisecond))+", for 0.2s and 1 reads: ")
+			}
+			if c.fails == "" {
+				assert.NoError(t, err, "a run whose only silence is that of outgoing calls; it said:\n%s", w.said())
+			} else {
+				assert.ErrorContains(t, err, c.fails, "the run's end")
+			}
+		})
+	}
+}
+
+func TestUpdateReadings_SayWhatEachRouteKeeperLoggedDuringTheUpdate(t *testing.T) {
+	for name, c := range map[string]struct {
+		quirks []string
+		says   []string
+		fails  string
+	}{
+		"no keeper runs": {nil, []string{"no route keeper runs at the end of the Update"}, ""},
+		"one finds no route for a moment": {[]string{"a route keeper runs", "a route keeper finds no route for a moment"}, []string{
+			"during the Update, the route keeper on node-fsn1 logged nothing, as it does while it finds no fault",
+			" UTC the route keeper on node-hel1 said: the network has no default route",
+			" UTC the route keeper on node-hel1 said: the default route's gateway 10.0.0.3 answers",
+		}, ""},
+		"their logs are not served": {[]string{"a route keeper runs", "the route keepers' logs are not served"}, nil,
+			"NOT TAKEN: what the route keeper on node-fsn1 did during the Update: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newOutageWorld(t, c.quirks...)
+			z := w.check(t)
+			z.times.readLimit = time.Second
+			z.in.zoneOutage, z.in.updateReadings = false, true
+			require.NoError(t, z.start(t.Context(), builtCommits{Stands: "older"}))
+
+			err := z.end(t.Context(), nil)
+
+			for _, reading := range c.says {
+				assert.Contains(t, w.said(), reading, "a reading")
+			}
+			assert.NotContains(t, w.said(), "an earlier fault", "what a keeper logged before the Update")
+			if c.fails == "" {
+				assert.NoError(t, err, "the run's end")
+			} else {
+				assert.ErrorContains(t, err, c.fails, "the run's end")
+			}
+		})
+	}
+}
+
+func TestZoneOutageStart_BeginsNoUpdateThatAPodInEachLocationCannotRead(t *testing.T) {
+	for quirk, says := range map[string]string{
+		"the readers log nothing":              "no outgoing call was answered from a pod in fsn1",
+		"an earlier run's reader never leaves": "this run's reader ran on 2 of 3 nodes",
+	} {
+		t.Run(quirk, func(t *testing.T) {
+			w := newOutageWorld(t, quirk)
+			z := w.check(t)
+			z.times.firstAnswer = time.Second
+
+			err := z.end(t.Context(), z.start(t.Context(), builtCommits{Stands: "older"}))
+
+			assert.ErrorContains(t, err, "NOT TAKEN: the reads during a whole Update: before the Update began, "+says, "the run's end")
 		})
 	}
 }
@@ -918,9 +1050,10 @@ func TestReadHarbor_PushesThroughAnEntranceThatIsOnAndForgivesADiskThatWentOff(t
 func TestReaderScript_LogsEachReadAsReaderReadsTakesIt(t *testing.T) {
 	z := newOutageWorld(t).check(t)
 	stubs := t.TempDir()
-	curl := "#!/bin/bash\ncase \"$*\" in *http://page/*) printf ' 200' ;; *readyz*) printf 'timed out' >&2; printf ' 000'; exit 28 ;; *) printf ' 404' ;; esac\n"
+	curl := "#!/bin/bash\ncase \"$*\" in *http://page/*) printf ' 200' ;; *readyz*) printf 'timed out' >&2; printf ' 000'; exit 28 ;; *\"--connect-timeout 0.9 --max-time 2\"*) printf ' 404' ;; *) printf ' 000'; exit 2 ;; esac\n"
 	require.NoError(t, os.WriteFile(filepath.Join(stubs, "curl"), []byte(curl), 0o700))
-	require.NoError(t, os.WriteFile(filepath.Join(stubs, "sleep"), []byte("#!/bin/bash\nkill $PPID\n"), 0o700))
+	slept := filepath.Join(stubs, "slept")
+	require.NoError(t, os.WriteFile(filepath.Join(stubs, "sleep"), []byte("#!/bin/bash\necho \"$1\" >> "+slept+"\nkill $PPID\n"), 0o700))
 	cmd := exec.CommandContext(t.Context(), "bash", "-c", z.readerScript())
 	cmd.Env = append(os.Environ(), "PATH="+stubs+":"+os.Getenv("PATH"))
 
@@ -934,6 +1067,9 @@ func TestReaderScript_LogsEachReadAsReaderReadsTakesIt(t *testing.T) {
 	assert.Equal(t, "28 timed out 000", reads[fromPodAPI][0].problem, "curl's exit and words")
 	require.Len(t, reads[fromPodOutbound], 1, "the reads of the outside in:\n%s", out)
 	assert.Empty(t, reads[fromPodOutbound][0].problem, "any answer of the outside proves the way there")
+	pauses, err := os.ReadFile(slept)
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"0.025", "0.2"}, strings.Fields(string(pauses)), "the seconds between two reads inside the cluster, and between two outgoing calls")
 }
 
 func TestReaderReads_LeavesOutLinesThatAreNoRead(t *testing.T) {

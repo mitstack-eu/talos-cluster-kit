@@ -84,6 +84,10 @@ type outageWorld struct {
 	repairs int
 	// kept is when the cluster's route keeper moved the outbound route.
 	kept time.Time
+	// keeperLogs is how often a route keeper's log was served.
+	keeperLogs int
+	// readerLog, when set, is what each reader logged, by its pod's name.
+	readerLog func(pod string) string
 }
 
 // keeperNotices is how long this world's route keeper takes to find the route's gateway gone.
@@ -625,6 +629,13 @@ func (w *outageWorld) react(path []string, o object) {
 			}
 		}
 		w.store("/api/v1/namespaces/"+namespace+"/pods/"+name, next)
+	case "daemonsets":
+		updated := len(controlplane.Locations)
+		if w.broken["an earlier run's reader never leaves"] {
+			updated--
+		}
+		next["status"] = object{"desiredNumberScheduled": len(controlplane.Locations), "updatedNumberScheduled": updated, "numberReady": updated}
+		w.store("/apis/apps/v1/namespaces/"+namespace+"/daemonsets/"+name, next)
 	case "certificates":
 		if !w.broken["no certificate is issued"] {
 			next["status"] = object{"conditions": readyIs(true)}
@@ -648,10 +659,22 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
 	case strings.HasPrefix(pod, components.RouteKeeperName):
 		w.mu.Lock()
+		served := w.keeperLogs
+		w.keeperLogs++
+		w.mu.Unlock()
+		if w.broken["the route keepers' logs are served once each"] && served >= len(controlplane.Locations)-1 {
+			<-r.Context().Done()
+			return
+		}
+		w.mu.Lock()
 		defer w.mu.Unlock()
 		if w.broken["the route keepers' logs are not served"] {
 			http.Error(rw, "the kubelet does not answer", http.StatusBadGateway)
 			return
+		}
+		if w.broken["a route keeper finds no route for a moment"] && strings.HasSuffix(pod, "-hel1") {
+			fmt.Fprintf(rw, "%s route-keeper: the network has no default route\n%s route-keeper: the default route's gateway 10.0.0.3 answers\n",
+				now.UTC().Format(time.RFC3339Nano), now.UTC().Format(time.RFC3339Nano))
 		}
 		fmt.Fprintf(rw, "%s route-keeper: moved the default route to 10.0.0.3, since an earlier fault\n", now.Add(-time.Hour).UTC().Format(time.RFC3339Nano))
 		if !w.kept.IsZero() && pod == components.RouteKeeperName+"-nbg1" && !w.broken["the route keepers say nothing of a move"] {
@@ -668,6 +691,8 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 		for i := range controlplane.Locations {
 			fmt.Fprintf(rw, "READ %d passes:10.0.0.%d 3 %s\nREAD %d reached:10.0.0.%d 3 %s\n", now.UnixMilli(), i+2, passes, now.UnixMilli(), i+2, reached)
 		}
+	case w.readerLog != nil:
+		fmt.Fprint(rw, w.readerLog(pod))
 	case !w.broken["the readers log nothing"]:
 		w.mu.Lock()
 		reached, kept := w.outsideReached(), w.kept
@@ -816,7 +841,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
-	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
+	z.times = outageTimes{every: 25 * time.Millisecond, outgoing: 200 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
 		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, apiOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second,
 		silence: worldSilence, repairMost: 2 * time.Second, keeperMost: 3 * time.Second, routeOutageMost: 10 * time.Second}

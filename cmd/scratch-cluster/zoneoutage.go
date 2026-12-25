@@ -250,7 +250,7 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 		err = nil
 	}
 	if err == nil && z.replacing != nil && z.a != nil {
-		z.followDrain(ctx)
+		z.followReplacement(ctx)
 	}
 	return err
 }
@@ -318,7 +318,7 @@ func (z *zoneOutage) updated(ctx context.Context) {
 	if z.updateEnded.IsZero() {
 		z.updateEnded = time.Now()
 	}
-	z.stopDrain()
+	z.stopFollowing()
 	if z.watched != nil {
 		z.watched.stop()
 		z.pull = nil

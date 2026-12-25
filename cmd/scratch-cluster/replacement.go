@@ -33,15 +33,19 @@ var workerName = regexp.MustCompile(`^` + robotcluster.MemberName("") + `[a-z0-9
 
 // workerReplacement is the one replacement a run asked the kit for.
 type workerReplacement struct {
-	Worker string    `json:"worker"`
-	Old    int64     `json:"old"`
-	Asked  time.Time `json:"asked"`
+	Worker string `json:"worker"`
+	// Node is the name of the worker's node, which its successor takes.
+	Node  string    `json:"node"`
+	Old   int64     `json:"old"`
+	Asked time.Time `json:"asked"`
 	// Starts is how many runs have worked on it.
 	Starts int `json:"starts"`
 	// Recorded is set once the network held the kit's own record of it, from when on no call names the worker again.
 	Recorded   bool      `json:"recorded"`
 	DrainBegan time.Time `json:"drainBegan"`
 	DrainEnded time.Time `json:"drainEnded"`
+	// Nodes are the kubelets that wrote to a Node object of that name, the old worker's first.
+	Nodes []kubeletSeen `json:"nodes"`
 }
 
 // replacing is the run's hold on a replacement, whose drain is read beside the calls to the kit.
@@ -51,7 +55,9 @@ type replacing struct {
 	// underWay is set when the run found the replacement begun already.
 	underWay bool
 	reported bool
-	endDrain func()
+	// said are the pods of the removal Job whose log the run printed.
+	said         map[string]bool
+	endFollowing func()
 }
 
 func checkReplaceFlag(in inputs) []string {
@@ -68,17 +74,23 @@ func checkReplaceFlag(in inputs) []string {
 
 func (z *zoneOutage) replacementFile() string { return filepath.Join(z.dir, replacementStateFile) }
 
+// workerServer is a worker's server, whose name is its node's.
+type workerServer struct {
+	id   int64
+	node string
+}
+
 // cloudWorkers are the cluster's Cloud workers' servers by the name an upgrade knows each worker by.
-func (z *zoneOutage) cloudWorkers(ctx context.Context) (map[string]int64, error) {
+func (z *zoneOutage) cloudWorkers(ctx context.Context) (map[string]workerServer, error) {
 	selector := clusterSelector(z.in) + "," + controlplane.KeyRole + "=" + string(pools.RoleCloudWorker)
 	servers, err := z.hc.Server.AllWithOpts(ctx, hcloud.ServerListOpts{ListOpts: hcloud.ListOpts{LabelSelector: selector}})
 	if err != nil {
 		return nil, fmt.Errorf("reading the cluster's Cloud workers: %w", err)
 	}
-	workers := map[string]int64{}
+	workers := map[string]workerServer{}
 	for _, s := range servers {
 		if z.in.label.ownsHetznerResource(s.Labels) {
-			workers[robotcluster.MemberName(s.Labels[pools.KeyMember])] = s.ID
+			workers[robotcluster.MemberName(s.Labels[pools.KeyMember])] = workerServer{id: s.ID, node: s.Name}
 		}
 	}
 	return workers, nil
@@ -122,13 +134,13 @@ func (z *zoneOutage) openReplacement(ctx context.Context, built builtCommits) er
 	case left.Worker == "" && !held:
 		return cannotRead(fmt.Sprintf("the cluster has no %s; it has %s", z.in.replace, strings.Join(slices.Sorted(maps.Keys(workers)), ", ")))
 	case left.Worker == "":
-		left = workerReplacement{Worker: z.in.replace, Old: server}
-	case left.Recorded && !recorded && server == left.Old:
+		left = workerReplacement{Worker: z.in.replace, Node: server.node, Old: server.id}
+	case left.Recorded && !recorded && server.id == left.Old:
 		return errors.Join(cannotRead(fmt.Sprintf("the kit withdrew the replacement of %s, which still runs on server %d; start the run again to ask for a new one",
 			left.Worker, left.Old)), os.Remove(z.replacementFile()))
 	}
 	left.Starts++
-	z.replacing = &replacing{workerReplacement: left, underWay: recorded || server != left.Old, endDrain: func() {}}
+	z.replacing = &replacing{workerReplacement: left, underWay: recorded || server.id != left.Old, said: map[string]bool{}, endFollowing: func() {}}
 	return nil
 }
 
@@ -152,7 +164,7 @@ func (z *zoneOutage) replace(ctx context.Context) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	r.Recorded = recorded || workers[r.Worker] != r.Old
+	r.Recorded = recorded || workers[r.Worker].id != r.Old
 	if r.Asked.IsZero() {
 		r.Asked = time.Now().UTC()
 	}
@@ -162,19 +174,31 @@ func (z *zoneOutage) replace(ctx context.Context) ([]string, error) {
 	return []string{r.Worker}, nil
 }
 
-// followDrain notes when the Job that drains the worker began and ended, since the kit takes the Job out afterwards.
-func (z *zoneOutage) followDrain(ctx context.Context) {
+// followReplacement notes when the Job that drains the worker began and ended, what the removal Job said and which
+// kubelet wrote to the Node object, since the kit takes both Jobs out afterwards and a kubelet writes over its heartbeat.
+func (z *zoneOutage) followReplacement(ctx context.Context) {
+	z.readNodeNow(ctx)
 	ctx, cancel := context.WithCancel(ctx)
-	done := make(chan struct{})
-	z.replacing.endDrain = func() {
+	var following sync.WaitGroup
+	z.replacing.endFollowing = func() {
 		cancel()
-		<-done
+		following.Wait()
 	}
-	job := drainJobPrefix + strings.TrimPrefix(z.in.replace, robotcluster.MemberName(""))
-	go func() {
-		defer close(done)
-		_ = z.follow(ctx, "/apis/batch/v1/namespaces/"+nodeconfig.TalosAPINamespace+"/jobs"+named(job), z.readDrain)
-	}()
+	following.Go(func() {
+		_ = z.follow(ctx, "/apis/batch/v1/namespaces/"+nodeconfig.TalosAPINamespace+"/jobs"+named(drainJobPrefix+z.replacing.key()), z.readDrain)
+	})
+	following.Go(func() { _ = z.follow(ctx, "/api/v1/nodes"+named(z.replacing.Node), z.readNode) })
+	following.Go(func() { z.followRemovals(ctx) })
+}
+
+// keepReplacement writes down what the run saw, once it has asked for the replacement; r.mu is held.
+func (z *zoneOutage) keepReplacement() {
+	if z.replacing.Asked.IsZero() {
+		return
+	}
+	if err := writeJSON(z.replacementFile(), z.replacing.workerReplacement); err != nil {
+		z.results.reading("keeping what the run saw of the replacement: %v", err)
+	}
 }
 
 func (z *zoneOutage) readDrain(job kubeObject) bool {
@@ -193,15 +217,13 @@ func (z *zoneOutage) readDrain(job kubeObject) bool {
 		r.DrainEnded = job.Status.CompletionTime
 		z.results.reading("the drain of %s ended at %s", r.Worker, utc(r.DrainEnded))
 	}
-	if err := writeJSON(z.replacementFile(), r.workerReplacement); err != nil {
-		z.results.reading("keeping the times of the drain: %v", err)
-	}
+	z.keepReplacement()
 	return !r.DrainEnded.IsZero()
 }
 
-func (z *zoneOutage) stopDrain() {
+func (z *zoneOutage) stopFollowing() {
 	if z.replacing != nil {
-		z.replacing.endDrain()
+		z.replacing.endFollowing()
 	}
 }
 
@@ -221,7 +243,8 @@ func (z *zoneOutage) replaced(ctx context.Context, a *access, stood bool) {
 		z.results.notTaken(what, err.Error())
 		return
 	}
-	switch server := workers[r.Worker]; server {
+	server := workers[r.Worker].id
+	switch server {
 	case 0:
 		z.results.failed("%s runs on no server, and ran on server %d", r.Worker, r.Old)
 	case r.Old:
@@ -244,6 +267,9 @@ func (z *zoneOutage) replaced(ctx context.Context, a *access, stood bool) {
 	z.results.reading("the whole replacement of %s took %s, from %s to %s%s", r.Worker, seconds(z.updateEnded.Sub(r.Asked)), utc(r.Asked), utc(z.updateEnded), over)
 	z.a = z.fresh(a)
 	defer func() { z.a = nil }()
+	if server != 0 && server != r.Old {
+		z.readSuccessor(ctx)
+	}
 	z.awaitSettled(ctx)
 	z.readSpread(ctx, "after the replacement", true)
 	r.reported = true

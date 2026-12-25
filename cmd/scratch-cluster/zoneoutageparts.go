@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/netip"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -394,15 +395,18 @@ type kubeCondition struct {
 	Type               string    `json:"type"`
 	Status             string    `json:"status"`
 	LastTransitionTime time.Time `json:"lastTransitionTime"`
+	LastHeartbeatTime  time.Time `json:"lastHeartbeatTime"`
 }
 
 // kubeObject holds the fields the check reads of a node, a pod, a Lease, a workload, a Secret and a Certificate.
 type kubeObject struct {
 	Metadata struct {
-		Name            string            `json:"name"`
-		Namespace       string            `json:"namespace"`
-		Labels          map[string]string `json:"labels"`
-		OwnerReferences []struct {
+		Name              string            `json:"name"`
+		Namespace         string            `json:"namespace"`
+		UID               string            `json:"uid"`
+		CreationTimestamp time.Time         `json:"creationTimestamp"`
+		Labels            map[string]string `json:"labels"`
+		OwnerReferences   []struct {
 			Kind       string `json:"kind"`
 			Name       string `json:"name"`
 			Controller bool   `json:"controller"`
@@ -877,13 +881,17 @@ func (o *outage) readRoute() {
 	}
 }
 
+var randomHolder = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
 // readLeaders times when each part whose active instance held its Lease in the location is active elsewhere.
 func (o *outage) readLeaders(ctx context.Context) {
 	waiting := map[string]string{}
 	for _, l := range o.before.leaderLeases(o.began) {
 		name := l.Metadata.Namespace + "/" + l.Metadata.Name
 		zone, found := o.before.holderZone(l.Spec.HolderIdentity)
-		if !found {
+		if !found && randomHolder.MatchString(l.Spec.HolderIdentity) {
+			o.z.results.reading("who holds the Lease %s cannot be told, since its holder %s is a random id", name, l.Spec.HolderIdentity)
+		} else if !found {
 			o.z.results.notTaken("where the Lease "+name+" is held", "its holder "+l.Spec.HolderIdentity+" names no pod or node")
 		} else if zone == o.location {
 			waiting[name] = l.Spec.HolderIdentity

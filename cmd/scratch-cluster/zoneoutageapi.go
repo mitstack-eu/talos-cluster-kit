@@ -24,6 +24,8 @@ const (
 	// unverified is curl's exit when a server answered under a certificate it does not trust, which proves the way there.
 	unverified        = "60"
 	sentinelContainer = "sentinel"
+	// networkWait is how long a pod goes on asking a gateway, longer than a new one was seen to wait for its network.
+	networkWait = time.Minute
 )
 
 // networkPlace is a load balancer's place on a network, which it gets back when it is attached again. Selectors name the
@@ -256,14 +258,27 @@ func (o *outage) readHeartbeats(ctx context.Context) {
 }
 
 // gatewayPortScript asks each gateway for Hetzner's API at the port it passes on, and, to tell a closed port from a pod
-// that reaches no gateway, for anything at its own web port. It sends no token, so an answer is a refusal by Hetzner.
+// that reaches no gateway, for anything at its own web port. It sends no token, so an answer is a refusal by Hetzner. It
+// goes on asking the first for a while, since a new pod may run some seconds before its network does.
 func (z *zoneOutage) gatewayPortScript(gateways []string) string {
 	script := z.askFunction()
 	for _, address := range gateways {
-		script += fmt.Sprintf("ask passes:%[1]s --connect-to %[2]s:443:%[1]s:%[3]d https://%[2]s/\nask reached:%[1]s https://%[1]s/\n",
-			address, passedHost, passedPort)
+		script += fmt.Sprintf("ask passes:%[1]s --retry 100 --retry-delay 1 --retry-all-errors --retry-max-time %[4]d "+
+			"--connect-to %[2]s:443:%[1]s:%[3]d https://%[2]s/\nask reached:%[1]s https://%[1]s/\n",
+			address, passedHost, passedPort, int(networkWait.Seconds()))
 	}
 	return script
+}
+
+// gatewaySaid is what a read of a gateway's port met: its last error, after how many tries.
+func gatewaySaid(r timedRead) string {
+	_, said, _ := strings.Cut(r.problem, " ")
+	tries := strings.Split(strings.TrimPrefix(said, "curl: "), " curl: ")
+	last := tries[len(tries)-1]
+	if len(tries) > 1 {
+		last = fmt.Sprintf("after %d tries, the last: %s", len(tries), last)
+	}
+	return "within " + seconds(r.took) + ": " + last
 }
 
 // readGatewayPorts asks each gateway outside the location that is off, from a pod in zone, to pass a call on to Hetzner's
@@ -312,9 +327,15 @@ func (z *zoneOutage) readGatewayPorts(ctx context.Context, name, zone, off, when
 		case passes[0].problem == "":
 			z.results.reading("the gateway %s passed a pod's call on to Hetzner's API %s, in %s", address, when, seconds(passes[0].took))
 		case reached[0].problem == "" || strings.HasPrefix(reached[0].problem, unverified+" "):
-			z.results.failed("the gateway %s did not pass a pod's call on to Hetzner's API %s: %s", address, when, passes[0].problem)
+			web := gatewaySaid(reached[0])
+			if reached[0].problem == "" {
+				web = "within " + seconds(reached[0].took)
+			}
+			z.results.failed("the gateway %s did not pass a pod's call on to Hetzner's API %s %s; its own web port answered %s",
+				address, when, gatewaySaid(passes[0]), web)
 		default:
-			z.results.notTaken(what("the gateway "+address), "the pod reached none of its ports: "+reached[0].problem)
+			z.results.notTaken(what("the gateway "+address), "the pod reached neither port, the one it passes on "+gatewaySaid(passes[0])+
+				", nor its own web port "+gatewaySaid(reached[0]))
 		}
 	}
 }

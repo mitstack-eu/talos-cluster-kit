@@ -347,6 +347,21 @@ func ContainerEnv(t *testing.T, container any) map[string]string {
 	return env
 }
 
+// NodeHolder is the server whose etcd member and Node object stand under a node's name, and when its kubelet last wrote.
+type NodeHolder struct {
+	Server int64
+	Heard  time.Time
+}
+
+// MemberID is the etcd member id a stand-in's node report gives the holder.
+func (h NodeHolder) MemberID() string { return fmt.Sprintf("%016x", h.Server) }
+
+// SparedBy is whether a removal Job run with env leaves the holder's member and Node object alone, as its script does when a holder that joined etcd is another member than the one env names, or its kubelet wrote after the report env names.
+func (h NodeHolder) SparedBy(env map[string]string, joined bool) bool {
+	reported, named := env["REPORTED_AT"]
+	return named && (h.Heard.UTC().Format(time.RFC3339) > reported || joined && env["MEMBER_ID"] != h.MemberID())
+}
+
 // kubeletReference matches each $ the kubelet reads in a container's command, with the (NAME) or the character after it.
 var kubeletReference = regexp.MustCompile(`(?s)\$(?:\([^)]*\)|.)`)
 

@@ -33,7 +33,7 @@ func TestHooks_ReportEachCommitTheyLandOnTheClusterRepositoryToThePlatformOnce(t
 		"a node's removal": etcd.IsRemovalPath, "a machine configuration rollout": noderollout.IsPath,
 		"a worker image": workerimage.IsPath, "an image server": workerimage.IsDedicatedPath,
 	} {
-		assert.GreaterOrEqual(t, len(commitsOf(e, isPath)), 2, "the commits that write and take out the Job of %s", step)
+		assert.GreaterOrEqual(t, len(e.CommitsOf(isPath)), 2, "the commits that write and take out the Job of %s", step)
 	}
 	assert.Equal(t, e.LandedReports(), reports())
 }

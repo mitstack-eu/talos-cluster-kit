@@ -1,6 +1,7 @@
 package etcd_test
 
 import (
+	"bytes"
 	"fmt"
 	"net/netip"
 	"os"
@@ -28,12 +29,12 @@ case "$*" in
 esac
 `
 
-// fakeKubectl lists the Node objects a restored etcd still holds, answers the read of one Node object with FAKE_NODE,
-// and prints what a raw deletion sends.
+// fakeKubectl lists the Node objects a restored etcd still holds, answers the read of one Node object with FAKE_NODE or
+// fails it when that says unreadable, and prints what a raw deletion sends.
 const fakeKubectl = `
 case "$*" in
   *"get nodes"*) cat "$FAKE_NODES" ;;
-  "get node "*) printf '%s' "${FAKE_NODE:-}" ;;
+  "get node "*) [ "$FAKE_NODE" != unreadable ] && printf '%s' "$FAKE_NODE" ;;
   "delete --raw"*) cat ;;
 esac
 `
@@ -41,12 +42,6 @@ esac
 func newTools(t *testing.T) *testutil.Tools {
 	t.Helper()
 	return testutil.NewTools(t, map[string]string{"talosctl": fakeTalosctl, "kubectl": fakeKubectl})
-}
-
-// removeMemberRun is the Job's container: its script and the environment the kubelet gives it.
-type removeMemberRun struct {
-	script string
-	env    map[string]any
 }
 
 // replacementBegan is when the lost node's replacement began, a minute before the node report it is judged by.
@@ -69,157 +64,103 @@ func etcdReport(lost string, unhealthy ...string) report.Read {
 	return report.Read{Body: []byte(`{"etcd":{"members":[` + strings.Join(members, ",") + `]}}`), At: replacementBegan.Add(time.Minute)}
 }
 
-// renderRemoveMember renders the removal of hostname's member while every other member reads healthy.
-func renderRemoveMember(t *testing.T, hostname string) ([]map[string]any, removeMemberRun) {
-	t.Helper()
-	return renderRemoveMemberOn(t, hostname, etcdReport(hostname))
+// unlisted is that report once the member of poc-talos4-cp3 is gone, with the member of poc-talos4-cp2 healthy or not.
+func unlisted(healthy bool) report.Read {
+	return report.Read{At: replacementBegan.Add(time.Minute), Body: fmt.Appendf(nil, `{"etcd":{"members":[{"id":"1","hostname":"poc-talos4-cp1","healthy":true},{"id":"2","hostname":"poc-talos4-cp2","healthy":%t}]}}`, healthy)}
 }
 
-func renderRemoveMemberOn(t *testing.T, hostname string, read report.Read) ([]map[string]any, removeMemberRun) {
+// renderRemoveMember is the removal's documents, with its Job's script and the environment the Job names.
+func renderRemoveMember(t *testing.T, hostname string, read report.Read) (docs []map[string]any, script string, env map[string]any) {
 	t.Helper()
-	rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: hostname, ToolsImage: testutil.ToolsImage,
-		Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
+	rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: hostname, ToolsImage: testutil.ToolsImage, Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
 	require.NoError(t, err)
-	docs := testutil.Documents(t, rendered)
+	docs, env = testutil.Documents(t, rendered), map[string]any{}
 	jobs := testutil.Kind(docs, "Job")
 	require.Len(t, jobs, 1)
 	container := testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0")
-	run := removeMemberRun{script: testutil.Field(t, container, "command", "2").(string), env: map[string]any{}}
 	for _, e := range testutil.Field(t, container, "env").([]any) {
 		entry := e.(map[string]any)
-		run.env[entry["name"].(string)] = entry["value"]
+		env[entry["name"].(string)] = entry["value"]
 	}
-	return docs, run
+	return docs, testutil.Field(t, container, "command", "2").(string), env
 }
 
 func TestRemoveMemberJob_RemovesTheReportedMemberThenTheNodeObjectItReadAndLeavesBothOfASuccessorAlone(t *testing.T) {
-	listing := func(ids ...string) report.Read {
-		read := etcdReport("poc-talos4-cp3")
-		for _, id := range ids {
-			read.Body = []byte(strings.ReplaceAll(string(read.Body), lostMember, id))
-		}
-		return read
-	}
-	unlisted := report.Read{At: replacementBegan.Add(time.Minute), Body: []byte(`{"etcd":{"members":[{"id":"1","hostname":"poc-talos4-cp1","healthy":true},{"id":"2","hostname":"poc-talos4-cp2","healthy":true}]}}`)}
+	listed, unlisted := etcdReport("poc-talos4-cp3"), unlisted(true)
+	other := report.Read{At: listed.At, Body: bytes.ReplaceAll(listed.Body, []byte(lostMember), []byte("0f0f0f0f0f0f0f0f"))}
 	const removeMember, deleteNode = "talosctl -n 10.0.0.6 etcd remove-member " + lostMember, "kubectl delete --raw /api/v1/nodes/poc-talos4-cp3 -f -"
-	both, leftAlone := []string{removeMember, deleteNode}, []string{}
-	const oldNode = "uid-1 2026-11-01T08:00:00Z 2026-11-08T08:59:00Z"
+	both, none := []string{removeMember, deleteNode}, []string{}
 	// Each node is its uid, its creation and its kubelet's last heartbeat, as the Job reads them. The report is of 09:01.
+	const oldNode = "uid-1 2026-11-01T08:00:00Z 2026-11-08T08:59:00Z"
 	for name, tc := range map[string]struct {
-		read    report.Read
-		node    string
-		members string
-		exit    string
-		calls   []string
+		read          report.Read
+		node, members string
+		fails         bool
+		calls         []string
 	}{
-		"the lost node's own member and Node object":                                 {listing(), oldNode, "members.txt", "0", both},
-		"a kubelet last heard from in the second of the report":                      {listing(), "uid-1 2026-11-01T08:00:00Z 2026-11-08T09:01:00Z", "members.txt", "0", both},
-		"a Node object with no heartbeat":                                            {listing(), "uid-1 2026-11-01T08:00:00Z ", "members.txt", "0", both},
-		"a Node object that is gone already":                                         {listing(), "", "members.txt", "0", []string{removeMember}},
-		"a member that is gone already":                                              {listing(), oldNode, "", "0", []string{deleteNode}},
-		"a report that no longer lists the member, which is gone":                    {unlisted, oldNode, "", "0", []string{deleteNode}},
-		"a member removal that fails, so the Node object stays":                      {listing(), oldNode, "members.txt", "1", []string{removeMember}},
-		"a successor that joined etcd and whose kubelet has not registered":          {listing("0f0f0f0f0f0f0f0f"), "", "members.txt", "0", leftAlone},
-		"a successor that joined etcd beside a Node object of the lost node":         {listing("0f0f0f0f0f0f0f0f"), oldNode, "members.txt", "0", leftAlone},
-		"a successor that joined etcd since a report that no longer listed it":       {unlisted, oldNode, "members.txt", "0", leftAlone},
-		"a successor whose kubelet registered and which has not joined etcd":         {listing(), "uid-2 2026-11-08T09:01:01Z ", "", "0", leftAlone},
-		"a successor whose kubelet took over the Node object of the lost node":       {listing(), "uid-1 2026-11-01T08:00:00Z 2026-11-08T09:01:01Z", "", "0", leftAlone},
-		"a successor that joined etcd and whose kubelet registered after the report": {listing("0f0f0f0f0f0f0f0f"), "uid-2 2026-11-08T09:05:00Z 2026-11-08T09:09:00Z", "members.txt", "0", leftAlone},
+		"the lost node's own member and Node object":                                 {listed, oldNode, "members.txt", false, both},
+		"a kubelet last heard from in the second of the report":                      {listed, "uid-1 2026-11-01T08:00:00Z 2026-11-08T09:01:00Z", "members.txt", false, both},
+		"a Node object with no heartbeat":                                            {listed, "uid-1 2026-11-01T08:00:00Z ", "members.txt", false, both},
+		"a Node object that is gone already":                                         {listed, "", "members.txt", false, []string{removeMember}},
+		"a member that is gone already":                                              {listed, oldNode, "no-members.txt", false, []string{deleteNode}},
+		"a report that no longer lists the member, which is gone":                    {unlisted, oldNode, "no-members.txt", false, []string{deleteNode}},
+		"a member removal that fails, so the Node object stays":                      {listed, oldNode, "members.txt", true, []string{removeMember}},
+		"a member list that cannot be read":                                          {listed, oldNode, "unreadable.txt", true, none},
+		"a Node object that cannot be read":                                          {listed, "unreadable", "members.txt", true, none},
+		"a successor that joined etcd and whose kubelet has not registered":          {other, "", "members.txt", false, none},
+		"a successor that joined etcd beside a Node object of the lost node":         {other, oldNode, "members.txt", false, none},
+		"a successor that joined etcd since a report that no longer listed it":       {unlisted, oldNode, "members.txt", false, none},
+		"a successor whose kubelet registered and which has not joined etcd":         {listed, "uid-2 2026-11-08T09:01:01Z ", "no-members.txt", false, none},
+		"a successor whose kubelet took over the Node object of the lost node":       {listed, "uid-1 2026-11-01T08:00:00Z 2026-11-08T09:01:01Z", "no-members.txt", false, none},
+		"a successor that joined etcd and whose kubelet registered after the report": {other, "uid-2 2026-11-08T09:05:00Z 2026-11-08T09:09:00Z", "members.txt", false, none},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, run := renderRemoveMemberOn(t, "poc-talos4-cp3", tc.read)
-			tools := newTools(t)
-			members := filepath.Join(t.TempDir(), "none.txt")
-			require.NoError(t, os.WriteFile(members, []byte("NODE ID HOSTNAME\n"), 0o600))
-			if tc.members != "" {
-				members = filepath.Join("testdata", tc.members)
-			}
-			env := []string{"HOST_IP=10.0.0.6", "NODE_NAME=poc-talos4-cp2", "FAKE_MEMBERS=" + members, "FAKE_REMOVE_EXIT=" + tc.exit, "FAKE_NODE=" + tc.node}
-			for name, value := range run.env {
-				if value != nil {
-					env = append(env, name+"="+fmt.Sprint(value))
-				}
+			_, script, named := renderRemoveMember(t, "poc-talos4-cp3", tc.read)
+			tools, exit := newTools(t), map[bool]string{false: "0", true: "1"}[tc.fails]
+			env := []string{"HOST_IP=10.0.0.6", "NODE_NAME=poc-talos4-cp2", "FAKE_MEMBERS=" + filepath.Join("testdata", tc.members), "FAKE_REMOVE_EXIT=" + exit, "FAKE_NODE=" + tc.node}
+			for _, name := range []string{"MEMBER_HOSTNAME", "MEMBER_ID", "REPORTED_AT"} {
+				env = append(env, name+"="+fmt.Sprint(named[name]))
 			}
 
-			out, err := testutil.RunBash(t, run.script, tools.Env(env...))
+			out, err := testutil.RunBash(t, script, tools.Env(env...))
 
-			assert.Equal(t, tc.exit != "0", err != nil, "the Job failed: %v\n%s", err, out)
+			assert.Equal(t, tc.fails, err != nil, "the Job failed: %v\n%s", err, out)
 			calls := slices.DeleteFunc(tools.Calls(t), func(call string) bool {
 				return strings.HasSuffix(call, " etcd members") || strings.HasPrefix(call, "kubectl get node ")
 			})
 			assert.Equal(t, tc.calls, calls, "what the Job changed:\n%s", out)
-			if slices.Contains(calls, deleteNode) {
-				assert.Contains(t, out, `"preconditions":{"uid":"uid-1"}`, "what the deletion of the Node object holds to")
-			}
+			assert.Equal(t, slices.Contains(calls, deleteNode), strings.Contains(out, `"preconditions":{"uid":"uid-1"}`), "the deletion of the Node object holds to the one read:\n%s", out)
 		})
 	}
 }
 
-func TestRemoveMemberJob_RendersNoRemovalOfAMemberTheReportListsWithoutItsID(t *testing.T) {
-	read := etcdReport("poc-talos4-cp3")
-	read.Body = []byte(strings.Replace(string(read.Body), `"id":"`+lostMember+`",`, "", 1))
-
-	rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "poc-talos4-cp3", ToolsImage: testutil.ToolsImage, Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
-
-	require.Error(t, err)
-	assert.Empty(t, rendered, "the removal Job rendered")
-	assert.Contains(t, err.Error(), "poc-talos4-cp3", "the member the error names")
-}
-
-func TestRemoveMemberJob_RendersNoRemovalWhileASecondEtcdMemberReadsUnhealthy(t *testing.T) {
-	read := etcdReport("poc-talos4-cp3", "poc-talos4-cp2")
-
-	rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "poc-talos4-cp3", ToolsImage: testutil.ToolsImage, Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
-
-	require.Error(t, err)
-	assert.Empty(t, rendered, "the removal Job rendered")
-	assert.Contains(t, err.Error(), "refused:redundancy-below-minimum")
-	assert.Contains(t, err.Error(), `"poc-talos4-cp2" read not serving at 2026-11-08T09:01:00Z`, "the refusal names the second unhealthy member")
-}
-
-func TestRemoveMemberJob_RendersTheRemovalOfANodeWhoseMemberIsGoneOnlyWhileEveryOtherMemberServes(t *testing.T) {
+func TestRemoveMemberJob_RendersNoRemovalTheReportDoesNotProveSafeAndSaysWhy(t *testing.T) {
+	const second = `refused:redundancy-below-minimum(.|\n)*"poc-talos4-cp2" read not serving at 2026-11-08T09:01:00Z`
+	listed := etcdReport("poc-talos4-cp3")
 	for name, tc := range map[string]struct {
-		secondHealthy bool
-		refusal       string
+		read report.Read
+		want string
 	}{
-		"both other members read healthy":  {true, ""},
-		"one other member reads unhealthy": {false, `"poc-talos4-cp2" read not serving at 2026-11-08T09:01:00Z`},
+		"a report read before the replacement began":           {report.Read{At: replacementBegan.Add(-time.Minute), Body: listed.Body}, "before the step began"},
+		"a member the report lists without its id":             {report.Read{At: listed.At, Body: bytes.Replace(listed.Body, []byte(`"id":"`+lostMember+`",`), nil, 1)}, "poc-talos4-cp3.* without its id"},
+		"a second member that reads unhealthy":                 {etcdReport("poc-talos4-cp3", "poc-talos4-cp2"), second},
+		"another unhealthy member once the lost one's is gone": {unlisted(false), second},
 	} {
 		t.Run(name, func(t *testing.T) {
-			body := fmt.Sprintf(`{"etcd":{"members":[{"hostname":"poc-talos4-cp1","healthy":true},{"hostname":"poc-talos4-cp2","healthy":%t}]}}`, tc.secondHealthy)
-			read := report.Read{Body: []byte(body), At: replacementBegan.Add(time.Minute)}
+			rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "poc-talos4-cp3", ToolsImage: testutil.ToolsImage, Report: tc.read, StepStart: replacementBegan, Guard: redundanttest.Guard})
 
-			rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "poc-talos4-cp3", ToolsImage: testutil.ToolsImage, Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
-
-			if tc.refusal == "" {
-				require.NoError(t, err, "rendering the removal of a node whose etcd member the report no longer lists")
-				assert.Len(t, testutil.Kind(testutil.Documents(t, rendered), "Job"), 1, "the Jobs rendered, which have the Node object left to delete")
-				return
-			}
 			require.Error(t, err)
 			assert.Empty(t, rendered, "the removal Job rendered")
-			assert.Contains(t, err.Error(), "refused:redundancy-below-minimum")
-			assert.Contains(t, err.Error(), tc.refusal, "the member the refusal names")
+			assert.Regexp(t, tc.want, err.Error())
 		})
 	}
-}
-
-func TestRemoveMemberJob_RendersNoRemovalOnAReportReadBeforeTheReplacementBegan(t *testing.T) {
-	read := etcdReport("poc-talos4-cp3")
-	read.At = replacementBegan.Add(-time.Minute)
-
-	rendered, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "poc-talos4-cp3", ToolsImage: testutil.ToolsImage, Report: read, StepStart: replacementBegan, Guard: redundanttest.Guard})
-
-	require.Error(t, err)
-	assert.Empty(t, rendered, "the removal Job rendered")
-	assert.Contains(t, err.Error(), "before the step began")
 }
 
 func TestRemoveMemberJob_RefusesToRemoveTheNodeItRunsOn(t *testing.T) {
-	_, run := renderRemoveMember(t, "poc-talos4-cp2")
+	_, script, _ := renderRemoveMember(t, "poc-talos4-cp2", etcdReport("poc-talos4-cp2"))
 	tools := newTools(t)
 
-	out, err := testutil.RunBash(t, run.script, tools.Env(
+	out, err := testutil.RunBash(t, script, tools.Env(
 		"MEMBER_HOSTNAME=poc-talos4-cp2", "HOST_IP=10.0.0.6", "NODE_NAME=poc-talos4-cp2",
 		"FAKE_MEMBERS="+filepath.Join("testdata", "members.txt")))
 
@@ -229,7 +170,7 @@ func TestRemoveMemberJob_RefusesToRemoveTheNodeItRunsOn(t *testing.T) {
 }
 
 func TestRemoveMemberJob_CountsNoRetryForAPodTheRebootOfADrainedControlPlaneNodeEnds(t *testing.T) {
-	docs, _ := renderRemoveMember(t, "poc-talos4-cp3")
+	docs, _, _ := renderRemoveMember(t, "poc-talos4-cp3", etcdReport("poc-talos4-cp3"))
 
 	assert.Contains(t, testutil.Field(t, testutil.Kind(docs, "Job")[0], "spec", "podFailurePolicy", "rules"),
 		map[string]any{"action": "Ignore", "onPodConditions": []any{map[string]any{"type": "DisruptionTarget"}}},
@@ -237,7 +178,7 @@ func TestRemoveMemberJob_CountsNoRetryForAPodTheRebootOfADrainedControlPlaneNode
 }
 
 func TestRemoveMemberJob_GrantsTheAdminRoleAloneAndOnlyThatNodesDeletion(t *testing.T) {
-	docs, _ := renderRemoveMember(t, "poc-talos4-cp3")
+	docs, _, _ := renderRemoveMember(t, "poc-talos4-cp3", etcdReport("poc-talos4-cp3"))
 
 	talosAccounts := testutil.Kind(docs, "ServiceAccount")
 	roles := testutil.Kind(docs, "ClusterRole")
@@ -256,12 +197,12 @@ func TestRemoveMemberJob_GrantsTheAdminRoleAloneAndOnlyThatNodesDeletion(t *test
 }
 
 func TestRemoveMemberJob_KeepsAHostnameAStringAndRefusesOneNoJobNameHolds(t *testing.T) {
-	_, run := renderRemoveMember(t, "true")
+	_, _, env := renderRemoveMember(t, "true", etcdReport("true"))
 	long := strings.Repeat("a", 43)
 
 	_, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: long, ToolsImage: testutil.ToolsImage})
 
-	assert.Equal(t, "true", run.env["MEMBER_HOSTNAME"])
+	assert.Equal(t, "true", env["MEMBER_HOSTNAME"])
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), long)
 }

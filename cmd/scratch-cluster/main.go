@@ -57,9 +57,9 @@ type inputs struct {
 	routeKeeper bool
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
-	// updateReadings reads the page and the API through an Update, and switches nothing off.
+	// updateReadings reads the page, the API and the pods' outgoing calls through an Update, and switches nothing off.
 	updateReadings bool
-	// zoneOutage reads the page and the API through an Update, and then with each location switched off in turn.
+	// zoneOutage takes the same readings through an Update, and then with each location switched off in turn.
 	zoneOutage bool
 	// wayBack deletes the web entrances an older commit never made, and reads what that commit then does.
 	wayBack bool
@@ -142,8 +142,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.BoolVar(&in.routeKeeper, "route-keeper", false, "switch the route keeper on, which moves outgoing traffic off a lost gateway from inside the cluster "+
 		"and holds the scratch project's Hetzner token there")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
-	flags.BoolVar(&in.updateReadings, "update-readings", false, "read the page and the API during the Update to -commit, and switch nothing off")
-	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page and the API during the Update to -commit, then with each location switched off in turn")
+	flags.BoolVar(&in.updateReadings, "update-readings", false, "read the page, the API and the pods' calls to the outside during the Update to -commit, "+
+		"or while the run's settings change a cluster that stands at it, and switch nothing off")
+	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page, the API and the pods' calls to the outside during the Update to -commit, then the page and the API with each location switched off in turn")
 	flags.BoolVar(&in.wayBack, "way-back-check", false, "delete the web entrances outside the first location, then report what the older -commit does with the cluster")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")
 	flags.BoolVar(&in.podSecurityRules, "pod-security-rules", false, "check that the cluster refuses an app's account a change of its "+

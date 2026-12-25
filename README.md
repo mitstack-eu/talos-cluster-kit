@@ -12648,6 +12648,10 @@ between the first two. It takes only the first reading of the list below, the
 one during the update. One failed read of the page fails that run, and it exits
 with 0 when the page answered throughout and the cluster stands.
 
+Give the same flag to a run at the commit where the cluster already stands to
+read what another setting changes. With `-gateway-egress-ports 80` beside it,
+for example, the run replaces every gateway while it reads.
+
 The rest of this section uses these words:
 
 - A **part** is one program the cluster runs, as a Deployment, a StatefulSet or
@@ -12671,9 +12675,10 @@ The run with `-zone-outage-check` takes its readings in this order:
 
 1. During the whole update, it reads the page every second through every web
    entrance, over HTTP and HTTPS, and the cluster's API every second. An
-   entrance the update adds is read from its first answer on. A run at the
-   commit where the cluster already stands has no update to read. It says so and
-   takes the other readings.
+   entrance the update adds is read from its first answer on. A pod in each
+   location also calls the outside five times a second. A run at the commit
+   where the cluster already stands has no update to read. It says so and takes
+   the other readings.
 2. Once the cluster stands, it prints the ready pods in each location of every
    Deployment and StatefulSet that asks for three instances. A pod then asks
    each gateway to pass one call on to Hetzner's API.
@@ -12688,6 +12693,18 @@ The run with `-zone-outage-check` takes its readings in this order:
    cluster is `fsn1`. The API's load balancer goes with the location it stands
    in. An outage lasts at least three minutes and at most twelve, and that of
    the route's location at most 30, since it waits for the way out to come back.
+
+The calls to the outside in the first step show how long the cluster is without
+its way out while the update moves the outbound route:
+
+- The run prints each gap with its start and length, to a fifth of a second. A
+  gap is no failure, since moving the route always leaves a short one.
+- A pod gives each call less than a second. A lost first packet is sent again
+  after one second, and that would hide a shorter gap.
+- Each call opens a new connection to an address. What happens to a connection
+  that was already open, or to a name lookup, is not read.
+- The run prints what each route keeper logged since the update began. A keeper
+  whose pod the update replaced takes its earlier lines with it.
 
 An outage also lasts until everything that must answer has been read three
 times, since the check needs three reads to call something silent.
@@ -12771,7 +12788,7 @@ says which findings fail the run.
 
 | Fails the run | Is printed only |
 |---|---|
-| One failed read of the page during the update | A read slower than two seconds, and a failed read of the API during the update |
+| One failed read of the page during the update | A read slower than two seconds, and a failed read of the API or call to the outside during the update |
 | The page or the API silent for the last three reads of an outage | Any silence that ended before, with its time and length |
 | No new pod, or a supporting part that does not do its work | Argo CD, while the outbound route leads through a gateway that is off |
 | A node outside the outage that is not Ready at its end | A node's longest time without a heartbeat |
@@ -12812,8 +12829,9 @@ only once everything it names is on again in Hetzner or deleted there.
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
 the cluster is in `zoneoutageparts.go` beside it. `zoneoutageapi.go` holds what
 is read of the API's load balancer, the nodes, the gateways and Redis,
-`zoneoutageroute.go` what is read of the outbound route, and
-`zoneoutageothers.go` what is read of the project's other servers.
+`zoneoutageroute.go` what is read of the outbound route,
+`zoneoutageoutgoing.go` what is read of the calls to the outside during an
+update, and `zoneoutageothers.go` what is read of the project's other servers.
 
 ### How a scratch run proves the cluster's telemetry
 

@@ -28,7 +28,7 @@ exceptions:
     expires: "2027-06-01"
   - rule: gitleaks:generic-api-key
     object: components/harbor/harbor.yaml
-    reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and the Secrets they hash render with no data.
+    reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and of the Secrets they hash only harbor-trivy renders with data, the address of its Redis without a password and an empty GitHub token.
     proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
     expires: "2027-06-01"
   - rule: gitleaks:generic-api-key

@@ -427,6 +427,14 @@ The node-by-node upgrade ends, but the Update reads as
 finished only once the instance runs. It starts by itself when the location has
 a worker again.
 
+**An Update waits when a location's workers are Ready but have no room.** The
+gate then holds the zone. The status names each part that waits, its location
+and the reason Kubernetes' scheduler gives, as in "location nbg1 has no node for
+istio-system/istiod: the scheduler says "0/6 nodes are available: 1 Insufficient
+memory"". Add a worker in that location or enlarge one, and the Update goes on.
+[This check](#what-to-check-before-a-running-cluster-takes-its-third-instances)
+shows the room before an Update.
+
 **An Update waits while a powered-off worker is still listed.** Before it asks
 the gate, the block reads every node the report lists, and one that reads not
 Ready holds the rollout of every zone. The status names it, as in "the newest
@@ -1620,7 +1628,7 @@ etcd bootstrap as a second, plain part. The plane refuses user data over the
 limit. `gateway.Render` refuses a cloud-config over the limit too, unless
 `Inputs.Gzipped` says its caller sends it gzipped and judges its size once
 compressed. Its tests log about 17,700 bytes for the install's first gateway
-and about 29,700 for a gateway keeping 300 images, or about 19,400 and 31,300
+and about 29,900 for a gateway keeping 300 images, or about 19,500 and 31,500
 on a cluster that hosts the platform. Each figure moves by up to about 220
 bytes from one run of the tests to the next.
 
@@ -1883,7 +1891,9 @@ still serves each request, and the report still reads each app's answer.
 
 A cluster built by a release that kept one ingress load balancer has it in
 `fsn1`. That cluster keeps running as it is until its next Update, which adds
-the ones in `nbg1` and `hel1`. The one in `fsn1` keeps its id, its public
+the ones in `nbg1` and `hel1`. No setting refuses them. Each is a Hetzner load
+balancer of type `lb11`, which Hetzner adds to the bill of the project the
+cluster runs in. The one in `fsn1` keeps its id, its public
 address, its ports and its targets throughout. When a gateway is lost before that
 Update, the plane builds a new one that forwards port 80 to the address in
 `fsn1` alone, and the Update later replaces it together with the other gateways.
@@ -4044,7 +4054,7 @@ change `report/scripts/report.sh`.
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `ready`, whether it reads Ready, for a pod of a ReplicaSet alone, which is how a Deployment runs its pods, `terminating`, which is `true` on such a pod once Kubernetes has asked it to stop and is left out before, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `ready`, whether it reads Ready, for a pod of a StatefulSet or of a ReplicaSet alone, the latter being how a Deployment runs its pods, `terminating`, which is `true` on such a pod once Kubernetes has asked it to stop and is left out before, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
@@ -7311,13 +7321,13 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder takes 30,029 bytes, 30,037
-when its apps run on workers, 30,641 on a cluster that hosts the platform and
-30,653 when it does both. The telemetry Collector's lease job adds about 310
+that signer list and the seeds' keys, the builder takes 30,053 bytes, 30,061
+when its apps run on workers, 30,669 on a cluster that hosts the platform and
+30,677 when it does both. The telemetry Collector's lease job adds about 310
 bytes, or about 400 on a cluster that hosts the platform. Those bytes are the
 job itself, its empty Secret, and the address of the manifest that lets the job
 set its own finished Jobs to be deleted after a day. The largest builder, on a
-cluster that does both, therefore takes 31,057, which leaves 687 bytes before
+cluster that does both, therefore takes 31,085, which leaves 659 bytes before
 the 1,024-byte reserve.
 
 The signer list costs the builder only the address and key of the serving
@@ -8142,6 +8152,128 @@ Clear every line before the Update, then run the check again:
 `TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEachRefusedPodAndPrintsNothingOnceBothAreGone`
 in `apiserver_podsecurity_test.go` runs these commands against a real API
 server, as an account that may only read.
+
+### What to check before a running cluster takes its third instances
+
+An earlier kit release ran at most two instances of most of its own parts, such
+as cert-manager and Istio's control program istiod. This release runs three,
+one in each of three locations, so that a cluster can lose any one location. A
+running cluster gets them at its next Update, and no setting refuses them.
+
+What that Update adds depends on the cluster:
+
+| | A cluster with one control-plane node | A cluster with three control-plane nodes |
+|---|---|---|
+| Ingress load balancers | One, as before | Three in place of one, so Hetzner bills two more of type `lb11`. [The section on the ingress load balancers](#how-a-running-cluster-gains-its-other-ingress-load-balancers) says how they open |
+| Instances of each part | One, as before | One in each location with a node the part may run on, up to three. [This table](#the-controllers-the-release-spreads) and [the one after it](#the-parts-of-which-one-instance-acts-at-a-time) name the parts |
+| Extra CPU and memory the parts request | 10m and 16 MiB | As in the next table |
+
+The next table is for a cluster with three control-plane nodes. It counts the
+requests in the manifests this release renders, less those of the release
+before it. A request is what Kubernetes keeps free on a node for a pod, in
+thousandths of a CPU core, written `m`, and in MiB of memory.
+
+| Cluster | Extra CPU | Extra memory |
+|---|---|---|
+| No workers, or workers in all three locations | 1,095m | 2,848 MiB |
+| Workers in one location alone | 20m | 32 MiB |
+| Workers in all three locations, and the cluster autoscaler | 1,415m | 3,848 MiB |
+| Workers in all three locations, hosting the platform with Harbor and telemetry | 1,430m | 3,952 MiB |
+
+The largest single request is that of istiod's third instance, 500m and 2,048
+MiB, which one node must have free. The autoscaler's three instances, the route
+keeper and the approver run on the control-plane nodes, so their share asks
+nothing of the workers. Argo CD's server and cert-manager, among others, request
+nothing, so they use more than the table says.
+
+This check prints, for each location, the node with the most room and whether
+istiod's instance fits there. It counts only nodes that istiod may run on. It
+needs `kubectl` pointed at the cluster, `jq`, and an account that may get and
+list nodes, pods and Deployments. It reads only, and changes nothing on the
+cluster:
+
+```bash
+(
+  set -euo pipefail
+  dir=$(mktemp -d)
+  trap 'rm -r "$dir"' EXIT
+  kubectl get nodes -o json > "$dir/nodes.json"
+  kubectl get pods --all-namespaces --field-selector=status.phase!=Succeeded,status.phase!=Failed -o json > "$dir/pods.json"
+  kubectl get deployment istiod -n istio-system -o json > "$dir/istiod.json"
+
+  jq -rn --slurpfile nodes "$dir/nodes.json" --slurpfile pods "$dir/pods.json" --slurpfile istiod "$dir/istiod.json" '
+    def millis: tostring | if endswith("m") then .[:-1] | tonumber else tonumber * 1000 end;
+    def mebibytes: tostring | capture("^(?<n>[0-9.]+)(?<unit>[A-Za-z]*)$")
+      | (.n | tonumber) * {"": 1, m: 0.001, k: 1e3, M: 1e6, G: 1e9, Ki: 1024, Mi: 1048576, Gi: 1073741824}[.unit] / 1048576;
+    def request: {cpu: (.resources.requests.cpu // 0 | millis), memory: (.resources.requests.memory // 0 | mebibytes)};
+    def total: {cpu: (map(.cpu) | add // 0), memory: (map(.memory) | add // 0)};
+    # Kubernetes counts a sidecar beside the containers, and the largest other init container when that asks for more.
+    def asks: ([(.containers[], (.initContainers[]? | select(.restartPolicy == "Always"))) | request] | total) as $running
+      | [$running, (.initContainers[]? | select(.restartPolicy != "Always") | request)]
+      | {cpu: (map(.cpu) | max), memory: (map(.memory) | max)};
+    $istiod[0].spec as $deployment | $deployment.template.spec as $spec | ($spec | asks) as $needs
+    # Kubernetes taints a node that is not Ready, so that node takes no istiod either.
+    | def takes: (.metadata.labels | contains($spec.nodeSelector // {}))
+        and all(.spec.taints[]? | select(.effect != "PreferNoSchedule"); . as $taint
+          | any($spec.tolerations[]?; (.key // $taint.key) == $taint.key and (.effect // $taint.effect) == $taint.effect
+              and (.operator == "Exists" or (.value // "") == ($taint.value // ""))));
+    def location: .metadata.labels["topology.kubernetes.io/zone"] // "no location";
+    [$nodes[0].items[] | select(.metadata.labels["mitstack.dev/burst"] == null)] | group_by(location)[]
+    | (.[0] | location) as $location
+    | [.[] | select(takes) | .metadata.name as $name | [$pods[0].items[] | select(.spec.nodeName == $name)] as $here
+        | ($here | map(.spec | asks) | total) as $taken
+        | {$name, cpu: ((.status.allocatable.cpu | millis) - $taken.cpu), memory: ((.status.allocatable.memory | mebibytes) - $taken.memory),
+           serves: any($here[]; .metadata.namespace == "istio-system" and (.metadata.labels // {} | contains($deployment.selector.matchLabels)))}
+        | .fits = (.cpu >= $needs.cpu and .memory >= $needs.memory)] as $free
+    | if $free == [] then "\($location): no Ready node here takes istiod" else
+        ($free | sort_by(.fits, .memory) | last) as $most
+        | "\($location): \($most.name) has \($most.cpu | floor)m CPU and \($most.memory | floor) MiB of memory free, and "
+          + if any($free[]; .serves) then "istiod already runs in this location"
+            else "istiod\u0027s \($needs.cpu)m and \($needs.memory) MiB \(if $most.fits then "fit" else "do not fit" end)" end
+      end'
+)
+```
+
+It prints a line for each location, such as:
+
+```text
+fsn1: worker-1 has 3500m CPU and 14336 MiB of memory free, and istiod already runs in this location
+hel1: worker-3 has 3000m CPU and 15360 MiB of memory free, and istiod's 500m and 2048 MiB fit
+nbg1: worker-2 has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 2048 MiB do not fit
+```
+
+| Line | What to do before the Update |
+|---|---|
+| `fit` | Compare the free CPU and memory with the extra requests of your cluster in the table above. A location that has them all free takes whatever the Update adds there |
+| `do not fit` | Add a worker in that location or enlarge one |
+| `already runs in this location` | Nothing for istiod. The other parts may still need room here, so compare as for `fit` |
+| `no Ready node here takes istiod` | Nothing when the cluster has no workers there on purpose, since the release then runs fewer instances. Else see to the worker |
+
+Without that room, the Update does not refuse. It replaces the gateways,
+commits the release and opens the new load balancers. Then it waits, for as long
+as the room is missing, and no node takes its new machine configuration. The
+cluster's status names the part, the location and the scheduler's reason, as in
+"location nbg1 has no node for istio-system/istiod: the scheduler says "0/6
+nodes are available: 1 Insufficient memory"".
+
+While a Deployment that ran two instances rolls out as three, Kubernetes may
+replace both at once, so for a moment one instance serves alone. Once the two run the new
+release they stay, and only the third waits. The Barman Cloud plugin, which
+writes the database backups, is the exception. Its own manifest stops every
+instance before the new ones start, at each release that changes it.
+
+To let a waiting Update go on, add a worker in the location the status names, or
+enlarge the one that is there. The scheduler then places the instance, and the
+Update goes on by itself.
+
+These tests hold what this section says. None of it has been read on a live
+cluster yet:
+
+| Test | What it shows |
+|---|---|
+| `TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsks` | The check runs as an account that may only read, against a real API server |
+| `TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorkerHasRoomForWhichLeavesTheOtherTwoAlone` | Kubernetes' own scheduler and controllers keep one instance of each part serving during the rollout, then leave the two alone until the third has room |
+| `TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoesOnOnceTheLocationGetsAnotherWorker` | On a simulated Hetzner, an Update waits, names the part, and goes on once the location gets another worker |
 
 ### How an object Talos created comes to hold only what a release states
 
@@ -12272,6 +12404,9 @@ The run with `-zone-outage-check` takes its readings in this order:
 6. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
    of `hel1`. The API's load balancer goes with the location it stands in. Each
    outage lasts at least three minutes and at most twelve.
+
+An outage also lasts until everything that must answer has been read three
+times, since the check needs three reads to call something silent.
 
 After each of the last three steps, the next one starts only once every node is
 Ready and the kit reads the cluster whole again. The check allows 30 minutes

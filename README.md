@@ -1311,8 +1311,9 @@ The state `Plane.Read` returns holds each load balancer as a
 address Hetzner returns for it, and `PublicInterface` says whether the interface
 is on. The plane reads them from `ipv4.ip` and `enabled` in the `public_net`
 object Hetzner's Cloud API returns. It keeps the address whether or not the
-interface is on. That Hetzner still returns one while the interface is off is
-unproven on a real load balancer, for the API load balancer as for the others.
+interface is on. On one test cluster Hetzner still returned the addresses of an
+ingress load balancer while its interface was off. The API load balancer has not
+been read that way.
 
 When Hetzner returns an address for the API load balancer, a block reports it as
 a public address. Whether the load balancer answers there from the internet is
@@ -1342,8 +1343,7 @@ While nothing else on the cluster needs a change, the waiting Subscribe writes
 nothing to Hetzner or to the cluster's repository. It names the load balancer
 and its location, and finishes once the address is back. A person has to repair
 the load balancer at Hetzner, since the plane never switches a public interface
-on. Whether Hetzner keeps the address of a real load balancer whose interface
-is off is unproven.
+on.
 
 ## How the gateways are kept
 
@@ -1379,8 +1379,9 @@ route off it. Each call does one of the following, as the cluster needs:
 
 1. It moves the default route off a gateway that does not serve, to one that
    does, by deleting the route and adding it again.
-2. It powers a stopped gateway back on, once. A gateway that still does not
-   serve is never powered on again.
+2. It powers a stopped gateway back on, once in each outage.
+   [When a running gateway counts as failed](#when-a-running-gateway-counts-as-failed)
+   says when an outage is over.
 3. It replaces one gateway built from an earlier list, once the upgrade's own
    call, with `Upgrading` set, has marked the network with the label
    `mitstack.dev/gateway-upgrade`, which holds the digest of this release's
@@ -2237,7 +2238,7 @@ release, never whether a keeper's pod runs:
 | Part | Where it runs | When it acts |
 |---|---|---|
 | The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The block's next subscribe call, which also repairs a cluster that stands, moves the route |
-| The route keeper | On each control-plane node, in a cluster with a gateway in each location whose [setting `routeKeeper`](#how-you-switch-the-route-keeper-on) is on, or that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
+| The route keeper | On each control-plane node, in a cluster with a gateway in each location whose [setting `routeKeeper`](#how-you-switch-the-route-keeper-on) is on, or that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. On one test cluster it moved the route 47 seconds after the location went off |
 
 The route keeper exists because a block's program may itself run on the cluster
 that lost its way out, and then reaches Hetzner no more. Switch the keeper on for

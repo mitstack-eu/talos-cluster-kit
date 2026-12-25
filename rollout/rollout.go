@@ -118,6 +118,20 @@ func (r Release) Files(repository string) ([]File, error) {
 	return files, nil
 }
 
+// Markers is the marker ConfigMap each Application of the release lists once Argo CD applied it, by the Application's
+// name.
+func (r Release) Markers() (map[string]string, error) {
+	set, err := r.carried()
+	if err != nil {
+		return nil, err
+	}
+	markers := map[string]string{}
+	for _, c := range set {
+		markers[c.app] = c.objects[len(c.objects)-1].Name
+	}
+	return markers, nil
+}
+
 // Retired is each path of held that the carriage committed for an earlier release and this one does not state, so the
 // commit that lands this release takes it out; no other file of the repository is ever named.
 func (r Release) Retired(held []string) ([]string, error) {

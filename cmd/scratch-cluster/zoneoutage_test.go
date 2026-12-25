@@ -470,7 +470,7 @@ func TestSwitchOn_WaitsForASwitchOffUnderWayBeforeItReadsWhatIsOn(t *testing.T) 
 	assert.Empty(t, w.goingOff, "the parts whose switch-off the run did not wait for")
 }
 
-func TestZoneOutageStart_SwitchesOnWhatAKilledRunLeftOff(t *testing.T) {
+func TestZoneOutageResume_SwitchesOnWhatAKilledRunLeftOffBeforeAnyReadBegins(t *testing.T) {
 	balancer := &networkPlace{Balancer: worldAPI, Network: 4, Address: worldAPIPlace}
 	for name, c := range map[string]struct {
 		off      switchedOff
@@ -489,11 +489,13 @@ func TestZoneOutageStart_SwitchesOnWhatAKilledRunLeftOff(t *testing.T) {
 			z := w.check(t)
 			require.NoError(t, writeJSON(z.offFile(), c.off))
 
-			err := z.start(t.Context(), builtCommits{})
+			err := z.resume(t.Context())
 
-			require.NoError(t, err, "the run's start")
+			require.NoError(t, err, "the run's first act")
 			assert.Equal(t, c.want, w.changes(), "what the run switched")
 			assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
+			assert.Nil(t, z.watched, "the reads, which begin with the Update")
+			require.NoError(t, z.start(t.Context(), builtCommits{}), "the run's start")
 			assert.ErrorContains(t, z.end(t.Context(), nil), "NOT TAKEN: the reads during a whole Update: no earlier run left a standing cluster to update")
 		})
 	}
@@ -645,10 +647,12 @@ func TestZoneOutage_ARunThatAskedForNoneTakesNone(t *testing.T) {
 	z := newZoneOutage(scratchInputs(false), nil, t.TempDir())
 	failed := errors.New("the run's own failure")
 
+	resumed := z.resume(t.Context())
 	err := z.start(t.Context(), builtCommits{})
 	z.updated(t.Context())
 	z.check(t.Context(), nil, true, nil)
 
+	assert.NoError(t, resumed, "its first act")
 	assert.NoError(t, err, "its start")
 	assert.Equal(t, failed, z.end(t.Context(), failed), "its end")
 }

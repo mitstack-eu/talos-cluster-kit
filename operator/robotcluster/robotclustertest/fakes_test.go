@@ -243,7 +243,7 @@ func TestEnv_ReportReadsTheNodesNotReadyTheGatewaysFailingAndWhatEditReportChang
 		ready[n["name"].(string)] = n["ready"]
 	}
 	assert.Equal(t, false, ready[node], "the node NotReady names")
-	assert.Equal(t, []map[string]any{{"address": controlplane.GatewayAddresses["fsn1"], "passed": false, "reason": "no answer within 5s"}}, body["gateways"], "the gateways")
+	assert.Equal(t, []map[string]any{{"address": controlplane.GatewayAddresses["fsn1"], "passed": false, "reason": "no answer within 5s", "probedAt": e.Now.UTC().Format(time.RFC3339Nano)}}, body["gateways"], "the gateways")
 	assert.Equal(t, true, body["edited"], "what EditReport set")
 }
 

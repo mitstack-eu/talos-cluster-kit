@@ -6,10 +6,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // State is every Hetzner resource that carries a subscription's labels, sorted by role.
 type State struct {
+	// ListedAt is when the listing began, so a server that runs unlisted came up after it.
+	ListedAt      time.Time
 	Networks      []Network
 	Firewalls     []Firewall
 	Servers       map[Role][]Server
@@ -70,7 +73,7 @@ func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
 
 func (p Plane) list(ctx context.Context) (State, error) {
 	sel := p.Selector()
-	st := State{Servers: map[Role][]Server{}, LoadBalancers: map[Role][]LoadBalancer{}}
+	st := State{ListedAt: p.now(), Servers: map[Role][]Server{}, LoadBalancers: map[Role][]LoadBalancer{}}
 	servers, err := p.listServers(ctx, &st)
 	if err != nil {
 		return st, err

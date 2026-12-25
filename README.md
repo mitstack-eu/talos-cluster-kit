@@ -9870,9 +9870,11 @@ takes one of these changes:
    drain, since none of its pods would end.
 5. It takes the drain file out and writes the removal Job at
    `cluster/mitstack-remove-node-<key>.yaml`. That Job releases each claim on
-   a local volume of the worker, then deletes its Node object. A removal Job
-   that fails is taken out and written again, and the event names its last
-   words.
+   a local volume of the worker, then deletes its Node object. It leaves both
+   alone when [a kubelet wrote to the object since](#how-the-removal-job-spares-a-successor).
+   A removal Job that fails, or that leaves an object the node report still
+   lists, is taken out and written again. For a failed one, the event names its
+   last words.
 6. Once a node report reads the removal Job `Healthy` and lists no Node object
    of the worker, it deletes the server.
 7. In one step it takes the removal file out and creates the successor in the
@@ -9897,6 +9899,38 @@ skips steps 1 to 6 but still gets its removal Job before its successor. The pool
 file first, and creates the successor only in the step that takes the removal
 file out, since Argo CD would run a held Job again against the new server of
 the same name.
+
+### How the removal Job spares a successor
+
+A successor has the name of the worker it replaces, and so has its Node object.
+Two requests for one cluster can overlap, for example when an operator is
+replaced in the middle of a call. One request may then write the removal file
+while the other's order for the successor is still on its way to Hetzner.
+
+So the file names a time, `LISTED_AT`: when the request that wrote it began to
+list the servers. That list showed the worker off or gone, so its kubelet writes
+nothing to the Node object after that time. The Job reads the object's creation
+time and the last heartbeat of its Ready condition. If either is later than
+`LISTED_AT`, a running worker holds the object, and the Job ends without
+releasing a claim or deleting anything. Otherwise it deletes the object under
+the uid it read, so an object registered in between stays. A file found beside a
+running worker is taken out before the replacement goes on or ends.
+
+The heartbeat carries the worker's own clock, and `LISTED_AT` the operator's:
+
+- **The operator's clock is ahead:** the successor is safe while the difference
+  is shorter than the time from the listing to the successor's last heartbeat.
+  Its creation, start and joining all lie in that time.
+- **The old worker's clock was ahead:** the Job may leave the old object alone.
+  The pool then writes the file again with a later time, until the object goes.
+
+Two limits remain. A kubelet that takes over an existing Node object of its name
+is recognised only from its first heartbeat, moments later. A removal file
+written by a release before this rule names no time, and its Job deletes the
+object by name. If an operator of such a release still writes one after the
+successor joined, the successor's Node object goes. The replacement then waits
+until that worker's kubelet registers again, which a restart of the server
+brings about.
 
 ### How the drain waits on a disruption budget
 

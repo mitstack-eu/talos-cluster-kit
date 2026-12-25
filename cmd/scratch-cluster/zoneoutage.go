@@ -1150,8 +1150,8 @@ func (w *watch) entrances() []entrance {
 	return open
 }
 
-// awaitAnswered waits until the API and the page through each entrance answered a read started at from or later, and
-// says which did not within limit.
+// awaitAnswered waits until the API, and the page both ways through each entrance, answered a read started at from or
+// later, and says which did not within limit.
 func (w *watch) awaitAnswered(ctx context.Context, from time.Time, limit time.Duration) string {
 	late := time.After(limit)
 	for {
@@ -1163,7 +1163,7 @@ func (w *watch) awaitAnswered(ctx context.Context, from time.Time, limit time.Du
 		wanted := []string{apiReads}
 		for _, e := range w.entrances() {
 			for _, port := range entrancePorts {
-				wanted = append(wanted, port.through(e.location))
+				wanted = append(wanted, port.through(e.location), port.toPodsThrough(e.location))
 			}
 		}
 		if len(wanted) == 1 {

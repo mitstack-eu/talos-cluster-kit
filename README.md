@@ -2049,8 +2049,8 @@ spec:
 ```
 
 The first annotation has Traefik call the Service's own address instead of its
-pods'. The second names the ServersTransport, by its namespace and its name.
-Create the ServersTransport first, since Traefik cannot serve a Service that
+pods'. The second names the ServersTransport, as
+`<namespace>-<name>@kubernetescrd`. Create the ServersTransport first, since Traefik cannot serve a Service that
 names one it does not find.
 
 `maxIdleConnsPerHost: -1` has Traefik open a new connection for each request. A
@@ -2060,7 +2060,7 @@ one at a time would also all go to the pod of the open connection. The price is
 that each request waits for its own connection, and for a new TLS handshake when
 the app itself takes HTTPS.
 
-The kit does not set this for every app, since some apps lose something by it:
+The kit sets this for no app by itself, since some apps lose something by it:
 
 | App | What it loses |
 |---|---|
@@ -2075,7 +2075,8 @@ Kubernetes counts the node as lost.
 
 An app with one pod gains little, since ztunnel has no other pod to try. A
 connection that is already open to a pod on the silent node, such as a
-WebSocket, breaks with either setting, and the client has to open it again.
+WebSocket, breaks with these annotations and without them, and the client has to
+open it again.
 
 ### Which address an Ingress names, and how its certificate is checked
 
@@ -12834,11 +12835,12 @@ The page uses the setting that
 The path `/page-by-pod` reaches the same instances without that setting, as an
 app that does not use it is reached. Every reading of the page from outside is
 taken both ways, once a second each. A line about the second way says "the page
-at its pods' addresses". One run thus shows what the setting saves.
+at its pods' addresses". One run thus shows what the setting saves. The check
+judges both ways by the same rules, so either of them can fail the run.
 
 An update can be read whole only once, so the run makes sure of its readings
-before the kit's first call. It waits up to five minutes until every entrance and
-the API have answered, and then up to five more until a pod in each location had
+before the kit's first call. It waits up to five minutes until every entrance has
+answered both ways and the API has answered, and then up to five more until a pod in each location had
 an answer from outside. When one had none, the run stops with exit status 1, and
 a later run can still read the whole update. It stops at the same point in two
 more cases:

@@ -23,8 +23,8 @@ exceptions for callers with no identity, and a Postgres instance's port 8000.
 
 | File | Source | What it runs |
 |---|---|---|
-| `components/cilium/cilium.yaml` | The cilium 1.19.11 chart with `components/render/cilium-values.yaml` | Cilium as the network plugin and in place of kube-proxy, with Hubble off so the chart mints no key, and with no privileged container, as [the README](../README.md#what-cilium-holds-of-each-node) explains |
-| `components/cilium/policy-crd.yaml` | Cilium v1.19.11's `CiliumClusterwideNetworkPolicy` CRD | The CRD the metadata policy needs before Cilium's operator starts |
+| `components/cilium/cilium.yaml` | The cilium 1.19.12 chart with `components/render/cilium-values.yaml` | Cilium as the network plugin and in place of kube-proxy, with Hubble off so the chart mints no key, and with no privileged container, as [the README](../README.md#what-cilium-holds-of-each-node) explains |
+| `components/cilium/policy-crd.yaml` | Cilium v1.19.12's `CiliumClusterwideNetworkPolicy` CRD | The CRD the metadata policy needs before Cilium's operator starts |
 | `components/argocd/argocd.yaml` | The argo-cd 10.10.5 chart with `components/render/argocd-values.yaml`, Dex and the local `admin` account off, and the Redis 8.2.13 image `scripts/render-components.sh` names in place of the chart's 8.2.3, since no argo-cd chart ships it | Argo CD v3.5.5 in namespace `argocd`, which no password signs in to and which keeps each object's health on its Application, with a health check that reads a CloudNativePG Cluster passing through a switchover, failover, upgrade or configuration change as Progressing, and one that reads a CronJob as Healthy after a failed run |
 | `components/argocd/redis-ha.yaml`, `components/harbor/redis.yaml` | The redis-ha chart inside the argo-cd 10.10.5 chart, with `components/render/redis-ha-values.yaml` for both and `argocd-redis-values.yaml` or `harbor-redis-values.yaml` beside it for one | Three Redis servers with a Sentinel each, for Argo CD over three zones, with three HAProxy proxies, and for Harbor wherever it is on. `scripts/render-components.sh` names the Redis and HAProxy images once |
 | `components/kyverno/kyverno.yaml` | The kyverno 3.10.0 chart with `components/render/kyverno-values.yaml`, its tests and Helm hooks off | Kyverno v1.20.0 in namespace `kyverno`, its images from `ghcr.io`, and its webhooks skipping the system namespaces. The background controller is the kit's own build of the same release, as [the README](../README.md#why-kyvernos-background-controller-is-the-kits-own-build) explains |
@@ -48,7 +48,7 @@ each chart with the sha256 its repository's `index.yaml` publishes.
 | File | Source | What it runs |
 |---|---|---|
 | `components/openbao/openbao.yaml` | The openbao 0.30.8 chart with `components/render/openbao-values.yaml` | OpenBao 2.7.3 in namespace `openbao`: three Raft members on TLS with the static seal |
-| `components/cert-manager/cert-manager.yaml` | The cert-manager v1.21.3 chart with `components/render/cert-manager-values.yaml`, its startup check off | cert-manager in namespace `cert-manager` |
+| `components/cert-manager/cert-manager.yaml` | The cert-manager v1.21.4 chart with `components/render/cert-manager-values.yaml`, its startup check off | cert-manager in namespace `cert-manager` |
 | `components/trust-manager/trust-manager.yaml` | The trust-manager v0.26.0 chart with `components/render/trust-manager-values.yaml` | trust-manager in namespace `cert-manager`, reading Secrets only in `openbao` |
 | `components/external-secrets/external-secrets.yaml` | The external-secrets 2.11.0 chart with `components/render/external-secrets-values.yaml` | External Secrets in namespace `external-secrets`, its webhook certificate from cert-manager |
 | `components/sealed-secrets/sealed-secrets.yaml` | The sealed-secrets 2.20.0 chart with `components/render/sealed-secrets-values.yaml` | The Sealed Secrets controller in `kube-system`, with key renewal off |

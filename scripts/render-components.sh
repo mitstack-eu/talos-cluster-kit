@@ -29,10 +29,10 @@
 # from one pinned chart or file, each checked against a published sha256.
 set -euo pipefail
 
-readonly cilium_version=1.19.11
-readonly cilium_chart_sha256=2c716515157815c04e398f7c1bcc73140af014c2f7d028085aecc675b6ef95a9
+readonly cilium_version=1.19.12
+readonly cilium_chart_sha256=f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2
 readonly cilium_chart_url="https://helm.cilium.io/cilium-${cilium_version}.tgz"
-readonly cilium_crd_sha256=ae742b7ad66ddb4af752b6ae9787f2d3bc4597e3f29df80417967767f9bf2a79
+readonly cilium_crd_sha256=4bf19efd96e3ef35b31cbed9faa12e5fb7504790778df9500144f7b88210422e
 readonly cilium_crd_url="https://raw.githubusercontent.com/cilium/cilium/v${cilium_version}/pkg/k8s/apis/cilium.io/client/crds/v2/ciliumclusterwidenetworkpolicies.yaml"
 
 readonly argocd_chart_version=10.10.5
@@ -71,7 +71,7 @@ readonly istio_charts=(
 # the render creates that namespace.
 readonly hosting_charts=(
   "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
-  "cert-manager v1.21.3 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17 https://charts.jetstack.io/charts/cert-manager-v1.21.3.tgz cert-manager create"
+  "cert-manager v1.21.4 5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2 https://charts.jetstack.io/charts/cert-manager-v1.21.4.tgz cert-manager create"
   "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
   "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"
   "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"

@@ -1040,7 +1040,7 @@ type entrancePort struct {
 }
 
 // pageReads starts the name of every read of the page from outside.
-const pageReads = "the page over "
+const pageReads = "the page "
 
 const (
 	apiReads    = "the API from outside"
@@ -1050,10 +1050,14 @@ const (
 var entrancePorts = []entrancePort{{"http", "80"}, {"https", "443"}}
 
 func (p entrancePort) through(location string) string {
-	return pageReads + p.scheme + " through " + location
+	return pageReads + "over " + p.scheme + " through " + location
 }
 
-// watch reads the page through every entrance over both ports, and the API, once a second until it is stopped.
+func (p entrancePort) toPodsThrough(location string) string {
+	return pageReads + "at its pods' addresses over " + p.scheme + " through " + location
+}
+
+// watch reads the page both ways through every entrance over both ports, and the API, once a second until it is stopped.
 type watch struct {
 	*journal
 	z       *zoneOutage
@@ -1084,6 +1088,9 @@ func (z *zoneOutage) startWatch(ctx context.Context) *watch {
 			for _, e := range w.entrances() {
 				for _, port := range entrancePorts {
 					reads.Go(func() { w.record(ctx, port.through(e.location), func() error { return z.readPage(ctx, e, port) }) })
+					reads.Go(func() {
+						w.record(ctx, port.toPodsThrough(e.location), func() error { return z.readPageAt(ctx, e, port, "/"+podPage) })
+					})
 				}
 			}
 			reads.Go(func() { w.record(ctx, apiReads, func() error { return w.api.Load().get(ctx, "/readyz", nil) }) })
@@ -1222,11 +1229,15 @@ func (w *watch) awaitJudgeable(ctx context.Context, targets []string, from time.
 
 // readPage fetches the page as a new visitor of e does, over a connection of its own.
 func (z *zoneOutage) readPage(ctx context.Context, e entrance, port entrancePort) error {
+	return z.readPageAt(ctx, e, port, "/")
+}
+
+func (z *zoneOutage) readPageAt(ctx context.Context, e entrance, port entrancePort, path string) error {
 	ctx, cancel := context.WithTimeout(ctx, z.times.readLimit)
 	defer cancel()
 	client := z.visitor(e, z.page.roots)
 	defer client.CloseIdleConnections()
-	return expectPage(ctx, client, port.scheme+"://"+pageHost(z.in)+"/")
+	return expectPage(ctx, client, port.scheme+"://"+pageHost(z.in)+path)
 }
 
 // harborPull logs in with the account the cluster's own nodes pull with, and pulls the image Harbor's check keeps there.

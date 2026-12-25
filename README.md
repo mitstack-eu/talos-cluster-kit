@@ -2048,10 +2048,17 @@ spec:
       targetPort: 8080
 ```
 
-The first annotation names the Service's address, and the second names the
-ServersTransport, by its namespace and its name. `maxIdleConnsPerHost: -1` has
-Traefik open a new connection for each request. Without it, Traefik keeps a
-connection open and sends nearly every request to one pod.
+The first annotation has Traefik call the Service's own address instead of its
+pods'. The second names the ServersTransport, by its namespace and its name.
+Create the ServersTransport first, since Traefik cannot serve a Service that
+names one it does not find.
+
+`maxIdleConnsPerHost: -1` has Traefik open a new connection for each request. A
+request on a connection that is already open to a silent pod gets no answer,
+because ztunnel tries another pod only while it opens one. Requests that come
+one at a time would also all go to the pod of the open connection. The price is
+that each request waits for its own connection, and for a new TLS handshake when
+the app itself takes HTTPS.
 
 The kit does not set this for every app, since some apps lose something by it:
 
@@ -2059,6 +2066,7 @@ The kit does not set this for every app, since some apps lose something by it:
 |---|---|
 | One that uses Traefik's sticky cookie | The cookie names a pod, and Traefik now sees only the Service. A visitor's requests go to any of the pods |
 | One that Traefik reaches over HTTP/2, such as a gRPC app | Traefik keeps one HTTP/2 connection open in spite of the setting, so every request goes to one pod |
+| One that signs its visitors in with NTLM or Kerberos | Such a sign-in can hold for one connection alone, and Traefik no longer keeps one open for the visitor |
 | One whose Service has no address of its own, with `clusterIP: None` | Traefik finds no address to call and gives the app no route |
 
 Such an app stays on the addresses of its pods and keeps the gap. A visitor
@@ -3080,8 +3088,8 @@ Service in the same manifest selects. These parts need none of it:
 
 ### What happens while a zone is down
 
-For about the first minute, Traefik still calls the pods in the lost zone, so
-some requests through the other zones' entrances fail.
+For about the first minute, Traefik still calls the pods in the lost zone. Some
+requests that arrive at the other zones' ingress load balancers therefore fail.
 [An app's own setting](#how-an-app-keeps-answering-while-a-node-is-silent)
 turns such a failure into an answer after about two seconds. The rest of this
 section is about the kit's own replicas.
@@ -3976,8 +3984,9 @@ plane, issues it from a root it creates inside the cluster. Each certificate
 lasts 24 hours, and ztunnel asks for a new one when half of that has passed.
 
 When a pod calls a Service and the chosen pod does not take the connection,
-ztunnel tries up to four more times and prefers a pod it has not tried. A call
-to a pod's own address has no other pod to go to.
+ztunnel tries up to four more times and prefers a pod it has not tried. The five
+tries share ten seconds. A call to a pod's own address has no other pod to go
+to, so all five go to that pod.
 
 Istio ships as four charts, `base`, `istiod`, `cni` and `ztunnel`. The `cni`
 chart runs the CNI agent, a pod on every node that hooks each new pod's
@@ -12822,7 +12831,10 @@ update has replaced the gateways.
 
 The page uses the setting that
 [keeps an app answering while a node is silent](#how-an-app-keeps-answering-while-a-node-is-silent).
-Its readings therefore show that setting at work. An app without it loses more.
+The path `/page-by-pod` reaches the same instances without that setting, as an
+app that does not use it is reached. Every reading of the page from outside is
+taken both ways, once a second each. A line about the second way says "the page
+at its pods' addresses". One run thus shows what the setting saves.
 
 An update can be read whole only once, so the run makes sure of its readings
 before the kit's first call. It waits up to five minutes until every entrance and

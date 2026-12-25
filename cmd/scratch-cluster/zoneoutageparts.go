@@ -51,6 +51,8 @@ const (
 	readerMark = "READ"
 	// readerLead is how much of a reader's log from before an outage tells whether the reader could reach its target.
 	readerLead = time.Minute
+	// podPage names a second Service and path for the page's pods, whose own addresses the ingress then calls.
+	podPage = "page-by-pod"
 )
 
 // pageHost is a name no public zone holds, since every read dials an entrance's address itself.
@@ -169,10 +171,15 @@ func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 	fromNamespace := func(name string) any {
 		return map[string]any{"namespaceSelector": map[string]any{"matchLabels": map[string]string{"kubernetes.io/metadata.name": name}}}
 	}
-	path := map[string]any{"path": "/", "pathType": "Prefix",
-		"backend": map[string]any{"service": map[string]any{"name": outagePage, "port": map[string]any{"number": 80}}}}
-	service := z.inOutage("v1", "Service", "services", outagePage, map[string]any{"spec": map[string]any{
-		"selector": appLabels(outagePage), "ports": []any{map[string]any{"port": 80, "targetPort": 8080}}}})
+	path := func(at, pathType, service string) any {
+		return map[string]any{"path": at, "pathType": pathType,
+			"backend": map[string]any{"service": map[string]any{"name": service, "port": map[string]any{"number": 80}}}}
+	}
+	serviceOf := func(name string) kubeApply {
+		return z.inOutage("v1", "Service", "services", name, map[string]any{"spec": map[string]any{
+			"selector": appLabels(outagePage), "ports": []any{map[string]any{"port": 80, "targetPort": 8080}}}})
+	}
+	service := serviceOf(outagePage)
 	service.obj["metadata"].(map[string]any)["annotations"] = map[string]string{
 		"traefik.ingress.kubernetes.io/service.nativelb":         "true",
 		"traefik.ingress.kubernetes.io/service.serverstransport": outageNamespace + "-" + outagePage + "@kubernetescrd"}
@@ -181,7 +188,7 @@ func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 		z.inOutage("networking.k8s.io/v1", "NetworkPolicy", "networkpolicies", "zone-outage-check", map[string]any{"spec": map[string]any{
 			"podSelector": map[string]any{}, "policyTypes": []string{"Ingress", "Egress"}, "egress": []any{map[string]any{}},
 			"ingress": []any{map[string]any{"from": []any{fromNamespace("traefik"), fromNamespace(outageNamespace)}}}}}),
-		z.inOutage("v1", "ConfigMap", "configmaps", outagePage, map[string]any{"data": map[string]string{"index.html": pageText}}),
+		z.inOutage("v1", "ConfigMap", "configmaps", outagePage, map[string]any{"data": map[string]string{"index.html": pageText, podPage: pageText}}),
 		z.inOutage("v1", "Secret", "secrets", pageTLS, map[string]any{"type": "kubernetes.io/tls",
 			"data": map[string][]byte{"tls.crt": z.page.certificate, "tls.key": z.page.key}}),
 		z.inOutage("policy/v1", "PodDisruptionBudget", "poddisruptionbudgets", outagePage, map[string]any{"spec": map[string]any{
@@ -191,10 +198,11 @@ func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 			"template": map[string]any{"metadata": map[string]any{"labels": appLabels(outagePage)}, "spec": page}}}),
 		// A negative count has Traefik keep no connection open, so each request can go to another instance.
 		z.inOutage("traefik.io/v1alpha1", "ServersTransport", "serverstransports", outagePage, map[string]any{"spec": map[string]any{"maxIdleConnsPerHost": -1}}),
-		service,
+		service, serviceOf(podPage),
 		z.inOutage("networking.k8s.io/v1", "Ingress", "ingresses", outagePage, map[string]any{"spec": map[string]any{
 			"ingressClassName": "traefik", "tls": []any{map[string]any{"hosts": []string{pageHost(z.in)}, "secretName": pageTLS}},
-			"rules": []any{map[string]any{"host": pageHost(z.in), "http": map[string]any{"paths": []any{path}}}}}}),
+			"rules": []any{map[string]any{"host": pageHost(z.in), "http": map[string]any{"paths": []any{
+				path("/", "Prefix", outagePage), path("/"+podPage, "Exact", podPage)}}}}}}),
 		z.inOutage("apps/v1", "DaemonSet", "daemonsets", outageReader, map[string]any{"spec": map[string]any{
 			"selector": map[string]any{"matchLabels": appLabels(outageReader)},
 			"template": map[string]any{"metadata": map[string]any{"labels": appLabels(outageReader)}, "spec": reader}}}),

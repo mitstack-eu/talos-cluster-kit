@@ -86,6 +86,15 @@ func TestMesh_AdmitsADatabasesOwnInstancesTheOperatorAndTheNodeReportAloneOnAnIn
 	}
 }
 
+// ztunnel 1.32.1 shares the 10 seconds it gives a connection evenly among its tries, and Linux sends a lost first packet
+// again after 1 second, so five tries of 2 seconds each outlast one lost packet.
+func TestMesh_ZtunnelTriesFourMorePodsOfAServiceWhenOneTakesNoConnection(t *testing.T) {
+	daemonSet := namedDocument(t, manifest(t, "ztunnel"), "DaemonSet", "ztunnel")
+
+	assert.Contains(t, testutil.Field(t, daemonSet, "spec", "template", "spec", "containers", "0", "env"),
+		map[string]any{"name": "OUTBOUND_CONNECT_MAX_RETRIES", "value": "4"}, "a call to a Service's address would fail with the one pod ztunnel tried")
+}
+
 // Argo CD v3.5.5 applies the objects of one kind in one wave at the same time, so name order puts no policy first.
 func TestMesh_SyncsTheInstanceCallersAWaveBeforeTheInstancePortsDenyWhoseRulesNoLongerNameThem(t *testing.T) {
 	docs := testutil.Documents(t, manifest(t, "mitstack-mesh-cloudnative-pg").Bytes)

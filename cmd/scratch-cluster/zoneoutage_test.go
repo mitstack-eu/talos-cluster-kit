@@ -1276,3 +1276,18 @@ func TestPageObjects_LieInTheChecksOwnNamespaceAlone(t *testing.T) {
 		assert.Contains(t, o.path+"/", "/namespaces/"+outageNamespace+"/", "the place of the %v", o.obj["kind"])
 	}
 }
+
+func TestPageObjects_HaveTheIngressCallThePagesServiceOverANewConnectionForEachRequest(t *testing.T) {
+	applied := map[string]map[string]any{}
+	for _, o := range newOutageWorld(t).check(t).pageObjects("registry.example.org/web@sha256:abc", mirroredTools) {
+		applied[o.path] = o.obj
+	}
+
+	service := applied["/api/v1/namespaces/zone-outage-check/services/page"]
+	transport := applied["/apis/traefik.io/v1alpha1/namespaces/zone-outage-check/serverstransports/page"]
+	require.NotNil(t, transport, "the settings of the ingress's calls to the page")
+
+	assert.Equal(t, map[string]string{"traefik.ingress.kubernetes.io/service.nativelb": "true",
+		"traefik.ingress.kubernetes.io/service.serverstransport": "zone-outage-check-page@kubernetescrd"}, service["metadata"].(map[string]any)["annotations"])
+	assert.Equal(t, map[string]any{"maxIdleConnsPerHost": -1}, transport["spec"], "a connection kept open would hold the ingress to one pod")
+}

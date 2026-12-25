@@ -5,11 +5,9 @@ package robotcluster_test
 
 import (
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -18,86 +16,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// gatewayTurn is when an Update took each step of one gateway's replacement.
-type gatewayTurn struct {
-	old, successor          controlplane.Server
-	began, deleted, created time.Time
-}
-
-// gatewayTurns upgrades e from an earlier gateway list until a report read each successor serving, and gives each
-// replacement in the order they began.
-func gatewayTurns(e *robotclustertest.Env) []gatewayTurn {
-	e.T.Helper()
-	relabelGateways(e, "an-earlier-list")
-	old := e.ByRole(controlplane.RoleGateway)
-	turns := map[string]*gatewayTurn{}
-	upgrade, last := e.DrivenUntil("upgrade", func() bool {
-		now := e.ByRole(controlplane.RoleGateway)
-		for _, gw := range old {
-			held := controlplane.ServersIn(now, gw.Location)
-			switch turn := turns[gw.Location]; {
-			case turn == nil && len(held) == 1 && held[0].Labels[controlplane.KeyRemovalBegan] != "":
-				turns[gw.Location] = &gatewayTurn{old: gw, began: e.Now}
-			case turn != nil && turn.deleted.IsZero() && len(held) == 0:
-				turn.deleted = e.Now
-			case turn != nil && turn.created.IsZero() && len(held) == 1 && held[0].ID != gw.ID:
-				turn.successor, turn.created = held[0], held[0].Created
-			}
-		}
-		return len(readServing(e)) == len(old)
-	})
-	require.NoError(e.T, upgrade.Err(), "the upgrade")
-	require.NoError(e.T, last.Err(), "the upgrade's last answer")
-	require.Len(e.T, readServing(e), len(old), "the successors read serving: %s", last.Detail)
-	inOrder := make([]gatewayTurn, 0, len(turns))
-	for _, turn := range turns {
-		inOrder = append(inOrder, *turn)
-	}
-	slices.SortFunc(inOrder, func(a, b gatewayTurn) int { return a.began.Compare(b.began) })
-	return inOrder
-}
-
-// readServing is each event that tells a node report read a successor serving.
-func readServing(e *robotclustertest.Env) []string {
-	return slices.DeleteFunc(e.EventsWith("gateway "), func(event string) bool { return !strings.Contains(event, ", serves: ") })
-}
-
-func reportedBetween(e *robotclustertest.Env, after, until time.Time) bool {
-	return slices.ContainsFunc(e.Reports, func(r observe.NodeReport) bool { return r.ReceivedAt.After(after) && !r.ReceivedAt.After(until) })
-}
-
-// settledOnFiveMinuteReports drives e until its upgrade settles on the five-minute reports alone.
-func settledOnFiveMinuteReports(e *robotclustertest.Env) {
-	e.T.Helper()
-	e.Reporting = robotclustertest.ReportsOnSchedule
-	_, settled := e.Driven("validate")
-	require.NoError(e.T, settled.Err())
-	require.False(e.T, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
-}
-
 func TestUpgrade_StartsEachGatewayStepWithinAMinuteOnTheReportsItAsksForAndAQuietClusterAsksForNone(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	require.Empty(t, askCommits(e), "the requests of the cluster's build")
 	e.GatewayBoots, e.Reporting = 9*time.Minute, robotclustertest.ReportsWhenAsked
+	relabelGateways(e, "an-earlier-list")
 
-	turns := gatewayTurns(e)
+	turns := e.GatewayTurns()
 	readLast := e.Now
 
 	require.Len(t, turns, len(controlplane.Locations), "the gateways replaced")
 	assert.Len(t, askCommits(e), 3*len(turns), "one request for each removal begun, gateway gone and successor made")
 	for i, turn := range turns {
-		serves, next := turn.created.Add(e.GatewayBoots), readLast
+		serves, next := turn.Created.Add(e.GatewayBoots), readLast
 		if i+1 < len(turns) {
-			next = turns[i+1].began
+			next = turns[i+1].Began
 		}
-		loc := turn.old.Location
-		assert.LessOrEqual(t, turn.deleted.Sub(turn.began), time.Minute, "from the removal's start to the deletion in %s", loc)
-		assert.LessOrEqual(t, turn.created.Sub(turn.deleted), time.Minute, "from the deletion to the successor in %s", loc)
-		assert.True(t, reportedBetween(e, serves.Add(-time.Second), serves.Add(30*time.Second)), "no report within 30 seconds of the successor in %s first answering at %s", loc, serves)
+		loc := turn.Old.Location
+		assert.LessOrEqual(t, turn.Deleted.Sub(turn.Began), time.Minute, "from the removal's start to the deletion in %s", loc)
+		assert.LessOrEqual(t, turn.Created.Sub(turn.Deleted), time.Minute, "from the deletion to the successor in %s", loc)
+		assert.True(t, e.ReportedBetween(serves.Add(-time.Second), serves.Add(30*time.Second)), "no report within 30 seconds of the successor in %s first answering at %s", loc, serves)
 		assert.LessOrEqual(t, next.Sub(serves), time.Minute, "from the successor in %s serving to the next step", loc)
 	}
-	settledOnFiveMinuteReports(e)
+	e.Reporting = robotclustertest.ReportsOnSchedule
+	e.Settled("validate")
 	e.Reporting = robotclustertest.ReportsWhenAsked
 	commits, reports := len(e.GitHub.Commits(e.Repo())), len(e.Reports)
 	for range 12 {
@@ -111,28 +54,50 @@ func TestUpgrade_StartsEachGatewayStepWithinAMinuteOnTheReportsItAsksForAndAQuie
 
 func TestUpgrade_ReplacesEveryGatewayOnTheFiveMinuteReportsAloneWhenNoRequestIsAnsweredOrOneCannotBeCommitted(t *testing.T) {
 	t.Parallel()
+	e := subscribedOnHel1(t)
+	e.GatewayBoots, e.Reporting = 5*time.Minute, robotclustertest.ReportsOnSchedule
+	e.GitHub.RefuseRefUpdates = 1
+	relabelGateways(e, "an-earlier-list")
+
+	turns := e.GatewayTurns()
+
+	require.Len(t, turns, len(controlplane.Locations), "the gateways replaced")
+	assert.Len(t, askCommits(e), 3*len(turns)-1, "the requests that landed after the first was refused")
+	for _, turn := range turns {
+		assert.True(t, e.ReportedBetween(turn.Began, turn.Deleted), "the gateway in %s was deleted at %s on no report after its removal began at %s", turn.Old.Location, turn.Deleted, turn.Began)
+	}
+	e.Settled("validate")
+}
+
+func TestUpgrade_AClustersOnlyGatewayServesOnUntilAReportReadsItsSuccessorServingAskedForOrOnSchedule(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
-		name               string
-		cluster            func(*testing.T) *robotclustertest.Env
-		gateways, requests int
+		name      string
+		reporting robotclustertest.Reporting
+		within    time.Duration
 	}{
-		{"a gateway in each of three locations", func(t *testing.T) *robotclustertest.Env { return subscribedOnHel1(t) }, 3, 3},
-		{"one gateway", func(t *testing.T) *robotclustertest.Env { e, _ := settledGateway(t); return e }, 1, 2},
+		{"on the report it asks for", robotclustertest.ReportsWhenAsked, time.Minute},
+		{"on the five-minute reports alone", robotclustertest.ReportsOnSchedule, report.Interval + time.Minute},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := tc.cluster(t)
-			e.GatewayBoots, e.Reporting = 5*time.Minute, robotclustertest.ReportsOnSchedule
-			e.GitHub.RefuseRefUpdates = 1
+			e, old := settledGateway(t, func(e *robotclustertest.Env) { e.ProbesStandbys = true })
+			e.GatewayBoots, e.Reporting = 9*time.Minute, tc.reporting
+			relabelGateways(e, "an-earlier-list")
 
-			turns := gatewayTurns(e)
+			upgrade, _ := e.DrivenUntil("upgrade", func() bool { return len(e.EventsWith("moved ")) > 0 })
 
-			require.Len(t, turns, tc.gateways, "the gateways replaced")
-			assert.Len(t, askCommits(e), tc.gateways*tc.requests-1, "the requests that landed after the first was refused")
-			for _, turn := range turns {
-				assert.True(t, reportedBetween(e, turn.began, turn.deleted), "the gateway in %s was deleted at %s on no report after its removal began at %s", turn.old.Location, turn.deleted, turn.began)
-			}
-			settledOnFiveMinuteReports(e)
+			require.NoError(t, upgrade.Err(), "the upgrade")
+			require.Len(t, askCommits(e), 1, "the requests, one as the successor was made")
+			gateways := e.ByRole(controlplane.RoleGateway)
+			require.Len(t, gateways, 2, "the gateways as the address moved")
+			require.Equal(t, old.ID, gateways[0].ID, "the gateway that serves until its successor does")
+			serves := gateways[1].Created.Add(e.GatewayBoots)
+			assert.True(t, e.ReportedBetween(serves.Add(-time.Second), e.Now), "the address moved at %s on no report since the successor first answered at %s", e.Now, serves)
+			assert.LessOrEqual(t, e.Now.Sub(serves), tc.within, "from the successor serving to it taking the address")
+			e.Reporting = robotclustertest.ReportsOnSchedule
+			settled(e)
+			assert.Equal(t, []int64{gateways[1].ID}, controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways once the upgrade settled")
 		})
 	}
 }
@@ -141,26 +106,19 @@ func TestUpgrade_AsksAgainForALostGatewayWithoutForgettingTheSuccessorItStillAwa
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	e.GatewayBoots, e.Reporting = 30*time.Minute, robotclustertest.ReportsWhenAsked
+	e.Now = e.Now.Add(e.GatewayBoots)
 	relabelGateways(e, "an-earlier-list")
 	e.DrivenUntil("upgrade", func() bool { return len(e.EventsWith("created gateway")) > 0 })
 	successor := slices.MaxFunc(e.ByRole(controlplane.RoleGateway), func(a, b controlplane.Server) int { return a.Created.Compare(b.Created) })
 	lost := slices.DeleteFunc(slices.Clone(controlplane.Locations), func(loc string) bool { return loc == successor.Location })[0]
-	first := heldAsk(e)
+	first := e.HeldAsk()
 	require.NoError(t, e.Cloud.DeleteServer(t.Context(), gatewayIn(e, lost).ID))
 	e.Now = e.Now.Add(time.Minute)
 
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe that finds the gateway in %s gone", lost)
 
-	later, awaited := heldAsk(e), controlplane.GatewayAddresses[successor.Location]
+	later, awaited := e.HeldAsk(), controlplane.GatewayAddresses[successor.Location]
 	assert.Equal(t, report.Window{From: successor.Created, Until: successor.Created.Add(gateway.Deadline)}, first.Gateways[awaited], "how long the successor is checked")
 	assert.Equal(t, first.Gateways, later.Gateways, "the gateways the later request awaits")
 	assert.False(t, later.At.Before(e.Now), "the later request takes a report from before its step, at %s", later.At)
-}
-
-// heldAsk is the request the cluster repository's main holds.
-func heldAsk(e *robotclustertest.Env) report.Ask {
-	e.T.Helper()
-	ask, err := report.ReadAsk([]byte(e.GitHub.RepoFiles(e.Repo())[report.AskFile]))
-	require.NoError(e.T, err)
-	return ask
 }

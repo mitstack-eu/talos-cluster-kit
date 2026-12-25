@@ -109,6 +109,8 @@ type Env struct {
 	Reporting Reporting
 	// GatewayBoots is how long after its creation a gateway's mirror first answers.
 	GatewayBoots time.Duration
+	// ProbesStandbys has each node report read the standby addresses too, as a cluster with one gateway's does.
+	ProbesStandbys bool
 	// WaitingPods is what each later node report says of the cluster's pods, as the report serves them.
 	WaitingPods []map[string]any
 	// Images is the image list of each later node report, which lists none while it is nil.
@@ -211,8 +213,6 @@ type Env struct {
 	booted   map[int64]bool
 	jobsHeld map[string]bool
 	zonesRun []string
-	// askedJobs holds each report Job playAskedReports has seen, by name.
-	askedJobs map[string]askedJob
 	// workerImageJobs holds each worker image Job Argo CD holds, true once it has run.
 	workerImageJobs map[string]bool
 	// nodesRemoved holds each Cloud worker server whose Node object a removal Job deleted, which no report lists again,
@@ -229,6 +229,8 @@ type Env struct {
 	// rootAddress is the address the cluster's own Applications read the cluster repository at, empty until the harness
 	// hands Argo CD the manifest that holds them, once, as Talos applies it at the cluster's first boot.
 	rootAddress string
+	// askedJobs holds each report Job playAskedReports has seen, by name.
+	askedJobs map[string]askedJob
 }
 
 // Option changes the Env before its cluster is built.
@@ -894,8 +896,14 @@ func (e *Env) Report() map[string]any {
 		add(e.Plane().Name("worker"), e.workerZone, true)
 	}
 	var gateways []map[string]any
+	var probed []string
 	for _, loc := range e.Plane().NodeLocations() {
-		addr := controlplane.GatewayAddresses[loc]
+		probed = append(probed, controlplane.GatewayAddresses[loc])
+	}
+	if e.ProbesStandbys {
+		probed = append(probed, controlplane.GatewayStandbys[:]...)
+	}
+	for _, addr := range probed {
 		gateways = append(gateways, map[string]any{"address": addr, "passed": e.gatewayServes(addr), "reason": "no answer within 5s"})
 	}
 	openBao := []map[string]any{}

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
@@ -113,4 +114,60 @@ func (e *Env) gatewayServes(address string) bool {
 	return !slices.Contains(e.Failing, address) && slices.ContainsFunc(e.ByRole(controlplane.RoleGateway), func(gw controlplane.Server) bool {
 		return gw.Status == controlplane.ServerRunning && gw.Holds(network.ID, address) && !e.Now.Before(gw.Created.Add(e.GatewayBoots))
 	})
+}
+
+// GatewayTurn is when an Update took each step of one gateway's replacement.
+type GatewayTurn struct {
+	Old, Successor          controlplane.Server
+	Began, Deleted, Created time.Time
+}
+
+// GatewayTurns upgrades the cluster, its gateways built from an earlier list, until a report read each successor
+// serving, and gives each replacement in the order they began.
+func (e *Env) GatewayTurns() []GatewayTurn {
+	e.T.Helper()
+	old := e.ByRole(controlplane.RoleGateway)
+	turns := map[string]*GatewayTurn{}
+	upgrade, last := e.DrivenUntil("upgrade", func() bool {
+		now := e.ByRole(controlplane.RoleGateway)
+		for _, gw := range old {
+			held := controlplane.ServersIn(now, gw.Location)
+			switch turn := turns[gw.Location]; {
+			case turn == nil && len(held) == 1 && held[0].Labels[controlplane.KeyRemovalBegan] != "":
+				turns[gw.Location] = &GatewayTurn{Old: gw, Began: e.Now}
+			case turn != nil && turn.Deleted.IsZero() && len(held) == 0:
+				turn.Deleted = e.Now
+			case turn != nil && turn.Created.IsZero() && len(held) == 1 && held[0].ID != gw.ID:
+				turn.Successor, turn.Created = held[0], held[0].Created
+			}
+		}
+		return len(e.readServing()) == len(old)
+	})
+	require.NoError(e.T, upgrade.Err(), "the upgrade")
+	require.NoError(e.T, last.Err(), "the upgrade's last answer")
+	require.Len(e.T, e.readServing(), len(old), "the successors read serving: %s", last.Detail)
+	inOrder := make([]GatewayTurn, 0, len(turns))
+	for _, turn := range turns {
+		inOrder = append(inOrder, *turn)
+	}
+	slices.SortFunc(inOrder, func(a, b GatewayTurn) int { return a.Began.Compare(b.Began) })
+	return inOrder
+}
+
+// readServing is each event that tells a node report read a successor serving.
+func (e *Env) readServing() []string {
+	return slices.DeleteFunc(e.EventsWith("gateway "), func(event string) bool { return !strings.Contains(event, ", serves: ") })
+}
+
+// ReportedBetween is whether a node report arrived later than after and no later than until.
+func (e *Env) ReportedBetween(after, until time.Time) bool {
+	return slices.ContainsFunc(e.Reports, func(r observe.NodeReport) bool { return r.ReceivedAt.After(after) && !r.ReceivedAt.After(until) })
+}
+
+// HeldAsk is the request for a node report the cluster repository's main holds.
+func (e *Env) HeldAsk() report.Ask {
+	e.T.Helper()
+	ask, err := report.ReadAsk([]byte(e.GitHub.RepoFiles(e.Repo())[report.AskFile]))
+	require.NoError(e.T, err)
+	return ask
 }

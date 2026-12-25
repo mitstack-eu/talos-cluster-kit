@@ -399,6 +399,49 @@ func TestAPIServer_EachControllerServesWhileAReleaseAsksForAThirdInstanceNoWorke
 	m.await(t, func() bool { return m.serveApart(t, three, all, nil) }, "three instances of each controller, one per zone, once worker-3 has room")
 }
 
+func TestAPIServer_TheReadmesRoomCheckReadsOnlyAndComparesTheFreestNodeOfEachLocationWithWhatIstiodAsks(t *testing.T) {
+	m := &meshNodes{apiServer: startAPIServer(t)}
+	m.applyIstiod(t, "fsn1", "nbg1")
+	controlPlane := meshNode("cp-1", map[string]string{components.ZoneLabel: "ash"}, []map[string]any{{"key": components.ControlPlaneLabel, "effect": "NoSchedule"}})
+	nodes := []any{controlPlane, meshNode("burst-1", map[string]string{components.BurstLabel: components.BurstValue, components.ZoneLabel: "nbg1"}, nil)}
+	for name, zone := range map[string]string{"serves": "fsn1", "short-of-cpu": "nbg1", "short-of-memory": "nbg1", "free": "hel1", "off": "hel1"} {
+		nodes = append(nodes, meshNode(name, map[string]string{components.ZoneLabel: zone}, nil))
+	}
+	pod := func(name, node string, labels map[string]string, containers, initContainers []any) any {
+		return map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": name, "namespace": istioSystem, "labels": labels},
+			"spec": map[string]any{"nodeName": node, "serviceAccountName": "istiod", "containers": containers, "initContainers": initContainers}}
+	}
+	asks := func(name, restart, cpu, memory string) any {
+		container := map[string]any{"name": name, "image": "registry.example/app", "resources": map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}}
+		if restart != "" {
+			container["restartPolicy"] = restart
+		}
+		return container
+	}
+	m.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "List", "items": append(nodes,
+		pod("istiod-1", "serves", map[string]string{"app": "istiod", "istio": "pilot"}, []any{asks("discovery", "", "500m", "2Gi")}, nil),
+		pod("app", "short-of-cpu", nil, []any{asks("app", "", "3500m", "1Gi")}, []any{asks("sidecar", "Always", "0.2", "128Mi")}),
+		pod("database", "short-of-memory", nil, []any{asks("app", "", "1", "1Gi")}, []any{asks("first", "", "100m", "15Gi")}),
+		pod("done", "free", nil, []any{asks("app", "", "4", "16Gi")}, nil),
+		pod("web", "free", nil, []any{asks("app", "", "1", "1073741824")}, nil))}), "create", "-f", "-")
+	for _, node := range nodes {
+		m.setReady(t, testutil.Field(t, node, "metadata", "name").(string), "True")
+	}
+	// The API server taints each new node not-ready, and the node controller this server lacks lifts that once it is.
+	m.admin(t, nil, "taint", "nodes", "cp-1", "burst-1", "serves", "short-of-cpu", "short-of-memory", "free", "node.kubernetes.io/not-ready-")
+	m.admin(t, nil, "patch", "pod/done", "-n", istioSystem, "--subresource=status", "-p", `{"status":{"phase":"Succeeded"}}`)
+	m.reader(t, istioSystem)
+
+	out, err := m.asIn(t, istioSystem, "reader", []string{"--read-only", "--tmpfs", "/tmp"}, "bash", "-euo", "pipefail", "-c",
+		readmeCommands(t, "### What to check before a running cluster takes its third instances"))
+
+	require.NoError(t, err, out)
+	assert.Equal(t, "ash: no Ready node here takes istiod\n"+
+		"fsn1: serves has 3500m CPU and 14336 MiB of memory free, and istiod already runs in this location\n"+
+		"hel1: free has 3000m CPU and 15360 MiB of memory free, and istiod's 500m and 2048 MiB fit\n"+
+		"nbg1: short-of-cpu has 300m CPU and 15232 MiB of memory free, and istiod's 500m and 2048 MiB do not fit\n", out)
+}
+
 func TestAPIServer_ARolloutOfHarborEndsWithOneInstanceOfEachPartInEachOfThreeZones(t *testing.T) {
 	m := startMeshNodes(t, nodeZones...)
 	parts := map[string]int{"harbor-core": 3, "harbor-jobservice": 3, "harbor-portal": 3, "harbor-registry": 3}

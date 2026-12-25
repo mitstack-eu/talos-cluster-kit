@@ -616,6 +616,14 @@ func readmeCommands(t *testing.T, heading string) string {
 	return commands
 }
 
+// reader makes the service account reader in namespace, which may get and list everything and do nothing else.
+func (s *apiServer) reader(t *testing.T, namespace string) {
+	t.Helper()
+	s.admin(t, nil, "create", "serviceaccount", "reader", "-n", namespace)
+	s.admin(t, nil, "create", "clusterrole", "reader", "--verb=get,list", "--resource=*.*")
+	s.admin(t, nil, "create", "clusterrolebinding", "reader", "--clusterrole=reader", "--serviceaccount="+namespace+":reader")
+}
+
 func TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEachRefusedPodAndPrintsNothingOnceBothAreGone(t *testing.T) {
 	set := components.Default().WithRunnerServices()
 	carried := slices.Concat(set.Served, set.Inline)
@@ -640,19 +648,7 @@ func TestAPIServer_TheReadmesUpdateCheckReadsOnlyAndNamesAChangedNamespaceAndEac
 	server.admin(t, []byte(podSecurityAccounts), "apply", "-f", "-")
 	server.admin(t, nil, "wait", "--for=condition=Established", "customresourcedefinition/validatingpolicies.policies.kyverno.io", "--timeout=60s")
 	server.admin(t, documentsOf(t, set, "ValidatingPolicy"), "apply", "--server-side", "-f", "-")
-	server.admin(t, []byte(`
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata: {name: reader}
-rules: [{apiGroups: ["*"], resources: ["*"], verbs: [get, list]}]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata: {name: reader}
-roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: reader}
-subjects: [{kind: ServiceAccount, name: reader, namespace: argocd}]
-`), "apply", "-f", "-")
-	server.admin(t, nil, "create", "serviceaccount", "reader", "-n", "argocd")
+	server.reader(t, "argocd")
 	check := readmeCommands(t, "### What to check before a running cluster takes the pod-security rules")
 	run := func() string {
 		out, err := server.asIn(t, "argocd", "reader", []string{"-v", repository + ":/repository:ro", "-w", "/repository", "--read-only", "--tmpfs", "/tmp"},

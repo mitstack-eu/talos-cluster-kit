@@ -194,6 +194,14 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 	assert.NoFileExists(t, z.offFile(), "nothing is left to switch on")
 }
 
+func TestZoneOutage_EndsNoOutageBeforeEachTargetWasReadOftenEnoughToJudge(t *testing.T) {
+	w := newOutageWorld(t)
+	z := w.check(t)
+	z.times.every, z.times.outageAtLeast = 150*time.Millisecond, 0
+
+	require.NoError(t, w.runCheck(t, z), "the check on a cluster that keeps answering, read more slowly than an outage lasts")
+}
+
 // sortedWithin puts the changes of one switch-off in the order of their names, since Hetzner lists servers in any order.
 func sortedWithin(changes []string) []string {
 	for i := 1; i < len(changes); i++ {

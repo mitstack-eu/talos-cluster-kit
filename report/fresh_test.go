@@ -90,6 +90,19 @@ func TestAsk_ALaterStepKeepsTheJobsOfAGatewayStillAwaitedAndReplacesTheEarlierSt
 	}
 }
 
+func TestAsk_ALaterStepCarriesOverOnlyWhatIsStillAwaited(t *testing.T) {
+	next := report.Ask{Gateways: map[string]report.Window{"10.0.1.248": {From: askedAt, Until: askedLimits["serving"]}}}
+
+	within := next.Beside(bootingAsk, askedLimits["asked"].Add(-time.Second))
+	past := next.Beside(bootingAsk, askedLimits["asked"])
+	overdue := next.Beside(bootingAsk, askedLimits["serving"])
+
+	assert.Equal(t, askedAt, within.At)
+	assert.Len(t, within.Gateways, 2)
+	assert.Zero(t, past.At, "a five-minute report was made since")
+	assert.Equal(t, next.Gateways, overdue.Gateways, "the first gateway ran past its deadline")
+}
+
 func TestAsk_GrantsTheReportOnlyTheWaitOnTheProbesOwnConfigMap(t *testing.T) {
 	docs := renderedAsk(t, bootingAsk)
 

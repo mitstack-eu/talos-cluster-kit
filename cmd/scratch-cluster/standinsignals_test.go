@@ -145,6 +145,7 @@ func TestStandInSignals_StreamsToTheListenersOwnTokenAlone(t *testing.T) {
 		"another cluster's listener":          {token: newClusterKey(t, "cluster-key-1").token(t, listenerSubject, streamAudience, now), want: http.StatusUnauthorized},
 		"another cluster's route":             {token: key.token(t, listenerSubject, streamAudience, now), path: "/v1/cluster-signals/sub_other", want: http.StatusNotFound},
 		"a last signal id which is no number": {token: key.token(t, listenerSubject, streamAudience, now), lastID: "latest", want: http.StatusBadRequest},
+		"a negative last signal id":           {token: key.token(t, listenerSubject, streamAudience, now), lastID: "-1", want: http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
 			req := httptest.NewRequest(http.MethodGet, cmp.Or(c.path, signalsPath), nil)

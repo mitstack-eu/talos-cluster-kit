@@ -661,9 +661,9 @@ func (x replacer) off(ctx context.Context, worker controlplane.Server, held []st
 	return x.deleteServer(worker, *read)
 }
 
-// removal carries on the Job that removes the Node object of hostname, and reports whether read reads it complete
-// while main holds its file and no longer lists that object. A Job that left the object, whose kubelet wrote to it
-// after the listing the Job names, runs again under a later one.
+// removal carries on the Job that removes the Node object of hostname, and reports whether it is done: main holds
+// its file, and read shows the Job complete and the object gone. A Job that left the object, since a kubelet wrote to
+// it after the listing the Job names, runs again under a later one.
 func (x replacer) removal(read report.Read, hostname string, held []string) (progress, bool, error) {
 	path, job, at := jobPath(removeNodeStep, x.r.key), jobName(removeNodeStep, x.r.key), stamp(read.At)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)

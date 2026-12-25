@@ -2087,8 +2087,8 @@ spec:
 
 The first annotation has Traefik call the Service's own address instead of its
 pods'. The second names the ServersTransport, as
-`<namespace>-<name>@kubernetescrd`. Create the ServersTransport first, since Traefik cannot serve a Service that
-names one it does not find.
+`<namespace>-<name>@kubernetescrd`. Create the ServersTransport first, since
+Traefik cannot serve a Service that names one it does not find.
 
 `maxIdleConnsPerHost: -1` has Traefik open a new connection for each request. A
 request on a connection that is already open to a silent pod gets no answer,
@@ -9861,7 +9861,6 @@ Four limits remain:
   two reports or more, the replacement waits for as long as the clock is wrong.
   The replaced node stays off meanwhile, and `Problems` names the wait. No run
   has shown this on a real cluster.
-
 - A successor that registered its Node object under the old one's uid, and has
   neither joined etcd nor sent a heartbeat yet, is not recognised. It loses the
   object, and its kubelet registers again once it restarts.

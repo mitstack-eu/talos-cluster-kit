@@ -884,19 +884,31 @@ func (z *zoneOutage) awaitWhole(ctx context.Context, before clusterParts, observ
 	}); err != nil {
 		return fmt.Errorf("the nodes %s are not Ready: %w", strings.Join(missing(), ", "), err)
 	}
+	return z.awaitPresent(ctx, observe)
+}
+
+// awaitPresent asks the kit until it reads the cluster present, and prints what it answers each time that changes.
+func (z *zoneOutage) awaitPresent(ctx context.Context, observe func(context.Context) (contract.Observation, error)) error {
+	ready := time.Now()
 	var last string
 	for unanswered := 0; ; unanswered++ {
 		obs, err := observe(ctx)
+		answer := fmt.Sprintf("the kit reads the cluster %s: %s", obs.State, obs.StatusDetail)
 		switch {
 		case err != nil:
-			last = err.Error()
+			answer = "the kit cannot read the cluster: " + err.Error()
 		case obs.State == contract.Present:
+			answer = "the kit reads the cluster present"
+		}
+		if answer != last {
+			last = answer
+			z.results.reading("%s after every node was Ready, %s", seconds(time.Since(ready)), answer)
+		}
+		if err == nil && obs.State == contract.Present {
 			return nil
-		default:
-			last = fmt.Sprintf("%s: %s", obs.State, obs.StatusDetail)
 		}
 		if err := askAgain(ctx, askDelay(nil, false, unanswered, 0)); err != nil {
-			return fmt.Errorf("the kit last read the cluster %s: %w", last, err)
+			return fmt.Errorf("at the last answer, %s: %w", last, err)
 		}
 	}
 }

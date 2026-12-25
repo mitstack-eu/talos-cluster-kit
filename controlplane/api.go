@@ -232,12 +232,22 @@ const (
 	StopServerCommand     = "stop_server"
 	ShutdownServerCommand = "shutdown_server"
 
+	// rebootServerCommand asks a running server to restart, and resetServerCommand cuts its power and returns it.
+	rebootServerCommand = "reboot_server"
+	resetServerCommand  = "reset_server"
+
 	healthCheckInterval = 15 * time.Second
 	healthCheckTimeout  = 10 * time.Second
 	healthCheckRetries  = 3
 
 	MetricsStep = 60 * time.Second
 )
+
+// actionsListed is how far back Hetzner lists a server's actions, as its changelog of 20 July 2023 states.
+const actionsListed = 90 * 24 * time.Hour
+
+// startCommands are the actions after which a server boots.
+var startCommands = []string{startServerCommand, rebootServerCommand, resetServerCommand}
 
 // Endpoint is Hetzner's Cloud API, which a block never takes from a request.
 const Endpoint = "https://" + components.CloudAPIHost + "/v1"
@@ -584,7 +594,7 @@ func (a *hcloudAPI) LastPowerAction(ctx context.Context, id int64) (string, time
 	var command string
 	var at time.Time
 	for _, action := range actions {
-		power := slices.Contains([]string{startServerCommand, StopServerCommand, ShutdownServerCommand}, action.Command)
+		power := slices.Contains(startCommands, action.Command) || slices.Contains([]string{StopServerCommand, ShutdownServerCommand}, action.Command)
 		if power && action.Finished.After(at) {
 			command, at = action.Command, action.Finished
 		}

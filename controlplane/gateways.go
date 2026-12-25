@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -55,6 +56,9 @@ type GatewayReading struct {
 	// FailedBefore is when the outside probe took its reading before this one, when both found the gateway not serving,
 	// else zero. A report that repeats a reading, as each does once the probe stops, is not a second one.
 	FailedBefore time.Time
+	// ServedSince is whether any kept report received since then reads the gateway serving, and true too once the kept
+	// reports no longer reach back that far, since none of them can then show that it never served.
+	ServedSince bool
 	// Detail names the report's receivedAt and, when the gateway does not serve, why.
 	Detail string
 }
@@ -452,26 +456,55 @@ func poweredOnAt(gw Server) (time.Time, bool) {
 	return time.Unix(unix, 0).UTC(), true
 }
 
-// downAfterPowerOn reports a gateway powered back on that has not served since: it is off again with no action Hetzner
-// still runs on it, or still off gateway.Deadline after its power-on, or it runs and the outside probe read it not
-// serving twice in a row since. Its reading says why.
-func (p Plane) downAfterPowerOn(ctx context.Context, gw Server) (bool, GatewayReading, error) {
+// powerOn is the plane's last power-on of a gateway, with the newest reading since, and open until a report reads the
+// gateway serving after it: the outage it answered is over then, and the label it leaves behind says nothing of a later
+// one.
+type powerOn struct {
+	at      time.Time
+	reading GatewayReading
+	open    bool
+}
+
+func (p Plane) lastPowerOn(ctx context.Context, gw Server) (powerOn, error) {
 	at, ok := poweredOnAt(gw)
 	if !ok {
-		return false, GatewayReading{}, nil
+		return powerOn{}, nil
 	}
 	r, err := p.reading(ctx, gw, at)
-	if err != nil || r.Serving {
-		return false, r, err
+	return powerOn{at: at, reading: r, open: !r.Serving && !r.ServedSince}, err
+}
+
+// offAfterPowerOn reports a gateway that is off though the plane powered it back on in this outage: with no action
+// Hetzner still runs on it, or gateway.Deadline after that power-on.
+func (p Plane) offAfterPowerOn(ctx context.Context, gw Server, on powerOn) (bool, error) {
+	if !on.open || gw.Status == ServerRunning {
+		return false, nil
 	}
-	if gw.Status == ServerRunning {
-		return r.failedTwice(), r, nil
-	}
-	if !p.now().Before(at.Add(gateway.Deadline)) {
-		return true, r, nil
+	if !p.now().Before(on.at.Add(gateway.Deadline)) {
+		return true, nil
 	}
 	busy, err := p.Busy(ctx, gw)
-	return busy == "" && err == nil, r, err
+	return busy == "" && err == nil, err
+}
+
+// readBeforeStart says why the two readings r rests on do not count against gw, and is empty when both were taken after
+// the last start Hetzner names, since a gateway that was off served nobody and that is no fault of its own.
+func (p Plane) readBeforeStart(ctx context.Context, gw Server, r GatewayReading) string {
+	command, at, err := p.API.LastPowerAction(ctx, gw.ID)
+	if err != nil {
+		return "when it last started cannot be read: " + err.Error()
+	}
+	// A running server older than the list, which names no start or stop of it, started before the list begins.
+	if listed := p.now().Add(-actionsListed); command == "" && gw.Created.Before(listed) {
+		command, at = startServerCommand, listed
+	}
+	switch {
+	case !slices.Contains(startCommands, command):
+		return "Hetzner lists no start of it, so nothing shows that its readings came after the last one"
+	case !r.FailedBefore.After(at):
+		return fmt.Sprintf("it last started at %s, and the outside probe has not read it twice since", stampOf(at))
+	}
+	return ""
 }
 
 // powerBackStep powers on a gateway that ran and is off, once an outage: a gateway already powered back on is powered
@@ -482,7 +515,11 @@ func (p Plane) powerBackStep(ctx context.Context, st State, _ site) (Step, bool,
 		if !ok || gw.Status != ServerOff {
 			continue
 		}
-		down, _, err := p.downAfterPowerOn(ctx, gw)
+		on, err := p.lastPowerOn(ctx, gw)
+		if err != nil {
+			return Step{}, false, err
+		}
+		down, err := p.offAfterPowerOn(ctx, gw, on)
 		if err != nil {
 			return Step{}, false, err
 		}
@@ -525,26 +562,49 @@ func (p Plane) powerBack(ctx context.Context, gw Server) error {
 	return nil
 }
 
-type gatewayFailure struct{ cause, what, reading string }
+type gatewayFailure struct {
+	cause, what, reading string
+	// unjudged is, for a gateway not read serving that has no cause, why it is not judged failed.
+	unjudged string
+}
 
-// failure judges a gateway failed once it is down after the plane's one power-on, or, never powered back on, once it
-// runs past its deadline and the outside probe read it not serving twice in a row; else its cause is empty.
+// failure judges a gateway failed once it is off again after the plane powered it back on in this outage, or once it
+// runs, after that power-on or past its deadline, and the outside probe read it not serving twice in a row since its
+// last start; else its cause is empty.
 func (p Plane) failure(ctx context.Context, gw Server) (gatewayFailure, error) {
-	if at, powered := poweredOnAt(gw); powered {
-		down, r, err := p.downAfterPowerOn(ctx, gw)
-		if err != nil || !down {
-			return gatewayFailure{}, err
-		}
-		return gatewayFailure{cause: CauseGatewayDown, what: fmt.Sprintf("was powered back on at %s and is %s", at.Format(time.RFC3339), gw.Status), reading: r.judged()}, nil
-	}
-	if gw.Status != ServerRunning || !p.pastDeadline(gw) {
-		return gatewayFailure{}, nil
-	}
-	r, err := p.reading(ctx, gw, gw.Created)
-	if err != nil || !r.failedTwice() {
+	on, err := p.lastPowerOn(ctx, gw)
+	if err != nil {
 		return gatewayFailure{}, err
 	}
-	return gatewayFailure{cause: CauseGatewayOverdue, what: missedDeadline(gw), reading: r.judged()}, nil
+	f := gatewayFailure{cause: CauseGatewayOverdue, what: missedDeadline(gw)}
+	r := on.reading
+	switch {
+	case on.open:
+		f = gatewayFailure{cause: CauseGatewayDown, what: fmt.Sprintf("was powered back on at %s and is %s", on.at.Format(time.RFC3339), gw.Status)}
+	case !p.pastDeadline(gw):
+		return gatewayFailure{}, nil
+	default:
+		if r, err = p.reading(ctx, gw, gw.Created); err != nil {
+			return gatewayFailure{}, err
+		}
+	}
+	f.reading = r.judged()
+	switch {
+	case r.Serving:
+		return gatewayFailure{}, nil
+	case gw.Status != ServerRunning:
+		down, err := p.offAfterPowerOn(ctx, gw, on)
+		if err != nil || down {
+			return f, err
+		}
+		return gatewayFailure{unjudged: fmt.Sprintf("it is %s: %s", gw.Status, r.Detail)}, nil
+	case !r.failedTwice():
+		return gatewayFailure{unjudged: "the outside probe has not read it not serving twice in a row: " + r.Detail}, nil
+	}
+	if why := p.readBeforeStart(ctx, gw, r); why != "" {
+		return gatewayFailure{unjudged: why + ": " + r.Detail}, nil
+	}
+	return f, nil
 }
 
 // failedStep replaces the first gateway of this release's list that failed, from the same list at its address, unless
@@ -1086,7 +1146,8 @@ func (p Plane) Unhealthy(ctx context.Context, st State) (cause, detail string, e
 }
 
 // UnjudgedGateways names each gateway past its deadline, or powered back on, that is not read serving and that
-// Unhealthy does not judge failed, such as while the outside probe is stopped, and is empty when there is none.
+// Unhealthy does not judge failed, such as while the outside probe is stopped, with what a person can do about it, and
+// is empty when there is none.
 func (p Plane) UnjudgedGateways(ctx context.Context, st State) (string, error) {
 	var notes []string
 	for _, loc := range p.NodeLocations() {
@@ -1094,23 +1155,13 @@ func (p Plane) UnjudgedGateways(ctx context.Context, st State) (string, error) {
 		if !ok {
 			continue
 		}
-		since, powered := poweredOnAt(gw)
-		if !powered {
-			since = gw.Created
-		}
-		if !powered && !p.pastDeadline(gw) {
-			continue
-		}
 		f, err := p.failure(ctx, gw)
 		if err != nil {
 			return "", err
 		}
-		r, err := p.reading(ctx, gw, since)
-		if err != nil {
-			return "", err
-		}
-		if f.cause == "" && !r.Serving {
-			notes = append(notes, fmt.Sprintf("%s is not read serving, and is judged failed only once the outside probe reads it so twice in a row: %s", gatewayName(gw), r.Detail))
+		if f.unjudged != "" {
+			notes = append(notes, fmt.Sprintf("%s is not read serving and not judged failed; read its console log in Hetzner, and delete the server if it failed, and the block builds another at its address; %s",
+				gatewayName(gw), f.unjudged))
 		}
 	}
 	return strings.Join(notes, "; "), nil

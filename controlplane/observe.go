@@ -111,7 +111,11 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 			}
 			continue
 		}
-		down, _, err := p.downAfterPowerOn(ctx, gw)
+		on, err := p.lastPowerOn(ctx, gw)
+		if err != nil {
+			return nil, err
+		}
+		down, err := p.offAfterPowerOn(ctx, gw, on)
 		if err != nil {
 			return nil, err
 		}

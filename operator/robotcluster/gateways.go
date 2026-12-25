@@ -186,17 +186,31 @@ func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since 
 	if err != nil {
 		return controlplane.GatewayReading{}, fmt.Errorf("the gateway's address %q: %w", address, err)
 	}
+	served := g.servedSince(addr, since)
 	switch read := report.GatewayOf(newest.Body, addr, since, newest.ReceivedAt); {
 	case !read.Named && read.Reason != "":
-		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s: %s", at, read.Reason)}, nil
+		return controlplane.GatewayReading{ServedSince: served, Detail: fmt.Sprintf("the node report received at %s: %s", at, read.Reason)}, nil
 	case !read.Named:
-		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s names no gateway at %s", at, address)}, nil
+		return controlplane.GatewayReading{ServedSince: served, Detail: fmt.Sprintf("the node report received at %s names no gateway at %s", at, address)}, nil
 	case read.Passed:
-		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
+		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, ServedSince: served, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
 	default:
-		return controlplane.GatewayReading{Read: true, At: read.At, FailedBefore: g.failedBefore(addr, since, read.ProbedAt),
+		return controlplane.GatewayReading{Read: true, At: read.At, FailedBefore: g.failedBefore(addr, since, read.ProbedAt), ServedSince: served,
 			Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
 	}
+}
+
+// servedSince is GatewayReading's ServedSince, which the kept reports reach back to only when one is from before since.
+func (g *GatewayReports) servedSince(address netip.Addr, since time.Time) bool {
+	reachesBack := false
+	for _, r := range g.reports {
+		if !r.ReceivedAt.After(since) {
+			reachesBack = true
+		} else if read := report.GatewayOf(r.Body, address, since, r.ReceivedAt); read.Named && read.Passed {
+			return true
+		}
+	}
+	return !reachesBack
 }
 
 // failedBefore is when the outside probe last read the gateway at address before probed, when that reading is after

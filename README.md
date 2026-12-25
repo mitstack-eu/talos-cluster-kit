@@ -2889,7 +2889,7 @@ kinds of pod there are made by a program rather than stated in the kit's files:
   sets `Privileged` to false and drops every capability.
 - The solver pod that answers the challenge for Harbor's certificate comes from
   cert-manager. `buildDefaultPod` in its
-  [`pod.go`](https://github.com/cert-manager/cert-manager/blob/v1.21.2/pkg/issuer/acme/http/pod.go)
+  [`pod.go`](https://github.com/cert-manager/cert-manager/blob/v1.21.4/pkg/issuer/acme/http/pod.go)
   drops every capability.
 
 `TestAPIServer_EachComponentNamespaceTakesTheKitsOwnWorkloadsAndRefusesAPodWithRightsOverItsServer`
@@ -6324,7 +6324,7 @@ every Docker Hub image goes on the list under its full name.
 | Component | What it does here | Values |
 |---|---|---|
 | OpenBao 2.7.3 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
-| cert-manager v1.21.3 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
+| cert-manager v1.21.4 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
 | trust-manager v0.26.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
 | External Secrets v2.11.0 | Copies values from OpenBao into Kubernetes Secrets | `components/render/external-secrets-values.yaml` |
 | Sealed Secrets 0.40.0 | Opens a `SealedSecret` with the block's key pair, and never mints or renews a key | `components/render/sealed-secrets-values.yaml` |

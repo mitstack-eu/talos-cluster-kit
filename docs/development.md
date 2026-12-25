@@ -47,7 +47,7 @@ each chart with the sha256 its repository's `index.yaml` publishes.
 | File | Source | What it runs |
 |---|---|---|
 | `components/openbao/openbao.yaml` | The openbao 0.30.8 chart with `components/render/openbao-values.yaml` | OpenBao 2.7.3 in namespace `openbao`: three Raft members on TLS with the static seal |
-| `components/cert-manager/cert-manager.yaml` | The cert-manager v1.21.3 chart with `components/render/cert-manager-values.yaml`, its startup check off | cert-manager in namespace `cert-manager` |
+| `components/cert-manager/cert-manager.yaml` | The cert-manager v1.21.4 chart with `components/render/cert-manager-values.yaml`, its startup check off | cert-manager in namespace `cert-manager` |
 | `components/trust-manager/trust-manager.yaml` | The trust-manager v0.26.0 chart with `components/render/trust-manager-values.yaml` | trust-manager in namespace `cert-manager`, reading Secrets only in `openbao` |
 | `components/external-secrets/external-secrets.yaml` | The external-secrets 2.11.0 chart with `components/render/external-secrets-values.yaml` | External Secrets in namespace `external-secrets`, its webhook certificate from cert-manager |
 | `components/sealed-secrets/sealed-secrets.yaml` | The sealed-secrets 2.20.0 chart with `components/render/sealed-secrets-values.yaml` | The Sealed Secrets controller in `kube-system`, with key renewal off |

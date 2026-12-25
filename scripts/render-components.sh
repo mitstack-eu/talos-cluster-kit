@@ -63,7 +63,7 @@ readonly istio_charts=(
 # the render creates that namespace.
 readonly hosting_charts=(
   "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
-  "cert-manager v1.21.3 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17 https://charts.jetstack.io/charts/cert-manager-v1.21.3.tgz cert-manager create"
+  "cert-manager v1.21.4 5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2 https://charts.jetstack.io/charts/cert-manager-v1.21.4.tgz cert-manager create"
   "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
   "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"
   "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"

@@ -194,13 +194,21 @@ func utc(at time.Time) string { return at.UTC().Format("15:04:05") + " UTC" }
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
 
-// start switches on what a killed run left off, and begins the reads of an Update before the kit's first call.
-func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
+// resume switches on what a killed run left off, before anything reads or waits for the cluster.
+func (z *zoneOutage) resume(ctx context.Context) error {
 	if z == nil {
 		return nil
 	}
 	if err := z.switchOn(ctx); err != nil {
 		return fmt.Errorf("switching on what an earlier outage left off: %w", err)
+	}
+	return nil
+}
+
+// start begins the reads of an Update before the kit's first call.
+func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
+	if z == nil {
+		return nil
 	}
 	if why := built.noUpdateTo(z.in.commit); why != "" {
 		z.results.notTaken("the reads during a whole Update", why)

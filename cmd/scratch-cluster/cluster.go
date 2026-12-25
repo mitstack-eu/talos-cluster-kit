@@ -216,6 +216,11 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	ctx = scratchContext(ctx, in)
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	hc := hetzner(in)
+	outage := newZoneOutage(in, hc, dir)
+	defer func() { result = outage.end(ctx, result) }()
+	if err := outage.resume(ctx); err != nil {
+		return err
+	}
 	ingress, err := harborIngress(ctx, hc, in)
 	if err != nil {
 		return err
@@ -235,8 +240,6 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	if err != nil {
 		return err
 	}
-	outage := newZoneOutage(in, hc, dir)
-	defer func() { result = outage.end(ctx, result) }()
 	if err := outage.start(ctx, built); err != nil {
 		return err
 	}

@@ -61,7 +61,7 @@ func askCommits(e *robotclustertest.Env) []robotclustertest.Commit {
 }
 
 func asksForAReport(c robotclustertest.Commit) bool {
-	return slices.Equal(c.Written, []string{report.AskFile}) && len(c.TakenOut) == 0
+	return c.Asks && len(c.Written)+len(c.TakenOut) == 0
 }
 
 func writes(path string) func(robotclustertest.Commit) bool {
@@ -234,6 +234,7 @@ func TestUpgrade_CarriesTheWholeComponentSetArgoCDsOneHourSyncLimitAmongItToAClu
 	assert.Equal(t, sortedReleasePaths(e), commit.Written, "what the commit wrote")
 	assert.Subset(t, commit.Written, []string{"components/mitstack-node-report/manifest.yaml", "cluster/component-mitstack-node-report.yaml",
 		"components/mitstack-cluster-tokens/manifest.yaml"}, "the node report's and the credentials' manifests among them")
+	assert.False(t, commit.Asks, "the commit asks a cluster for a node report that runs none yet")
 	assert.Contains(t, commit.Message, observe.GitHubSubscriptionTrailer(hel1Sub), "the commit's trailer")
 	assert.NotNil(t, e.Argo.Object(reportCronJob), "the node report's CronJob the cluster's API serves")
 	assert.NotNil(t, e.Argo.Object(reportRole), "the node report's ClusterRole the cluster's API serves")

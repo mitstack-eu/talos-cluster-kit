@@ -66,5 +66,5 @@ func streamClient() *http.Client {
 	return &http.Client{Transport: transport, CheckRedirect: refuseRedirect}
 }
 
-// refuseRedirect keeps the token at the platform's origin, since Go sends it on to another port or scheme of the same host.
+// refuseRedirect keeps the token at the platform's origin, since Go sends it on to a subdomain, port or scheme.
 func refuseRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

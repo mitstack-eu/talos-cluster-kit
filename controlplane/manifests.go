@@ -109,7 +109,7 @@ func (p Plane) withHarborRegistry(set components.Set) (components.Set, error) {
 // clusterApplicationManifest names the cluster's own Application, through which every later release reaches it.
 const clusterApplicationManifest = "mitstack-cluster-application"
 
-// reportInputs is what the node report and the push listener render from. The plane must hold its gateway CA.
+// reportInputs is what the node report and the push listener render from, on a plane that holds its gateway CA.
 func (p Plane) reportInputs() report.Inputs {
 	return report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
 		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,

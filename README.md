@@ -6817,12 +6817,15 @@ The listener makes up for the ways a signal can be missed:
 | The stream ends, as it does when the ten-minute token it was opened with expires | It opens the next one, at most one every 10 seconds, and names the last signal it applied, so the platform sends the later ones again |
 | The stream carries nothing for 45 seconds, three of the platform's keepalives | It drops the stream and its connection, which may be dead, and opens the next one on a new connection |
 | It opens a stream with no last signal to name, or the platform sent nothing, not even a keepalive, for over a day | It refreshes every Application, since it cannot know what it missed |
-| A refresh fails for one of the Applications | It still refreshes the others, then ends the stream without counting the signal as applied, so the platform sends it again on the next one. With no last signal to name, it refreshes every Application on the next stream instead. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
+| A refresh fails for one of the Applications | It still refreshes the others, then ends the stream without counting the signal as applied, so the platform sends it again on the next one. With no last signal to name, it refreshes every Application on the next stream instead, and then counts the failed signal as applied. After three failed tries it logs the signal and goes on to the next, so an Application that something always refuses holds up no other |
 
 After a restart the listener has no last signal to name until the platform names
 a first commit. Until then it refreshes every Application on each new stream, at
 most once in three minutes, and a commit that lands between two of those streams
 can wait for the timed read.
+
+The pod's log names each refresh it asked for, each repository no Application
+reads, and why a stream failed, on one line each.
 
 The timed read stays as the backstop for a signal that never arrives.
 Argo CD's chart sets it to 120 seconds, plus up to 60 seconds that Argo CD adds

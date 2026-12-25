@@ -21,8 +21,8 @@ const (
 	specChange     = `{"spec":{"source":{"path":"elsewhere"}}}`
 )
 
-// argoServer is an API server that holds Argo CD's own resource types and one Application of each name in argocd, and
-// what else rendered holds.
+// argoServer is an API server that holds Argo CD's own resource types, one Application of each name in argocd, and the
+// objects of rendered whose types are built into Kubernetes.
 func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServer {
 	t.Helper()
 	release := jobsRelease(t)

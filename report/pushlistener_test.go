@@ -1,7 +1,7 @@
 package report_test
 
-// The push listener asks Argo CD to read the repository each signal on the platform's stream names, and misses no
-// signal the platform kept while it was away.
+// The push listener asks Argo CD to read the repository each signal on the platform's stream names, and a reconnect
+// takes up after the last signal it applied.
 
 import (
 	"bytes"
@@ -55,7 +55,7 @@ func argoReading(repositories map[string]string) *fakeArgo {
 	return argo
 }
 
-// signalRoute fakes the platform's stream, serving each connection the next of its answers and then the last again.
+// signalRoute fakes the platform's stream, serving each request the next of its answers and then the last again.
 type signalRoute struct {
 	answers []http.HandlerFunc
 	opened  []*http.Request
@@ -195,6 +195,22 @@ func TestPushFollow_AFirstSignalWhoseRefreshFailedHasEveryApplicationRefreshedOn
 	assert.Equal(t, [][]string{{"cluster", "shop"}, {"cluster", "shop"}}, argo.refreshed)
 }
 
+func TestPushFollow_AFirstSignalWhoseRefreshAlwaysFailsIsPassedOverWithTheRefreshOfEveryApplicationThatMakesUpForIt(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
+	f, route, log := pushFollower(t, argo, streaming(), streaming(signal(7, "acme/cluster")), streaming())
+	require.NoError(t, f.Step(t.Context()))
+	argo.refusals = 4
+	for _, failed := range []string{"signal 7", "every Application", "every Application"} {
+		require.ErrorContains(t, f.Step(t.Context()), failed)
+	}
+	require.NoError(t, f.Step(t.Context()))
+	require.Contains(t, log.String(), "passed over the refresh of every Application")
+
+	require.NoError(t, f.Step(t.Context()))
+
+	assert.Equal(t, []string{"", "", "", "", "", "7"}, route.lastIDs(), "the signal is behind the listener, so the next one is replayed")
+}
+
 func TestPushFollow_ARefreshHasThreeTriesOfItsOwnAfterAnotherFailedTwice(t *testing.T) {
 	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
 	f, _, log := pushFollower(t, argo, streaming(signal(7, "acme/cluster")), streaming(signal(8, "acme/cluster")), streaming(signal(8, "acme/cluster")),
@@ -329,6 +345,35 @@ func TestPushFollow_ARefusedStreamFailsNamingTheStatusAndForgetsAnIDThePlatformC
 
 	assert.Equal(t, []string{"", "7", "7", ""}, route.lastIDs())
 	assert.Len(t, argo.refreshed, 3, "every Application again once the id is gone")
+}
+
+func TestPushFollow_KeepsItsTokenOutOfARefusalThatRepeatsIt(t *testing.T) {
+	f, _, _ := pushFollower(t, &fakeArgo{}, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = io.WriteString(w, r.Header.Get("Authorization")+" "+strings.Repeat("x", 460)+r.Header.Get("Authorization"))
+	})
+
+	err := f.Step(t.Context())
+
+	require.ErrorContains(t, err, "502: Bearer")
+	assert.NotContains(t, err.Error(), "token-of", "the token whole, and cut short where the refusal is")
+}
+
+func TestPushFollow_FailsOnAStreamThatEndsHavingCarriedNothing(t *testing.T) {
+	f, _, _ := pushFollower(t, &fakeArgo{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+	})
+
+	assert.ErrorContains(t, f.Step(t.Context()), "carried nothing")
+}
+
+func TestPushFollow_LogsASignalWhoseRepositoryNoApplicationReads(t *testing.T) {
+	argo := argoReading(map[string]string{"cluster": "https://github.com/acme/cluster"})
+	f, _, log := pushFollower(t, argo, streaming(signal(7, "acme/none")))
+
+	require.NoError(t, f.Step(t.Context()))
+
+	assert.Contains(t, log.String(), "acme/none")
 }
 
 func TestPushFollow_FailsOnAnAnswerThatIsNoEventStreamAndRefreshesNothing(t *testing.T) {

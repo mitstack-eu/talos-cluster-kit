@@ -58,8 +58,7 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 		}
 	}
 	server.StartTLS()
-	t.Cleanup(server.Close)
-	f := following(t, server)
+	f :=following(t, server)
 	f.Silence = 200 * time.Millisecond
 
 	for range 2 {
@@ -70,23 +69,18 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 }
 
 func TestFollower_SendsItsTokenNowhereAStreamRedirectsTo(t *testing.T) {
-	var redirected []string
-	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		redirected = append(redirected, r.Header.Get("Authorization"))
-	}))
+	redirected := func(_ http.ResponseWriter, r *http.Request) { t.Errorf("a request followed the redirect with %v", r.Header) }
+	elsewhere := httptest.NewServer(http.HandlerFunc(redirected))
 	t.Cleanup(elsewhere.Close)
 	platform := httptest.NewTLSServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
-	t.Cleanup(platform.Close)
 
-	err := following(t, platform).Step(t.Context())
-
-	assert.ErrorContains(t, err, "307")
-	assert.Empty(t, redirected, "the credentials of each request the redirect led to")
+	assert.ErrorContains(t, following(t, platform).Step(t.Context()), "307")
 }
 
 // following is a follower whose platform is server, trusted by its test certificate.
 func following(t *testing.T, server *httptest.Server) *report.PushFollow {
 	t.Helper()
+	t.Cleanup(server.Close)
 	system := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = system })
 	http.DefaultTransport = server.Client().Transport

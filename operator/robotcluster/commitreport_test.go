@@ -1,6 +1,6 @@
 package robotcluster_test
 
-// Each change the operator makes to a cluster repository after seeding it is reported to the platform, which tells the cluster to read it.
+// The operator reports each release and Job change it commits to a cluster repository, and a refused report keeps the commit.
 
 import (
 	"net/http"

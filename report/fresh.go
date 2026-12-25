@@ -18,6 +18,7 @@ import (
 
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
 // AskFile is the file under the cluster repository's cluster/ that holds the newest Ask, which each later one replaces.
@@ -43,6 +44,8 @@ var (
 	askedProbeScript string
 	//go:embed scripts/asked-report.sh
 	askedReportScript string
+	//go:embed scripts/asked-release.sh
+	askedReleaseScript string
 
 	askedManifests = tmpl.Must("the ask for a node report", askedTemplate)
 
@@ -56,10 +59,22 @@ type Window struct {
 	Until time.Time `json:"until"`
 }
 
-// Ask is each node report a cluster's steps wait on: one made after At, and one once the gateway at each address serves.
+// ReleaseLimit is how long a cluster watches for Argo CD to apply a release before only the scheduled reports tell.
+const ReleaseLimit = time.Hour
+
+// ReleaseWait is a release's wait on Argo CD: Markers is the marker ConfigMap each Application lists once it applied
+// the release.
+type ReleaseWait struct {
+	Window
+	Markers map[string]string `json:"markers"`
+}
+
+// Ask is each node report a cluster's steps wait on: one made after At, one once the gateway at each address serves,
+// and one once Argo CD applied Release.
 type Ask struct {
 	At       time.Time         `json:"at"`
 	Gateways map[string]Window `json:"gateways,omitempty"`
+	Release  *ReleaseWait      `json:"release,omitempty"`
 }
 
 // ReadAsk reads back the ask Manifests rendered into file.
@@ -84,9 +99,12 @@ func ReadAsk(file []byte) (Ask, error) {
 
 // Beside is a with what held still waits on at now, so replacing held's file ends no wait of another step.
 func (a Ask) Beside(held Ask, now time.Time) Ask {
-	joined := Ask{At: a.At, Gateways: map[string]Window{}}
+	joined := Ask{At: a.At, Gateways: map[string]Window{}, Release: a.Release}
 	if held.At.After(a.At) && now.Before(held.At.Add(Interval)) {
 		joined.At = held.At
+	}
+	if joined.Release == nil && held.Release != nil && now.Before(held.Release.Until) {
+		joined.Release = held.Release
 	}
 	for address, window := range held.Gateways {
 		if now.Before(window.Until) {
@@ -97,9 +115,11 @@ func (a Ask) Beside(held Ask, now time.Time) Ask {
 	return joined
 }
 
-// askWait is one report a waits on: the mark the probe leaves for it, and the gateway the probe first waits for.
+// askWait is one report a waits on: the mark the probe leaves for it, and the gateway the probe first waits for, or the
+// markers a release's Applications list, which no probe tells.
 type askWait struct {
 	name, key, value, gateway string
+	markers                   map[string]string
 	window                    Window
 }
 
@@ -113,6 +133,9 @@ func (a Ask) waits() []askWait {
 		window := a.Gateways[address]
 		waits = append(waits, askWait{name: "serving", key: "served-" + strings.ReplaceAll(address, ".", "-"),
 			value: strconv.FormatInt(window.Until.Unix(), 10), gateway: address, window: window})
+	}
+	if a.Release != nil {
+		waits = append(waits, askWait{name: "release", markers: a.Release.Markers, window: a.Release.Window})
 	}
 	return waits
 }
@@ -136,17 +159,23 @@ func (a Ask) Manifests(component []byte) ([]byte, error) {
 		return nil, err
 	}
 	rendered, err := tmpl.Execute(askedManifests, map[string]any{"Namespace": outsideProbeNamespace, "ConfigMap": outsideProbeConfigMap,
-		"ReportNamespace": nodeconfig.TalosAPINamespace, "Annotation": askAnnotation, "Ask": string(asked)})
+		"ReportNamespace": nodeconfig.TalosAPINamespace, "Annotation": askAnnotation, "Ask": string(asked), "Release": a.Release != nil,
+		"ArgoCD": rollout.ArgoCDNamespace})
 	if err != nil {
 		return nil, err
 	}
 	docs := [][]byte{withoutComments(rendered)}
+	type half struct {
+		cronJob  cronJobManifest
+		script   string
+		failures any
+	}
 	for _, wait := range a.waits() {
-		for _, half := range []struct {
-			cronJob  cronJobManifest
-			script   string
-			failures any
-		}{{cronJobs[probe], askedProbeScript, nil}, {cronJobs[report], askedReportScript, neverAgainOnceReported}} {
+		halves := []half{{cronJobs[probe], askedProbeScript, nil}, {cronJobs[report], askedReportScript, neverAgainOnceReported}}
+		if wait.markers != nil {
+			halves = []half{{cronJobs[report], askedReleaseScript, neverAgainOnceReported}}
+		}
+		for _, half := range halves {
 			job, err := half.cronJob.askedJob(wait, half.script, half.failures)
 			if err != nil {
 				return nil, err
@@ -217,7 +246,11 @@ func (c cronJobManifest) askedJob(wait askWait, script string, failures any) ([]
 	spec.Template.Spec.Containers = slices.Clone(spec.Template.Spec.Containers)
 	container := &spec.Template.Spec.Containers[0]
 	container.Command = slices.Concat([]string{"bash", "-c", script, c.Metadata.Name + "-asked"}, container.Command)
-	container.Env = slices.Concat(container.Env, wait.env())
+	env, err := wait.env()
+	if err != nil {
+		return nil, err
+	}
+	container.Env = slices.Concat(container.Env, env)
 	job := jobManifest{APIVersion: "batch/v1", Kind: "Job", Spec: spec, Metadata: jobMetadata{
 		Name: c.Metadata.Name + "-" + wait.name, Namespace: c.Metadata.Namespace,
 		Labels: c.Spec.JobTemplate.Metadata.Labels, Annotations: map[string]string{ignoreHealthAnnotation: "true"},
@@ -230,16 +263,17 @@ func (c cronJobManifest) askedJob(wait askWait, script string, failures any) ([]
 	return yaml.Marshal(job)
 }
 
-func (w askWait) env() []any {
-	env := []any{
-		map[string]string{"name": "ASK_KEY", "value": w.key},
-		map[string]string{"name": "ASK_VALUE", "value": w.value},
-		map[string]string{"name": "ASK_UNTIL", "value": strconv.FormatInt(w.window.Until.Unix(), 10)},
+func (w askWait) env() ([]any, error) {
+	until := map[string]string{"name": "ASK_UNTIL", "value": strconv.FormatInt(w.window.Until.Unix(), 10)}
+	if w.markers != nil {
+		markers, err := json.Marshal(w.markers)
+		return []any{map[string]string{"name": "ASK_APPLICATIONS", "value": string(markers)}, until}, err
 	}
+	env := []any{map[string]string{"name": "ASK_KEY", "value": w.key}, map[string]string{"name": "ASK_VALUE", "value": w.value}, until}
 	if w.gateway != "" {
 		env = append(env, map[string]string{"name": "ASK_GATEWAY", "value": w.gateway})
 	}
-	return env
+	return env, nil
 }
 
 func decodeAll[T any](stream []byte) ([]T, error) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/http"
 	"net/url"
@@ -240,20 +241,47 @@ func leadsWithUnplaced(release rollout.Release, read report.Read) (string, error
 }
 
 // istiodReadiness names why istiod does not run due's release ready yet, judging read only once main holds the
-// release's istiod, against when main's head was committed.
+// release's istiod, against when main's head was committed, or the revision istiod's Application synced when main
+// changed nothing since but the request for a node report, which must not make the step wait on itself.
 func (c convergence) istiodReadiness(ctx context.Context, due carriage, read report.Read, images []components.Image) (string, error) {
 	if due.changes[rollout.ComponentFile(istiod)] {
 		return "main does not hold the release's istiod yet, so this subscribe commits it first", nil
 	}
-	gh := c.req.gh
-	committed, err := gh.Client.CommittedAt(ctx, gh.Repo.FullName(), due.head)
+	gh, judged := c.req.gh, due.head
+	app, _ := istiodApp(read)
+	same, incomparable := gh.sameButForAsk(ctx, due.head, app.Revision)
+	if same {
+		judged = app.Revision
+	}
+	committed, err := gh.Client.CommittedAt(ctx, gh.Repo.FullName(), judged)
 	if err != nil {
-		return "", fmt.Errorf("reading when main's head %s of %s was committed: %w", due.head, gh.Repo.FullName(), err)
+		return "", fmt.Errorf("reading when %s of %s was committed: %w", judged, gh.Repo.FullName(), err)
 	}
 	if reason := istiodReady(read, images, committed); reason != "" {
 		return reason, nil
 	}
-	return istiodRevision(read, due.head), nil
+	reason := istiodRevision(read, judged)
+	if reason != "" && incomparable != nil {
+		reason += fmt.Sprintf("; whether main changed more since than its request for a node report is unknown, since the two cannot be compared: %v", incomparable)
+	}
+	return reason, nil
+}
+
+// sameButForAsk is whether main holds at revision each file it holds at head, and no other, but for report.AskFile.
+func (g *githubAccess) sameButForAsk(ctx context.Context, head, revision string) (bool, error) {
+	if revision == "" || revision == head {
+		return revision == head, nil
+	}
+	var held [2]map[string]string
+	for i, at := range []string{head, revision} {
+		blobs, err := g.heldBlobs(ctx, at)
+		if err != nil {
+			return false, err
+		}
+		held[i] = maps.Clone(blobs)
+		delete(held[i], report.AskFile)
+	}
+	return maps.Equal(held[0], held[1]), nil
 }
 
 // istiodReady names why read does not yet show istiod running the release's images ready, and is empty once it does.
@@ -422,6 +450,13 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 		if !written {
 			changes[path] = nil
 		}
+	}
+	// The five-minute reports read the release back too, so a request that fails holds no release back.
+	if ask, err := g.releaseAsk(ctx, c, files); err != nil {
+		log.Printf("%s: subscription %s: the release waits on the next five-minute node report, since it could not ask for one: %v", g.k.cfg.Block, g.SubscriptionID(), err)
+	} else if ask != nil {
+		written := string(ask)
+		changes[report.AskFile] = &written
 	}
 	if err := g.commit(ctx, c.head, "Carry this release's component set to the cluster", changes); err != nil {
 		return fmt.Errorf("committing the release's component set to %s: %w", g.Repo.FullName(), err)

@@ -500,7 +500,7 @@ func (x replacer) begin(worker controlplane.Server) (progress, error) {
 		named = "which the pool's scaling chose"
 	}
 	return next("begin "+x.r.gerund()+" Cloud worker "+x.r.key+", so only a node report read after now judges the other workers", func(ctx context.Context) error {
-		if err := x.plane.API.SetServerLabels(ctx, worker.ID, controlplane.BeginRemoval(worker, now(x.plane), x.r.plan())); err != nil {
+		if _, err := x.plane.MarkRemoval(ctx, worker, x.r.plan()); err != nil {
 			return err
 		}
 		x.notify(ctx, "began %s Cloud worker %d (%s), %s", x.r.gerund(), worker.ID, x.r.key, named)

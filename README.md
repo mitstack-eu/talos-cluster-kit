@@ -57,7 +57,7 @@ the order a block uses them.
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
-| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes. On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence` |
+| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
@@ -680,6 +680,7 @@ plane := controlplane.Plane{
 	Upgrading:         operation == "upgrade",                 // starts replacing gateways built from an earlier list
 	ReadGateway:       readGateway,                            // reads a gateway from the newest node report since a time
 	ReadReport:        readReport,                             // returns the newest node report since a time, for removals and kept images
+	AwaitReport:       awaitReport,                            // asks the cluster for a node report now, or once a gateway serves
 	Guard:             guard,                                  // block-kit's redundancy guard, judging every removal
 	Notify:            emitEvent,                              // receives each certificate, route move, power-on and deletion
 	ReplaceNodes:      replace,                                // the locations whose node a confirmed upgrade replaces
@@ -1210,7 +1211,9 @@ as the cluster needs:
    It then builds the replacement at the same address with a fresh
    certificate, from a node report read after the deletion, as the
    paragraphs below explain. The next location waits until a node report
-   reads the replacement serving.
+   reads the replacement serving. As each of those three waits begins, the
+   plane [asks for a node report](#how-a-step-asks-for-a-node-report-at-once),
+   so none lasts until the next five-minute one.
 4. It replaces a gateway built from this release's list that has failed,
    before an upgrade's next replacement. A gateway has failed when it is still
    down after that one power-on, or when it was never powered back on, runs
@@ -6864,6 +6867,43 @@ each change it commits to the cluster repository, through block-kit's
 with, the encrypted keys it stores there, or its removal of an old `.snyk`
 file. When the platform refuses a report, the module logs that and carries on,
 since the commit has landed and the timed read finds it.
+
+### How a step asks for a node report at once
+
+An Update waits on a node report before it deletes a gateway, builds the next
+one or moves on. Reports leave the cluster every five minutes, so each such
+wait could last that long. A step that begins to wait therefore asks the
+cluster for a report, which arrives within about a minute. Every cluster this
+kit builds does this from the release that carries it, with nothing to set.
+
+A step asks through `Plane.AwaitReport`, with the time its report must be newer
+than. It can name a gateway too, and then asks for a report made once that
+gateway serves. The module in `operator/robotcluster` gathers what the steps of
+one call ask for. It writes that as `report.AskFile`, one file in the cluster
+repository, in one commit as the call ends. Any later step that waits on a
+report asks the same way.
+
+The file holds a pair of Jobs for each report asked for:
+
+| Job | What it does |
+|---|---|
+| `mitstack-mesh-probe-asked-…` and `mitstack-mesh-probe-serving-…` | Runs [the outside probe](#how-the-node-report-shows-the-mesh-refusing-a-call) once, then marks its ConfigMap. The `serving` one first checks the gateway every 10 to 15 seconds until its image mirror answers |
+| `mitstack-node-report-asked-…` and `mitstack-node-report-serving-…` | Waits for that mark, then sends one node report |
+
+`Ask.Manifests` copies each Job's pod from the CronJob of the release the
+cluster runs, so its image, addresses and account are the cluster's own. A
+Role and its binding let the report's account wait on that one ConfigMap.
+
+| What could go wrong | What happens |
+|---|---|
+| No Job runs, as when the push listener is down or the commit fails | The step waits for the five-minute report, as it always could |
+| The report shows an earlier state | The step does not count it, since it judges only by a reading newer than its own start |
+| A gateway never serves | Its Jobs stop at `gateway.Deadline`, and the five-minute reports go on naming the gateway as overdue |
+| A later step replaces the file while a gateway still starts | The new file keeps that gateway's Jobs. A Job's name carries a digest of its content, so an unchanged one keeps running and a finished one never runs again |
+| The cluster's only gateway is gone | Argo CD reads the commit once the next gateway serves, since the cluster reaches GitHub only through it |
+
+A cluster with no step waiting gets no such commit, and sends no report beyond
+its five-minute ones.
 
 ### Where OpenBao keeps its data
 

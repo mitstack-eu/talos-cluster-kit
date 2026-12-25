@@ -355,6 +355,18 @@ func TestUpdate_TakesIstiodReadyOnARevisionThatDiffersFromMainOnlyByTheRequestFo
 		})
 	}
 
+	t.Run("SaysOnAReportMadeBeforeMainMovedThatTheRevisionCannotBeCompared", func(t *testing.T) {
+		e.AppRevision = map[string]string{"component-istiod": strings.Repeat("a", 40)}
+		passAMinute(e)
+		e.Now = e.Now.Add(time.Minute)
+		plant(report.AskFile, asked+"# one more request\n")
+
+		obs := e.Observe()
+
+		assert.Contains(t, obs.StatusDetail, "at or before the time", "the observe names the report's age")
+		assert.Contains(t, obs.StatusDetail, "cannot be compared", "the observe says why the request may be what made the report too old")
+	})
+
 	t.Run("CommitsTheNodeAgentsOnAReportMadeBeforeTheRequestThatMovedMain", func(t *testing.T) {
 		e.AppRevision = map[string]string{"component-istiod": synced}
 		passAMinute(e)

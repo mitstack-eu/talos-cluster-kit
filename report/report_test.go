@@ -73,7 +73,7 @@ const (
   echo 'Error from server: admission webhook "vpol.validate.kyverno.svc-fail" denied the request: mitstack-require-app-label: every pod must carry a non-empty mitstack.dev/app label' >&2
   exit 1 ;;
 *pod-security-restricted*)
-  echo 'Error from server (Forbidden): pods "pod-security-restricted" is forbidden: violates PodSecurity "restricted:latest": privileged' >&2
+  echo 'Error from server (Forbidden): pods "pod-security-restricted" is forbidden: violates PodSecurity "restricted:latest": allowPrivilegeEscalation != false (container "app" must set securityContext.allowPrivilegeEscalation=false)' >&2
   exit 1 ;;
 *) echo 'deployment.apps/refused-require-image-digest created (server dry run)' ;;
 esac`

@@ -32,7 +32,8 @@ const (
 	// A Job that waits on a gateway reads Progressing for as long, which must not keep the cluster's Application from Healthy.
 	ignoreHealthAnnotation = "argocd.argoproj.io/ignore-healthcheck"
 	probeCronJob           = "mitstack-mesh-probe"
-	reportCronJob          = "mitstack-node-report"
+	// ReportCronJob is the node report's CronJob in components.SnapshotNamespace.
+	ReportCronJob = "mitstack-node-report"
 )
 
 var (
@@ -126,7 +127,7 @@ func (a Ask) Manifests(component []byte) ([]byte, error) {
 	named := func(name string) int {
 		return slices.IndexFunc(cronJobs, func(c cronJobManifest) bool { return c.Kind == "CronJob" && c.Metadata.Name == name })
 	}
-	probe, report := named(probeCronJob), named(reportCronJob)
+	probe, report := named(probeCronJob), named(ReportCronJob)
 	if probe < 0 || report < 0 {
 		return nil, nil
 	}

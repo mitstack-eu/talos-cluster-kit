@@ -57,15 +57,19 @@ const (
 	// then one of the same 4 cores and 8 GB, so one type out of stock does not stop a run.
 	controlPlaneServerTypes = "cx33,cpx32"
 
-	adminCertificateLifetime = 8 * time.Hour
-	firstAsk                 = 15 * time.Second
-	longestAsk               = 2 * time.Minute
-	ensureDeadline           = 90 * time.Minute
-	// longEnsureDeadline leaves room for the three gateways, which the kit replaces one after another.
-	longEnsureDeadline = 4 * time.Hour
+	firstAsk       = 15 * time.Second
+	longestAsk     = 2 * time.Minute
+	ensureDeadline = 90 * time.Minute
 	// redrivesAtOnce bounds the asks in a row with no wait that read the cluster the same, so a kit that reads the same
 	// step ready each time cannot spend the rate limit in a tight loop.
 	redrivesAtOnce = 3
+)
+
+var (
+	// longEnsureDeadline leaves room for the kit's own bound on replacing the three gateways one after another.
+	longEnsureDeadline = controlplane.GatewayUpgradeBound + ensureDeadline
+	// A check opens its access before the wait and still reads through it after.
+	adminCertificateLifetime = longEnsureDeadline + 4*time.Hour
 )
 
 // scratchConfig is a Cloud-only operator under the scratch block id whose cluster calls the run's stand-in in place of
@@ -256,11 +260,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	}
 	// The commit counts as begun and the reads start only once OpenBao is ready, so neither covers the time before the
 	// Update.
-	built, err := beginCommit(dir, in.commit)
-	if err != nil {
-		return err
-	}
-	if err := outage.start(ctx, built); err != nil {
+	if err := beginUpdate(ctx, dir, in.commit, outage); err != nil {
 		return err
 	}
 	limit := buildDeadline(in, before.State)

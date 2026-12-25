@@ -2124,7 +2124,7 @@ release, never whether a keeper's pod runs:
 
 | Part | Where it runs | When it acts |
 |---|---|---|
-| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The next call that repairs the cluster moves the route |
+| The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The block's next subscribe call, which also repairs a cluster that stands, moves the route |
 | The route keeper | On each control-plane node, in a cluster with a gateway in each location whose [setting `routeKeeper`](#how-you-switch-the-route-keeper-on) is on, or that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
 
 The route keeper exists because a block's program may itself run on the cluster
@@ -2175,8 +2175,8 @@ A keeper judges the gateway from its own node. When the private network breaks
 between two locations only, the keepers in them can disagree, and each can move
 the route in turn. A keeper keeps the lock for its 30 seconds after a move, so
 those turns come no faster than that. The health check judges a gateway by its
-image mirror, the keeper by whether Hetzner answers through it. When one
-gateway has lost its mirror and another its way out, the two can therefore
+image mirror, the store from which it serves the nodes their images. The keeper
+judges it by whether Hetzner answers through it. When one gateway has lost its mirror and another its way out, the two can therefore
 also move the route in turn.
 
 The keeper's account may get the one Secret that holds the Hetzner token and
@@ -2218,15 +2218,16 @@ can.
 
 The token lies sealed in the cluster repository, as
 [How the token reaches the cluster](#how-the-token-reaches-the-cluster)
-describes. A rotated token reaches the keeper with the next subscribe, which
-seals it again. The keeper reads the Secret anew each time it turns to Hetzner,
+describes. A rotated token reaches the keeper with the block's next subscribe or
+upgrade call, which seals it again. An Update of the cluster makes one. The keeper reads the Secret anew each time it turns to Hetzner,
 so its pod needs no restart.
 
 The setting lets two accounts read the token: the keeper's, and that of the
 Sealed Secrets controller that opens it. Both run on the control-plane nodes
 alone. Three parts of every cluster may read any Secret already, and so this one
-too: Argo CD's application controller, CloudNativePG and istiod. They run on
-workers unless the cluster isolates its jobs.
+too: Argo CD's application controller, CloudNativePG and istiod. In a cluster
+whose apps run on workers, those three run there too. Only a cluster whose
+runners isolate their CI jobs keeps them on the control plane.
 
 ### How you move the default route by hand
 
@@ -2247,8 +2248,9 @@ steps are untested on a live cluster.
 4. Add a route with the destination `0.0.0.0/0` and the private address of the
    gateway you chose.
 5. Check that it helped, with a call from a pod that may reach the outside. The
-   next node report also arrives within five minutes, and the cluster's problems
-   no longer name the default route.
+   next node report also arrives within five minutes. The block's next health
+   check then no longer names the default route among the problems it reports for
+   the cluster.
 6. If calls stay unanswered, repeat steps 3 and 4 with the gateway in the third
    location. A gateway can run and still have lost its own way out.
 
@@ -2831,7 +2833,7 @@ keeps its data on a disk.
 
 | | Argo CD's Redis | Harbor's Redis |
 |---|---|---|
-| When it runs three servers | With workers in three zones or more. With fewer it stays the one Redis of Argo CD's chart | On every cluster with Harbor on |
+| When it runs three servers | When the nodes that may run it lie in three zones. Those are the workers, and the control-plane nodes of a cluster whose apps run on them. With fewer zones it stays the one Redis of Argo CD's chart | On every cluster with Harbor on |
 | How its callers find the server that writes | Through three HAProxy proxies, one in each zone, behind the same Service as before | Harbor asks the Sentinels itself |
 | Where the servers run | One in each zone, by a required rule | The same over three zones. Over two zones, one zone holds two servers |
 | What it holds | A cache, which Argo CD's guide calls [safe to rebuild](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/operator-manual/high_availability.md) | The sign-ins of people who use Harbor's pages, the queue of its jobs, and the caches of its registry and scanner |
@@ -12304,8 +12306,10 @@ A report ends one wait at most, and the next wait is as long as it would have
 been. When the run cannot follow the reports, it logs why and asks on its timer.
 
 The run waits up to 90 minutes for the kit to report a new cluster built. It
-waits up to 4 hours with `-every-location`, and on a cluster that already
-stands, since an Update may replace the three gateways one after another.
+waits up to 6 hours and 6 minutes with `-every-location`, and on a cluster that
+already stands, since an Update may replace the three gateways one after
+another. That is `controlplane.GatewayUpgradeBound`, the longest those take, and
+the 90 minutes on top.
 
 When the time runs out, the run still runs the checks, so their output shows
 which component held the build, and then fails. Those checks read what still
@@ -12668,7 +12672,27 @@ The check puts one small page on the cluster, in the namespace
 `zone-outage-check`, with an instance in each location. A reader pod runs beside
 it on every node. The namespace has a network policy of its own, and the check
 changes none of the cluster's. What that leaves out of a reader's reach is
-reported as not taken.
+reported as not taken. A node loads images only through the gateways, and each
+gateway holds those of its own release. So the readers run the tools image that
+the cluster's own node report runs, which is the earlier release's until the
+update has replaced the gateways.
+
+An update can be read whole only once, so the run makes sure of its readings
+before the kit's first call. It waits up to five minutes until every entrance and
+the API have answered, and then up to five more until a pod in each location had
+an answer from outside. When one had none, the run stops with exit status 1, and
+a later run can still read the whole update. It stops at the same point in two
+more cases:
+
+- An earlier run already began this update, so its first part went unread.
+- No earlier run left a standing cluster under this label.
+
+In both, first run the same command without any of the three flags, which
+finishes the build. Then `-zone-outage-check` reads the outages at that commit.
+
+Once the update runs, calls to the outside that cannot be read cost only that
+reading. The run reports it as not taken and reads the page and the API to the
+end.
 
 The run with `-zone-outage-check` takes its readings in this order:
 

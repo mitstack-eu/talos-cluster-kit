@@ -31,6 +31,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 const (
@@ -149,7 +150,7 @@ func outagePod(image string, command []string, extra map[string]any) map[string]
 }
 
 // pageObjects are the page behind the cluster's ingress, one instance in each location, and a reader on every node.
-func (z *zoneOutage) pageObjects(pageImage string) []kubeApply {
+func (z *zoneOutage) pageObjects(pageImage, readerImage string) []kubeApply {
 	namespace := map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": outageNamespace,
 		// The kit's ingress reaches only a namespace that carries the subscription label.
 		"labels": map[string]string{loopLabel: string(z.in.label), controlplane.KeySubscription: z.in.label.subscription()}}}
@@ -161,7 +162,7 @@ func (z *zoneOutage) pageObjects(pageImage string) []kubeApply {
 	page["volumes"] = []any{map[string]any{"name": "www", "configMap": map[string]any{"name": outagePage}}}
 	page["topologySpreadConstraints"] = []any{map[string]any{"maxSkew": 1, "topologyKey": components.ZoneLabel,
 		"whenUnsatisfiable": "ScheduleAnyway", "labelSelector": map[string]any{"matchLabels": appLabels(outagePage)}}}
-	reader := outagePod(z.in.toolsImage, []string{"bash", "-c", z.readerScript()}, map[string]any{
+	reader := outagePod(readerImage, []string{"bash", "-c", z.readerScript()}, map[string]any{
 		// Each read that waits is a process of its own, and an outage holds many of them at once.
 		"resources": map[string]any{"requests": map[string]string{"cpu": "50m", "memory": "64Mi"},
 			"limits": map[string]string{"cpu": "1", "memory": "512Mi"}}})
@@ -203,31 +204,52 @@ func (z *zoneOutage) putPage(ctx context.Context) error {
 		}
 		z.page = minted
 	}
-	var probe struct {
-		Spec struct {
-			Template struct {
-				Spec struct {
-					Containers []struct {
-						Image string `json:"image"`
-					} `json:"containers"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-	}
 	// The mesh probe's target runs the one small web server the kit pins and its admission policy admits.
-	target := "/apis/apps/v1/namespaces/" + components.MeshProbeNamespace + "/deployments/" + components.MeshProbeNamespace
-	if err := z.a.get(ctx, target, &probe); err != nil {
+	page, err := z.imageOf(ctx, "/apis/apps/v1/namespaces/"+components.MeshProbeNamespace+"/deployments/"+components.MeshProbeNamespace)
+	if err != nil {
 		return fmt.Errorf("reading the image the page runs: %w", err)
 	}
-	if len(probe.Spec.Template.Spec.Containers) == 0 {
-		return errors.New("reading the image the page runs: the mesh probe's target has no container")
+	// A gateway mirrors its own release's images alone, so the readers run the tools image of the release that stands.
+	tools, err := z.imageOf(ctx, "/apis/batch/v1/namespaces/"+components.SnapshotNamespace+"/cronjobs/"+report.ReportCronJob)
+	if err != nil {
+		return fmt.Errorf("reading the image the readers run: %w", err)
 	}
-	for _, o := range z.pageObjects(probe.Spec.Template.Spec.Containers[0].Image) {
+	for _, o := range z.pageObjects(page, tools) {
 		if err := z.a.apply(ctx, o.path, o.obj); err != nil {
 			return fmt.Errorf("putting the check's page on the cluster: %w", err)
 		}
 	}
 	return nil
+}
+
+type podTemplate struct {
+	Template struct {
+		Spec struct {
+			Containers []struct {
+				Image string `json:"image"`
+			} `json:"containers"`
+		} `json:"spec"`
+	} `json:"template"`
+}
+
+// imageOf is the image of the first container of the Deployment or CronJob at path.
+func (z *zoneOutage) imageOf(ctx context.Context, path string) (string, error) {
+	var workload struct {
+		Spec struct {
+			podTemplate
+			JobTemplate struct {
+				Spec podTemplate `json:"spec"`
+			} `json:"jobTemplate"`
+		} `json:"spec"`
+	}
+	if err := z.a.get(ctx, path, &workload); err != nil {
+		return "", err
+	}
+	containers := slices.Concat(workload.Spec.Template.Spec.Containers, workload.Spec.JobTemplate.Spec.Template.Spec.Containers)
+	if len(containers) == 0 {
+		return "", errors.New(path + " has no container")
+	}
+	return containers[0].Image, nil
 }
 
 // The names a reader pod gives what it reads.

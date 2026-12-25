@@ -116,14 +116,18 @@ func (b builtCommits) noUpdateTo(commit string) string {
 	return ""
 }
 
-// beginCommit records that a run begins to build commit and returns what was recorded before it.
-func beginCommit(dir, commit string) (builtCommits, error) {
+// beginUpdate begins the reads outage asks for and then records that the run builds commit, so a run stopped for want of a
+// reading leaves the whole Update to the next one.
+func beginUpdate(ctx context.Context, dir, commit string, outage *zoneOutage) error {
 	file := filepath.Join(dir, builtFile)
 	before, err := readJSON[builtCommits](file)
 	if err != nil {
-		return before, err
+		return err
 	}
-	return before, writeJSON(file, builtCommits{Stands: before.Stands, Began: commit})
+	if err := outage.start(ctx, before); err != nil {
+		return err
+	}
+	return writeJSON(file, builtCommits{Stands: before.Stands, Began: commit})
 }
 
 func standsAt(dir, commit string) error {
@@ -223,7 +227,11 @@ func (z *zoneOutage) resume(ctx context.Context) (err error) {
 	return err
 }
 
-// start begins the reads of an Update before the kit's first call.
+func cannotRead(why string) error {
+	return errors.New("the run stopped before its first call to the kit, since it cannot take the reads during a whole Update: " + why)
+}
+
+// start begins the reads of an Update before the kit's first call, and fails when one of them cannot be taken.
 func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	if z == nil {
 		return nil
@@ -238,8 +246,7 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	case stands && z.in.updateReadings:
 		z.results.reading("%s, so what follows is what this run's settings change", why)
 	default:
-		z.results.notTaken("the reads during a whole Update", why)
-		return nil
+		return cannotRead(why + ". A run without -update-readings, -zone-outage-check and -way-back-check builds the cluster to its end")
 	}
 	a, err := z.open(ctx)
 	if err != nil {
@@ -266,8 +273,7 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	if silent != "" {
 		z.watched.stop()
 		z.watched = nil
-		z.results.notTaken("the reads during a whole Update", "before the Update began, "+silent)
-		return nil
+		return cannotRead(silent)
 	}
 	// A reader logs the millisecond each call began in.
 	z.began, z.updateBegan = true, time.Now().Truncate(time.Millisecond)
@@ -339,6 +345,10 @@ func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, kit kitCa
 	if err := z.putPage(ctx); err != nil {
 		z.results.notTaken(everyOutage, err.Error())
 		return
+	}
+	// After an Update the readers change to the new release's image, one node after another.
+	if silent := z.awaitOutgoingCalls(ctx); silent != "" {
+		z.results.notTaken("what the pods read before the first loss", silent)
 	}
 	z.awaitSettled(ctx)
 	z.readSpread(ctx, "after the Update", true)

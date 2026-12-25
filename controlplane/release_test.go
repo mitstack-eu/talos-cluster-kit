@@ -737,13 +737,12 @@ func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAW
 
 func TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff(t *testing.T) {
 	h := builtHarness(t, appsOnWorkers)
-	plane := h.gatewayPlane(t)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
 	require.GreaterOrEqual(t, i, 0, "the Cloud pool's workers %v hold one in nbg1", workers)
 	h.cloud.Servers[workers[i].ID].Status = controlplane.ServerOff
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "cloudnative-pg", release.Components),
 		"the operator of a cluster whose only worker outside fsn1 is off")

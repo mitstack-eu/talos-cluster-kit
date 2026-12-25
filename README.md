@@ -7310,23 +7310,23 @@ of the reserve, 1,024 less 544, and a set that gzip shortens less than the
 held one takes from those.
 
 Each size below is the server's user data in bytes. With that proof script,
-that signer list and the seeds' keys, the builder takes 30,089 bytes, 30,101
-when its apps run on workers, 30,717 on a cluster that hosts the platform and
-30,729 when it does both. The telemetry Collector's lease job adds about 350
-bytes, or about 450 on a cluster that hosts the platform. Those bytes are the
+that signer list and the seeds' keys, the builder takes 30,029 bytes, 30,037
+when its apps run on workers, 30,641 on a cluster that hosts the platform and
+30,653 when it does both. The telemetry Collector's lease job adds about 310
+bytes, or about 400 on a cluster that hosts the platform. Those bytes are the
 job itself, its empty Secret, and the address of the manifest that lets the job
 set its own finished Jobs to be deleted after a day. The largest builder, on a
-cluster that does both, therefore takes 31,177, which leaves 567 bytes before
+cluster that does both, therefore takes 31,057, which leaves 687 bytes before
 the 1,024-byte reserve.
 
 The signer list costs the builder only the address and key of the serving
 server. The serving server carries the policy, and takes about 10,550 bytes,
-or about 31,160 on a cluster that hosts the platform. Test processes have read
-that second size at 31,159 to 31,167 bytes, so it leaves at least 1,601 of
+or about 31,350 on a cluster that hosts the platform. Test processes have read
+that second size at 31,343 to 31,351 bytes, so it leaves at least 1,417 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
 as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 27,300 and 28,000 bytes. Those two sizes move by up to
-about 200 bytes from one run to the next, since those tests mint new keys on
+builder takes about 27,400 and 28,000 bytes. Those two sizes move by up to
+about 250 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 
 ### How Argo CD reads the cluster repository

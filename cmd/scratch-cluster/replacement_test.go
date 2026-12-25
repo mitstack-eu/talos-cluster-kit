@@ -71,6 +71,8 @@ func withWorkers(w *outageWorld) *outageWorld {
 	w.networkLabels = map[string]string{}
 	w.servers[oldWorker] = cloudWorker("nbg1-1")
 	w.servers[42] = cloudWorker("hel1-1")
+	w.kubeletWrites(oldKubelet)
+	w.storePod(outageNamespace, replacedReader, replacedNode, "DaemonSet", outageReader, object{appLabel: outageReader})
 	return w
 }
 
@@ -118,6 +120,14 @@ func (w *outageWorld) drains(t *testing.T, status object) {
 }
 
 func (w *outageWorld) successorStands() {
+	w.commits("c0", oldKubelet.heard.Add(40*time.Second))
+	w.takesOut("c-out")
+	w.successorServes()
+	w.kubeletWrites(newKubelet)
+}
+
+// successorServes is what Hetzner lists once the kit has built the worker again.
+func (w *outageWorld) successorServes() {
 	delete(w.servers, oldWorker)
 	w.servers[newWorker] = cloudWorker("nbg1-1")
 	delete(w.networkLabels, controlplane.KeyWorkerReplace+"nbg1-1")
@@ -158,7 +168,7 @@ func (w *outageWorld) killed(t *testing.T) *zoneOutage {
 	z := w.replaces(t, "")
 	require.NoError(t, z.start(t.Context(), standing(z)))
 	require.Equal(t, []string{replacedWorker}, namesToKit(t, z), "what the killed run named")
-	z.stopDrain()
+	z.stopFollowing()
 	z.watched.stop()
 	return z
 }

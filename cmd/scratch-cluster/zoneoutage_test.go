@@ -257,7 +257,7 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 			[]string{"node-nbg1 was not Ready at the end of the outage of the API load balancer",
 				"node-nbg1 was not Ready at the end of the outage of fsn1"}, nil},
 		"no gateway passes a call on": {[]string{"the gateways pass nothing on"},
-			[]string{"the gateway 10.0.0.2 did not pass a pod's call on to Hetzner's API after the Update: 7 refused 000",
+			[]string{"the gateway 10.0.0.2 did not pass a pod's call on to Hetzner's API after the Update within 0.0s: refused 000",
 				"the gateway 10.0.0.4 did not pass a pod's call on to Hetzner's API while nbg1 was off"}, nil},
 		"the pods reach no gateway at all": {[]string{"the pods reach no gateway"},
 			[]string{"NOT TAKEN: whether the gateway 10.0.0.3 passes a pod's call on to Hetzner's API while fsn1 was off"}, nil},

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -91,6 +92,74 @@ func TestLosses_TakesTheLocationWhoseGatewayHoldsTheOutboundRouteLast(t *testing
 			} else {
 				assert.NoError(t, z.results.err(), "the readings")
 			}
+		})
+	}
+}
+
+func TestReadGatewayPorts_SaysHowOftenAndHowLongAPodAskedAndWhatBothPortsAnswered(t *testing.T) {
+	reset := "35 curl: (35) Recv failure: Connection reset by peer curl: (35) Recv failure: Connection reset by peer curl: (28) timed out 000"
+	for name, c := range map[string]struct {
+		passes, reached, says string
+	}{
+		"a gateway that passes nothing on": {reset, "60 curl: (60) no such authority 000",
+			"FAILED: the gateway 10.0.0.2 did not pass a pod's call on to Hetzner's API after the Update within 61.2s: " +
+				"after 3 tries, the last: (28) timed out 000; its own web port answered within 0.3s: (60) no such authority 000"},
+		"a pod that reaches no gateway": {reset, "7 curl: (7) refused 000",
+			"NOT TAKEN: whether the gateway 10.0.0.2 passes a pod's call on to Hetzner's API after the Update: the pod reached neither port, " +
+				"the one it passes on within 61.2s: after 3 tries, the last: (28) timed out 000, nor its own web port within 0.3s: (7) refused 000"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			w.gatewayLog = "READ 1 passes:10.0.0.2 61200 " + c.passes + "\nREAD 1 reached:10.0.0.2 300 " + c.reached + "\n"
+			z := w.check(t)
+			var err error
+			z.a, err = z.open(t.Context())
+			require.NoError(t, err)
+
+			z.readGatewayPorts(t.Context(), "gateway-port", "fsn1", "", "after the Update")
+
+			assert.ErrorContains(t, z.results.err(), c.says)
+		})
+	}
+}
+
+func TestGatewayPortScript_KeepsAskingForAMinuteOnlyAtThePortTheGatewayPassesOn(t *testing.T) {
+	script := newOutageWorld(t).check(t).gatewayPortScript([]string{"10.0.0.2"})
+
+	var passes, reached string
+	for _, line := range strings.Split(script, "\n") {
+		if strings.HasPrefix(line, "ask passes:") {
+			passes = line
+		} else if strings.HasPrefix(line, "ask reached:") {
+			reached = line
+		}
+	}
+
+	assert.Contains(t, passes, "--retry-all-errors --retry-max-time 60 ", "a pod's network may come up some seconds after the pod")
+	assert.NotEmpty(t, reached, "the question that tells a closed port from a pod without a network")
+	assert.NotContains(t, reached, "--retry", "a certificate that no authority signed is an answer")
+}
+
+func TestReadLeaders_SaysPlainlyThatARandomHolderTellsNoPod(t *testing.T) {
+	for name, c := range map[string]struct {
+		holder, says string
+		fails        bool
+	}{
+		"a random id":  {holder: "0d1c5bd4-2f6e-4c0e-9d55-0b7a3a1f9a10", says: "who holds the Lease shop/collector cannot be told, since its holder 0d1c5bd4-2f6e-4c0e-9d55-0b7a3a1f9a10 is a random id"},
+		"another name": {holder: "somebody", says: "NOT TAKEN: where the Lease shop/collector is held: its holder somebody names no pod or node", fails: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			z := w.check(t)
+			var held kubeObject
+			held.Metadata.Namespace, held.Metadata.Name, held.Spec.HolderIdentity = "shop", "collector", c.holder
+			held.Spec.RenewTime = time.Now().UTC().Format(time.RFC3339)
+			o := outage{z: z, location: "fsn1", began: time.Now(), before: clusterParts{zones: threeZones, leases: []kubeObject{held}}}
+
+			o.readLeaders(t.Context())
+
+			assert.Contains(t, w.said(), c.says)
+			assert.Equal(t, c.fails, z.results.err() != nil, "whether the run fails; it said: %s", w.said())
 		})
 	}
 }

@@ -66,7 +66,9 @@ type outageWorld struct {
 
 	sealingKey, sealingCertificate []byte
 	files                          map[string]string
-	registry                       http.Handler
+	// history are the repository's commits, the oldest first.
+	history  []worldCommit
+	registry http.Handler
 
 	// solo is the location of the one instance of web/solo.
 	solo string
@@ -92,6 +94,8 @@ type outageWorld struct {
 	keeperLogs int
 	// readerLog, when set, is what each reader logged, by its pod's name.
 	readerLog func(pod string) string
+	// gatewayLog, when set, is what the pod that asks the gateways logged.
+	gatewayLog string
 	// readerImage is the image the check gave its readers, which run it only when the gateways mirror it.
 	readerImage string
 }
@@ -729,6 +733,8 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 		if !w.kept.IsZero() && pod == components.RouteKeeperName+"-nbg1" && !w.broken["the route keepers say nothing of a move"] {
 			fmt.Fprintf(rw, "%s route-keeper: moved the default route to 10.0.0.3, since gateway 10.0.0.2 does not answer\n", w.kept.UTC().Format(time.RFC3339Nano))
 		}
+	case strings.HasPrefix(pod, "gateway-port") && w.gatewayLog != "":
+		fmt.Fprint(rw, w.gatewayLog)
 	case strings.HasPrefix(pod, "gateway-port"):
 		passes, reached := "0 401", "60 no such authority 000"
 		if w.broken["the gateways pass nothing on"] || w.broken["the pods reach no gateway"] {
@@ -740,6 +746,8 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 		for i := range controlplane.Locations {
 			fmt.Fprintf(rw, "READ %d passes:10.0.0.%d 3 %s\nREAD %d reached:10.0.0.%d 3 %s\n", now.UnixMilli(), i+2, passes, now.UnixMilli(), i+2, reached)
 		}
+	case strings.HasPrefix(pod, "mitstack-remove-node-"):
+		fmt.Fprintf(rw, "node %q deleted\n", replacedNode)
 	case w.readersWaitForTheirImage():
 		http.Error(rw, `container "main" in pod "`+pod+`" is waiting to start: trying and failing to pull image`, http.StatusBadRequest)
 	case w.readerLog != nil:
@@ -785,6 +793,22 @@ func (w *outageWorld) github(req *http.Request) (*http.Response, error) {
 	switch {
 	case strings.HasSuffix(req.URL.Path, "/contents/sealed-secrets.crt"):
 		_, _ = answer.Write(w.sealingCertificate)
+	case strings.HasSuffix(req.URL.Path, "/commits"):
+		since, _ := time.Parse(time.RFC3339, req.URL.Query().Get("since"))
+		listed := []object{}
+		for _, c := range slices.Backward(w.history) {
+			if c.path == req.URL.Query().Get("path") && !c.at.Before(since) {
+				listed = append(listed, object{"sha": c.sha})
+			}
+		}
+		_ = json.NewEncoder(answer).Encode(listed)
+	case req.URL.Query().Get("ref") != "":
+		i := slices.IndexFunc(w.history, func(c worldCommit) bool { return c.sha == req.URL.Query().Get("ref") })
+		if w.history[i].content == "" {
+			answer.WriteHeader(http.StatusNotFound)
+			break
+		}
+		_, _ = io.WriteString(answer, w.history[i].content)
 	case req.Method == http.MethodGet:
 		if _, held := w.files[req.URL.Path]; !held {
 			answer.WriteHeader(http.StatusNotFound)

@@ -143,7 +143,7 @@ func TestAsk_RunsOneReportForAReleaseWithinAnHourAndNeverAgainOnceItRan(t *testi
 		testutil.ContainerEnv(t, container)["ASK_APPLICATIONS"], "the marker each Application must list")
 }
 
-func TestAsk_GrantsTheReportTheWatchOnArgoCDsApplicationsOnlyWhileAReleaseWaits(t *testing.T) {
+func TestAsk_GrantsTheReportTheWatchOnArgoCDsApplicationsOnlyInARequestThatHoldsARelease(t *testing.T) {
 	inArgoCD := func(docs []map[string]any, kind string) []map[string]any {
 		return slices.DeleteFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool {
 			return testutil.Field(t, doc, "metadata", "namespace") != "argocd"

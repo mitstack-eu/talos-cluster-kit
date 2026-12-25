@@ -12,7 +12,7 @@ if [ "$left" -le 0 ]; then
   echo "no step waits on this report any more, so it posts none"
   exit 0
 fi
-# The watch prints every Application first and each change after it, and stays open until it is stopped.
+# The watch prints every Application first and each change after it, so an Application applied before it opened counts too.
 exec 3< <(exec timeout "$left" kubectl get applications.argoproj.io -n argocd --watch -o json)
 watch=$!
 jq -n -e --argjson markers "$ASK_APPLICATIONS" 'first(foreach inputs as $app ({};

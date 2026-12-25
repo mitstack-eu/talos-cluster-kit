@@ -59,14 +59,7 @@ func TestValidate_ReadsEachCloudKindOnce(t *testing.T) {
 
 func listsOfASubscribeThatChangesNothing(t *testing.T, e *robotclustertest.Env) cloudtest.Reads {
 	t.Helper()
-	writes := e.Cloud.Writes()
-	made := listsOfOneRequest(e, func(ctx context.Context) {
-		_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
-		assert.NoError(t, err, "the subscribe of a cluster that is already present")
-		observeEach(t, ctx, e, e.Desired())
-	})
-	assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
-	return made
+	return listsOfOneRequest(e, func(ctx context.Context) { subscribeChangingNothing(t, ctx, e) })
 }
 
 // listsOfOneRequest is the Cloud reads call makes within one request's reqcache scope, as the handler opens for each call.
@@ -82,6 +75,16 @@ func validate(t *testing.T, ctx context.Context, e *robotclustertest.Env, d cont
 	_, err := e.Cluster.PlanReplacements(ctx, d)
 	require.NoError(t, err, "the replacement plan")
 	observeEach(t, ctx, e, d)
+}
+
+// subscribeChangingNothing subscribes a cluster that is already present and then reads every resource.
+func subscribeChangingNothing(t *testing.T, ctx context.Context, e *robotclustertest.Env) {
+	t.Helper()
+	writes := e.Cloud.Writes()
+	_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
+	assert.NoError(t, err, "the subscribe of a cluster that is already present")
+	observeEach(t, ctx, e, e.Desired())
+	assert.Equal(t, writes, e.Cloud.Writes(), "the Cloud writes of a subscribe that changes nothing")
 }
 
 // observeEach reads every resource through its observer, as the handler does after a subscribe's ensure and in a validate.

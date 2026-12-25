@@ -1157,6 +1157,13 @@ func (l *StepLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
+// String is all the log said since CaptureSteps.
+func (l *StepLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 var tookStep = regexp.MustCompile(`the step to (.*) (took|failed after) \S+$`)
 
 // CaptureSteps sends the log to a StepLog until the test ends.

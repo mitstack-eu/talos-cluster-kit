@@ -4,9 +4,7 @@ package robotcluster_test
 // at a time, and refuses one while another member reads unhealthy.
 
 import (
-	"bytes"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -296,10 +294,7 @@ func TestSubscribe_ARepositoryThatOtherCommitsReachBeforeEachRemovalCommitHoldsT
 func TestUpgrade_CreatesTheSuccessorWithNoUserDataSoItAsksForNoKeyAndNoKeyValueReachesTheLogTheEventsOrAnAnswer(t *testing.T) {
 	e := builtWithFsn1OnCpx22(t)
 	creates := len(e.Cloud.ServerSpecs)
-	var logged bytes.Buffer
-	writer := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(writer) })
+	logged := robotclustertest.CaptureSteps(t)
 
 	e.SettledUpgrade()
 

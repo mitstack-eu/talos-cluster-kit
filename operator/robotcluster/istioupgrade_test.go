@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -82,6 +81,17 @@ func istioListing(images []components.Image, pinned string, version func(compone
 	return listed
 }
 
+// runningEarlierIstio puts on main, and in e's newest report, the Istio release minors away from the pinned one.
+func runningEarlierIstio(t *testing.T, e *robotclustertest.Env, minors int) (pinned, earlier string, images []components.Image) {
+	t.Helper()
+	pinned, images = pinnedIstio(t)
+	earlier = istioMinors(t, pinned, minors)
+	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
+	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
+	reportAMinuteOn(e)
+	return pinned, earlier, images
+}
+
 // The cases share one standing cluster, each planting on main the Istio files of the release it was carried before and
 // sending the report of what the cluster runs.
 func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIstioTheClusterRuns(t *testing.T) {
@@ -97,23 +107,15 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		return func(components.Image) string { return version }
 	}
 	mainHolds := func(version string) bool {
-		files := e.GitHub.RepoFiles(e.Repo())
-		for path := range held {
-			if !strings.Contains(files[path], ":"+version+"-") {
-				return false
-			}
-		}
-		return true
+		return !slices.ContainsFunc(slices.Collect(maps.Keys(held)), func(path string) bool { return !runsOn(e, path, version) })
 	}
 
 	t.Run("WaitsAndCommitsNothingWhileTheNewestReportListsNoIstioImage", func(t *testing.T) {
 		earlier := istioMinors(t, pinned, -1)
 		plantIstio(e, held, pinned, earlier)
 		runs(func(components.Image) string { return "" })
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe while the report lists no Istio image")
+		obs := waitsCommittingNothing(t, e, earlier, "while the report lists no Istio image")
 
 		assert.NotEqual(t, contract.Present, obs.State, "the observe while which Istio the cluster runs is unknown")
 		assert.Contains(t, obs.StatusDetail, "lists none of the Istio images", "the observe names why the release waits")
@@ -121,7 +123,6 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 			assert.Contains(t, obs.StatusDetail, image.Name, "the observe names each Istio image it looked for")
 		}
 		assert.False(t, obs.Redrive, "no subscribe is asked for, since only a new node report ends the wait")
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
 	})
 
@@ -165,13 +166,10 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		report := e.Report()
 		report["images"] = istioListing(images, pinned, all(earlier))
 		sendReportMadeAt(e, report, newestCreated(e).Add(-time.Minute))
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a report made before the newest server")
+		obs := waitsCommittingNothing(t, e, earlier, "on a report made before the newest server")
 
 		assert.Contains(t, obs.StatusDetail, "no node report since its newest server", "the observe names why the release waits")
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
 	})
 
@@ -181,14 +179,11 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 		report := e.Report()
 		report["images"] = map[string]any{"read": "pods", "exitStatus": 1, "stderr": "pods is forbidden"}
 		sendAMinuteOn(e, report)
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a report whose image list failed")
+		obs := waitsCommittingNothing(t, e, earlier, "on a report whose image list failed")
 
 		assert.Contains(t, obs.StatusDetail, "image list cannot be read", "the observe names why the release waits")
 		assert.Contains(t, obs.StatusDetail, "pods is forbidden", "the observe names the failed read")
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
 		assert.True(t, mainHolds(earlier), "main keeps the Istio the cluster was carried before")
 	})
 }
@@ -208,21 +203,29 @@ func runsOn(e *robotclustertest.Env, path, version string) bool {
 	return strings.Contains(e.GitHub.RepoFiles(e.Repo())[path], ":"+version+"-")
 }
 
+// waitsCommittingNothing is an observe followed by a subscribe that commits nothing and leaves the node agents on kept.
+func waitsCommittingNothing(t *testing.T, e *robotclustertest.Env, kept, during string) contract.Observation {
+	t.Helper()
+	landed := len(e.GitHub.Landed(e.Repo()))
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe " + during)
+	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
+	for _, name := range []string{"ztunnel", "istio-cni"} {
+		assert.True(t, runsOn(e, rollout.ComponentFile(name), kept), "main keeps %s on the Istio the cluster runs", name)
+	}
+	return obs
+}
+
 // The cases run in order on one cluster moving Istio one minor release, from its first subscribe to the commit of the
 // node agents.
 func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIstiodReadyOnTheRelease(t *testing.T) {
 	t.Parallel()
-	pinned, images := pinnedIstio(t)
 	e := standingCluster(t)
-	held := heldIstio(t, e, pinned)
-	earlier := istioMinors(t, pinned, -1)
 	istiod, ztunnel, cni := rollout.ComponentFile("istiod"), rollout.ComponentFile("ztunnel"), rollout.ComponentFile("istio-cni")
 	other := rollout.ComponentFile("cilium")
 	require.NotEmpty(t, e.GitHub.RepoFiles(e.Repo())[other], "main holds %s", other)
-	plantIstio(e, held, pinned, earlier)
 	e.GitHub.Plant(e.Repo(), other, e.GitHub.RepoFiles(e.Repo())[other]+"\n# an earlier release\n")
-	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	reportAMinuteOn(e)
+	pinned, earlier, images := runningEarlierIstio(t, e, -1)
 	before := e.GitHub.Head(e.Repo())
 
 	t.Run("TheFirstCommitCarriesIstiodAndEveryOtherChangedFileAndHoldsZtunnelAndIstioCNIWithAWaitNamingIstiod", func(t *testing.T) {
@@ -247,16 +250,12 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		report := e.Report()
 		report["images"] = istioListing(images, pinned, istiodOn(pinned, earlier))
 		sendReportMadeAt(e, report, e.Now.Add(-time.Minute))
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a report made before the istiod commit")
+		obs := waitsCommittingNothing(t, e, earlier, "on a report made before the istiod commit")
 
 		assert.Contains(t, obs.StatusDetail, "istiod", "the observe names the wait on istiod")
 		assert.Contains(t, obs.StatusDetail, "before", "the observe names the report as older than the commit")
 		assert.False(t, obs.Redrive, "no subscribe is asked for")
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
-		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
 	})
 
 	t.Run("WaitsWhileComponentIstiodReadsHealthyOnTheRevisionBeforeTheIstiodCommit", func(t *testing.T) {
@@ -264,30 +263,26 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 		e.AppRevision = map[string]string{"component-istiod": before}
 		defer func() { e.AppRevision = nil }()
 		passAMinute(e)
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a report whose component-istiod synced the revision before the istiod commit")
+		obs := waitsCommittingNothing(t, e, earlier, "on a report whose component-istiod synced the revision before the istiod commit")
 
 		assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
 		assert.Contains(t, obs.StatusDetail, before, "the observe names the revision istiod's Application synced")
 		assert.False(t, obs.Redrive, "no subscribe is asked for")
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
-		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
 	})
 
 	t.Run("KeepsZtunnelAndIstioCNIHeldThroughSeveralReportsWhileComponentIstiodReadsProgressing", func(t *testing.T) {
 		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
 		e.AppHealth = map[string]string{"component-istiod": "Progressing"}
-		landed := len(e.GitHub.Landed(e.Repo()))
 
-		subscribeAMinute(e, 3, "the subscribe while istiod reads Progressing")
-		obs := e.Observe()
+		for range 3 {
+			passAMinute(e)
 
-		assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
-		assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
-		assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
-		assert.Contains(t, obs.StatusDetail, "Progressing", "the observe names its health")
+			obs := waitsCommittingNothing(t, e, earlier, "while istiod reads Progressing")
+
+			assert.Contains(t, obs.StatusDetail, "component-istiod", "the observe names istiod's Application")
+			assert.Contains(t, obs.StatusDetail, "Progressing", "the observe names its health")
+		}
 	})
 
 	t.Run("CommitsZtunnelAndIstioCNIOnceANewerReportShowsIstiodReadyOnTheRelease", func(t *testing.T) {
@@ -311,67 +306,53 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 // the commit of the node agents.
 func TestUpdate_TakesIstiodReadyOnARevisionThatDiffersFromMainOnlyByTheRequestForANodeReport(t *testing.T) {
 	t.Parallel()
-	pinned, images := pinnedIstio(t)
 	e := standingCluster(t)
-	earlier := istioMinors(t, pinned, -1)
 	ztunnel, cni := rollout.ComponentFile("ztunnel"), rollout.ComponentFile("istio-cni")
 	const app, added, content = "apps/app.yaml", "apps/added.yaml", "kind: ConfigMap\n"
 	plant := func(path, content string) { e.GitHub.Plant(e.Repo(), path, content) }
-	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
 	plant(app, content)
-	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	reportAMinuteOn(e)
+	pinned, earlier, images := runningEarlierIstio(t, e, -1)
 	e.EnsureOrWait("the subscribe that commits istiod")
 	assert.Equal(t, []string{"component-istiod"}, slices.Collect(maps.Keys(e.AwaitedApplications())), "the Applications the request beside istiod waits on while the node agents wait")
 	synced, asked := e.GitHub.Head(e.Repo()), e.GitHub.RepoFiles(e.Repo())[report.AskFile]
 	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
 	plant(report.AskFile, asked+"# a later request\n")
 
+	unknown, stays := strings.Repeat("a", 40), func() {}
+	asksOnceMore := func() { e.Now = e.Now.Add(time.Minute); plant(report.AskFile, asked+"# one more request\n") }
 	for _, tc := range []struct {
 		name, revision string
-		moves, back    func()
-		says           string
+		// before and after move main on before the report is made and once it was.
+		before, after func()
+		says          string
 	}{
-		{"WaitsWhileMainHoldsAnotherFileBesides", synced, func() { plant(added, content) }, func() { e.GitHub.RemoveFile(e.Repo(), added) }, ""},
-		{"WaitsWhileMainChangedAnotherFileBesides", synced, func() { plant(app, "kind: Secret\n") }, func() { plant(app, content) }, ""},
-		{"WaitsWhileMainLacksAnotherFileBesides", synced, func() { e.GitHub.RemoveFile(e.Repo(), app) }, func() { plant(app, content) }, ""},
-		{"WaitsWhileGitHubKnowsNoSuchRevision", strings.Repeat("a", 40), func() {}, func() {}, "cannot be compared"},
-		{"WaitsWhileTheRevisionIsNoFullCommitID", "main", func() {}, func() {}, "cannot be compared"},
+		{"WaitsWhileMainHoldsAnotherFileBesides", synced, func() { plant(added, content) }, stays, `last synced revision "` + synced},
+		{"WaitsWhileMainChangedAnotherFileBesides", synced, func() { plant(app, "kind: Secret\n") }, stays, `last synced revision "` + synced},
+		{"WaitsWhileMainLacksAnotherFileBesides", synced, func() { e.GitHub.RemoveFile(e.Repo(), app) }, stays, `last synced revision "` + synced},
+		{"WaitsWhileGitHubKnowsNoSuchRevision", unknown, stays, stays, `last synced revision "` + unknown},
+		{"WaitsWhileTheRevisionIsNoFullCommitID", "main", stays, stays, `last synced revision "main"`},
+		{"SaysOnAReportMadeBeforeMainMovedThatTheRevisionCannotBeCompared", unknown, stays, asksOnceMore, "at or before the time"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			tc.moves()
-			defer tc.back()
+			plant(app, content)
+			e.GitHub.RemoveFile(e.Repo(), added)
+			tc.before()
 			e.AppRevision = map[string]string{"component-istiod": tc.revision}
 			passAMinute(e)
-			landed := len(e.GitHub.Landed(e.Repo()))
+			tc.after()
 
-			obs := e.Observe()
-			e.EnsureOrWait("the subscribe while istiod synced " + tc.revision)
+			says := waitsCommittingNothing(t, e, earlier, "while istiod synced "+tc.revision).StatusDetail
 
-			assert.Contains(t, obs.StatusDetail, "component-istiod last synced revision "+strconv.Quote(tc.revision), "the observe names the wait")
-			assert.Contains(t, obs.StatusDetail, tc.says, "the observe says why it cannot tell the two revisions apart")
-			assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "nothing is committed to the cluster repository")
-			assert.True(t, runsOn(e, ztunnel, earlier) && runsOn(e, cni, earlier), "main keeps the node agents on the Istio the cluster runs")
+			assert.Contains(t, says, tc.says, "the observe names the wait")
+			assert.Equal(t, tc.revision != synced, strings.Contains(says, "cannot be compared"), "whether the observe says it cannot tell the two revisions apart: %s", says)
 		})
 	}
 
-	t.Run("SaysOnAReportMadeBeforeMainMovedThatTheRevisionCannotBeCompared", func(t *testing.T) {
-		e.AppRevision = map[string]string{"component-istiod": strings.Repeat("a", 40)}
-		passAMinute(e)
-		e.Now = e.Now.Add(time.Minute)
-		plant(report.AskFile, asked+"# one more request\n")
-
-		obs := e.Observe()
-
-		assert.Contains(t, obs.StatusDetail, "at or before the time", "the observe names the report's age")
-		assert.Contains(t, obs.StatusDetail, "cannot be compared", "the observe says why the request may be what made the report too old")
-	})
-
 	t.Run("CommitsTheNodeAgentsOnAReportMadeBeforeTheRequestThatMovedMain", func(t *testing.T) {
+		plant(app, content)
 		e.AppRevision = map[string]string{"component-istiod": synced}
 		passAMinute(e)
-		e.Now = e.Now.Add(time.Minute)
-		plant(report.AskFile, asked+"# the latest request\n")
+		asksOnceMore()
 
 		obs := e.Observe()
 		e.EnsureOrWait("the subscribe once istiod reads ready")
@@ -472,13 +453,10 @@ func newestCreated(e *robotclustertest.Env) time.Time {
 
 func TestUpdate_JudgesTheIstioMainHeldAtTheHeadItCarriesFromThoughMainMovesBeforeItReadsTheFiles(t *testing.T) {
 	t.Parallel()
-	pinned, images := pinnedIstio(t)
+	pinned, _ := pinnedIstio(t)
 	e := standingCluster(t)
 	held := heldIstio(t, e, pinned)
-	earlier := istioMinors(t, pinned, -2)
-	plantIstio(e, held, pinned, earlier)
-	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	reportAMinuteOn(e)
+	runningEarlierIstio(t, e, -2)
 	landed := len(e.GitHub.Landed(e.Repo()))
 	e.GitHub.MoveMainOnRead(e.Repo(), held)
 
@@ -490,12 +468,8 @@ func TestUpdate_JudgesTheIstioMainHeldAtTheHeadItCarriesFromThoughMainMovesBefor
 
 func TestUpdate_ReplacesAPoolWorkerLostOutsideMitstackBeforeItRefusesAReleaseTwoIstioMinorReleasesAhead(t *testing.T) {
 	t.Parallel()
-	pinned, images := pinnedIstio(t)
 	e := settledCloudOnly(t)
-	earlier := istioMinors(t, pinned, -2)
-	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
-	e.Images = istioListing(images, pinned, func(components.Image) string { return earlier })
-	reportAMinuteOn(e)
+	runningEarlierIstio(t, e, -2)
 	gone := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, gone, 1)
 	landed := len(e.GitHub.Landed(e.Repo()))

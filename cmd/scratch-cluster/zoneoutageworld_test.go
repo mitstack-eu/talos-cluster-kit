@@ -26,6 +26,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
@@ -74,6 +75,72 @@ type outageWorld struct {
 	// renamed is the reverse name an entrance comes back with, when set.
 	renamed string
 	lines   []string
+
+	// reported is when the cluster last sent a node report, which it does while its outbound route leads anywhere.
+	reported time.Time
+	// hasty is set once a health check came before the platform would send one.
+	hasty bool
+	// repairs is how often the check asked the kit to repair the cluster.
+	repairs int
+}
+
+// worldSilence is how long this world's platform waits for a node report before it sends a health check.
+const worldSilence = 200 * time.Millisecond
+
+// outsideReached takes w.mu as held.
+func (w *outageWorld) outsideReached() bool {
+	for _, s := range w.servers {
+		if s.address == w.route && s.on {
+			return !w.broken["the outside stays gone"] || w.route == "10.0.0.2"
+		}
+	}
+	return false
+}
+
+// kit is the cluster's kit outside the cluster, whose repair moves the outbound route off a gateway that is off.
+func (w *outageWorld) kit() kitCalls {
+	locked := func(do func()) {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		do()
+	}
+	lost := func() bool { return w.route == "10.0.0.2" && !w.outsideReached() }
+	return kitCalls{
+		observe: func(context.Context) (obs contract.Observation, _ error) {
+			locked(func() {
+				obs = contract.Observation{State: contract.Present, StatusDetail: "every part stands"}
+				if lost() && !w.broken["no health check finds the lost gateway"] {
+					obs = contract.Observation{State: contract.Unknown, StatusDetail: "network 4's default route goes to gateway 21 in fsn1, which does not serve"}
+				}
+				w.hasty = w.hasty || lost() && time.Since(w.reported) < worldSilence
+			})
+			return obs, nil
+		},
+		repair: func(context.Context) (err error) {
+			locked(func() {
+				w.repairs++
+				switch {
+				case w.broken["the kit refuses the repair"]:
+					err = errors.New("the token was refused")
+				case w.broken["the first repair waits"] && w.repairs == 1:
+					err = &handler.Waiting{Detail: "an action still runs"}
+				case lost():
+					w.route = "10.0.0.3"
+					w.calls = append(w.calls, "move the outbound route to 10.0.0.3")
+				}
+			})
+			return err
+		},
+		reported: func(context.Context) (at time.Time, _ error) {
+			locked(func() {
+				if w.outsideReached() {
+					w.reported = time.Now()
+				}
+				at = w.reported
+			})
+			return at, nil
+		},
+	}
 }
 
 func clusterLabels(role controlplane.Role) map[string]string {
@@ -403,6 +470,12 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	case call[1] == "servers" && server != nil:
 		w.calls = append(w.calls, call[3]+" "+server.name)
 		server.on = call[3] == "poweron" && (!w.broken["nbg1 stays off"] || server.location != "nbg1")
+		if server.address == w.route && !server.on {
+			w.reported = time.Now()
+			if w.broken["the cluster moves its route itself"] {
+				w.route = "10.0.0.3"
+			}
+		}
 		w.follow()
 	case call[1] == "load_balancers" && entrance != nil && r.Method == http.MethodDelete:
 		w.calls = append(w.calls, "delete entrance "+entrance.location)
@@ -561,12 +634,15 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 			fmt.Fprintf(rw, "READ %d passes:10.0.0.%d 3 %s\nREAD %d reached:10.0.0.%d 3 %s\n", now.UnixMilli(), i+2, passes, now.UnixMilli(), i+2, reached)
 		}
 	case !w.broken["the readers log nothing"]:
+		w.mu.Lock()
+		reached := w.outsideReached()
+		w.mu.Unlock()
 		for _, at := range []time.Time{now.Add(-30 * time.Second), now.Add(-4 * time.Millisecond), now.Add(-3 * time.Millisecond), now} {
 			status, outbound := "0 200", "0 404"
 			if w.broken["the pods lose the API"] && now.Sub(at) < time.Second {
 				status = "28 timed out 000"
 			}
-			if w.broken["the pods lose the outside for a moment"] && at != now && now.Sub(at) < time.Second {
+			if (!reached || w.broken["the pods lose the outside for a moment"] && at != now) && now.Sub(at) < time.Second {
 				outbound = "28 timed out 000"
 			}
 			fmt.Fprintf(rw, "READ %d page 3 0 200\nREAD %d api 4 %s\nREAD %d outbound 5 %s\n", at.UnixMilli(), at.UnixMilli(), status, at.UnixMilli(), outbound)
@@ -643,7 +719,7 @@ func (w *outageWorld) certificateFor(hello *tls.ClientHelloInfo) (*tls.Certifica
 func (w *outageWorld) servePage(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	_, routed := w.objects["/apis/networking.k8s.io/v1/namespaces/"+outageNamespace+"/ingresses/"+outagePage]
-	gone := w.broken["the page goes with hel1"] && !w.location("hel1")
+	gone := w.broken["the page goes with hel1"] && !w.location("hel1") || w.broken["the page needs the outside"] && !w.outsideReached()
 	w.mu.Unlock()
 	switch {
 	case strings.HasPrefix(r.Host, "harbor-"):
@@ -704,7 +780,8 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
 	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
 		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, apiOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
-		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second}
+		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second,
+		silence: worldSilence, repairMost: 2 * time.Second, routeOutageMost: 10 * time.Second}
 	return z
 }
 
@@ -713,8 +790,6 @@ func (w *outageWorld) runCheck(t *testing.T, z *zoneOutage) error {
 	t.Helper()
 	a, err := z.open(t.Context())
 	require.NoError(t, err)
-	z.check(t.Context(), a, true, func(context.Context) (contract.Observation, error) {
-		return contract.Observation{State: contract.Present}, nil
-	})
+	z.check(t.Context(), a, true, w.kit())
 	return z.end(t.Context(), nil)
 }

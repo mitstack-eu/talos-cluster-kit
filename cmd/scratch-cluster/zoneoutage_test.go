@@ -146,19 +146,29 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 		"disable_public_interface hel1", "enable_public_interface hel1",
 		"detach_from_network api", "attach_to_network api 10.0.0.1",
 		"poweroff node-fsn1", "poweron node-fsn1", "poweroff node-nbg1", "poweron node-nbg1", "poweroff node-hel1", "poweron node-hel1",
-		"detach_from_network api", "disable_public_interface fsn1", "poweroff gateway-fsn1", "poweroff node-fsn1",
-		"attach_to_network api 10.0.0.1", "poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
 		"disable_public_interface nbg1", "poweroff gateway-nbg1", "poweroff node-nbg1",
 		"poweron gateway-nbg1", "poweron node-nbg1", "enable_public_interface nbg1",
 		"disable_public_interface hel1", "poweroff gateway-hel1", "poweroff node-hel1",
 		"poweron gateway-hel1", "poweron node-hel1", "enable_public_interface hel1",
+		"detach_from_network api", "disable_public_interface fsn1", "poweroff gateway-fsn1", "poweroff node-fsn1",
+		"move the outbound route to 10.0.0.3",
+		"attach_to_network api 10.0.0.1", "poweron gateway-fsn1", "poweron node-fsn1", "enable_public_interface fsn1",
 	}, sortedWithin(w.changes()), "one entrance, the API load balancer and each control-plane node out and back, then each location, "+
-		"and neither the jump host nor another run's node")
+		"the one that holds the outbound route last, and neither the jump host nor another run's node")
+	assert.False(t, w.hasty, "a health check came before the cluster was silent for as long as the platform waits")
+	assert.Equal(t, 1, w.repairs, "how often the kit was asked to repair the cluster, which ends once the route has moved")
 	assert.Equal(t, []string{"10.0.0.51", "10.0.0.52"}, w.around, "the control-plane nodes the check read the API at, each one outside what was off")
 	for _, reading := range []string{
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org while it was off",
 		"the entrance in hel1 kept 203.0.113.13, 2001:db8::13 and the reverse names hel1.example.org once it was on again",
-		"not taken: how soon the kit's route keeper moves the outbound route",
+		"the outbound route leads through 10.0.0.2, outside nbg1, so it had nothing to move from",
+		"outgoing calls from a pod in nbg1 stopped ", "outgoing calls from a pod in hel1 stopped ",
+		"the newest node report came at ",
+		"a health check found the gateway of the outbound route, 10.0.0.2, gone ",
+		"the repair moved the outbound route from 10.0.0.2 to 10.0.0.3 ",
+		"outgoing calls from a pod in nbg1 were answered again ", "outgoing calls from a pod in hel1 were answered again ",
+		"until outgoing calls were answered again, the page over https through hel1: ",
+		"until outgoing calls were answered again, the API from outside: ",
 		"the Lease web/leader was active outside fsn1",
 		"the one instance of web/solo-5c4 was active outside fsn1",
 		"a new pod ran in nbg1", "a new pod ran in hel1",
@@ -250,25 +260,64 @@ func TestZoneOutage_FailsOnWhatWentWithALocation(t *testing.T) {
 			[]string{"the pods lose the outside for a moment", "Redis runs Sentinel"}, nil,
 			[]string{"until it was over, the outside from a pod in nbg1 went unanswered from ",
 				"a Sentinel of cache/redis named 10.96.0.2 the writer "}},
+		"the kit refuses the repair": {[]string{"the kit refuses the repair"},
+			[]string{"the outbound route still led through 10.0.0.2, a gateway that was off, 2.2s after the newest node report, " +
+				"which is the 200ms until a health check and a margin of 2s", "the token was refused"},
+			[]string{"a health check found the gateway of the outbound route, 10.0.0.2, gone "}},
+		"no health check finds the lost gateway": {[]string{"no health check finds the lost gateway"},
+			[]string{"no health check found the gateway of the outbound route, 10.0.0.2, gone", "present: every part stands"}, nil},
+		"the pods stay cut off after the repair": {[]string{"the outside stays gone"},
+			[]string{"outgoing calls from a pod in nbg1 were not answered again after the outbound route moved",
+				"outgoing calls from a pod in hel1 were not answered again after the outbound route moved"},
+			[]string{"the repair moved the outbound route from 10.0.0.2 to 10.0.0.3 "}},
+		"the kit's first repair call waits": {[]string{"the first repair waits"}, nil,
+			[]string{"the repair moved the outbound route from 10.0.0.2 to 10.0.0.3 "}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			w := newOutageWorld(t, c.quirks...)
 			z := w.check(t)
-			z.times.outageMost = 5 * time.Second
+			z.times.outageMost, z.times.routeOutageMost = 5*time.Second, 5*time.Second
 
 			err := w.runCheck(t, z)
 
 			for _, want := range c.fails {
 				assert.ErrorContains(t, err, want, "the run's end; it said:\n%s", w.said())
 			}
+			if c.fails == nil {
+				assert.NoError(t, err, "the run's end; it said:\n%s", w.said())
+			}
 			for _, want := range c.said {
 				assert.Contains(t, w.said(), want, "a reading")
 				assert.NotContains(t, errorText(err), want, "a reading that is no failure")
 			}
-			assert.Contains(t, w.changes(), "poweron node-hel1", "the check went on to the last location")
+			assert.Contains(t, w.changes(), "poweron gateway-fsn1", "the check went on to the last location")
 		})
 	}
+}
+
+func TestZoneOutage_AsksForNoRepairOfARouteTheClusterMovedItself(t *testing.T) {
+	w := newOutageWorld(t, "the cluster moves its route itself")
+	z := w.check(t)
+
+	require.NoError(t, w.runCheck(t, z), "the check; it said:\n%s", w.said())
+
+	assert.Contains(t, w.said(), "the cluster moved the outbound route from 10.0.0.2 to 10.0.0.3 itself, before a health check was due", "the reading")
+	assert.Contains(t, w.said(), "outgoing calls from a pod in nbg1 were answered again ", "the reading after the move")
+	assert.Zero(t, w.repairs, "how often the kit was asked to repair the cluster")
+}
+
+func TestZoneOutage_CountsTheVisitorsWhoGotNoAnswerWhileTheWayOutWasGone(t *testing.T) {
+	w := newOutageWorld(t, "the page needs the outside")
+	z := w.check(t)
+
+	require.NoError(t, w.runCheck(t, z), "the check, whose page answers again once the route has moved; it said:\n%s", w.said())
+
+	const reading = "until outgoing calls were answered again, the page over https through nbg1: "
+	_, after, found := strings.Cut(w.said(), reading)
+	require.True(t, found, "the reading; the check said:\n%s", w.said())
+	counted, _, _ := strings.Cut(after, "\n")
+	assert.NotContains(t, counted, " 0 unanswered", "the reads of the page while the way out was gone")
 }
 
 func errorText(err error) string {
@@ -288,7 +337,7 @@ func TestZoneOutage_DoesNotBlameArgoCDForAnOutboundRouteThatLeadsThroughALostGat
 	assert.NotContains(t, errorText(err), "while fsn1 was off", "the outage of fsn1, whose gateway held the route")
 	assert.ErrorContains(t, err, "Argo CD syncing one change did not work while nbg1 was off", "an outage that left the route alone")
 	for _, reading := range []string{
-		"not taken: Argo CD syncing one change while fsn1 was off, since the outbound route leads through a gateway there",
+		"not taken: Argo CD syncing one change while fsn1 was off, since the outbound route led through a gateway there",
 		"the one instance of web/solo-5c4 did not become active outside fsn1 within the outage",
 		"the Lease web/leader did not become active outside fsn1 within the outage",
 	} {
@@ -442,7 +491,7 @@ func TestZoneOutage_TakesNoReadingOnAClusterThatDidNotStand(t *testing.T) {
 	a, err := z.open(t.Context())
 	require.NoError(t, err)
 
-	z.check(t.Context(), a, false, nil)
+	z.check(t.Context(), a, false, kitCalls{})
 
 	assert.ErrorContains(t, z.end(t.Context(), nil),
 		"NOT TAKEN: the outage of each location, of each control-plane node and of the API load balancer: the cluster did not stand")
@@ -692,7 +741,7 @@ func TestZoneOutage_ARunThatAskedForNoneTakesNone(t *testing.T) {
 	resumed := z.resume(t.Context())
 	err := z.start(t.Context(), builtCommits{})
 	z.updated(t.Context())
-	z.check(t.Context(), nil, true, nil)
+	z.check(t.Context(), nil, true, kitCalls{})
 
 	assert.NoError(t, resumed, "its first act")
 	assert.NoError(t, err, "its start")

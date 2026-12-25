@@ -61,6 +61,40 @@ func TestLosses_SaysThatNoControlPlaneNodeWasTakenWhenItFindsNone(t *testing.T) 
 	assert.ErrorContains(t, z.results.err(), "NOT TAKEN: the outage of each control-plane node", "the reading nobody took")
 }
 
+func TestLosses_TakesTheLocationWhoseGatewayHoldsTheOutboundRouteLast(t *testing.T) {
+	for name, c := range map[string]struct {
+		route    string
+		want     []string
+		notTaken string
+	}{
+		"the first gateway":      {route: "10.0.0.2", want: []string{"nbg1", "hel1", "fsn1"}},
+		"the second gateway":     {route: "10.0.0.3", want: []string{"fsn1", "hel1", "nbg1"}},
+		"a gateway of no server": {route: "10.0.0.9", want: []string{"fsn1", "nbg1", "hel1"}, notTaken: "NOT TAKEN: how the outbound route moves off a lost gateway"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			w.route = c.route
+			z := w.check(t)
+
+			steps, err := z.losses(t.Context())
+
+			require.NoError(t, err)
+			var got []string
+			for _, step := range steps {
+				if !step.alone() {
+					got = append(got, step.location)
+				}
+			}
+			assert.Equal(t, c.want, got, "the locations in the order they go off")
+			if c.notTaken != "" {
+				assert.ErrorContains(t, z.results.err(), c.notTaken, "the reading nobody can take")
+			} else {
+				assert.NoError(t, z.results.err(), "the readings")
+			}
+		})
+	}
+}
+
 func TestGatewayPortScript_AsksEachGatewayUnderHetznersNameAndOnItsWebPort(t *testing.T) {
 	z := newOutageWorld(t).check(t)
 	stubs := t.TempDir()

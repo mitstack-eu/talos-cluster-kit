@@ -2125,10 +2125,11 @@ release, never whether a keeper's pod runs:
 | Part | Where it runs | When it acts |
 |---|---|---|
 | The health check | In the block, outside the cluster | About 15 minutes after the cluster's last node report. The block's health check finds the route's gateway gone and reports a problem. The next call that repairs the cluster moves the route |
-| The route keeper | On each control-plane node, in every cluster with a gateway in each location that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
+| The route keeper | On each control-plane node, in a cluster with a gateway in each location whose [setting `routeKeeper`](#how-you-switch-the-route-keeper-on) is on, or that runs the autoscaler | About a minute after a gateway is lost, by its timeouts, and later in the four cases below. No failover has measured it yet |
 
 The route keeper exists because a block's program may itself run on the cluster
-that lost its way out, and then reaches Hetzner no more. A gateway that still
+that lost its way out, and then reaches Hetzner no more. Switch the keeper on for
+a cluster that hosts the program that repairs it. A gateway that still
 runs answers at its private address whatever the default route names. So each
 gateway passes port 8443 of that address on to `api.hetzner.cloud` port 443,
 and to nothing else. Its firewall takes that port from the cluster's own
@@ -2178,23 +2179,59 @@ image mirror, the keeper by whether Hetzner answers through it. When one
 gateway has lost its mirror and another its way out, the two can therefore
 also move the route in turn.
 
-The keeper reads the autoscaler's Hetzner token from its Secret, so it runs
-only where that token already is, and a cluster without the autoscaler has the
-health check alone. Its account may get that one Secret and take that one
-Lease. Its pod has no privilege on the node and a read-only root, and its
-network policy lets it reach the gateways' port 8443 and the API server alone.
+The keeper's account may get the one Secret that holds the Hetzner token and
+take that one Lease. Its pod has no privilege on the node and a read-only root,
+and its network policy lets it reach the gateways' port 8443 and the API server
+alone.
 
-Without a keeper, calls to the outside therefore stay unanswered for about 15
-to 20 minutes, until the health check and the repair after it. No failover has
-measured that yet either. When the block's program runs on the cluster itself,
-a cluster without a keeper gets its way out back only once the lost gateway
-runs again or a person moves the route. The next section says how. Web and API
+Without a keeper, calls to the outside stay unanswered for roughly 10 to 20
+minutes after the loss, until the health check and the repair after it. No
+failover has measured that yet either. When the block's program runs on the
+cluster itself, a cluster without a keeper gets its way out back only once the
+lost gateway runs again or a person moves the route, as
+[the steps by hand](#how-you-move-the-default-route-by-hand) say. Web and API
 requests from outside come in through the load balancers and leave the same
 way, so they do not need the route.
 
+### How you switch the route keeper on
+
+The setting is `routeKeeper`, a param of the cluster's request that a block can
+offer its users. It takes `true` or `false`, and it is off by default. A cluster
+that runs the autoscaler has the keeper either way.
+
+With it on, the cluster's outgoing traffic moves to a working gateway about a
+minute after a gateway is lost. For that the cluster holds the token of its whole
+Hetzner project. Anything else in that project is then within reach of someone
+who takes over the cluster, so give the cluster a project of its own where you
+can.
+
+- **It needs three control-plane servers.** A cluster with one has a single
+  gateway, so the kit refuses the setting there, before it changes anything.
+- **Other servers in the project are accepted.** The cluster's status then says
+  how many of them the token also reaches. Only the autoscaler
+  [refuses a shared project](#why-the-project-must-hold-the-cluster-alone).
+- **Switching it on or off replaces no server.** An Update that brings this
+  release and the setting together ends only once the token is sealed.
+- **Switching it off takes the keeper and its token out again.** Both leave the
+  cluster repository, and Argo CD deletes them from the cluster. The Lease stays
+  behind and grants nothing.
+
+The token lies sealed in the cluster repository, as
+[How the token reaches the cluster](#how-the-token-reaches-the-cluster)
+describes. A rotated token reaches the keeper with the next subscribe, which
+seals it again. The keeper reads the Secret anew each time it turns to Hetzner,
+so its pod needs no restart.
+
+The setting lets two accounts read the token: the keeper's, and that of the
+Sealed Secrets controller that opens it. Both run on the control-plane nodes
+alone. Three parts of every cluster may read any Secret already, and so this one
+too: Argo CD's application controller, CloudNativePG and istiod. They run on
+workers unless the cluster isolates its jobs.
+
 ### How you move the default route by hand
 
-Do this when a gateway is lost, calls from the cluster to the outside go
+Do this on a cluster without a route keeper, when a gateway is lost, calls from
+the cluster to the outside go
 unanswered, and you do not want to wait for the health check. You need write
 access to the cluster's Hetzner project. These steps are untested on a live
 cluster.
@@ -4124,7 +4161,7 @@ change `report/scripts/report.sh`.
 | `admission` | Each fixture in the `admission-fixtures` ConfigMap of `mitstack-admission-probe` whose key names a rule, with the `rule`, the `fixture` up to 4 KiB, the dry run's `exitStatus` and the API server's `message` up to 2 KiB | `kubectl create --dry-run=server` in the probe namespace, [described below](#how-the-report-tries-each-admission-rule) |
 | `securityScans` | The scan CronJob's last start and success as `runner`, with that CronJob's newest Job as `runner.job` (its counts and conditions) and the newest 20 events of that Job and its pods as `runner.events`, so a scan that never succeeds names its cause, the scan's outcome as `lastRun`, and the summaries it kept as `kubeBench` and `kubescape`. A summary that is not one JSON object within 16 KiB reads `unreadable` | The `mitstack-security-scans` ConfigMap and the `mitstack-security-scan` CronJob in `kube-system`, [described below](#how-the-security-scan-runs) |
 | `runners` | Only on a plane with runner inputs: what the runner sweep did, which removes each dead runner, one GitHub still lists offline after ARC has let it go. `scaleSet` names the scale set, the runners ARC registers for the cluster, `listed` counts the runner group's runners that carry ARC's name for it, `removed` names each runner GitHub removed or answered 404 for, `unremoved` holds each refusal with GitHub's status and message, `busy` names each dead runner GitHub still reads busy, which the sweep leaves for a later run, `deferred` counts the runners left for a later run, and `unlisted` counts the runners past the third page. A run whose sweep could not tell which runners to remove, or stopped before it finished, carries `unread` in place of the counts, and a run with no leased token yet carries `skipped`, each naming why. [The runner doc's field list](docs/runner-services.md#how-a-dead-runner-is-removed) gives each in full, and [its terms](docs/runner-services.md#the-terms-this-page-uses) gloss the runner group and the lease | GitHub's list of runner groups and of the group's runners, with the leased token, and `kubectl get pods,ephemeralrunners.actions.github.com -n mitstack-runners` |
-| `sealingCertificate` and `sealingCertificateUnread` | Only on a plane with the autoscaler on: the Sealed Secrets controller's public certificate, to which the block seals the Hetzner token, or, when the read gave none, why: the read's exit status with the end of kubectl's error output, or that kubectl's answer was not one PEM certificate. The answer itself is never copied | `kubectl get --raw` through the API server's proxy to `http:sealed-secrets-controller:http`, as [How the token reaches the cluster](#how-the-token-reaches-the-cluster) explains |
+| `sealingCertificate` and `sealingCertificateUnread` | Only on a plane that holds the Hetzner token, for its autoscaler, its route keeper or a dedicated worker it awaits: the Sealed Secrets controller's public certificate, to which the block seals the Hetzner token, or, when the read gave none, why: the read's exit status with the end of kubectl's error output, or that kubectl's answer was not one PEM certificate. The answer itself is never copied | `kubectl get --raw` through the API server's proxy to `http:sealed-secrets-controller:http`, as [How the token reaches the cluster](#how-the-token-reaches-the-cluster) explains |
 | `copySubjects` | Only on a cluster that hosts the platform: each block id mapped to the account its copies run as, in the form `system:serviceaccount:<namespace>:<account>`. It counts only a service account that carries block-kit's copy label inside a namespace that carries its guard-only label. The read leaves out and logs an account in any other namespace, a label value that block-kit's block-id check refuses, and a block id two accounts claim. When the read fails, the report carries no member | `egress-report copy-subjects`, which lists the namespaces and the labelled service accounts with kubectl |
 | `checks` | Contract `node-report/v1` and the nine checks the report declares | Fixed text in `report.sh` |
 
@@ -8389,7 +8426,9 @@ The largest single request is that of istiod's third instance, 500m and 2,048
 MiB, which one node must have free. The autoscaler's three instances, the route
 keeper, the approver and the push listener run on the control-plane nodes, so
 their share asks nothing of the workers. Argo CD's server and cert-manager, among others, request
-nothing, so they use more than the table says.
+nothing, so they use more than the table says. The setting
+[`routeKeeper`](#how-you-switch-the-route-keeper-on) adds 10m and 32 MiB on each
+control-plane node, and nothing on a cluster that runs the autoscaler.
 
 This check prints, for each location, the node with the most room and whether
 istiod's instance fits there. It counts only nodes that istiod may run on. It
@@ -10571,7 +10610,9 @@ cluster's own servers by their labels, and holds the full listing in
 `project-shared` while any server in that listing lacks the cluster's block
 and subscription labels. The refusal names each such server on its own line, with its labels,
 and never the token. Nothing is created and no token is committed until the
-project holds the cluster alone.
+project holds the cluster alone. A cluster that holds the token for
+[its route keeper](#how-you-switch-the-route-keeper-on) alone is not refused, and
+its status counts the other servers instead.
 
 A cluster built before the switch keeps the worker snapshot its install took
 on a control-plane type. Once that snapshot stands, every subscribe also
@@ -11907,6 +11948,11 @@ API, which answers on the cluster's private network alone. Then run
 `kubectl -n harbor describe certificate harbor-ingress` and
 `kubectl -n harbor get orders.acme.cert-manager.io -o wide`.
 
+With `-route-keeper` the cluster runs
+[the route keeper](#how-you-switch-the-route-keeper-on), which holds the scratch
+project's token on the cluster until its teardown. Unlike `-autoscaler`, it takes
+a project that other runs share.
+
 With `-every-location` the pool keeps one worker in each of the three
 locations. Together with `-autoscaler` it may grow to a fourth, which leaves
 the autoscaler room to order one server. Use `-every-location` for a change to
@@ -12677,8 +12723,18 @@ it checks the load balancer's, and goes back to the load balancer afterwards.
 When no node answers that way, the load balancer stays on and its outage is
 reported as not taken.
 
-The last outage also takes the gateway of the outbound route. The check then
-proves the repair from outside the cluster, which
+The last outage also takes the gateway of the outbound route. What the check
+proves then depends on whether the run switched
+[the route keeper](#how-you-switch-the-route-keeper-on) on.
+
+With `-route-keeper` or `-autoscaler`, the cluster runs a keeper, and the check
+asks for no repair from outside. It prints when calls from a pod in each remaining
+location stopped, which keeper moved the route and when, by that keeper's own log,
+and when the calls were answered again. The run fails when the route has not
+moved within three minutes of the switch-off, or when it moved and no keeper's log
+says so.
+
+Without either flag, the check proves the repair from outside the cluster, which
 [the section on the route](#what-moves-the-default-route-off-a-lost-gateway)
 describes:
 
@@ -12699,11 +12755,6 @@ describes:
 Steps 2 and 3 together must finish within 20 minutes of the newest node report:
 the 15 minutes, and a margin of five. The run makes both calls itself, so it
 does not prove that a platform makes them on time.
-
-The check does not read the kit's route keeper, which moves the route from
-inside the cluster. The keeper's token reaches a whole Hetzner project, and a
-scratch run holds servers there that the cluster does not own, so none runs on
-a scratch cluster.
 
 When Hetzner refuses to switch something on again, the check keeps trying for up
 to 30 minutes. When that does not help, the check fails and takes no further
@@ -12727,6 +12778,8 @@ says which findings fail the run.
 | A node that was not Ready for a moment while the API's load balancer or one control-plane node was off | The same during the outage of a location |
 | A gateway a pod reaches, but that does not pass its call on | When a Redis had a new writer |
 | A lost gateway that no health check finds, or that still holds the outbound route, 20 minutes after the newest node report | When calls to the outside stopped and were answered again |
+| A route keeper that has not moved the outbound route within three minutes, or whose log does not name the move | When the keeper moved the route |
+| Another server of the project that came, went or changed since the run began | The other servers, when none changed |
 | Calls to the outside that stay unanswered after the route moved, or a route that leads through none of the run's gateways | How many reads of the page and the API went unanswered before then |
 | A part of three without a ready instance in each location after the update | The same count during an outage and after it |
 | An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | A single active instance that does not move |
@@ -12742,6 +12795,12 @@ The check touches only resources that carry the cluster's own labels. The jump
 host and the stand-in stay on, because the readings go through them. Both are in
 `fsn1`, and they are all of the run that stays on there during its outage.
 
+To show that, a run with any of the three flags lists the project's other servers
+as it begins and again at its end. It compares each one's power state, type,
+location, addresses and labels, and fails when one differs. The change can also
+be someone else's work, so ask whoever runs that server first. A server that was
+only restarted in between reads the same.
+
 Stop a run with Ctrl-C. It then first switches on what it had switched off, so
 let it end by itself. It does the same when its terminal closes. When a run is
 killed all the same, the next run with any of the three flags first switches on
@@ -12752,8 +12811,9 @@ only once everything it names is on again in Hetzner or deleted there.
 
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
 the cluster is in `zoneoutageparts.go` beside it. `zoneoutageapi.go` holds what
-is read of the API's load balancer, the nodes, the gateways and Redis, and
-`zoneoutageroute.go` what is read of the outbound route.
+is read of the API's load balancer, the nodes, the gateways and Redis,
+`zoneoutageroute.go` what is read of the outbound route, and
+`zoneoutageothers.go` what is read of the project's other servers.
 
 ### How a scratch run proves the cluster's telemetry
 

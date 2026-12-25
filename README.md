@@ -11479,9 +11479,10 @@ all. `GITHUB_SCRATCH_TOKEN` then needs only the scopes `repo`, `read:org` and
 lines name the run's repository and each image version whose every tag is the
 run's, and say that a person has to delete them. GitHub's count is then not
 zero until somebody has. The teardown exits with status 0 once Hetzner and
-Scaleway read zero, and removes `~/.cache/scratch-cluster/<label>/`, which no
-later teardown or build needs. When anything stands at Hetzner or Scaleway, or
-a provider cannot be read, it exits with status 1 and keeps that directory.
+Scaleway read zero, and removes `~/.cache/scratch-cluster/<label>/`, since the
+cluster its keys belong to is gone. When anything stands at Hetzner or
+Scaleway, or a provider cannot be read, it exits with status 1 and keeps that
+directory.
 
 A new build with the same label may not finish while the repository left behind
 holds `openbao-init.asc`, the file with an earlier cluster's OpenBao root token

@@ -20,6 +20,10 @@ kubectl wait "configmap/${MESH_PROBE_CONFIGMAP#*/}" -n "${MESH_PROBE_CONFIGMAP%%
     exit 0
   fi
   echo "the wait for the outside probe's result ended before its limit; kubectl ended with exit status $status" >&2
-  exit "$status"
+  exit 75
 }
-"$@"
+# The Job runs no pod again after exit 1, since a report that failed may have been sent before it did.
+"$@" || {
+  echo "the node report ended with exit status $?, so the next five-minute report is the next to come" >&2
+  exit 1
+}

@@ -27,6 +27,8 @@ const (
 	askAnnotation = "mitstack.dev/asked"
 	// A pod lost with its node, or a watch the API server cut, must not cost the step its report.
 	askRetries = 3
+	// asked-report.sh exits with this once the report itself ran, and with another status when only its wait failed.
+	askedReportRan = 1
 	// A Job that waits on a gateway reads Progressing for as long, which must not keep the cluster's Application from Healthy.
 	ignoreHealthAnnotation = "argocd.argoproj.io/ignore-healthcheck"
 	probeCronJob           = "mitstack-mesh-probe"
@@ -42,6 +44,9 @@ var (
 	askedReportScript string
 
 	askedManifests = tmpl.Must("the ask for a node report", askedTemplate)
+
+	neverAgainOnceReported = map[string]any{"rules": []any{map[string]any{"action": "FailJob",
+		"onExitCodes": map[string]any{"operator": "In", "values": []int{askedReportRan}}}}}
 )
 
 // Window is from when a step waits on a report, and until when it does.
@@ -79,7 +84,7 @@ func ReadAsk(file []byte) (Ask, error) {
 // Beside is a with what held still waits on at now, so replacing held's file ends no wait of another step.
 func (a Ask) Beside(held Ask, now time.Time) Ask {
 	joined := Ask{At: a.At, Gateways: map[string]Window{}}
-	if held.At.After(a.At) || a.At.IsZero() && now.Before(held.At.Add(Interval)) {
+	if held.At.After(a.At) && now.Before(held.At.Add(Interval)) {
 		joined.At = held.At
 	}
 	for address, window := range held.Gateways {
@@ -137,10 +142,11 @@ func (a Ask) Manifests(component []byte) ([]byte, error) {
 	docs := [][]byte{withoutComments(rendered)}
 	for _, wait := range a.waits() {
 		for _, half := range []struct {
-			cronJob cronJobManifest
-			script  string
-		}{{cronJobs[probe], askedProbeScript}, {cronJobs[report], askedReportScript}} {
-			job, err := half.cronJob.askedJob(wait, half.script)
+			cronJob  cronJobManifest
+			script   string
+			failures any
+		}{{cronJobs[probe], askedProbeScript, nil}, {cronJobs[report], askedReportScript, neverAgainOnceReported}} {
+			job, err := half.cronJob.askedJob(wait, half.script, half.failures)
 			if err != nil {
 				return nil, err
 			}
@@ -165,6 +171,7 @@ type jobSpec struct {
 	BackoffLimit          int            `yaml:"backoffLimit"`
 	ActiveDeadlineSeconds int            `yaml:"activeDeadlineSeconds"`
 	TTL                   *int           `yaml:"ttlSecondsAfterFinished,omitempty"`
+	FailurePolicy         any            `yaml:"podFailurePolicy,omitempty"`
 	Rest                  map[string]any `yaml:",inline"`
 	Template              struct {
 		Metadata map[string]any `yaml:"metadata"`
@@ -197,14 +204,14 @@ type jobMetadata struct {
 
 // askedJob names its Job with a digest of all it holds, so an unchanged Job is neither pruned nor run again and Argo CD
 // never has to change one, which Kubernetes refuses.
-func (c cronJobManifest) askedJob(wait askWait, script string) ([]byte, error) {
+func (c cronJobManifest) askedJob(wait askWait, script string, failures any) ([]byte, error) {
 	spec := c.Spec.JobTemplate.Spec
 	if len(spec.Template.Spec.Containers) == 0 {
 		return nil, fmt.Errorf("the CronJob %s runs no container", c.Metadata.Name)
 	}
 	// A TTL would delete the finished Job, and Argo CD would create it again from the file that still names it.
 	spec.TTL = nil
-	spec.BackoffLimit = askRetries
+	spec.BackoffLimit, spec.FailurePolicy = askRetries, failures
 	spec.ActiveDeadlineSeconds += int(wait.window.Until.Sub(wait.window.From).Seconds())
 	spec.Template.Spec.Containers = slices.Clone(spec.Template.Spec.Containers)
 	container := &spec.Template.Spec.Containers[0]

@@ -60,8 +60,8 @@ func (s *standIn) lastSignalLocked() int64 {
 	return s.signals[len(s.signals)-1].id
 }
 
-// streamSignals sends the push listener each reported commit once as a server-sent event, first those after the
-// Last-Event-ID it names, if it names one, as the platform's route does.
+// streamSignals sends the push listener each commit reported while its stream is open as a server-sent event, after those
+// since the Last-Event-ID it names, if any, as the platform's route does.
 func (s *standIn) streamSignals(w http.ResponseWriter, r *http.Request) {
 	if r.PathValue("subscription") != s.subscription {
 		w.WriteHeader(http.StatusNotFound)
@@ -80,7 +80,7 @@ func (s *standIn) streamSignals(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if named := r.Header.Get("Last-Event-ID"); named != "" {
-		if sent, err = strconv.ParseInt(named, 10, 64); err != nil {
+		if sent, err = strconv.ParseInt(named, 10, 64); err != nil || sent < 0 {
 			answer(w, http.StatusBadRequest, map[string]string{"error": "Last-Event-ID must be the id of a signal the stream sent"})
 			return
 		}
@@ -103,6 +103,7 @@ func (s *standIn) streamSignals(w http.ResponseWriter, r *http.Request) {
 			sent = signal.id
 		}
 		if err := stream.Flush(); err != nil {
+			s.logf("a signal stream ended: %v", err)
 			return
 		}
 		select {

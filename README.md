@@ -6900,6 +6900,7 @@ Role and its binding let the report's account wait on that one ConfigMap.
 | What could go wrong | What happens |
 |---|---|
 | No Job runs, as when the push listener is down or the commit fails | The step waits for the five-minute report, as it always could |
+| A report fails after it was sent | Its Job ends there, so one request never sends the same report twice |
 | The report shows an earlier state | The step does not count it, since it judges only by a reading newer than its own start |
 | A gateway never serves | Its Jobs stop at `gateway.Deadline`, and the five-minute reports go on naming the gateway as overdue |
 | A later step replaces the file while a gateway still starts | The new file keeps that gateway's Jobs. A Job's name carries a digest of its content, so an unchanged one keeps running and a finished one never runs again |

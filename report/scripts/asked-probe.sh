@@ -39,7 +39,7 @@ if [ -n "${ASK_GATEWAY:-}" ]; then
     --retry "$left" --retry-delay 10 --retry-all-errors --retry-max-time "$left" "$url/v2/" || {
     status=$?
     if [ "$(date +%s)" -ge "$ASK_UNTIL" ]; then
-      echo "the gateway at $ASK_GATEWAY did not answer by its limit; curl last ended with exit status $status" >&2
+      echo "the gateway at $ASK_GATEWAY did not serve its mirror by its limit; curl last ended with exit status $status" >&2
       exit 0
     fi
     echo "the check of the gateway at $ASK_GATEWAY ended before its limit; curl ended with exit status $status" >&2

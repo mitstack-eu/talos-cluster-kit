@@ -36,7 +36,7 @@ const (
 	askedJobEnded
 )
 
-// await lets park pass, ending at the first node report that arrives, since one wakes the platform's next validate.
+// await lets park pass, ending at the first node report that arrives, which stands for the changed one that wakes a validate.
 func (e *Env) await(park time.Duration) {
 	e.T.Helper()
 	step := park

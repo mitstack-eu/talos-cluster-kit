@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -84,8 +85,7 @@ func (s *standIn) serveNextReport(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// followReports hands over when the stand-in received each report that changed the content, keeping the newest alone,
-// until ctx ends. A fetch that fails is made again after firstAsk, and the run then asks the kit on its timer.
+// followReports hands over when the stand-in received the newest report that changed the content, until ctx ends.
 func followReports(ctx context.Context, in inputs, logf func(format string, args ...any)) <-chan time.Time {
 	news := make(chan time.Time, 1)
 	go func() {
@@ -108,7 +108,6 @@ func followReports(ctx context.Context, in inputs, logf func(format string, args
 	return news
 }
 
-// forgetReport drops the report news holds, if any.
 func forgetReport(news <-chan time.Time) {
 	select {
 	case <-news:
@@ -134,7 +133,8 @@ func fetchNextReport(ctx context.Context, in inputs, after time.Time) (time.Time
 		return time.Time{}, nil
 	case http.StatusOK:
 	default:
-		return time.Time{}, fmt.Errorf("the stand-in answered %d for its next node report", resp.StatusCode)
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<10))
+		return time.Time{}, fmt.Errorf("the stand-in answered %d for its next node report: %s", resp.StatusCode, body)
 	}
 	var next nextReport
 	if err := json.NewDecoder(resp.Body).Decode(&next); err != nil {

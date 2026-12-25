@@ -226,7 +226,8 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	}
 	var upgrade engineUpgrade
 	if in.harbor && askOperation(true, before.State) == robotcluster.OperationUpgrade {
-		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
+		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) },
+			manifestsOf(in))
 	}
 	// The commit counts as begun and the reads start only once OpenBao is ready, so neither covers the time before the
 	// Update.

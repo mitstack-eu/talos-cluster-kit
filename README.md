@@ -11710,8 +11710,7 @@ alone can read it back.
 
 A run ends with exit status 1 when one of its reads fails, such as a read of
 the node reports that takes too long. Start it again with the same flags, and it
-continues from where the cluster stands. With a Harbor flag, such a rerun can
-then fail at step 2 of the check of OpenBao's engine, as described below.
+continues from where the cluster stands.
 
 The cluster's API answers on its private network alone. The run therefore
 makes a small jump host on that network and reaches the API over an SSH tunnel
@@ -11921,11 +11920,12 @@ The run reads each Job from the cluster repository and its start time from the
 cluster. It fails, naming each Job missing from either or out of order, before
 it goes on. Argo CD deletes some of these Jobs once they succeed, so the run
 reads their start from the cluster's Events instead. Kubernetes keeps Events
-for about an hour, so judge the Jobs on a run whose sync happened within that
-hour. A Job whose sync is older reads as leaving nothing, so tear the cluster
-down and build it again to judge it. An upgrade can take longer than that hour,
-so a run that upgrades a cluster still checks OpenBao's engine, as described
-next, before it fails on these Jobs.
+for about an hour. When a Job left neither, the run reads Argo CD's last sync of
+Harbor instead and prints how each hook of it ended. It then fails unless that
+sync ran every setup Job to `Succeeded`. When the run's own upgrade changed
+Harbor's part of the cluster repository, the sync must also have finished after
+the upgrade began. A run that upgrades a cluster still checks OpenBao's engine,
+as described next, before it fails on these Jobs.
 
 With `-harbor`, the run lists one repository that pushes to Harbor, by an id
 no GitHub repository has. OpenBao's engine then holds an account at Harbor.
@@ -11938,9 +11938,10 @@ The run checks that engine before it runs Harbor's check:
    once more before the upgrade's first call, so that the upgrade finds the
    engine mounted.
 2. It prints when Argo CD's last sync of OpenBao finished and how each hook of
-   that sync ended. After an upgrade it fails unless that sync finished after
-   the upgrade began, with `mitstack-openbao-engine-register` and
-   `mitstack-openbao-engine-settle` both `Succeeded`.
+   that sync ended. After an upgrade it fails unless that sync ran
+   `mitstack-openbao-engine-register` and `mitstack-openbao-engine-settle` both
+   to `Succeeded`. When the upgrade changed OpenBao's part of the cluster
+   repository, the sync must also have finished after the upgrade began.
 3. It starts the settle Job of the cluster repository once more, as a Job of its
    own with a single try, and prints its log. When that Job fails and left a log,
    the run starts one more. It fails unless a log names each OpenBao member with
@@ -11949,19 +11950,22 @@ The run checks that engine before it runs Harbor's check:
    on that member and that OpenBao reports the pinned hash for it. The run also
    fails when either Job had to reload the engine or move its mount to the pinned
    version, since the sync should have done that. The run skips this step when
-   step 2 failed, since a reload would hide what the sync left.
+   either Job failed in the sync of step 2, since a reload would hide what that
+   sync left. It still takes this step when no sync followed the upgrade.
 4. It starts a Job from the CronJob `mitstack-harbor-engine-account` and prints
    its log. It starts a second one when the first made the account instead of
    reading it. It fails unless one of those logs says that OpenBao's engine
    holds the account and that Harbor takes it.
 
-The upgrade must change OpenBao's part of the cluster repository, as a new tools
-image does. A rerun on the same commit syncs nothing of OpenBao, so it fails at
-step 2, and judging the engine again needs another upgrade. An upgrade also
-fails there when Argo CD has since repaired a single object somebody changed on
+A new tools image changes both OpenBao's and Harbor's part of the cluster
+repository, so Argo CD syncs both. A rerun on the same commit changes neither
+part, so the run says that the earlier sync counts and judges that one. A healthy
+cluster passes such a rerun. An upgrade
+fails when Argo CD has since repaired a single object somebody changed on
 the cluster, since such a sync runs no hook and replaces the outcome of the one
-before. A rerun that cannot reach the cluster's API before the upgrade, as on a
-part-built cluster, upgrades it and then fails at step 2 with the reason. When
+before. A rerun that cannot read the cluster or its repository before the
+upgrade, as on a part-built cluster, upgrades it and then fails at step 2 with
+the reason. When
 Harbor was not yet switched on in that cluster, the run says so and judges no
 sync.
 

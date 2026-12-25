@@ -6777,17 +6777,17 @@ each manifest object once, so a cluster gains the wiring at its build alone.
 
 Argo CD reads each repository on a timer, so left alone it finds a commit up to
 three minutes after the commit landed. The push listener shortens that to
-seconds. It is one pod that asks Argo CD to read a repository as soon as the
-platform names a commit to it, as the Deployment `mitstack-push-listener` in
-`mitstack-node`.
+seconds. The platform tells it which repository a commit landed in, and it asks
+Argo CD to read that repository at once. It runs as one pod, from the Deployment
+`mitstack-push-listener` in the namespace `mitstack-node`.
 
 The listener reaches the cluster through Argo CD, as part of the release in the
 cluster repository, and nobody switches it on. A new cluster gets it with its
 first release, and a running one with the Update to a version that carries it.
 That holds for one control-plane node or three, with or without a dedicated
-server, and for a runner cluster. A block that assembles its own components
-instead of using `Plane.Release`, as hcloud-talos-cluster does, has to add
-`report.PushListenerManifests` itself. The platform's address and the cluster's
+server, and for a runner cluster, which runs CI jobs. A block that assembles its
+own components instead of calling `Plane.Release` has to add
+`report.PushListenerManifests` to them. The platform's address and the cluster's
 subscription come from what the cluster is already rendered with, and the
 listener refuses to start without either.
 
@@ -6804,8 +6804,8 @@ to refresh.
 
 The platform opens no connection into a cluster, so the listener opens one
 outward and keeps it open: `GET /v1/cluster-signals/{subscription}` at the
-platform's origin. The platform sends one event on that stream for each commit
-reported to it, naming the repository as `owner/name`. For each event the
+platform's origin. The platform sends one signal on that stream for each commit
+reported to it, naming the repository as `owner/name`. For each signal the
 listener does two things:
 
 1. It lists the Applications and picks each one that reads the named
@@ -6838,7 +6838,7 @@ reads, and why a stream failed, on one line each.
 
 While the listener is down, apps keep running and every commit still arrives,
 up to three minutes late, because Argo CD's timed read stays as the backstop.
-Once the listener is back, it refreshes every Application. Argo CD's chart sets
+A listener that starts again refreshes every Application. Argo CD's chart sets
 the timed read to 120 seconds, plus up to 60 seconds that Argo CD adds at
 random, and `pushlistener_test.go` fails when a chart update changes either.
 
@@ -6853,8 +6853,9 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 | The ValidatingAdmissionPolicy, a rule the API server checks on every change | Set the refresh annotation to `normal`. It refuses a patch by this account that changes anything else on an Application, such as its source, or that forges `managedFields`, the record of who set each field |
 | The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the listener |
 
-Argo CD applies the policy a sync wave before the Role, so the account never
-holds the right to patch without the rule that limits it.
+Argo CD applies objects in numbered groups, called sync waves. The policy is in
+an earlier wave than the Role, so the account never holds the right to patch
+without the rule that limits it.
 
 The stream names only commits that somebody reported to the platform. The Go
 module in `operator/robotcluster`, which builds and updates a cluster, reports

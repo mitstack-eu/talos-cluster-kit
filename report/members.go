@@ -49,6 +49,26 @@ func GatewayReadAt(body []byte, address netip.Addr, received time.Time) time.Tim
 	return received
 }
 
+// GatewayProbedAt is when the outside probe took a report's reading of the gateway at address, zero when the report
+// holds none the probe took.
+func GatewayProbedAt(body []byte, address netip.Addr) time.Time {
+	var b struct {
+		Gateways []struct {
+			Address  string     `json:"address"`
+			ProbedAt *time.Time `json:"probedAt"`
+		} `json:"gateways"`
+	}
+	if json.Unmarshal(body, &b) != nil {
+		return time.Time{}
+	}
+	for _, g := range b.Gateways {
+		if g.Address == address.String() && g.ProbedAt != nil {
+			return g.ProbedAt.UTC()
+		}
+	}
+	return time.Time{}
+}
+
 // openBaoNamespace is where the OpenBao members' pods run, each named for its member.
 const openBaoNamespace = "openbao"
 

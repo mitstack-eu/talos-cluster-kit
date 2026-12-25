@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -193,6 +194,27 @@ func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since 
 	case read.Passed:
 		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
 	default:
-		return controlplane.GatewayReading{Read: true, At: read.At, Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
+		return controlplane.GatewayReading{Read: true, At: read.At, FailedBefore: g.failedBefore(addr, since, read.ProbedAt),
+			Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
 	}
+}
+
+// failedBefore is when the outside probe last read the gateway at address before probed, when that reading is after
+// since and found it not serving, else zero. A report that holds no reading the probe took counts for nothing.
+func (g *GatewayReports) failedBefore(address netip.Addr, since, probed time.Time) time.Time {
+	newestFirst := slices.SortedFunc(slices.Values(g.reports), func(a, b observe.NodeReport) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
+	for _, r := range newestFirst {
+		if !r.ReceivedAt.After(since) {
+			break
+		}
+		read := report.GatewayOf(r.Body, address, since, r.ReceivedAt)
+		if !read.Named || read.ProbedAt.IsZero() || !read.ProbedAt.Before(probed) {
+			continue
+		}
+		if read.Passed {
+			return time.Time{}
+		}
+		return read.ProbedAt
+	}
+	return time.Time{}
 }

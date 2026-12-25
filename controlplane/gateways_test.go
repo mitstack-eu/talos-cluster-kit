@@ -876,6 +876,9 @@ func TestPlane_KeepsAClusterBuiltWithOneGatewayAndReadsItUnhealthyWithItsRemedy(
 	assert.Equal(t, controlplane.CauseSingleGateway, cause)
 	assert.True(t, strings.HasSuffix(cause, "; rebuild the cluster"), "the cause names its remedy: %s", cause)
 	assert.Contains(t, detail, "carries no "+controlplane.KeyGatewayList+" label")
+
+	h.now, h.unread = h.now.Add(2*gateway.Deadline), []string{controlplane.GatewayAddress}
+	assert.Empty(t, h.unjudged(), "the note on the only gateway, which the block cannot build again, once no report names it")
 }
 
 func TestPlane_RefusesTheUpgradeOfAClusterBuiltWithOneGateway(t *testing.T) {

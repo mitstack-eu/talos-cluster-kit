@@ -634,10 +634,12 @@ func envVariable(t *testing.T, env any, namespace string) string {
 	return name + "=" + fmt.Sprint(testutil.Field(t, env, "value"))
 }
 
-// wrongPatch is a merge patch of object, as kind/name, that an admission policy refuses account of mitstack-node, in
-// words that hold refusal.
+// wrongPatch is a merge patch that an admission policy refuses a service account of mitstack-node.
 type wrongPatch struct {
-	account, namespace, object, body, refusal string
+	account, namespace string
+	object             string // as kubectl's type/name
+	body               string
+	refusal            string // a part of the refusal that names the policy
 }
 
 // syncWaves applies the named manifest of release in the order of its sync waves, without the CiliumNetworkPolicy, whose
@@ -663,9 +665,8 @@ func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name 
 	}
 }
 
-// awaitRefusal returns once the API server refuses wrong in its policy's words. The account's name joins the group
-// system:masters, so RBAC allows the patch and only the policy can refuse it, and a patch let through before then is a
-// dry run, which changes nothing.
+// awaitRefusal returns once the policy refuses wrong, sent under the account's name in the group system:masters, whom
+// RBAC allows everything. Each try is a dry run, so one the API server lets through before that changes nothing.
 func (s *apiServer) awaitRefusal(t *testing.T, wrong wrongPatch) {
 	t.Helper()
 	started := time.Now()

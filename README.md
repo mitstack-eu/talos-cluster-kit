@@ -9678,9 +9678,9 @@ with self-heal on. Once the Job is deleted, the cluster lacks an object the
 file in the repository still declares, and self-heal is expected to apply the
 file again, which no run has shown. The Job would then run against the new node
 of the same name and leave it alone, as the next section explains. The plane
-still keeps such a file out of the repository: when the old server is gone
-while the repository holds a removal, the plane takes the file out before it
-creates the successor.
+also takes the file out while it carries a replacement on: when the old server
+is gone and the repository still holds a removal, the file goes before the
+plane creates the successor.
 
 ### How the member removal Job spares a successor
 
@@ -9716,17 +9716,20 @@ under the uid it read. An object registered in between stays. When a Job
 completed and the old member still stands, the plane takes the file out and
 writes it again from a newer report. The plane also writes no removal from a
 report newer than its list of servers, since that report may read a successor
-the list does not show. The next call lists the servers again and writes it.
+the list does not show. The next call lists the servers again, and writes it
+once its list is newer than the report.
 
 These times come from the clocks of three machines:
 
 - **The replaced node** writes the heartbeat. When its clock was ahead, the Job
   may leave the old member and object alone until a report with a later time.
 - **The successor** writes a heartbeat too. When its clock is behind
-  `REPORTED_AT`, its member id still tells the Job apart from the old one once
-  it joined etcd.
+  `REPORTED_AT`, its member id still tells the Job that it is not the old node,
+  once it joined etcd.
 - **The node whose pod makes the report** gives `REPORTED_AT`. When its clock is
   ahead, the report looks newer than the list of servers, and the plane waits.
+  When its clock is behind, the old node's heartbeat may look later than the
+  report, and the Job leaves the old member alone until a later report.
 
 Four limits remain:
 

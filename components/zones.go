@@ -74,8 +74,8 @@ type spreadDeployment struct {
 	name string
 	// fewestCopies is a count the spread never runs it below, placed as evenly as the zones allow where they are fewer.
 	fewestCopies int
-	// keepsRollout keeps the manifest's update strategy and counts only pods of one release per zone, so a new copy can
-	// start beside an old one. Any other Deployment stops a copy before it starts the next in its zone.
+	// keepsRollout keeps the manifest's update strategy, so a new copy can start before an old one stops. Any other
+	// Deployment never runs more copies than it asks for.
 	keepsRollout bool
 	// beforeZones takes a node with no zone label too, since the labeller reaches the API server over a pod network that
 	// starts with this Deployment, and so keeps its copies apart by a rule such a node meets.
@@ -306,7 +306,7 @@ func (d spreadDeployment) spread(built deployment, root *yaml.Node, zones int) (
 }
 
 // stopBeforeStart rolls the Deployment spec out by stopping a copy before it starts the next, with at most away copies
-// not serving, since a new copy finds no free zone while old ones that count beside it hold each.
+// not serving, so a rollout needs no room beyond that of the copies it replaces.
 func stopBeforeStart(spec *yaml.Node, away int) error {
 	return setValue(spec, "strategy", map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": away}})
 }
@@ -333,7 +333,9 @@ func (d spreadDeployment) placeByZone(pod, affinity *yaml.Node, selector map[str
 		"maxSkew": 1, "topologyKey": ZoneLabel, "whenUnsatisfiable": "DoNotSchedule", "nodeTaintsPolicy": "Honor",
 		"labelSelector": selector,
 	}
-	if d.keepsRollout {
+	if !d.statefulSet {
+		// A Deployment asks for new pods before the old ones they replace are told to stop. Counted together, every zone
+		// still seems to hold one, and two new pods may take the same zone, where no rollout moves them again.
 		constraint["matchLabelKeys"] = []string{"pod-template-hash"}
 	}
 	if zones >= copies {

@@ -26,11 +26,13 @@ const (
 	sentinelContainer = "sentinel"
 )
 
-// networkPlace is a load balancer's place on a network, which it gets back when it is attached again.
+// networkPlace is a load balancer's place on a network, which it gets back when it is attached again. Selectors name the
+// servers it reaches there, which Hetzner drops when it leaves the network and does not give back.
 type networkPlace struct {
-	Balancer int64  `json:"balancer"`
-	Network  int64  `json:"network"`
-	Address  string `json:"address"`
+	Balancer  int64    `json:"balancer"`
+	Network   int64    `json:"network"`
+	Address   string   `json:"address"`
+	Selectors []string `json:"selectors,omitempty"`
 }
 
 // apiPlace is where the cluster's API load balancer stands, and nil when none stands on a network.
@@ -42,10 +44,22 @@ func (z *zoneOutage) apiPlace(ctx context.Context) (*networkPlace, string, error
 	}
 	for _, lb := range balancers {
 		if z.in.label.ownsHetznerResource(lb.Labels) && lb.Location != nil && len(lb.PrivateNet) > 0 && lb.PrivateNet[0].Network != nil {
-			return &networkPlace{Balancer: lb.ID, Network: lb.PrivateNet[0].Network.ID, Address: lb.PrivateNet[0].IP.String()}, lb.Location.Name, nil
+			return &networkPlace{Balancer: lb.ID, Network: lb.PrivateNet[0].Network.ID, Address: lb.PrivateNet[0].IP.String(),
+				Selectors: privateSelectors(lb)}, lb.Location.Name, nil
 		}
 	}
 	return nil, "", nil
+}
+
+// privateSelectors are the labels by which lb finds the servers it reaches over its network.
+func privateSelectors(lb *hcloud.LoadBalancer) []string {
+	var selectors []string
+	for _, target := range lb.Targets {
+		if target.LabelSelector != nil && target.UsePrivateIP {
+			selectors = append(selectors, target.LabelSelector.Selector)
+		}
+	}
+	return selectors
 }
 
 func (z *zoneOutage) detach(ctx context.Context, at *networkPlace) (*hcloud.Action, error) {

@@ -553,6 +553,17 @@ func (z *zoneOutage) offParts(off switchedOff) []offPart {
 				return on.Network != nil && on.Network.ID == off.API.Network
 			}), err
 		}, func(ctx context.Context) (*hcloud.Action, error) { return z.attach(ctx, off.API) }})
+		// Hetzner takes such a target only once the balancer is on its network, which the part above comes first for.
+		for _, selector := range off.API.Selectors {
+			parts = append(parts, offPart{"the servers " + apiBalancer + " finds by " + selector, func(ctx context.Context) (bool, error) {
+				lb, err := z.settledBalancer(ctx, off.API.Balancer)
+				return lb != nil && !slices.Contains(privateSelectors(lb), selector), err
+			}, func(ctx context.Context) (*hcloud.Action, error) {
+				action, _, err := z.hc.LoadBalancer.AddLabelSelectorTarget(ctx, &hcloud.LoadBalancer{ID: off.API.Balancer},
+					hcloud.LoadBalancerAddLabelSelectorTargetOpts{Selector: selector, UsePrivateIP: hcloud.Ptr(true)})
+				return action, err
+			}})
+		}
 	}
 	for _, id := range off.Servers {
 		parts = append(parts, offPart{fmt.Sprintf("the server %d", id), func(ctx context.Context) (bool, error) {

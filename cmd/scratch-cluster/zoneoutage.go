@@ -211,6 +211,10 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 		return nil
 	}
 	if why := built.noUpdateTo(z.in.commit); why != "" {
+		if z.in.zoneOutage && built.Stands == z.in.commit {
+			z.results.reading("no Update to read, since %s, so the run takes the outages alone", why)
+			return nil
+		}
 		z.results.notTaken("the reads during a whole Update", why)
 		return nil
 	}

@@ -12255,7 +12255,9 @@ The run with `-zone-outage-check` takes its readings in this order:
 
 1. During the whole update, it reads the page every second through every web
    entrance, over HTTP and HTTPS, and the cluster's API every second. An
-   entrance the update adds is read from its first answer on.
+   entrance the update adds is read from its first answer on. A run at the
+   commit where the cluster already stands has no update to read. It says so and
+   takes the other readings.
 2. Once the cluster stands, it prints the ready pods in each location of every
    Deployment and StatefulSet that asks for three instances. A pod then asks
    each gateway to pass one call on to Hetzner's API.

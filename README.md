@@ -12722,6 +12722,35 @@ Give the same flag to a run at the commit where the cluster already stands to
 read what another setting changes. With `-gateway-egress-ports 80` beside it,
 for example, the run replaces every gateway while it reads.
 
+To read what the replacement of one Cloud worker does, name it with `-replace`:
+
+```bash
+go run . -label "$label" -commit "$commit" -tools-image "$image" -every-location -update-readings -replace cloud-worker/nbg1-1
+```
+
+Here `commit` is the commit where the cluster already stands, and `image` is
+its tools image. The run refuses a worker the cluster does not have before it
+calls the kit, and lists the Cloud workers it found. At its end it prints:
+
+- the server the worker ran on and the one it runs on now;
+- how long the kit's Job took to drain the worker, and how long the whole
+  replacement took until the cluster stood again;
+- the ready pods in each location of every part that asks for three instances.
+  The run fails when one lacks an instance somewhere.
+
+A run that is stopped part way is carried on by the same command. The run keeps
+the replacement in its state directory, and the kit records it on the cluster's
+network. The second run names the worker to the kit only when the kit has not
+recorded it yet, so no second replacement begins. The cluster may then stand
+without that worker. When this keeps the second run from taking its reads, it
+reports them as not taken and still carries the replacement on. That run then
+exits with status 1. The whole time it prints covers both runs and the time
+between them.
+
+The kit withdraws a replacement whose drain failed, and the worker serves on.
+The run after that says so and stops, and the one after it asks for a new
+replacement.
+
 The rest of this section uses these words:
 
 - A **part** is one program the cluster runs, as a Deployment, a StatefulSet or

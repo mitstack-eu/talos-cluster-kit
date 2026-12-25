@@ -534,6 +534,40 @@ func TestZoneOutageStart_FailsTheRunOnOnePageReadThatFailedDuringTheUpdate(t *te
 	}
 }
 
+func TestZoneOutageStart_ARunWithoutAnUpdatePassesOnlyAsAnOutageCheckOfAClusterThatStandsAtItsCommit(t *testing.T) {
+	commit := strings.Repeat("b", 40)
+	stands, stopped := builtCommits{Stands: commit, Began: commit}, builtCommits{Stands: "older", Began: commit}
+	outages, readings, wayBack := inputs{zoneOutage: true}, inputs{updateReadings: true}, inputs{wayBack: true}
+	for name, c := range map[string]struct {
+		asked inputs
+		built builtCommits
+		says  string
+		fails bool
+	}{
+		"an outage check of a cluster that stands at the commit": {outages, stands,
+			"no Update to read, since the cluster already stands at " + commit, false},
+		"an outage check after a run that stopped within the Update": {outages, stopped, "an earlier run already began this Update", true},
+		"an outage check of a cluster no run left standing":          {outages, builtCommits{}, "no earlier run left a standing cluster", true},
+		"a run that reads an Update alone":                           {readings, stands, "the cluster already stands at " + commit, true},
+		"the way back":                                               {wayBack, stands, "the cluster already stands at " + commit, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			z := w.check(t)
+			z.in.zoneOutage, z.in.updateReadings, z.in.wayBack = c.asked.zoneOutage, c.asked.updateReadings, c.asked.wayBack
+
+			err := z.end(t.Context(), z.start(t.Context(), c.built))
+
+			assert.Contains(t, w.said(), c.says, "what the run said")
+			if c.fails {
+				assert.ErrorContains(t, err, "NOT TAKEN: the reads during a whole Update: ", "the run's end")
+			} else {
+				assert.NoError(t, err, "the run's end")
+			}
+		})
+	}
+}
+
 func TestUpdateReadings_JudgeTheReadsOfTheUpdateAndSwitchNothingOff(t *testing.T) {
 	const page = "the page over https through nbg1"
 	for name, c := range map[string]struct {

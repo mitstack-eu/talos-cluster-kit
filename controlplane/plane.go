@@ -59,6 +59,9 @@ type Plane struct {
 	Guard redundant.Guard
 	// Notify receives each event a step records: a certificate issued, a route moved, a gateway deleted or powered on.
 	Notify func(ctx context.Context, detail string)
+	// AwaitReport asks the cluster for a node report made after since, without waiting for the next scheduled one: at
+	// once, or once the gateway at the address gateway serves when it names one. A nil one leaves each step to the schedule.
+	AwaitReport func(since time.Time, gateway string)
 	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancer's
 	// traffic with them, so it targets each of WorkerAddresses and no control-plane node.
 	AppsOnWorkers bool

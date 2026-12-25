@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 // The entries an operator's manifest declares, by the names the cluster reads and reports them under.
@@ -206,12 +207,14 @@ type ensureRequest struct {
 	minted *gateway.CA
 	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
 	reports *GatewayReports
+	// awaited are the node reports the call's steps wait on, which the call asks the cluster for as it ends.
+	awaited *report.Ask
 	runners *components.RunnerInputs
 	harbor  *components.HarborInputs
 }
 
 func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
-	req := ensureRequest{k: k, secrets: operator.RequestSecrets(d), d: d, minted: &gateway.CA{}, reports: k.reportsOf(d)}
+	req := ensureRequest{k: k, secrets: operator.RequestSecrets(d), d: d, minted: &gateway.CA{}, reports: k.reportsOf(d), awaited: &report.Ask{}}
 	var err error
 	if req.token, err = operator.HetznerToken(d); err != nil {
 		return req, err
@@ -250,6 +253,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 	p = withTelemetry(req.k.withReports(ctx, p, req.d, req.reports), req.d)
 	p.Size, p.ServerTypes, p.RepoURL, p.Removals = req.params.size, req.params.serverTypes, req.gh.Repo.URL(), req.gh.removals()
 	p.Runners, p.Harbor, p.Signers = req.runners, req.harbor, req.params.signers
+	p.AwaitReport = req.awaitReport
 	if req.params.hosting {
 		p.Hosting = req.hosting()
 	}
@@ -294,6 +298,8 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if err != nil {
 		return nil, err
 	}
+	// A step that failed may have begun its wait first, so the request goes out either way.
+	defer req.askForReports(ctx)
 	req.job = updateJob(ctx)
 	c, err := readConvergence(ctx, req.plane(ctx, k.cfg.CloudAPI(req.token)), req)
 	if err != nil {

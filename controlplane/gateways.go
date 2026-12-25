@@ -750,17 +750,21 @@ func (p Plane) replaceStep(ctx context.Context, st State, s site) (Step, bool, e
 	if _, _, waiting, err := p.waitingOn(ctx, r, s.network); err != nil || waiting {
 		return Step{}, false, err
 	}
+	if len(r.stale) == 0 && !marked {
+		return Step{}, false, nil
+	}
+	served, err := p.lastServed(ctx, r)
+	if err != nil {
+		return Step{}, false, err
+	}
 	if len(r.stale) == 0 {
-		if !marked {
-			return Step{}, false, nil
-		}
-		return p.unmarkStep(s.network), true, nil
+		return p.unmarkStep(s.network, served), true, nil
 	}
 	old, err := p.nextToReplace(ctx, r, s.network)
 	if err != nil {
 		return Step{}, false, err
 	}
-	return p.replaceGateway(ctx, st, s, removal{gw: old, plan: r.digest, why: "built from an earlier list", keeper: "the upgrade"})
+	return p.replaceGateway(ctx, st, s, removal{gw: old, plan: r.digest, why: "built from an earlier list", keeper: "the upgrade", served: served})
 }
 
 // removal is a gateway replaced for plan, why it goes and who keeps it, as its events say, and what to record first.
@@ -768,7 +772,9 @@ type removal struct {
 	gw        Server
 	plan, why string
 	keeper    string
-	record    func(ctx context.Context) error
+	// served tells that the gateway replaced before this one serves, empty when none was.
+	served string
+	record func(ctx context.Context) error
 }
 
 // replaceGateway moves the route off a gateway, then deletes it once the guard reads the others serving since it began,
@@ -800,9 +806,7 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 	}
 	began, ok := RemovalBegan(old, r.plan)
 	if !ok {
-		return Step{"begin replacing the gateway in " + old.Location + ", so only a node report read after now judges the others", func(ctx context.Context) error {
-			return p.API.SetServerLabels(ctx, old.ID, BeginRemoval(old, p.now(), r.plan))
-		}}, true, nil
+		return p.beginRemovalStep(r), true, nil
 	}
 	set, details, err := p.gatewaySet(ctx, st, s.network, began)
 	if err != nil {
@@ -897,11 +901,17 @@ func describeServing(set redundant.Set, details map[string]string, removed strin
 	return strings.Join(parts, "; ")
 }
 
-func (p Plane) unmarkStep(network Network) Step {
+func (p Plane) unmarkStep(network Network, served string) Step {
 	return Step{"take the upgrade's mark off the network, since every gateway is built from this release's list and serves", func(ctx context.Context) error {
 		labels := maps.Clone(network.Labels)
 		delete(labels, KeyGatewayUpgrade)
-		return p.API.SetNetworkLabels(ctx, network.ID, labels)
+		if err := p.API.SetNetworkLabels(ctx, network.ID, labels); err != nil {
+			return err
+		}
+		if served != "" {
+			p.notify(ctx, "%s", served)
+		}
+		return nil
 	}}
 }
 
@@ -944,12 +954,18 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 			spec.Name = p.Name(Role(string(RoleGateway) + "-" + loc + "-next"))
 		}
 	}
-	if _, err := p.API.CreateServers(ctx, spec); err != nil {
+	created, err := p.API.CreateServers(ctx, spec)
+	if err != nil {
 		return errors.Join(fmt.Errorf("creating the gateway in %s: %w", loc, err), p.deleteUnattachedGateway(ctx, loc, s))
 	}
 	p.notify(ctx, "%s", rendered.certificate.event)
 	if k != nil {
 		p.notify(ctx, "%s", k.event(loc, list))
+		address := GatewayAddresses[loc]
+		if succ != nil {
+			address = succ.standby
+		}
+		p.successorCreated(ctx, created[0], address)
 	}
 	return nil
 }

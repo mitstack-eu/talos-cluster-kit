@@ -183,7 +183,7 @@ func TestAPIServer_EachRunsSelfCheckAnswersNoWithoutItsRightAndYesOnceItsManifes
 	}
 }
 
-func TestAPIServer_EachRightOverFinishedJobsSyncedWaveByWaveAsArgoCDDoesLetsNoWrongPatchThroughOnceItsRoleLands(t *testing.T) {
+func TestAPIServer_EachRightOverFinishedJobsSyncedWaveByWaveWithItsPolicyEnforcedFirstLetsNoWrongPatchThroughOnceItsRoleLands(t *testing.T) {
 	release := jobsRelease(t)
 	server := startAPIServer(t)
 	server.admin(t, builtInObjects(t, renderedOf(t, release, "mitstack-node-report", "mitstack-cluster-tokens")), "apply", "-f", "-")
@@ -194,9 +194,10 @@ func TestAPIServer_EachRightOverFinishedJobsSyncedWaveByWaveAsArgoCDDoesLetsNoWr
 		t.Run(tc.manifest, func(t *testing.T) {
 			own := tc.account + "-synced"
 			server.createJob(t, own, tc.account, nil)
+			wrong := wrongPatch{account: tc.account, namespace: "mitstack-node", object: "job/" + own, body: oneHourTTL, refusal: finishedJobPolicy[tc.account]}
 			landed := false
 
-			server.syncWaves(t, release, tc.manifest, func(doc map[string]any) {
+			server.syncWaves(t, release, tc.manifest, wrong, func(doc map[string]any) {
 				landed = landed || doc["kind"] == "Role"
 				if !landed {
 					return

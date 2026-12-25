@@ -24,6 +24,7 @@
 !cmd/worker-image/
 !cmd/route-keeper/
 !cmd/egress-report/
+!cmd/run-with-lease/
 !packagecache/
 !components/
 !controlplane/

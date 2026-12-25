@@ -76,7 +76,7 @@ robot-firewall hetzner.robot-firewall serverNumber=1000042
 vswitch hetzner.vswitch vswitchId=12345
 
 ## observed
-present: health checks guard its way out, nodes 1016 in fsn1 at 10.0.0.99, 1017 in nbg1 at 10.0.0.97, 1018 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 344 objects
+present: health checks guard its way out, nodes 1016 in fsn1 at 10.0.0.99, 1017 in nbg1 at 10.0.0.97, 1018 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 345 objects
 
 ## robot requests
 GET /server/1000042

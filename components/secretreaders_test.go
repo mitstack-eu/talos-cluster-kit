@@ -48,9 +48,10 @@ func TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeI
 	for _, tc := range []struct {
 		name         string
 		controlPlane []string
+		away         int
 	}{
-		{"a control plane in one zone, where an old pod spread by zone bars the new pod until it stops", []string{"fsn1"}},
-		{"a control plane in three zones", []string{"fsn1", "nbg1", "hel1"}},
+		{"a control plane in one zone, where an old pod spread by zone bars the new pod until it stops", []string{"fsn1"}, 1},
+		{"a control plane in three zones", []string{"fsn1", "nbg1", "hel1"}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			placed, err := components.Default().SecretReadersOnControlPlane()
@@ -60,7 +61,7 @@ func TestSecretReadersOnControlPlane_StopsTheCloudNativePGOperatorsOldPodBeforeI
 
 			require.NoError(t, err)
 			operator := namedDocument(t, testutil.Manifest(t, "cloudnative-pg", spread.Served), "Deployment", "cloudnative-pg")
-			assert.Equal(t, oneAtATime, testutil.Field(t, operator, "spec", "strategy"), "the update strategy of the operator on control-plane nodes in %v", tc.controlPlane)
+			assert.Equal(t, stoppingFirst(tc.away), testutil.Field(t, operator, "spec", "strategy"), "the update strategy of the operator on control-plane nodes in %v", tc.controlPlane)
 			istiod := namedDocument(t, testutil.Manifest(t, "istiod", spread.Served), "Deployment", "istiod")
 			assert.Equal(t, testutil.Field(t, namedDocument(t, manifest(t, "istiod"), "Deployment", "istiod"), "spec", "strategy"), testutil.Field(t, istiod, "spec", "strategy"), "istiod, another reader, keeps its chart's rollout")
 		})

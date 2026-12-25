@@ -102,7 +102,8 @@ func TestRobotServerList_AdoptsAServerItNames(t *testing.T) {
 	t.Parallel()
 	e := onListedServer(t, "2345679, 2345678 ")
 
-	settled(e)
+	e.SettlePresent()
+
 	assert.Equal(t, robotcluster.RobotName(listedSub), e.Robot.State(listedServer).Name, "the adopted server's Robot name")
 }
 

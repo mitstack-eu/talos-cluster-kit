@@ -524,7 +524,7 @@ func TestNew_RefusesAConfigWithRunnerInputsWhoseAutoscalerIsOff(t *testing.T) {
 // settleWithRelease subscribes until e's cluster settles, then once more, so its repository holds the whole release.
 func settleWithRelease(e *robotclustertest.Env) *robotclustertest.Env {
 	e.T.Helper()
-	settledPresent(e)
+	e.SettlePresent()
 	e.EnsureOrWait("the subscribe that carries the release")
 	return e
 }
@@ -672,7 +672,7 @@ func roomless(d contract.Desired) (*components.RunnerInputs, error) {
 func TestConfig_RunnersThatSetNoRoomRenderTheSmallScaleSetFromTheCloudPoolsRoomWhileNoNodeReportHasArrived(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, cloudPoolOf("cx43", 20), withRunners(roomless))
-	settledPresent(e)
+	e.SettlePresent()
 	e.Reports = nil
 
 	e.EnsureOrWait("the subscribe while no node report has arrived")
@@ -870,7 +870,7 @@ func TestEnsure_AnUpgradeNamingASignerListRollsOutItsSignaturePolicyAndOneEmptyi
 		carried bool
 	}{{kitToolsSigner, true}, {"", false}} {
 		e.Params[robotcluster.ParamSigners] = tc.signers
-		settledPresent(e)
+		e.SettlePresent()
 
 		rolledOut := rolledOutObjects(e)
 		for _, object := range signaturePolicyObjects {

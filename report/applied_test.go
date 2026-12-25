@@ -1,6 +1,6 @@
 package report_test
 
-// Argo CD's health of each object of one kind an Application applied, and false when the report cannot judge it.
+// Argo CD's health of the objects an Application applied and the pods of a Deployment, and false when the report cannot judge them.
 
 import (
 	"testing"
@@ -74,4 +74,62 @@ func TestRead_AppliedResourcesFailsOnAReportItCannotRead(t *testing.T) {
 	_, _, err := report.Read{Body: []byte(`{"argocd": {"applications": {}}}`)}.AppliedResources("component-mitstack-runner-caches", "Deployment")
 
 	require.Error(t, err)
+}
+
+func TestRead_UnhealthyResourcesNamesEachObjectOfTheApplicationThatHasAHealthOtherThanHealthy(t *testing.T) {
+	unhealthy, readable, err := report.Read{Body: []byte(cachesBody)}.UnhealthyResources("component-mitstack-runner-caches")
+
+	require.NoError(t, err)
+	assert.True(t, readable, "a report whose Application carries each object's health")
+	assert.Equal(t, []report.Resource{{Kind: "Deployment", Namespace: "mitstack-runners", Name: "image-cache",
+		Applied: report.Applied{Health: "Progressing", Message: "Waiting for rollout to finish: 0 of 1 updated replicas are available..."}}}, unhealthy)
+}
+
+func TestRead_DeploymentPodsReadsEachUnfinishedPodOfTheDeploymentAloneAndCannotJudgeOneTheReportGivesNoReadiness(t *testing.T) {
+	const pods = `{"nodes": [{"name": "a", "zone": "fsn1"}], "pods": [
+		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-x2x7q", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-k4m2p", "ownerKind": "ReplicaSet", "node": null, "phase": "Pending", "ready": false, "unschedulable": true, "containers": []},
+		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-r8w3z", "ownerKind": "ReplicaSet", "node": "a", "phase": "Pending", "ready": false, "containers": [{"name": "main"}]},
+		{"namespace": "cert-manager", "name": "cert-manager-7d9f8c6b5-t6v9c", "ownerKind": "ReplicaSet", "node": "a", "phase": "Failed", "ready": false, "containers": []},
+		{"namespace": "cert-manager", "name": "cert-manager-webhook-5c8f9d7b6-q5d7h", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running"},
+		{"namespace": "other", "name": "cert-manager-7d9f8c6b5-h3j6k", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running"}]}`
+	read := report.Read{Body: []byte(pods)}
+
+	controller, readable, err := read.DeploymentPods("cert-manager", "cert-manager")
+	_, webhookReadable, webhookErr := read.DeploymentPods("cert-manager", "cert-manager-webhook")
+
+	require.NoError(t, err)
+	require.NoError(t, webhookErr)
+	assert.True(t, readable, "whether the report gives each pod's readiness")
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}, {Zone: "fsn1"}}, controller)
+	assert.False(t, webhookReadable, "whether a report from before it carried a pod's readiness can judge the Deployment")
+}
+
+func TestRead_StatefulSetPodsReadsEachPodOfTheStatefulSetAlone(t *testing.T) {
+	read := report.Read{Body: []byte(`{"nodes": [{"name": "a", "zone": "fsn1", "ready": true}, {"name": "lost", "zone": "hel1", "ready": false}], "pods": [
+		{"namespace": "argocd", "name": "cache-server-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-1", "ownerKind": "StatefulSet", "node": null, "phase": "Pending", "ready": false, "unschedulable": true, "containers": []},
+		{"namespace": "argocd", "name": "cache-server-10", "ownerKind": "StatefulSet", "node": "lost", "phase": "Running", "ready": false, "terminating": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-extra-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "argocd", "name": "cache-server-2", "ownerKind": "ReplicaSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]},
+		{"namespace": "other", "name": "cache-server-0", "ownerKind": "StatefulSet", "node": "a", "phase": "Running", "ready": true, "containers": [{"name": "main"}]}]}`)}
+
+	pods, readable, err := read.StatefulSetPods("argocd", "cache-server")
+
+	require.NoError(t, err)
+	assert.True(t, readable, "whether the report gives each pod's readiness")
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {WaitsForNode: true}}, pods)
+}
+
+func TestReport_ADeploymentsPodThatLeavesALostNodeIsGoneAndOneThatLeavesAReadyNodeIsStillOneOfItsPods(t *testing.T) {
+	_, posted, out, err := runReport(t, kubectlWith(podsRead, `jq '.items[0] as $pod | def leaves($name; $node): $pod
+		| .metadata += {name: $name, deletionTimestamp: "2026-10-23T09:10:00Z"} | .spec.nodeName = $node | .status.conditions[0].status = "False";
+		.items += [leaves("argocd-server-5d9c7b8f4-lost1"; "poc-talos4-cp3"), leaves("argocd-server-5d9c7b8f4-ready"; "poc-talos4-cp2")]' testdata/pods.json`))
+	require.NoError(t, err, out)
+
+	pods, readable, err := report.Read{Body: posted.raw}.DeploymentPods("argocd", "argocd-server")
+
+	require.NoError(t, err)
+	assert.True(t, readable, "whether the report gives each pod's readiness")
+	assert.Equal(t, []report.WorkloadPod{{Zone: "fsn1", Ready: true}, {Zone: "nbg1"}}, pods)
 }

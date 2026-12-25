@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -119,6 +121,8 @@ type reportedPod struct {
 	Node          *string `json:"node"`
 	Phase         string  `json:"phase"`
 	OwnerKind     *string `json:"ownerKind"`
+	Ready         *bool   `json:"ready"`
+	Terminating   bool    `json:"terminating"`
 	Unschedulable bool    `json:"unschedulable"`
 	Containers    []struct {
 		Message string `json:"message"`
@@ -136,6 +140,60 @@ func (p reportedPod) clustersOwn() bool {
 }
 
 func (p reportedPod) finished() bool { return p.Phase == "Succeeded" || p.Phase == "Failed" }
+
+var (
+	replicaSuffix = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]{5}$`)
+	ordinalSuffix = regexp.MustCompile(`^[0-9]+$`)
+)
+
+// WorkloadPod is a pod of a Deployment or StatefulSet: the zone of its node, empty when it has none or the node names
+// none, whether it reads Ready, and whether it waits for a node, on which none of its containers ever started.
+type WorkloadPod struct {
+	Zone                string
+	Ready, WaitsForNode bool
+}
+
+// DeploymentPods reads each pod of the Deployment that has neither finished nor leaves a node that is not Ready, which
+// Kubernetes lists until that node answers or its object goes, and false when r gives any without its readiness.
+func (r Read) DeploymentPods(namespace, name string) ([]WorkloadPod, bool, error) {
+	return r.podsOf(namespace, name, "ReplicaSet", replicaSuffix)
+}
+
+// StatefulSetPods reads the StatefulSet's pods as DeploymentPods reads a Deployment's.
+func (r Read) StatefulSetPods(namespace, name string) ([]WorkloadPod, bool, error) {
+	return r.podsOf(namespace, name, "StatefulSet", ordinalSuffix)
+}
+
+// podsOf reads each pod an ownerKind owns whose name is name, a dash and a suffix that suffixes accepts.
+func (r Read) podsOf(namespace, name, ownerKind string, suffixes *regexp.Regexp) ([]WorkloadPod, bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, false, err
+	}
+	zones, ready := map[string]string{}, map[string]bool{}
+	for _, n := range m.Nodes {
+		zones[n.Name], ready[n.Name] = n.Zone, n.Ready
+	}
+	var out []WorkloadPod
+	for _, p := range m.Pods {
+		suffix, ok := strings.CutPrefix(p.Name, name+"-")
+		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != ownerKind || !suffixes.MatchString(suffix) {
+			continue
+		}
+		if p.Terminating && p.Node != nil && !ready[*p.Node] {
+			continue
+		}
+		if p.Ready == nil {
+			return nil, false, nil
+		}
+		pod := WorkloadPod{Ready: *p.Ready, WaitsForNode: p.Phase == "Pending" && p.Unschedulable && p.Node == nil && len(p.Containers) == 0}
+		if p.Node != nil {
+			pod.Zone = zones[*p.Node]
+		}
+		out = append(out, pod)
+	}
+	return out, true, nil
+}
 
 // WorkloadPods names, by node, each pod as namespace/name that has not finished and is not the cluster's own.
 func (r Read) WorkloadPods() (map[string][]string, error) {

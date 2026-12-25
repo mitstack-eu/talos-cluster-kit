@@ -84,7 +84,7 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
 	assert.Zero(t, e.Installed(), "the installs before the image server stands")
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
@@ -95,16 +95,24 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server once the worker is written")
 }
 
-func TestDedicatedWorker_AClusterWhoseAutoscalerIsOnKeepsItsTokenOnceTheWorkerIsWritten(t *testing.T) {
+func TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsWrittenAndLeavesTheAutoscalerItsToken(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t, func(e *robotclustertest.Env) {
 		e.Config.Autoscaler = true
-		e.Params["cloudPoolServerTypes"], e.Params["cloudPoolLocations"] = "cpx32", "fsn1"
-		e.Params["cloudPoolMin"], e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "1", "4", "15"
+		withCloudPool("cpx32", "nbg1", 1)(e)
+		e.Params["cloudPoolMax"], e.Params["cloudPoolIdleMinutes"] = "4", "15"
 	})
+
+	untilImageServerJob(t, e)
+
+	require.NotEqual(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	require.Equal(t, "fsn1", workerLabels(e)[robotcluster.KeyWorkerLocation], "the location the hardware read recorded")
+	assert.Equal(t, 1, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server while the pool's steady worker in nbg1 alone can take one")
 
 	settleWithRelease(e)
 
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
+	assert.Equal(t, 2, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server once the worker runs in fsn1")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	token, held := sealedToken(e)
 	require.True(t, held, "the autoscaler's token stays")
@@ -129,7 +137,7 @@ func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatew
 		require.True(t, held || e.Observe().Redrive, "an observe before main holds the image server Job asks for a subscribe")
 		return held
 	})
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -188,7 +196,7 @@ func TestDedicatedWorker_AnImageServerStandingWithoutAPinIsDeletedSoTheJobOrders
 	})
 	require.NoError(t, err)
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.NotContains(t, slices.Collect(maps.Keys(e.Cloud.Servers)), leftover[0].ID, "the image server that carries no pin")
@@ -203,7 +211,7 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 		robotcluster.KeyWorkerMAC:     "", robotcluster.KeyWorkerVLAN: "", robotcluster.KeyWorkerLocation: "",
 	})
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Equal(t, 2, e.Reads(), "the reads of the dedicated server")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -222,11 +230,11 @@ func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJ
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newDedicated(t)
-			settledPresent(e)
+			e.SettlePresent()
 			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
 			tc.lose(e)
 
-			settledPresent(e)
+			e.SettlePresent()
 
 			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 			assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
@@ -244,7 +252,7 @@ func TestDedicatedWorker_AddingTheServerToARunningCloudPoolWritesItsWorkerAndKee
 
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
-	obs := settledPresent(e)
+	obs := e.SettlePresent()
 
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
@@ -257,7 +265,7 @@ func TestDedicatedWorker_OfRunnersThatIsolateJobsIsWrittenFromAnImageBuiltWithTh
 	t.Parallel()
 	e := newDedicated(t, withRunners(isolatingPool))
 
-	obs := settledPresent(e)
+	obs := e.SettlePresent()
 
 	assert.Contains(t, obs.StatusDetail, "the Robot worker is written")
 	assert.Contains(t, strings.Join(imageServerBuild(t, e), " "), " --system-extension-image "+tools.Pin("TALOS_CRUN_EXTENSION")+" ",
@@ -335,7 +343,7 @@ func sendUpdate(e *robotclustertest.Env, job string) error {
 func addingServer(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly}, opts...)...)
-	settledPresent(e)
+	e.SettlePresent()
 	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
 	require.NoError(t, sendUpdate(e, "job_add"), "the Update that names the server")
@@ -406,7 +414,7 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 
 			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 			e.Progress()
-			settledPresent(e)
+			e.SettlePresent()
 
 			assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
 			assert.Equal(t, "allow all", e.Robot.Firewall(dedicatedServer).Input[0].Name, "the server's first inbound rule")
@@ -453,7 +461,7 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedAlthoughItsWriteReadFailed(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	settledPresent(e)
+	e.SettlePresent()
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
 	e.Params[robotcluster.ParamRobotServer] = ""
 
@@ -519,7 +527,7 @@ func TestDedicatedWorker_AnUpdateNamingTheServerAgainStartsItsInstallOver(t *tes
 
 			require.NoError(t, sendUpdate(e, "job_again"), "the Update that names the server again")
 			e.Progress()
-			settledPresent(e)
+			e.SettlePresent()
 
 			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
 			assert.Equal(t, 2, e.Reads(), "the hardware reads")
@@ -558,11 +566,11 @@ func TestDedicatedWorker_AnotherServerIsRefusedWhileTheClusterHoldsOneAndTakenOn
 
 	e.Params[robotcluster.ParamRobotServer] = ""
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
-	settledPresent(e)
+	e.SettlePresent()
 	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(otherServer)
 	require.NoError(t, sendUpdate(e, "job_other_again"), "the Update that names the other server")
 	e.Progress()
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the released server's Robot name")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(otherServer).Name, "the other server's Robot name")

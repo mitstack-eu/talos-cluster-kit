@@ -461,13 +461,13 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 		autoscalerAccount(AutoscalerName),
 		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": autoscalerMeta(AutoscalerName, ""), "rules": autoscalerClusterRules},
 		autoscalerBinding("ClusterRoleBinding", AutoscalerName, ""),
-		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerName, AutoscalerNamespace), "rules": []map[string]any{
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerName, AutoscalerNamespace), "rules": append([]map[string]any{
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "verbs": []string{"create", "list", "watch"}},
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{AutoscalerName + "-status", autoscalerPriorities},
 				"verbs": []string{"delete", "get", "update", "watch"}},
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{autoscalerPriorities}, "verbs": []string{"patch"}},
 			{"apiGroups": []string{""}, "resources": []string{"secrets"}, "resourceNames": []string{AutoscalerSecret}, "verbs": []string{"get"}},
-		}},
+		}, leaseRules(AutoscalerName)...)},
 		autoscalerBinding("RoleBinding", AutoscalerName, AutoscalerNamespace),
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerConfig, AutoscalerNamespace),
 			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
@@ -554,8 +554,6 @@ var autoscalerClusterRules = []map[string]any{
 	{"apiGroups": []string{"storage.k8s.io"}, "resources": []string{"storageclasses", "csinodes", "csidrivers", "csistoragecapacities", "volumeattachments"},
 		"verbs": []string{"watch", "list", "get"}},
 	{"apiGroups": []string{"batch"}, "resources": []string{"jobs", "cronjobs"}, "verbs": []string{"watch", "list", "get"}},
-	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "verbs": []string{"create"}},
-	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
 	{"apiGroups": []string{"resource.k8s.io"}, "resources": []string{"resourceclaims", "resourceslices", "deviceclasses"}, "verbs": []string{"watch", "list", "get"}},
 }
 

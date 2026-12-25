@@ -1431,7 +1431,7 @@ func TestManifests_RestrictImageRegistriesNamesExactlyTheImagesTheKitPinsForPods
 	require.NotNil(t, sidecar, "the Barman Cloud plugin sets no sidecar image")
 	telemetry, err := components.Default().TelemetryCollector(testutil.TelemetryExport(), "sub_0123456789ab")
 	require.NoError(t, err)
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "Deployment", "mitstack-telemetry-cluster")
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "DaemonSet", "mitstack-telemetry-cluster")
 	collector := testutil.Field(t, copyOfCluster, "spec", "template", "spec", "containers", "0", "image").(string)
 	want = append(want, solver[1], sidecar[1], pinnedBusybox(t), collector)
 
@@ -1641,7 +1641,7 @@ func TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse(t 
 
 // Kubernetes refuses a pod its namespace's Pod Security level does not admit, and Kyverno one outside the mesh or without the app label.
 func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testing.T) {
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "Deployment", clusterCopy)
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "DaemonSet", clusterCopy)
 	pod := testutil.Field(t, copyOfCluster, "spec", "template", "spec").(map[string]any)
 	security := testutil.Field(t, pod, "containers", "0", "securityContext").(map[string]any)
 	namespace := testutil.Field(t, copyOfCluster, "metadata", "namespace")
@@ -1653,20 +1653,6 @@ func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testi
 	assert.Equal(t, []any{true, false, map[string]any{"drop": []any{"ALL"}}},
 		[]any{security["runAsNonRoot"], security["allowPrivilegeEscalation"], security["capabilities"]}, "what the restricted level asks of a container")
 	assert.NotContains(t, fmt.Sprint(pod["volumes"]), "hostPath", "a volume the restricted level refuses")
-}
-
-// Kubernetes calls a Deployment without progress for progressDeadlineSeconds failed, which Argo CD reads as Degraded.
-func TestManifests_TheClusterCopyMayWaitForItsTokenPastTheLeaseJobsNextRunBeforeItsDeploymentReadsAsFailed(t *testing.T) {
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "Deployment", clusterCopy)
-	lease := testutil.Named(t, testutil.Documents(t, renderedManifests(t)[tokenAndLeaseCredentials]), "CronJob", "mitstack-telemetry-lease")
-	var minutes int
-	_, err := fmt.Sscanf(testutil.Field(t, lease, "spec", "schedule").(string), "*/%d * * * *", &minutes)
-	require.NoError(t, err, "the lease job runs every so many minutes")
-
-	deadline := copyOfCluster["spec"].(map[string]any)["progressDeadlineSeconds"]
-
-	require.NotNil(t, deadline, "Kubernetes' default is 600 seconds")
-	assert.GreaterOrEqual(t, deadline, (minutes+5)*60, "the longest wait for the next run, and five minutes for the run and the pod's start")
 }
 
 func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone(t *testing.T) {
@@ -1711,7 +1697,7 @@ func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAnd
 			export := testutil.TelemetryExport()
 			export.MetricsEndpoint, export.LogsEndpoint = tc.metrics+"/v1/metrics", tc.logs+"/v1/logs"
 			docs := testutil.Documents(t, telemetryOf(t, tc.set, export).Bytes)
-			copyOfCluster := testutil.Named(t, docs, "Deployment", clusterCopy)
+			copyOfCluster := testutil.Named(t, docs, "DaemonSet", clusterCopy)
 			pods["the cluster copy"] = testutil.Endpoint(testutil.Field(t, copyOfCluster, "metadata", "namespace").(string), nil,
 				testutil.Labels(t, copyOfCluster, "spec", "template", "metadata", "labels"))
 			flows := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", "mitstack-telemetry-flows")
@@ -1752,14 +1738,19 @@ kind: Deployment
 metadata: {name: mitstack-telemetry-cluster, namespace: kube-system}
 `
 
-func TestRelease_AnUpgradeFromV0257LeavesNoClusterCopyOfTheCollectorInKubeSystemNorTheRightsOnlyItUsed(t *testing.T) {
+// collectorOfV0269 is the workload of v0.269.0's cluster copy, by name alone.
+const collectorOfV0269 = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mitstack-telemetry-cluster, namespace: mitstack-telemetry}
+`
+
+func TestRelease_AnUpgradeFromAnEarlierCollectorLeavesNoneOfItsClusterCopiesNorTheRightsOnlyTheyUsed(t *testing.T) {
 	collector := telemetryOf(t, components.Default(), testutil.TelemetryExport())
-	old := collector
-	old.Bytes = []byte(collectorOfV0257)
 	c := testutil.BuildCluster(t)
 	copies := func() (found []string) {
 		for _, namespace := range []string{"kube-system", "mitstack-telemetry"} {
-			for _, ref := range []testutil.ObjectRef{{Group: "apps", Kind: "Deployment"}, {Kind: "ConfigMap"}} {
+			for _, ref := range []testutil.ObjectRef{{Group: "apps", Kind: "Deployment"}, {Group: "apps", Kind: "DaemonSet"}, {Kind: "ConfigMap"}} {
 				ref.Namespace, ref.Name = namespace, clusterCopy
 				if c.Object(ref) != nil {
 					found = append(found, namespace+" "+ref.Kind)
@@ -1777,11 +1768,21 @@ func TestRelease_AnUpgradeFromV0257LeavesNoClusterCopyOfTheCollectorInKubeSystem
 		c.Sync()
 	}
 
-	release(old)
-	require.Equal(t, []string{"kube-system Deployment", "kube-system ConfigMap"}, copies(), "what ran before the upgrade")
-	release(collector)
+	for _, earlier := range []struct {
+		manifest string
+		ran      []string
+	}{
+		{collectorOfV0257, []string{"kube-system Deployment", "kube-system ConfigMap"}},
+		{collectorOfV0269, []string{"mitstack-telemetry Deployment"}},
+	} {
+		old := collector
+		old.Bytes = []byte(earlier.manifest)
+		release(old)
+		require.Equal(t, earlier.ran, copies(), "what ran before the upgrade")
+		release(collector)
 
-	assert.Equal(t, []string{"mitstack-telemetry Deployment", "mitstack-telemetry ConfigMap"}, copies(), "a second copy would send each series twice")
+		assert.Equal(t, []string{"mitstack-telemetry DaemonSet", "mitstack-telemetry ConfigMap"}, copies(), "an earlier copy would send each series once more")
+	}
 	role := c.Object(testutil.ObjectRef{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "mitstack-telemetry"})
 	assert.False(t, strings.Contains(fmt.Sprint(role["rules"]), "replicationcontrollers"), "a right only the cluster copy used stays with the node copy")
 }

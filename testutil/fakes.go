@@ -222,12 +222,31 @@ func ScrapeJobs(t *testing.T, docs []map[string]any) map[string]any {
 	return jobs
 }
 
+// ScrapedAddress is the address the scrape job dials the pod named pod on, by the rule that rewrites its address, whose
+// $$ the Collector reads as $.
+func ScrapedAddress(t *testing.T, job any, pod string) string {
+	t.Helper()
+	rules := Field(t, job, "relabel_configs").([]any)
+	i := slices.IndexFunc(rules, func(rule any) bool { return rule.(map[string]any)["target_label"] == "__address__" })
+	require.GreaterOrEqual(t, i, 0, "the job rewrites no address: %v", rules)
+	require.Equal(t, []any{"__meta_kubernetes_pod_name"}, Field(t, rules[i], "source_labels"))
+	return strings.ReplaceAll(Field(t, rules[i], "replacement").(string), "$$1", pod)
+}
+
 func Manifest(t *testing.T, name string, lists ...[]components.Manifest) components.Manifest {
 	t.Helper()
 	manifests := slices.Concat(lists...)
 	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == name })
 	require.GreaterOrEqual(t, i, 0, "no manifest %s", name)
 	return manifests[i]
+}
+
+// Pausing is manifests as a release carries them, each part behind a Service serving on for a while once told to stop.
+func Pausing(t *testing.T, manifests []components.Manifest) []components.Manifest {
+	t.Helper()
+	pausing, err := components.ServingWhileStopping(manifests)
+	require.NoError(t, err)
+	return pausing
 }
 
 // PublishedAddressArg is the Traefik argument that names the one address it writes into the status of each Ingress.

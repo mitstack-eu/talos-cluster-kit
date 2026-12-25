@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
@@ -71,6 +74,61 @@ func TestFollower_WaitsPastBlockKitsReachHoldAndRefusesAReachSetHoldingAPatternA
 
 		assert.Error(t, err, "the platform origin %s", origin)
 	}
+}
+
+type roundTripper func(*http.Request) (*http.Response, error)
+
+func (r roundTripper) RoundTrip(req *http.Request) (*http.Response, error) { return r(req) }
+
+// The platform refuses a token from the second it expires, and a guard with no other token refuses every call.
+func TestFollower_AnInstanceTakingOverFromALostOneRenewsTheGuardsTokenWithTimeLeftToReachTheGuard(t *testing.T) {
+	const (
+		// takeover is the minute run-with-lease's own tests hold it to.
+		takeover = time.Minute
+		// delivery is a kubelet's sync period of one minute and its jitter of half of it.
+		delivery = 90 * time.Second
+	)
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	var expiries []time.Time
+	cluster := func(_ context.Context, _ []byte, name string, args ...string) ([]byte, error) {
+		switch line := strings.Join(append([]string{name}, args...), " "); {
+		case strings.HasPrefix(line, "kubectl create token "+components.EgressGuardName+" "):
+			lifetime, err := time.ParseDuration(args[slices.Index(args, "--duration")+1])
+			expiries = append(expiries, now.Add(lifetime))
+			return []byte("a-token"), err
+		case strings.HasPrefix(line, "kubectl get nodes "):
+			return []byte(`{"items":[{"status":{"addresses":[{"type":"InternalIP","address":"10.0.1.1"}]}}]}`), nil
+		case strings.HasPrefix(line, "kubectl create token "):
+			return []byte("a-token"), nil
+		}
+		return nil, nil
+	}
+	instance := func() *report.EgressFollow {
+		f, err := follower(env(map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.example.com", "SUBSCRIPTION_ID": "sub_0123456789ab",
+			"EGRESS_DENY_FIXED": "10.244.0.0/16"}), cluster, io.Discard)
+		require.NoError(t, err)
+		f.Now = func() time.Time { return now }
+		f.Client.Transport = roundTripper(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(`{"version":"v1"}`))}, nil
+		})
+		return f
+	}
+	active := instance()
+	for range 600 {
+		require.NoError(t, active.Step(context.Background()))
+		if len(expiries) > 1 {
+			break
+		}
+		now = now.Add(time.Second)
+	}
+	require.Len(t, expiries, 2, "the active instance renews the token within its life")
+
+	// The active instance is lost at the end of the longest fetch, which it began a second before the token was due.
+	now = now.Add(active.Client.Timeout - time.Second + takeover)
+	require.NoError(t, instance().Step(context.Background()))
+
+	require.Len(t, expiries, 3, "the instance that takes over mints a token of its own in its first step")
+	assert.GreaterOrEqual(t, expiries[0].Sub(now), delivery+time.Minute, "what is left of the lost instance's token, against its way to the guard and a minute to spare")
 }
 
 func answering(answers map[string]string) func(context.Context, []byte, string, ...string) ([]byte, error) {

@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -213,6 +214,13 @@ func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read repo
 	reason, err := c.istiodReadiness(ctx, due, read, images)
 	if err != nil || reason == "" {
 		return nil, "", err
+	}
+	waiting, err := noderollout.NamesWaiting(due.release.Components, read)
+	if err != nil {
+		return nil, "", err
+	}
+	if waiting != "" {
+		reason += "; " + waiting
 	}
 	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
 		strings.Join(names, " and "), reason), nil
@@ -514,7 +522,14 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 		return "", "", err
 	}
 	if reading.Problem != "" {
-		return "", reading.Problem, nil
+		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
+		if err != nil {
+			return "", "", err
+		}
+		if waiting != "" {
+			waiting += "; "
+		}
+		return "", waiting + reading.Problem, nil
 	}
 	return fmt.Sprintf("Argo CD's component Applications hold each of the release's %d objects", len(reading.Applied)), "", nil
 }

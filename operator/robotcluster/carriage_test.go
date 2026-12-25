@@ -62,12 +62,9 @@ func writes(path string) func(robotclustertest.Commit) bool {
 func carriedCommit(e *robotclustertest.Env) robotclustertest.Commit {
 	e.T.Helper()
 	from := commitCount(e)
-	upgrade, settled := e.Driven("upgrade")
-	require.Equal(e.T, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
+	e.SettledUpgrade()
 	commits := commitsSince(e, from)
 	require.Len(e.T, commits, 1, "the commits the upgrade landed")
-	require.Equal(e.T, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(e.T, settled.Pending, "the settle check once the node report read each component back: %s", settled.Detail)
 	return commits[0]
 }
 

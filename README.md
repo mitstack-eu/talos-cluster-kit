@@ -348,9 +348,10 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
   platform runs it, one whose request sets the `hostsPlatform` param to `true`.
 - Every kit component Application, the one the `rollout` package gives each
   component, whose name starts `component-`, reads Healthy and Synced, and the
-  report lists at least one.
-- Every Application that read Healthy as the zone started still reads Healthy.
-  One that was already Degraded holds no zone.
+  report lists at least one. One of three instances may
+  [wait for a location with no worker](#when-the-gate-passes-a-waiting-instance).
+- Every Application that read Healthy as the zone started still reads Healthy,
+  with the same exception. One that was already Degraded holds no zone.
 
 A reading that lists none of a set fails the gate, naming the set, since a set
 judged by no member would pass whatever runs. So does a report that lists no
@@ -382,6 +383,114 @@ such a report would change its nodes and then hold the next zone on a check the
 rollout cannot make pass. The block reads that refusal as a wait. The cluster's
 status names the zone and the failed check, no Job is written, and each later
 call reads the gate again.
+
+#### When the gate passes a waiting instance
+
+Most kit components run three instances, one per zone, on the workers. When a
+location has no worker, the instance that belongs there waits, and Argo CD
+reads the component Progressing. A component that may also run on the
+control-plane nodes finds a place there instead. An Update is needed most in
+that state, so the gate goes on while all of these hold in the same report:
+
+- The Application reads Synced, and either Progressing, or Degraded only
+  because the Deployment exceeded its progress deadline, in Argo CD's own
+  words. Kubernetes sets that deadline at ten minutes unless a Deployment names
+  another.
+- The waiting Deployment or StatefulSet is one the kit spreads as three
+  instances, one per zone. With two, the next node to change may run the only one that serves.
+- One instance of it waits for a node: Pending, not scheduled and with no
+  container started. An instance that was placed and crashes, cannot pull its
+  image or fails its readiness check holds the zone.
+- Its other instances all read Ready, one in each of the other two locations.
+- The missing location has no Ready worker of any kind.
+- Argo CD reads no other object of the component as unhealthy. A component with
+  several Deployments may have one instance of each waiting for that location.
+- The component's instances do not elect the one that writes, as OpenBao's
+  members, Harbor's database and Harbor's Redis do. With one of those missing,
+  the next node to change could cost OpenBao or Harbor's Redis its majority, or
+  the database its newest writes. The kit declares this in the `Votes` field of
+  a component's `components.Manifest`. Argo CD's Redis declares no vote, though
+  its servers elect one too. It holds only what Argo CD can build again, so
+  losing it costs less than an Update that never ends.
+- The missing location is not the zone that just rolled out, unless the
+  component already waited as that rollout started. A rollout whose workers do
+  not come back would otherwise move on to the next zone.
+
+The Application `cluster` applies the component Applications and takes the
+worst of their health. The gate judges it by its other objects.
+
+The cluster's status says what waits, as in "location nbg1 has no Ready worker,
+so one of the three instances of kyverno waits for it; the instances in the
+other locations serve". When the gate holds the zone instead, the status names
+the object that is not Healthy, the location without a worker and what to do.
+The node-by-node upgrade ends, but the Update reads as
+finished only once the instance runs. It starts by itself when the location has
+a worker again.
+
+**An Update waits while a powered-off worker is still listed.** Before it asks
+the gate, the block reads every node the report lists, and one that reads not
+Ready holds the rollout of every zone. The status names it, as in "the newest
+node report reads node X not Ready". The way on depends on the worker:
+
+- A worker that can start again: power it on. The Update goes on once its node
+  reads Ready.
+- A Cloud worker that cannot: delete its server in Hetzner. On a cluster that
+  runs the autoscaler, the retirer then
+  [deletes the Node object](#how-the-cluster-autoscaler-scales-a-cloud-pool),
+  and the Update goes on. Without the autoscaler the Update creates the worker
+  again, and goes on once the new one reads Ready.
+- A dedicated server that cannot: repair it. The Update waits until its node
+  reads Ready.
+- A worker that runs but is short of disk, which the report also reads as not
+  Ready: free its disk.
+
+The retirer never deletes the server of a location's only worker by itself. So
+when that worker is powered off, the Update waits until someone acts.
+
+A location that is down as a whole holds an Update too. Its etcd member, and on
+a cluster that hosts the platform its OpenBao member, do not serve, and the
+gate wants every listed member to. The Update goes on once the location is
+back.
+
+On a cluster without the autoscaler, the kit counts only the Cloud workers that
+run. A release it renders while a location's only worker is powered off runs two
+instances of each part it spreads over the locations, instead of three.
+Kyverno's admission controller
+and Cilium's operator keep three. The next release it renders after the worker
+runs again brings back the third.
+
+Harbor's database and Harbor's Redis each run one instance in each location and
+elect the one that writes. While Harbor is switched on, **a location without a
+worker therefore holds an Update until you act**. The status says which object
+waits, as in "StatefulSet harbor/harbor-redis-ha-server does not read Healthy",
+and which location is empty, as in "location nbg1 has no Ready worker, so power
+its server on or add a worker there".
+
+Tests on simulated providers show an Update going on past an instance that
+waits, and tests on written node reports show when the gate holds. Nobody has
+read either on a live cluster yet.
+
+The gate holds in every case it cannot judge:
+
+- The report carries no `ready` for one of the Deployment's pods, as a report
+  from an earlier kit release does.
+- The report left out the list of the component's objects, which it does when
+  its body would pass its size limit.
+- A Ready worker reads no zone yet.
+- Kubernetes has not replaced the instance of a lost worker yet. It does so
+  about six minutes after the worker stops answering. From then on the gate
+  reads past the old instance, which stays listed as terminating until the node
+  answers or is removed.
+- A burst worker, which takes no kit pod, stands in the missing location, since
+  the gate counts it as a worker.
+
+A block passes the release's manifests in the `Components` field of the
+`noderollout.Rollout` and of the `noderollout.Baseline`. Without them the gate
+passes no waiting instance. `noderollout.NamesWaiting` writes the sentence.
+
+One step of an Update still waits for every instance. A new Istio release goes
+out in two halves, and the second follows only once istiod's Application reads
+Healthy. The status names the location an istiod instance waits for.
 
 A zone's Job can complete with a node of the zone still behind, for example when
 a node came back on its old release. The block then runs the zone again, and
@@ -525,7 +634,7 @@ this order:
    node it waits on the disruption budgets. A disruption budget caps how many
    of an app's pods may be down at once. OpenBao's budget lets one of its
    three members be down. The drain before an upgrade evicts through the
-   budgets and stops the Job when a pod stays past `NODE_WAIT_SECONDS`, so the
+   budgets and stops the Job when a pod stays past `DRAIN_WAIT_SECONDS`, so the
    Job first waits until the previous node's pods serve again.
    - A budget that Kubernetes has not yet worked out since it changed is
      waited on until Kubernetes has, and is then judged as below.
@@ -621,8 +730,10 @@ reboots the node it runs on. A pod that a reboot evicts counts against no
 retry, and the next pod leaves alone each node that already runs the release
 and the pinned Talos. Any other failure retries up to three times.
 
-The Job gives its script both waits from constants in `noderollout`: 300
-seconds as `NODE_WAIT_SECONDS` and 900 seconds as `UPGRADE_WAIT_SECONDS`. It
+The Job gives its script three waits from constants in `noderollout`: 300
+seconds as `NODE_WAIT_SECONDS`, 600 seconds as `DRAIN_WAIT_SECONDS` and 900
+seconds as `UPGRADE_WAIT_SECONDS`. A pod that asks for a long time to stop, so
+it can finish the work it holds, has the ten minutes of a drain for it. It
 sets `activeDeadlineSeconds` from them too. `noderollout` counts, in the script
 itself, the calls each wait bounds, so a call the script gains raises the
 deadline. The deadline covers each of those calls at each of the zone's nodes
@@ -1503,14 +1614,15 @@ lists no images. The plane refuses the upgrade with class
 Hetzner accepts at most 32,768 bytes of user data, and the kept images would
 pass that as text. The gateway's user data therefore carries its cloud-config
 gzipped and base64-encoded in a MIME part of type `application/gzip`, which
-cloud-init decompresses before it reads the part. The install's first gateway
-adds the etcd bootstrap as a second, plain part. The plane refuses user data
-over the limit. `gateway.Render` refuses a cloud-config over the limit too,
-unless `Inputs.Gzipped` says its caller sends it gzipped and judges its size
-once compressed. Its tests log about 18,900 bytes for the install's first
-gateway and about 30,900 for a gateway keeping 300 images, or about 20,500 and
-32,400 on a cluster that hosts the platform. Each figure moves by up to about
-220 bytes from one run of the tests to the next.
+cloud-init decompresses before it reads the part. The gateway's two scripts
+travel in it without their comment lines. The install's first gateway adds the
+etcd bootstrap as a second, plain part. The plane refuses user data over the
+limit. `gateway.Render` refuses a cloud-config over the limit too, unless
+`Inputs.Gzipped` says its caller sends it gzipped and judges its size once
+compressed. Its tests log about 17,700 bytes for the install's first gateway
+and about 29,700 for a gateway keeping 300 images, or about 19,400 and 31,300
+on a cluster that hosts the platform. Each figure moves by up to about 220
+bytes from one run of the tests to the next.
 
 A gateway bounds its own build. Each image copy into its mirror must finish
 within 15 minutes. The tools image's read from the mirror, each file's copy
@@ -1627,8 +1739,8 @@ Kubernetes API. Only a cluster whose autoscaler alone orders its workers keeps
 that toleration for istiod and Argo CD. The registration Job, its CronJob and
 the outside probe keep theirs on every cluster. Each of the pods in steps 1
 to 4 prefers a node without the control-plane label, but the preference only
-weighs in when Kubernetes places a pod. istiod's rule of one copy to a node
-counts the control-plane nodes as places too, so a copy may land there with
+weighs in when Kubernetes places a pod. istiod's rule of one copy to a node,
+which holds until a release spreads it over zones, counts the control-plane nodes as places too, so a copy may land there with
 workers free. Kubernetes also moves no running pod, so a pod that started on
 the control plane stays there until it next restarts.
 
@@ -1677,15 +1789,12 @@ not tolerate the cordon would leave the node cordoned for good:
    nowhere to run.
 5. No report would arrive, so no rollout Job would come to uncordon the node.
 
-One Deployment also runs on a control-plane node and does not tolerate the
-cordon: `mitstack-telemetry-cluster`, the Collector's cluster copy, which
-[What the Collector reads](#what-the-collector-reads) describes.
-
-A Job's pod finishes and leaves the node, but a Deployment's pod keeps
-running. If this one tolerated the cordon, the scheduler could place it
-straight back on the node a drain had just emptied, which Talos then reboots.
-Without the toleration, a drain moves it to another control-plane node. On a
-sole control-plane node it waits Pending until the uncordon.
+A Deployment on a control-plane node, such as the cluster autoscaler, does not
+tolerate the cordon. A Job's pod finishes and leaves the node, but a
+Deployment's pod keeps running. If it tolerated the cordon, the scheduler could
+place it straight back on the node a drain had just emptied, which Talos then
+reboots. Without the toleration, a drain moves it to another control-plane
+node. On a sole control-plane node it waits Pending until the uncordon.
 
 On a cluster with several control-plane nodes, a Job's pod may land on a node
 a drain has just emptied, and the reboot stops it. A CronJob's next run
@@ -2405,7 +2514,7 @@ renders, with five fields changed:
 | Field | Talos | The kit | Why |
 |---|---|---|---|
 | `replicas` | 2 | One for each distinct location it is given | Each location holds one replica |
-| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns` | The scheduler places no second replica in a location while another location has none |
+| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting every pod labelled `k8s-app: kube-dns`, and `minDomains: 3` for three locations | The scheduler places no second replica in a location while another location has none, also while that other location has no node left |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout stops one replica before it starts the next, and the spread puts the new one in a location that has none |
 | `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
 | `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
@@ -2459,9 +2568,12 @@ restarts no CoreDNS pod.
 
 The scheduler counts a location while a node in it carries the zone label,
 even while that node is down or cordoned. A node without the zone label yet,
-such as a new pool worker before the labeller's next run, takes no replica. A
-location whose last Node object is gone stops counting, so its replica then
-runs beside another one until the next rollout.
+such as a new pool worker before the labeller's next run, takes no replica.
+`minDomains: 3` tells the scheduler that three locations exist, so a location
+whose last Node object is gone still counts. Its replica waits for a node there
+and never starts beside another one, where it would stay. For two locations the
+kit sets no `minDomains`, so there the replica of a location without a Node
+object starts beside the other one.
 
 When a location's nodes all go down, the replacement for its replica waits as
 Pending, the replicas of the other two locations answer, and it starts there
@@ -2503,14 +2615,15 @@ in `controlplane/release_test.go` finds in a release the Deployment that
 in `components/components_test.go` compares the render for two and three
 locations with those recordings byte for byte, and finds none for one.
 
-## How the controllers keep a replica in a second zone
+## How the controllers run one replica in each zone
 
 This section is for an engineer who changes where the pods talos-cluster-kit
 installs on a cluster run. A controller is a program that keeps one kind of
 Kubernetes object as it was asked for, such as the CloudNativePG operator,
 which runs every Postgres database on a cluster. When the nodes a controller
-may run on span two zones or more, the release runs it as two replicas or more
-in different zones, so losing one zone leaves another replica to carry on.
+may run on span two zones, the release runs it as two replicas, one in each.
+Over three zones it runs three replicas in total, one per zone. Losing one
+zone then leaves the others to carry on.
 This section calls that change the spread. A zone here is a Hetzner location
 such as `fsn1`, which each node carries as its label
 `topology.kubernetes.io/zone`, as
@@ -2519,22 +2632,27 @@ describes.
 
 ### The controllers the release spreads
 
-Each row is one manifest of the kit. The last column names where the project
+Each row is one manifest of the kit. The replicas follow the zones, two over
+two zones and three over three or more. The last column names where the project
 behind it supports the replicas. Where only one replica acts, the replicas
 share a Lease, a Kubernetes lock object, and the one that holds it acts.
 
-| Manifest | Deployments | Replicas | Which replica acts | Source |
+| Manifest | Deployments | Replicas over two and over three zones | Which replica acts | Source |
 |---|---|---|---|---|
-| `kyverno` | The admission controller, which answers the API server for every new pod | 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
-| `kyverno` | The background, cleanup and reports controllers | 2 each | The one that holds the Lease | The same guide |
-| `argocd` | The server, the repo server and the ApplicationSet controller | 2 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
-| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml), which run two unless told otherwise |
-| `cloudnative-pg` | The operator | 2 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
-| `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
-| `cert-manager` | The controller, the CA injector and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
-| `trust-manager` | trust-manager | 2 | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/cert-manager/trust-manager/blob/v0.26.0/deploy/charts/trust-manager/values.yaml) |
-| `external-secrets` | The controller and the webhook | 2 each | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/external-secrets/external-secrets/blob/v2.11.0/deploy/charts/external-secrets/values.yaml), `replicaCount` with `leaderElect` |
-| `plugin-barman-cloud` | The [Barman Cloud plugin](#how-a-postgres-cluster-backs-up), which backs each database up | 2 | All of them | The [plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx), under "Running Multiple Replicas" |
+| `kyverno` | The admission controller, which answers the API server for every new pod | 3 and 3 | All of them | Kyverno's [high-availability guide](https://kyverno.io/docs/guides/high-availability/), which supports no fewer than three |
+| `kyverno` | The background, cleanup and reports controllers | 2 and 3 each | The one that holds the Lease | The same guide |
+| `argocd` | The server, the repo server and the ApplicationSet controller | 2 and 3 each | All of them, except that one ApplicationSet controller holds the Lease | The high-availability values in the [chart's README](https://github.com/argoproj/argo-helm/blob/argo-cd-10.10.5/charts/argo-cd/README.md#high-availability) |
+| `cilium` | Cilium's operator, which clears away the records that lost nodes and pods leave behind | 2 and 3 | The one that holds the Lease | Its [chart's values](https://github.com/cilium/cilium/blob/v1.19.11/install/kubernetes/cilium/values.yaml), whose `operator.replicas` sets the count |
+| `cloudnative-pg` | The operator | 2 and 3 | The one that holds the Lease | Its [installation guide](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/installation_upgrade.md) |
+| `kubelet-serving-cert-approver` | The approver, which signs off the certificate each node's kubelet asks for | 2 and 3 | The one that holds the Lease | Its [high-availability install](https://github.com/alex1989hu/kubelet-serving-cert-approver/blob/v0.12.1/deploy/ha-install.yaml) |
+| `cert-manager` | The controller, the CA injector and the webhook | 2 and 3 each | The one that holds the Lease, and every webhook | Its [best-practice guide](https://cert-manager.io/docs/installation/best-practice/#high-availability) |
+| `trust-manager` | trust-manager | 2 and 3 | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/cert-manager/trust-manager/blob/v0.26.0/deploy/charts/trust-manager/values.yaml) |
+| `external-secrets` | The controller and the webhook | 2 and 3 each | The one that holds the Lease, and every webhook | Its [chart's values](https://github.com/external-secrets/external-secrets/blob/v2.11.0/deploy/charts/external-secrets/values.yaml), `replicaCount` with `leaderElect` |
+| `plugin-barman-cloud` | The [Barman Cloud plugin](#how-a-postgres-cluster-backs-up), which backs each database up | 2 and 3 | All of them | The [plugin's guide](https://github.com/cloudnative-pg/plugin-barman-cloud/blob/v0.16.0/web/docs/installation.mdx), under "Running Multiple Replicas" |
+| `mitstack-egress-guard` | The [egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard), a proxy on a cluster that hosts the platform | 2 and 3 | All of them | `components/hosting/egress-guard.yaml`, whose replicas share no state |
+| `argocd` | [Argo CD's Redis](#how-argo-cds-and-harbors-redis-keep-running), as three servers behind three proxies | 1 and 3 each | One server takes the writes, and every proxy leads to it | The [high-availability guide](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/operator-manual/high_availability.md) |
+| `harbor` | [Harbor's Redis](#how-argo-cds-and-harbors-redis-keep-running), on a cluster with Harbor on | 3 and 3 | One server takes the writes | Harbor's [guide](https://goharbor.io/docs/2.15.0/install-config/harbor-ha-helm/), and its chart's [Sentinel support](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md) |
+| `mitstack-mesh-probe` | The [mesh probe's target](#how-the-node-report-shows-the-mesh-refusing-a-call), a web server that answers one fixed line | 2 and 3 | All of them | `components/mesh/probe.yaml`, whose replicas share no state |
 
 Only the holder of the Lease reconciles, which means it changes the cluster to
 match what an object asks for. Another replica takes the Lease over once the
@@ -2549,56 +2667,142 @@ Every replica of the CloudNativePG operator serves its admission webhook, the ch
 Kubernetes API runs before it stores a Postgres resource, with the certificate
 in the one Secret `cnpg-webhook-cert`. The plugin answers the operator's
 backup calls from every replica, since the part that serves them needs no
-leader. Both of its replicas read their certificates from the cert-manager
+leader. All of its replicas read their certificates from the cert-manager
 Secrets `barman-cloud-server` and `barman-cloud-client`, and answer behind the
 one Service `barman-cloud`.
 
-### The parts that keep one replica
+### The parts of which one instance acts at a time
 
-| Part | Why it keeps one | What happens when its node is lost |
+Two instances of some programs must not act at once, and those programs hold
+no election of their own. They are Sealed Secrets, the local path provisioner,
+the cluster autoscaler's three helpers, the egress guard's policy writer and
+Argo CD's application controller.
+The kit starts each of them through `run-with-lease`, a small program of its
+own in `cmd/run-with-lease`. It waits until its pod
+holds a Lease, starts the part's program, and passes stop signals and the exit
+code on. When it cannot renew the Lease, it stops the program before another
+instance may take the Lease over. It reads the clock for that, so it also stops
+the program when the API server gives no answer at all. An init container
+copies `run-with-lease` out of the tools image into the pod.
+
+The times below are worked out from the settings. Nobody has measured them on
+a cluster yet.
+
+| Part | How it runs over two zones or more | When the node of the active instance is lost |
 |---|---|---|
-| Argo CD's application controller | It is a StatefulSet, and a second replica of one takes a share of the clusters in place of standing by. The chart's Deployment form needs dynamic cluster distribution, which Argo CD marks as alpha | It does not come back until its node answers again, because Kubernetes [starts no second pod of a StatefulSet](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown) while it cannot tell whether the first still runs. What runs goes on running, and no new commit is applied |
-| Argo CD's Redis and notifications controller | Redis holds a cache Argo CD can rebuild, and the notifications controller has no leader election | Each starts on another node about six minutes after the loss |
-| Sealed Secrets, which opens the encrypted secrets a repository holds | Its chart fixes one replica and its controller has no leader election | It starts on another node about six minutes after the loss, and a new sealed file waits until then |
-| The local path provisioner, which makes a volume on a node's own disk | Its program turns leader election off | It starts on another node about six minutes after the loss, and a new volume waits until then |
-| The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | It reads what the whole cluster reports, so a second one would send every event and metric twice | It starts on another control-plane node about six minutes after the loss |
-| The mesh probe's target, `mitstack-mesh-probe` | It answers the probe of the [node report](#what-the-node-report-carries), the record a cluster sends of its own state, and serves nothing else | It starts on another node about six minutes after the loss, and the report's mesh reading fails until then |
-| Harbor's Redis | Harbor's chart [handles no high availability of Redis](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md) and runs its own as a StatefulSet of one | It does not come back until its node answers again, for the reason in the first row |
+| Sealed Secrets, which opens the encrypted secrets a repository holds | One instance in each zone, up to three. A waiting one passes each call to its Service on to the active one | Another takes over within about 40 seconds, and a new sealed file waits until then |
+| The local path provisioner, which makes a volume on a node's own disk | One instance in each zone, up to three | Another takes over within about 40 seconds, and a new volume waits until then |
+| The cluster autoscaler, with its labeller, retirer and ranker | One instance in each zone of the control plane, up to three. The autoscaler elects its own leader, and each helper has a Lease of its own | Another takes each over within about 40 seconds. Until then no server is ordered or removed |
+| The [egress guard's](#how-a-copy-reaches-the-outside-through-the-egress-guard) policy writer, `mitstack-egress-policy`, on a cluster that hosts the platform | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds. Until then the guard keeps its last policy, deny list and token, and [the token lasts longer than that](#how-long-the-guards-token-lasts-when-the-policy-writer-is-lost) |
+| Argo CD's application controller | One instance in total, also on one zone | It starts on another node after about a minute and a half. What runs goes on running, and no new commit is applied until then |
+| Argo CD's notifications controller | One instance in total, without a Lease | It starts on another node after about a minute and a half |
+| The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | One instance on every node, which [scrapes that node alone](#what-the-cluster-copy-scrapes). The Collector's own election picks the one that also reads the cluster's events and state | Another takes over within about 20 seconds. The events of that time reach no backend |
 
-The six minutes are two Kubernetes defaults. A node counts as lost once it has
-been silent for 50 seconds, and a pod on it is replaced 300 seconds later.
+The 40 seconds are the 30 seconds a Lease lasts and one more try to take it.
+When the API server answers slowly it can take up to a minute, and a test holds
+`run-with-lease` to that. An instance that stops in good order gives its Lease
+back, so another then takes over within about seven seconds.
 
-Two parts that only some clusters run also keep one replica, the controller of
-GitHub's runners and the cluster autoscaler. Their projects support a second
-replica and the kit does not use it. Each starts on another node after the
-same six minutes, and until then no new runner starts and no server is ordered.
+The minute and a half has three parts. Kubernetes counts a node as lost once it
+has been silent for 50 seconds. The pod of either Argo CD controller leaves such
+a node 30 seconds later, where the default is 300. The new pod then has to
+start. A notifications controller on a node that is cut off but still runs may
+send a message a second time.
+
+Argo CD's chart makes its application controller a StatefulSet, and Kubernetes
+[starts no second pod of one](https://kubernetes.io/docs/concepts/cluster-administration/node-shutdown/#non-graceful-node-shutdown)
+while it cannot tell whether the first still runs. The release therefore runs
+the controller as a Deployment of one replica, and keeps the StatefulSet at
+zero replicas. In the first release that does so, the new controller waits
+until the pod `argocd-application-controller-0` is gone, since that pod takes
+no Lease. If that pod's node is lost just then, the wait lasts until the node
+answers or its Node object is deleted. The
+other parts under `run-with-lease` have no such wait. During that first
+release an old instance without a Lease and a new one may run side by side for
+a moment.
+
+The controller of GitHub's runners, which only some clusters run, keeps one
+replica. Its project supports a second and the kit does not use it. It starts
+on another node about six minutes after a loss, 50 seconds and then Kubernetes'
+default of 300, and until then no new runner starts.
+
+### How Argo CD's and Harbor's Redis keep running
+
+Redis holds what Argo CD and Harbor want to read fast. The kit runs each as
+three servers, of which one takes the writes and two follow it. A Sentinel, a
+small watcher, runs beside each server. When two Sentinels no longer reach the
+server that writes, they make another one write. The kit renders both from the
+chart [redis-ha](https://github.com/DandyDeveloper/charts/tree/master/charts/redis-ha),
+the one Argo CD's own chart uses for its high-availability form. No server
+keeps its data on a disk.
+
+| | Argo CD's Redis | Harbor's Redis |
+|---|---|---|
+| When it runs three servers | With workers in three zones or more. With fewer it stays the one Redis of Argo CD's chart | On every cluster with Harbor on |
+| How its callers find the server that writes | Through three HAProxy proxies, one in each zone, behind the same Service as before | Harbor asks the Sentinels itself |
+| Where the servers run | One in each zone, by a required rule | The same over three zones. Over two zones, one zone holds two servers |
+| What it holds | A cache, which Argo CD's guide calls [safe to rebuild](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/operator-manual/high_availability.md) | The sign-ins of people who use Harbor's pages, the queue of its jobs, and the caches of its registry and scanner |
+| While a server waits for a zone without a worker | An Update [goes on](#when-the-gate-passes-a-waiting-instance) | An Update waits, since one more server away would leave no two Sentinels to agree |
+
+When the node of the server that writes is lost, another server writes after
+about 11 to 14 seconds. A planned stop takes one to two seconds. Both are worked
+out from the settings, and neither is measured.
+
+Four limits follow from this form:
+
+- Argo CD's cache is empty for about a minute when a cluster moves from one
+  Redis to three, or back. Argo CD builds it again from Git and the cluster.
+- The first release with three Harbor servers replaces the one that ran before.
+  People sign in to Harbor's pages again, and a job that was queued and had not
+  started is lost. Harbor puts its scheduled jobs back from its database.
+- Both sets start their three servers at once, but the first server of each
+  begins as the one that writes. If its zone has no worker when all three start
+  from nothing, the set has no server that writes until it runs.
+- Over two zones, the loss of the zone with two Harbor servers stops Harbor's
+  Redis until that zone is back.
+
+Harbor's documentation asks for a
+[highly available Redis of your own](https://goharbor.io/docs/2.15.0/install-config/harbor-ha-helm/)
+and its chart supports [Sentinel](https://github.com/goharbor/harbor-helm/blob/v1.19.4/docs/High%20Availability.md).
+Neither names the Redis versions it supports, so Harbor on Redis 8 is unproven
+until a scratch cluster has pushed and pulled an image with the writing server
+stopped.
 
 ### How the release counts the zones
 
 `Plane.Release` in `controlplane/release.go` renders the
 [release](#how-a-running-cluster-takes-a-releases-components), the components
-a running cluster takes from its repository. The approver runs on the
-control-plane nodes alone, so the zones of those nodes count for it. So does
-the CloudNativePG operator on a cluster whose runners isolate their jobs. Cilium's
-operator runs on any node, so for it the zones of every control-plane node
-always count, together with those of the workers the table below counts. For
-every other controller, the release counts the zones of the nodes this table
-counts:
+a running cluster takes from its repository. A few controllers may run on the
+control-plane nodes, so the zones of those nodes count for them:
+
+| Controller | Zones that count |
+|---|---|
+| The approver, the cluster autoscaler and the egress guard's policy writer | Those of the control-plane nodes alone, where they run |
+| The CloudNativePG operator and istiod, on a cluster whose runners isolate their jobs | Those of the control-plane nodes alone, since [each may read every namespace's Secrets](docs/runner-services.md#where-the-readers-of-every-secret-run) |
+| Cilium's operator | Those of every control-plane node, together with those of the workers the next table counts, since it runs on any node |
+
+For every other controller, the release counts the zones of the nodes this
+table counts:
 
 | Node | Counts when | Why |
 |---|---|---|
-| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
+| A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver, the cluster autoscaler and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
 | A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
-| A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | Never | The plane's state lists Hetzner Cloud servers alone, so it holds no record of the worker |
+| A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | The plane names its location in `Plane.WorkerLocations` | Hetzner Cloud keeps no record of the server, so the plane cannot read where it stands |
 
-A Robot worker never counts toward the two zones the spread needs. It can
-still carry a zone label, which Talos sets from the machine's configuration.
-On such a worker the scheduler may still place a replica, and keeps the two
-replicas apart by its zone. A Robot worker without the label takes a replica of
+The robot cluster module names a dedicated server's location once Talos is
+written to it. The module reads that location from the server's own record at
+Hetzner and stores it as a label on the cluster's network. The node carries the
+same location as its zone, which Talos sets from the machine's configuration.
+Cloud workers in two locations and a dedicated server in the third therefore
+make three zones. A Robot worker whose location the plane does not name counts
+toward no zone. If its node carries no zone label either, it takes a replica of
 Cilium's operator alone, since the node rule below requires the label of every
-other Deployment. A Cloud worker counts once Hetzner
-reports its server running, which comes before its node joins the cluster,
-so the second replica can wait Pending until the node joins.
+other Deployment.
+
+A Cloud worker counts once Hetzner reports its server running, which comes
+before its node joins the cluster. The replica meant for its zone can
+therefore wait as Pending until the node joins.
 
 ### What the spread changes in a Deployment
 
@@ -2608,83 +2812,155 @@ changes, and these are the fields it sets:
 
 | Field | As the release carries it | Why |
 |---|---|---|
-| `replicas` | 2, and 3 for Kyverno's admission controller | One replica carries on when a zone is lost |
-| `podAntiAffinity`, for two replicas | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | The scheduler never places both replicas in one zone |
-| `topologySpreadConstraints`, for three replicas | At most one replica more in one zone than in another. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering | Three replicas start on two zones as well, and the third replica starts in a zone that is left when its own is lost |
+| `replicas` | One for each zone, up to 3, and always 3 for Kyverno's admission controller | The other replicas carry on when a zone is lost |
+| `topologySpreadConstraints`, for every Deployment but Cilium's operator | Required over `topology.kubernetes.io/zone`, with `minDomains` equal to the replicas, so the scheduler places no two of the Deployment's pods in one zone. `nodeTaintsPolicy: Honor` leaves out the zone of a lost node, since Kubernetes taints a node that stops answering. Kyverno's admission controller has three replicas over two zones too. There it carries no `minDomains`, so one zone takes two of them | The rule binds a new pod alone. A pod anti-affinity also binds the pods already running, so an old pod in the last zone left would keep every new pod out of it when a cluster shrinks to one zone |
+| `podAntiAffinity`, for Cilium's operator | Required over `topology.kubernetes.io/zone`, counting the Deployment's own pods | It also lets the operator start on a node that has no zone label yet, which the rule above does not |
+| `tolerations`, for every Deployment but Cilium's operator | The taint `mitstack.dev/job-isolation-unproven` beside the chart's own | [A dedicated worker carries it](docs/runner-services.md#how-a-dedicated-worker-proves-isolation-before-it-takes-jobs) until its zone's node rollout has run, and that rollout waits for every replica to serve |
 | `nodeAffinity` | The chart's rule, such as the refusal of a burst member, and the label `topology.kubernetes.io/zone` as a requirement | The scheduler skips the zone rule on a node without the label, which the labeller adds to a new Cloud node only on its next run, up to five minutes after the node joins. Cilium's operator prefers such a node and does not require it, since the pod network the labeller works over starts with that operator. Two of its replicas may therefore share a zone if both started before any node had its label |
-| `strategy` | `RollingUpdate` with `maxSurge: 0` and `maxUnavailable: 1` | A rollout stops one replica before it starts the next, so the new one finds a zone free |
+| `strategy` | `RollingUpdate` with `maxSurge: 0`, and `maxUnavailable` one below the replicas | A rollout stops an old replica before it starts the new one, so the new one finds a zone free. One replica always serves, and the rollout still ends while a zone is down |
 
-Two Deployments keep the `strategy` of their chart. Kyverno's admission
-controller starts a new replica before it stops an old one, so enough of them
-answer throughout. The Barman Cloud plugin keeps `Recreate`, since its own
-manifest says the CloudNativePG operator does not support a rolling update of
-the plugin yet.
+Three Deployments keep the `strategy` of their own manifest. Kyverno's
+admission controller starts a new replica before it stops an old one, so enough
+of them answer throughout. The egress guard does the same, since the kit
+restarts it whenever a node's address changes, and two of its three replicas
+serve during each restart. Both count only the pods of one pod template in a
+zone, so a new pod may start beside an old one there. The Barman Cloud plugin
+keeps `Recreate`, since its own manifest says the CloudNativePG operator does
+not support a rolling update of the plugin yet.
 
-Each Deployment also gets a PodDisruptionBudget of the same name with
-`maxUnavailable: 1`. That budget limits how many of the Deployment's pods an
-eviction may take at once, so a node drain, which evicts every pod from a node
-before the node is replaced or upgraded, evicts one replica at a time. For one
+Each Deployment also gets a PodDisruptionBudget of the same name. That budget
+limits how many of the Deployment's pods may be away before Kubernetes refuses
+to evict another, which is what a node drain does to every pod on a node before
+the node is replaced or upgraded. Its `maxUnavailable` is one below the
+replicas, so 1 over two zones and 2 over three, and a drain always leaves one
+replica serving. Kyverno's admission controller keeps 1 over two zones. For one
 zone, the spread leaves each manifest as the kit ships it, with one replica
 and no budget. The zone rule would leave a second replica Pending, the state
 of a pod the scheduler cannot place. On a cluster whose runners isolate their
 jobs, the kit runs the CloudNativePG operator on the control-plane nodes
 alone, since the operator may read every namespace's Secrets. That placement
 still gives the operator the `strategy` above on one zone, which stops its old
-pod before it starts the new one. An old pod left on a worker from an earlier
-spread carries the required zone rule. The scheduler holds that rule against
-each new pod its label selector matches, so the new pod stays off a
-control-plane node in the old pod's zone, though it carries no such rule
+pod before it starts the new one. An old pod left on a worker by an earlier
+kit release may carry a required zone anti-affinity. The scheduler holds that
+rule against each new pod its label selector matches, so the new pod stays off
+a control-plane node in the old pod's zone, though it carries no such rule
 itself. Stopping the old pod first lifts the rule, and the new pod then
 starts.
 [The runner services guide](docs/runner-services.md#where-the-readers-of-every-secret-run)
 works through an example.
 
+Over three zones, `components/redis.go` also puts three Redis servers and three
+proxies in place of Argo CD's one Redis. Each set carries the same zone rule and
+a budget whose `maxUnavailable` is 2. Harbor's three Redis servers carry a
+budget of 1, so a drain always leaves the two Sentinels that can agree on a new
+writer.
+
 The spread refuses a set that lacks a manifest it must spread, or a manifest
 that lacks one of its Deployments. A renamed one therefore fails the release
-in place of shipping one replica. cert-manager, trust-manager, External Secrets
-and the plugin come only with a cluster that hosts the platform, so a set that
-serves neither cert-manager nor trust-manager passes without them.
+in place of shipping one replica. cert-manager, trust-manager, External
+Secrets, the plugin and the egress guard come only with a cluster that hosts
+the platform, so a set that serves neither cert-manager nor trust-manager
+passes without them.
 
-While one of two zones is down, the second of two replicas cannot start again,
-since the zone rule keeps it out of the zone that is left. The budget then
-counts that replica as the one it allows, and refuses to evict the replica
-that is left. A drain of that replica's node waits, as
+### How a stopping pod takes its last requests
+
+Kubernetes takes a stopping pod out of its Service and tells it to stop at the
+same moment. The gateway and the mesh learn of it a little later, so they may
+still send it a request. A pod that has stopped listening by then fails that
+request.
+
+`components.ServingWhileStopping` therefore has each pod wait 10 seconds before
+it is told to stop, and the pod serves on meanwhile. The wait is the `sleep`
+action of a container's `preStop` hook, which Kubernetes runs itself, so an
+image needs no shell for it. The wait counts toward
+`terminationGracePeriodSeconds`, the time a pod gets to stop. The release
+raises that by the same 10 seconds, so the pod keeps all the time its maker
+gave it.
+
+The rule covers each Deployment and StatefulSet of a release whose pods a
+Service in the same manifest selects. These parts need none of it:
+
+- OpenBao has a `preStop` hook of its own, which waits 5 seconds. The release
+  leaves a pod with such a hook as it is.
+- CoreDNS waits by itself, as
+  [its own chapter](#how-coredns-keeps-a-replica-in-each-location) says.
+- A part no Service selects, such as Cilium's operator, takes no request this
+  way.
+- Traefik runs as a DaemonSet, which the rule leaves out.
+
+### What happens while a zone is down
+
+A replica whose zone is lost waits as Pending, since every zone that is left
+already holds one. It starts again in its own zone by itself once a node there
+answers. When only one of a zone's nodes is lost, the replica starts on another
+node of the same zone. No two replicas share a zone in the meantime, so nothing
+has to move when the zone returns. Kyverno's admission controller over two zones
+is the exception, since it runs three replicas there. Argo CD shows the
+component as Progressing until the zone returns.
+
+Over three zones, two replicas carry on, and the cluster can still be worked
+on. A rollout replaces the two one after another. A drain of a node in a second
+zone goes through and leaves one replica serving. The Barman Cloud plugin
+cannot roll out in that state. Kubernetes starts none of its new replicas until
+every old one has ended, and the old one on the lost node cannot report that it
+has. A new version of the plugin therefore waits until that node returns or
+its Node object is deleted.
+
+Over two zones, one replica carries on. The budget allows one replica to be
+away, and the one that cannot start already is, so it refuses to evict the
+replica that is left. A drain of that replica's node waits, as
 [the drain's own section](#how-the-drain-waits-on-a-disruption-budget)
 describes, and a Cloud worker's replacement gives up after about an hour. It
 then refuses with the class `worker-drain-failed` and keeps the old server.
 The replica that is left keeps running until the zone
-returns. With three zones, the lost replica starts again in the third one.
+returns.
 
 A pool that scales itself can reach the same state with no zone down. The
 release assumes its steady members stand evenly over the pool's locations, and
-does not read where they are. If one of two locations is sold out when the pool
-starts and both members land in the other, every second replica waits as
-Pending until a worker stands in the second location.
+does not read where they are. If one of the locations is sold out when the pool
+starts and its member lands in another, the replica of that location waits as
+Pending until a worker stands there. Over three zones an Update
+[goes on meanwhile](#when-the-gate-passes-a-waiting-instance). Over two zones
+its node upgrade waits, since the next node may run the only replica that
+serves.
 
 The spread reaches a cluster through its release alone. The
 [gateways](#how-the-gateways-are-kept) are one server in each location that
 gives the nodes their images and manifests. They hold the manifests without
 the spread, so a cluster's zones never change a gateway. A cluster whose Cloud
-pool gains a worker in a second zone takes the spread at its next release.
+pool gains a worker in another zone takes the new count at its next release.
 
-When the plugin rolls, both of its replicas stop before the new ones start,
+When the plugin rolls, all of its replicas stop before the new ones start,
 so for the time a pod takes to start the operator finds no plugin. A
 CloudNativePG Cluster, the Kubernetes object that describes one Postgres
 database, that names the plugin for its backups then fails its reconcile and
 is retried.
 
-`TestControllersAcrossZones_RunsCopiesInDistinctZonesUnderADisruptionBudgetOfOneAndLeavesOneZoneAsBuilt`
+`TestControllersAcrossZones_RunsOneCopyInEachZoneUpToThreeUnderABudgetThatKeepsOneServingAndLeavesOneZoneAsBuilt`
 in `components/components_test.go` checks each field above for two and three
 zones, and the unchanged set for one.
 `TestControllersAcrossZones_RefusesASetThatLacksAControllerItMustSpread` and
 `TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt` check
 the refusals.
 `TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn` and
-`TestRelease_CountsNoZoneForACloudWorkerThatIsOff` in
+`TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff` in
 `controlplane/release_test.go` check which nodes count.
-`TestAPIServer_EachControllerTheReleaseSpreadsServesThroughALostZoneAndItsLostCopyStartsAgainWhereAnotherZoneIsFree`
+`TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsWrittenAndLeavesTheAutoscalerItsToken`
+in `operator/robotcluster/dedicatedworker_test.go` checks when a dedicated
+server does.
+`TestAPIServer_EachControllerTheReleaseSpreadsRunsOneInstanceInEachOfThreeZonesAndRollsOutDrainsAndReturnsHomeAroundALostZone`
 in `apiserver_istiod_test.go` at the root applies the spread Deployments to a real
-Kubernetes scheduler and controller manager, and takes a zone away.
+Kubernetes scheduler and controller manager. It takes a zone away, rolls each
+Deployment out, drains a node in a second zone and brings the lost one back.
+Beside it,
+`TestAPIServer_EachControllerOfAClusterThatShrinksToOneZoneRollsOutBesideTheInstanceThatHeldTheZone`
+and `TestAPIServer_TheInstanceOfALostNodeStartsOnAnotherNodeOfItsZone` check
+the last zone left and a lost node whose zone has another.
+`TestRelease_TheThirdInstanceOfAnyPartWaitsForItsZoneWhileThatZoneIsLost`
+in `controlplane/release_test.go` finds every part of a release that runs three
+instances and checks that its third waits for its zone. The tests in
+`apiserver_harbor_test.go` show the scheduler doing so for Harbor's parts, its
+database and CoreDNS.
 
 ## How AWS comes to trust a cluster's tokens
 
@@ -3555,30 +3831,35 @@ ambient mode, and `mitstack-require-mesh` refuses a pod that claims one.
 
 ztunnel asks istiod for each new pod's workload identity, so a new pod on any
 node waits while no copy of istiod runs. `Plane.Release` therefore runs istiod
-as two copies when two nodes or more may take it, one copy to a node. It counts
-those nodes with the same function that counts the controllers' zones,
-`podNodes` in `controlplane/release.go`, which also counts each Robot worker
-the plane names in `WorkerAddresses`. `Set.IstiodAcrossNodes` in
-`components/istiod.go` then changes the istiod Deployment:
+as one copy in each zone its nodes span, up to three, and as two copies on two
+nodes of one zone. It counts those nodes and their zones with the same function
+that counts them for the controllers, `podNodes` in `controlplane/release.go`,
+which also counts each Robot worker the plane names in `WorkerAddresses`.
+`Set.IstiodAcrossNodes` in `components/istiod.go` then changes the istiod
+Deployment:
 
 | Nodes istiod may take | Copies | Disruption budget | Rollout |
 |---|---|---|---|
 | One | One | None | The chart's own |
-| Two or more | Two, spread one to a node by the values file's `topologySpreadConstraints` | One copy may be evicted at a time | One copy is replaced at a time and no new copy starts beside an old one, so each node needs room for one copy alone |
+| Two or more in one zone, or in zones the plane does not name | Two, spread one to a node by the values file's `topologySpreadConstraints` | One copy may be evicted at a time | One copy is replaced at a time and no new copy starts beside an old one, so each node needs room for one copy alone |
+| Nodes in two zones | Two, one per zone, by the rule [the controllers follow](#what-the-spread-changes-in-a-deployment) | One copy may be evicted at a time | As above |
+| Nodes in three zones or more | Three in total, one per zone, by the same rule | Two copies may be away at a time, so one always serves | Up to two copies are replaced at a time |
 
 A cluster where one node may take istiod keeps a single copy, so a new pod
 still waits while that node is gone. It has no budget, because a budget there
 would leave its one copy no way to move and hold every drain of that node for
 good.
 
-Each copy asks for 500m of CPU and 2048Mi of memory, so on a cluster with two
-such nodes each must have that room free for its copy. The spread counts a
-node tainted against apps or tainted as unreachable as no place, so the copy
-from a lost node starts beside the other only when no third node may take it.
+Each copy asks for 500m of CPU and 2048Mi of memory, so each zone must have a
+node with that room free for its copy. Over two zones or more, the copy of a
+lost zone [waits until the zone returns](#what-happens-while-a-zone-is-down).
+Within one zone, the spread counts a node tainted against apps or tainted as
+unreachable as no place. The copy from a lost node there starts beside the
+other only when no third node may take it.
 
 The count comes from the plane's servers when the release renders, not from
-each node's state at the moment a drain runs. A drain of one node while the
-other is down therefore waits on the budget, and the drain Job ends on the
+each node's state at the moment a drain runs. Where two copies run, a drain of
+one node while the other is down therefore waits on the budget, and the drain Job ends on the
 line `drain: pod istio-system/istiod-... waits on a disruption budget in
 namespace istio-system: ...`. A change to the count reaches the cluster with
 the next subscribe, which renders the release again and commits it, as
@@ -3613,8 +3894,8 @@ PeerAuthentication with a port-level exception lets that port alone take a
 call without an identity, and the Cilium policies still decide who reaches it.
 
 No metrics port has such an exception. Metrics ports are read by the telemetry
-Collector's cluster copy, the one copy of the Collector that serves the whole
-cluster. It runs in the mesh and makes
+Collector's cluster copy, which runs on every node and reads the pods of that
+node. It runs in the mesh and makes
 [each scrape](#what-the-cluster-copy-scrapes) under its own identity.
 
 | PeerAuthentication | Port that takes a call without an identity | Who calls it |
@@ -3659,7 +3940,8 @@ under Kyverno's label, mesh and strict mutual TLS policies and
 privileged pod policies judge it like any app. The registry policy admits its
 busybox image because it names that exact reference.
 The target answers
-`mitstack-mesh-probe answered` on port 8080. It runs the busybox image the
+`mitstack-mesh-probe answered` on port 8080. The release runs one target in
+each zone, up to three, so the reading survives a lost one. It runs the busybox image the
 local path provisioner already runs, by the same digest, so it adds no image to
 the gateway's mirror, the registry every node pulls from. Each node fetches the
 target's manifest from the gateway, as it fetches Istio's charts, because the
@@ -3761,7 +4043,7 @@ change `report/scripts/report.sh`.
 | `systemVolumes` | How each node's `STATE` and `EPHEMERAL` volumes are encrypted | `talosctl get volumestatus` |
 | `argocd` | Each Application's health, sync, `revision`, the `operation` of its last sync and its applied objects, each object with Argo CD's health of it. The report names the applied objects by `resourcesDigest` and sends them apart, as [the section on the applied objects](#how-each-applications-applied-objects-reach-the-platform) describes, and the platform joins them back for a reader. [The section on the revision](#how-the-report-names-the-revision-each-application-was-compared-against) and [the section on object health](#how-the-report-shows-each-objects-health-and-each-containers-state) describe the rest. The member also holds, under `routes`, the answer each of 17 routes gives a caller with no session, and the `argocd` namespace's Services and Ingresses. The settings route's entry also says [whether any account can sign in with a password](#how-the-report-shows-whether-a-password-signs-in-to-argo-cd) | The Applications, `ARGOCD_URL` and the Ingress read |
 | `kubernetes.argocdPods` | Each pod in `argocd` with its containers' images | The pod read |
-| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
+| `pods` | Every pod's namespace, name, node or `null`, phase, `ownerKind`, the kind of its controller or `null`, `ready`, whether it reads Ready, for a pod of a ReplicaSet alone, which is how a Deployment runs its pods, `terminating`, which is `true` on such a pod once Kubernetes has asked it to stop and is left out before, `unschedulable`, whether the scheduler found no node to take it, `startedAt`, its `status.startTime` or `null`, `meshRedirection`, its `ambient.istio.io/redirection` annotation, which Istio's node agent `istio-cni` sets once it sends the pod's traffic through the mesh, or `null`, and `containers`, each init and app container with its state and reason. Each container of a pod of the DaemonSets `traefik/traefik`, `istio-system/istio-cni-node` and `istio-system/ztunnel` also gives its `restartCount` and `startedAt`, the time its newest run started, from `state.running.startedAt` or `state.terminated.startedAt`, or `null` while it waits. Compared with the same fields of the Traefik pod on the same node, these tell whether that node's mesh agents, `istio-cni` and `ztunnel`, started before its Traefik. An unschedulable pod also gives its `placement`: its `nodeSelector`, the `nodeSelectorTerms` of its required node affinity and its `tolerations`, each `null` when it sets none. A node can carry taints, marks that keep off every pod not accepting them, and a pod's `tolerations` name the taints it accepts. An unschedulable pod also gives its `schedulingMessage`, the scheduler's own explanation of why no node fits the pod, taken from its `PodScheduled` condition and cut to 256 characters, or `null` when that condition carries none. An unschedulable pod gives its `requests` too: each init container with its `restartPolicy` or `null`, and each app container, each with the `cpu` and `memory` its `resources.requests` name. The newest failed pod of each Job the kit renders also gives each container that exited non-zero its `message`, as [the section on a failed kit Job](#how-the-report-carries-the-reason-a-kit-job-failed) describes. Each container of a runner pod that exited non-zero, now or in its previous run, gives its `lastFailure`, as [the section on a runner pod](#how-the-report-carries-why-a-runner-pods-container-failed) describes | `kubectl get pods -A`, and the Jobs of the workload read |
 | `ingressAnswers` | One entry for each pair of a node that runs a pod of the DaemonSet `traefik/traefik` and a host the Ingresses name, sorted by node and then host. Each entry has its `node`, the node's `InternalIP` as `address`, the `host`, and the node's Traefik pod as `pod`, its `name` and `address`. A running pod is chosen before any other on the same node. `nodePort` is the answer to `https://<host>:30081/` at the node's address, 30081 being the NodePort the ingress load balancer sends HTTPS to. `podAddress` is the answer to `https://<host>:<port>/` at the pod's address, where the port is the one the pod's container names `websecure`, Traefik's HTTPS port. Each call starts with the PROXY header, the line naming the original caller that the load balancer sends before the TLS handshake, and ends within 5 seconds. Since each call goes to one address, each answer comes from the one Traefik at that address. Each answer holds either `status`, the HTTP status, or `error`, curl's `exitStatus` and its `message` cut to 256 characters. When the report makes no call, `error` has `exitStatus` `null` and a `message` naming why: the node has no InternalIP, the pod has no address, the pod names no `websecure` port, or the report ran out of time for the calls. A host that is not a plain DNS name, such as a wildcard, gets no entry. The member is `null` when the pods or Ingresses could not be read, which the `pods` and `ingresses` members then show. It is also `null` when the report could not write down the answer of some call, which a line of the report pod's log names | `kubectl get pods -A`, `kubectl get ingresses -A`, `kubectl get nodes`, and one curl call for each answer |
 | `nodeMesh` | One entry for each node, with the pods its mesh proxy holds, each running pod it does not hold, and the log lines of each mesh container on the node, as [the section on the mesh's pods](#how-the-report-shows-which-pods-each-nodes-mesh-holds) sets out. The member is `null` when the pods could not be read, or when the report could not write down a log read, which a line of the report pod's log names | `kubectl get pods -A`, and `kubectl get --raw` of each container's log in `istio-system`, which the Role `mitstack-node-report-mesh-logs` allows with `get` on `pods/log` alone |
 | `images` | Each image reference a pod or the pod template of a Deployment, StatefulSet, DaemonSet, Job or CronJob names, once, as `image` with the `digest` it names or that a pod's status reports it runs by, and otherwise `null`. A failed read leaves `{exitStatus, stderr}` with `read` naming `pods` or `workloads`, in place of a partial list | The pod read and `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
@@ -4656,7 +4938,7 @@ by digest, which every gateway mirrors, in two copies:
 | Copy | How it runs | What it reads |
 |---|---|---|
 | `mitstack-telemetry-node` | A DaemonSet on every node, the control plane included | Each container's log under `/var/log/pods`, except the Collector's own. The lines of each Talos service, such as etcd, machined, the kubelet, apid, containerd and trustd, and the kernel's, from the files Talos keeps in `/var/log`. The node, pod, container and volume metrics of its node's kubelet, and what [the pods on its node push](#how-an-app-on-the-cluster-pushes-its-own-telemetry) |
-| `mitstack-telemetry-cluster` | A Deployment of one replica on a control-plane node, since a second would send each event twice. It runs in the namespace `mitstack-telemetry`, and the node copy in `kube-system` | The API server's events, the cluster's metrics, among them each node's `Ready` condition, and what it [scrapes from Argo CD, OpenBao, the egress guard and the databases](#what-the-cluster-copy-scrapes) |
+| `mitstack-telemetry-cluster` | A DaemonSet on every node, the control plane included. It runs in the namespace `mitstack-telemetry`, and the node copy in `kube-system` | What it [scrapes from the pods of Argo CD, OpenBao, the egress guard and the databases on its node](#what-the-cluster-copy-scrapes). One instance at a time also reads the API server's events and the cluster's metrics, among them each node's `Ready` condition |
 
 Neither copy joins the node's own network, since a pod there would reach what
 listens on the node's loopback, and the kit's settings scan refuses such a pod.
@@ -4908,10 +5190,36 @@ another authority signed. The kit's tests do not show that the report pod
 reaches port 10250 on a real cluster, nor that the service-account authority
 is the one in that file on every Talos release.
 
+### Which instance of the cluster copy reads the events
+
+Every instance of the cluster copy would read the same events and the same
+state of the cluster, so only one at a time does. The Collector's extension
+`k8s_leader_elector` picks it, through the Lease `mitstack-telemetry-cluster` in
+the namespace `mitstack-telemetry`. The receivers `k8s_objects`, for the events,
+and `k8s_cluster`, for the metrics, start in the instance that holds the Lease.
+The others wait and still scrape their own nodes.
+
+When that instance is lost, another takes the Lease over once 15 seconds have
+passed without a renewal, on its next try. **The events of that time, up to
+about 20 seconds, are then lost.** The new reader starts its watch at the moment
+it takes over, and the cluster copy keeps no position on disk. No event arrives
+twice after a loss.
+While a release replaces the instances one after another, an event may arrive
+twice. The cluster's metrics come once a minute, so a takeover leaves at most
+one reading out.
+
+The project marks the
+[extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/extension/k8sleaderelector)
+as an early version, for which it promises no stable settings. The kit pins
+the Collector by digest, so a change there reaches a cluster only with a kit
+release.
+
 ### What the cluster copy scrapes
 
 The cluster copy also scrapes Prometheus endpoints, which means it reads
-the measurements each serves over HTTP. A series is
+the measurements each serves over HTTP. Each instance scrapes only the pods on
+its own node, which it finds through the API server, so every pod is read once.
+When a node is lost, only the pods on that node go unread. A series is
 one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
@@ -4924,19 +5232,22 @@ judges every job's series by name:
 
 | Scrape job | Where it reads | What an alert rule reads from it |
 |---|---|---|
-| `argocd` | `argocd-application-controller-metrics.argocd.svc:8082`, the Service Argo CD's chart renders for its application controller | `argocd_app_info`, one series per Application, with its `name`, `namespace`, `dest_namespace`, `sync_status` and `health_status` |
+| `argocd` | The container port named `metrics`, 8082, on the pod of Argo CD's application controller | `argocd_app_info`, one series per Application, with its `name`, `namespace`, `dest_namespace`, `sync_status` and `health_status` |
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
-| `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress`. The Collector finds each pod through the API server, since the two replicas share no stable name and a Service would answer from one of them at a time | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
-| `cloudnative-pg` | The container port named `metrics`, 9187, on each CloudNativePG instance, meaning each pod labelled `cnpg.io/podRole=instance`. The Collector finds each pod in every namespace through the API server, and [reads those in a database slice](#when-a-database-was-last-backed-up) | [The four backup times](#when-a-database-was-last-backed-up) of each database server, with the server's name as `cnpg_cluster` |
+| `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress` | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
+| `cloudnative-pg` | The container port named `metrics`, 9187, on each CloudNativePG instance, meaning each pod labelled `cnpg.io/podRole=instance`. The Collector finds these pods in every namespace, and [reads those in a database slice](#when-a-database-was-last-backed-up) | [The four backup times](#when-a-database-was-last-backed-up) of each database server, with the server's name as `cnpg_cluster` |
 
 Each of those filters judges only the series a target serves. On every
 scrape the Collector adds `up`, 1 when it read the target and 0 when it could
 not, and four series whose names start with `scrape_`, which time the scrape
 and count its samples. `up` is one of the kept names
 [the next section](#which-metrics-leave-the-cluster) describes, and none of
-the four is. So a target the Collector cannot reach reads `up` at 0 rather
-than going quiet, and the `openbao` scrape job's `up` names the member as
-`k8s_pod_name`.
+the four is. So a pod that runs and does not answer reads `up` at 0 rather than
+going quiet, and the `openbao` scrape job's `up` names the member as
+`k8s_pod_name`. A pod on a lost node, or one that waits for a node, sends no
+`up` at all, since no instance of the cluster copy looks for it.
+[The rules on a missing part](#which-rules-tell-of-a-part-that-runs-nowhere)
+read the cluster's own counts for that case.
 
 Each scraped data point carries `mitstack.subscription.id` like every other
 metric, so a rule can group by it. Each OpenBao member serves its metrics on a
@@ -4989,8 +5300,8 @@ at the repository root under the build tags `apiserver` and `collector`,
 starts OpenBao on its rendered configuration and sends the cluster copy's
 request without a token: the sealed member answers with `vault_core_unsealed`
 at 0, and answers any other path on 9101 with 404. It also runs the cluster
-copy where no target answers, and the backend receives `up` at 0 for Argo CD
-and for each member.
+copy beside pods of its own node that do not answer, and the backend receives
+`up` at 0 for Argo CD and for the member there.
 
 ### When a database was last backed up
 
@@ -5037,8 +5348,9 @@ cluster bound to a Cockpit, meaning a cluster whose block is connected to a
 Scaleway Cockpit. Scaleway Cockpit is the hosted backend that stores and shows
 the cluster's metrics and logs. A node copy of the Collector runs on each node
 and reads that node's kubelet, the agent that runs the node's pods. The cluster
-copy runs once and reads the cluster's state and its scrape targets, the pods
-that serve their metrics on a web page.
+copy runs on each node too and reads its scrape targets there, the pods that
+serve their metrics on a web page. One instance of it at a time also reads the
+cluster's state.
 
 The Cockpit bills every sample it stores, so the node and cluster copies send
 only the metrics someone reads, once a minute. A sample is one value of one
@@ -5066,18 +5378,17 @@ three kinds of name:
 1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
    the Grafana dashboards in `components/telemetry/dashboards/` that the kit
    keeps for every cluster. A metric rule is one of the alert rules in
-   `components/telemetry/rules/metrics/`. Together they query 20 names, and
-   you can check all 20 in `telemetryReadMetrics` in `components/telemetry.go`.
+   `components/telemetry/rules/metrics/`. Together they query 22 names, and
+   you can check all 22 in `telemetryReadMetrics` in `components/telemetry.go`.
    They include `up` and `egress_guard_refused_tunnels_total`, the count of
    tunnels the egress guard refused. The egress guard is block-kit's proxy and
    the one way out of a namespace that runs a block's own code, as
    [How a copy reaches the outside through the egress guard](#how-a-copy-reaches-the-outside-through-the-egress-guard)
    explains.
-2. Seven names that no dashboard or rule reads yet, which you need when you
+2. Five names that no dashboard or rule reads yet, which you need when you
    trace why a pod, a node or a Job broke: `k8s_container_ready`,
    `k8s_node_memory_available`, `container_memory_working_set`,
-   `k8s_container_memory_limit`, `k8s_job_failed_pods`,
-   `k8s_daemonset_ready_nodes` and `k8s_daemonset_desired_scheduled_nodes`.
+   `k8s_container_memory_limit` and `k8s_job_failed_pods`.
 3. [The four backup times](#when-a-database-was-last-backed-up) of each
    database, which a builder's own backup alert reads.
 
@@ -5117,6 +5428,9 @@ count each time a process touched memory the kernel had to fetch.
 | `TestTelemetryCollector_NoCopyJoinsTheNodesNetworkOrListensPastThePodNetworkAndNoExporterSkipsItsTLSCheck` | No copy sets `hostNetwork` or a host port, no object routes outside traffic in, and each exporter sends over https |
 | `TestCollector_TheNodeCopyShipsTheLastHoursLinesOfEachTalosServiceAndTheKernelUnderTheirNodeServiceTimeAndLevelMasked` | The pinned Collector, run on files in each format Talos's services write, sends each line whole and masked with its node, service, time and level, and leaves out the lines over an hour old |
 | `TestCollector_TheNodeCopyFollowsATalosLogThroughItsRotationLosingAndRepeatingNoLine` | The pinned Collector sends the lines written before and after Talos renames a full file, each once |
+| `TestTelemetryCollector_TheClusterCopyRunsOnEveryNodeSoALostLocationTakesNoOtherNodesScrapesAway` | The cluster copy runs on every node, whatever taint the node carries |
+| `TestTelemetryCollector_OneClusterCopyAtATimeReadsTheEventsAndTheClustersMetricsUnderALeaseOfItsOwn` | Both cluster-wide receivers wait for the Lease `mitstack-telemetry-cluster`, and the account may change that Lease alone |
+| `TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemIsLost` | Two pinned Collectors run against a local Kubernetes API server. Once the one that reads the events is gone, the other reads them |
 | `TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse` | The rights of each copy's account, no more than its receivers use |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
@@ -5329,13 +5643,18 @@ Kubernetes starts no pod whose Secret lacks a key the pod names, so the
 Collector starts once the lease job's first run writes the token.
 
 Releases up to v0.260.0 run the cluster copy in `kube-system`. The upgrade to a
-release that runs it in `mitstack-telemetry` creates the new Deployment and
-deletes the old one in the same Argo CD sync. The new pod waits for the
-token until the lease job's next run, at most 15 minutes away. Its Deployment
-sets `progressDeadlineSeconds` to 1200, so Argo CD reads it as `Progressing`
-and not as `Degraded` while it waits. The cluster's events and metrics and the
-scraped series have a gap for that time, so an alert that fires on a missing
-series can fire once during that upgrade.
+release that runs it in `mitstack-telemetry` creates the new DaemonSet and
+deletes the old Deployment in the same Argo CD sync. The new pods wait for the
+token until the lease job's next run, at most 15 minutes away, and Argo CD reads
+the DaemonSet as `Progressing` while they wait. The cluster's events and metrics
+and the scraped series have a gap for that time, so an alert that fires on a
+missing series can fire once during that upgrade.
+
+A cluster on a release after v0.260.0 whose cluster copy is still a Deployment
+of one replica in `mitstack-telemetry` has no such wait when it is upgraded, since the
+token is already there. The upgrade creates the DaemonSet and deletes that
+Deployment, and both may send the same event or sample while the old pod still
+runs.
 
 A cluster with runner services leases its runner GitHub token the same
 way, through `cluster-tokens.sh runner-lease` every 30 minutes, as
@@ -5358,7 +5677,7 @@ into its ruler, the backend service that evaluates alert rules on a schedule.
 |---|---|
 | `components/telemetry/dashboards/answers.json` | The dashboard "Cluster answers": 46 panels that say what needs attention on each cluster and where to look next |
 | `components/telemetry/dashboards/cluster.json` | The dashboard "Clusters": the nodes, pods and claimed volumes of each cluster |
-| `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, and OpenBao |
+| `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, OpenBao, and the Collector's cluster copy |
 | `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
 | `components/telemetry/rules/metrics/egress-guard.yaml` | The group `mitstack-egress-guard`, evaluated every minute: the alert `EgressGuardRefusingTunnels`, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes |
 | `components/telemetry/rules/logs/answers.yaml` | The seven log rules of the same group |
@@ -5395,6 +5714,37 @@ than compare a query with a threshold:
   minutes. It also fires through `absent_over_time`, which returns a value
   when no matching line arrives at all, because a count over no lines returns
   nothing and so never fires. No live Loki ruler has run it yet.
+
+#### Which rules tell of a part that runs nowhere
+
+Each instance of the Collector's cluster copy
+[scrapes its own node alone](#what-the-cluster-copy-scrapes). A pod on a lost
+node, or one that waits for a node, therefore sends no `up` at 0, and a rule
+that reads `up` alone stays silent. Two rules in `rules/metrics/cluster.yaml`
+read how many pods run and how many should, which the holder of the Lease sends
+for the whole cluster:
+
+- `OpenBaoUnreachable` fires ten minutes after a member that runs stops
+  answering its scrape. It also fires once OpenBao has had fewer ready members
+  than it wants for about 20 minutes. Members that restart one after another in
+  a release, each within five minutes, do not raise it.
+- `ClusterWatchIncomplete` fires once the cluster copy has been missing on a
+  node for about 20 minutes. The other rules on a scraped series may miss what
+  runs on that node. For a lost node that is still listed it fires beside
+  `NodeSilent`.
+
+A gap of a few minutes in those counts, as when another instance takes the
+Lease over, neither silences nor restarts either rule. When the counts stop
+altogether, a third rule fires: `ClusterWatchSilent`, which tells that no
+instance has sent a metric about the whole cluster for ten minutes.
+
+Neither `OpenBaoUnreachable` nor `ClusterWatchIncomplete` sees an instance of
+the cluster copy that runs but hangs, since it has no health check. On a cluster whose burst nodes come and go so often that no
+reading in 20 minutes finds every instance ready, `ClusterWatchIncomplete` may
+fire without a fault. Prometheus's own checker, promtool, ran both rules on
+made-up series. No live ruler has run either yet.
+
+#### Which rule tells of a failed scheduled run
 
 `ScheduledRunFailed` tells you that a scheduled run failed, such as the
 nightly security scan reaching its time limit. The alert
@@ -5722,20 +6072,35 @@ other groups'.
    `controlplane.Locations` that the cluster's nodes run in. Each part's
    spread constraint lets the count of its copies in any two locations differ
    by one at most, so a cluster of three locations runs one copy in each, and a
-   cluster of one location runs all three copies there. A drain moves a node's
-   pods elsewhere before the node is stopped or replaced. A
+   cluster of one location runs all three copies there. The constraint of each
+   Deployment counts the copies of one version alone, so a rollout also ends
+   with one in each location. Over three locations,
+   `components.HarborAcrossZones` adds `minDomains: 3` to each part's
+   constraint, so the third copy waits for a lost location and starts again
+   there. Each Deployment then stops one copy before it starts the next, with
+   `maxSurge: 0` and `maxUnavailable: 1`, for which the chart offers no
+   setting. A rollout while a location is down therefore replaces the two copies
+   that serve and leaves only the third waiting. The scanner is no Deployment,
+   and its two old copies may serve on until the location returns. Kubernetes
+   and Argo CD report the rollout as unfinished until then. A
+   drain moves a node's pods elsewhere before the node is stopped or replaced. A
    PodDisruptionBudget for each part allows a drain to stop one copy at a time,
-   so each part keeps at least two copies running through it. Harbor also runs
-   a Redis cache beside the five parts, in one copy, which the chart allows no
-   more of.
+   so each part keeps at least two copies running through it. Beside the five
+   parts, Harbor runs a Redis of three servers, as
+   [the section on Redis](#how-argo-cds-and-harbors-redis-keep-running)
+   describes.
 2. Traefik serves it at the host, on a certificate cert-manager gets from
    Let's Encrypt.
-3. Its Postgres database is a CloudNativePG cluster of three instances.
+3. Its Postgres database is a CloudNativePG cluster of three instances, one in
+   each of three locations. An instance keeps its data on its node's own disk,
+   so one that lost its node comes back only as a new instance with a new
+   volume. That instance also waits for the lost location, since a volume made
+   elsewhere would hold it beside another instance for good.
 4. External Secrets generates each password and key Harbor reads inside the
    cluster, so the cluster repository holds none. The chart keeps two of the
    scanner's settings in a Secret of their own, `harbor-trivy`. Its key
-   `redisURL` holds the address of Harbor's Redis cache, which carries no
-   password, and its key `gitHubToken` is empty. The cluster repository
+   `redisURL` holds the addresses of the three Sentinels of Harbor's Redis,
+   which carry no password, and its key `gitHubToken` is empty. The cluster repository
    holds no Secret with data, so `harborScanner` in
    `components/harbor_scanner.go` drops that Secret and sets both settings as
    plain values in the scanner's environment.
@@ -7222,7 +7587,9 @@ describes the forwarder in full.
 
 `components/hosting/egress-guard.yaml` runs the guard in the namespace
 `mitstack-egress`. It runs two replicas spread over the nodes, so a copy keeps
-a way out when one node is lost. Neither replica runs on a burst member, a node
+a way out when one node is lost. The release of a cluster in two zones or more
+[runs one replica in each](#how-the-controllers-run-one-replica-in-each-zone),
+up to three, under a disruption budget. No replica runs on a burst member, a node
 the autoscaler adds and removes again once it idles, since its removal would
 take that way out with it. The file is the one place the guard's image is
 pinned, by a block-kit release tag and its digest. `EgressGuardImage` reads
@@ -7273,7 +7640,10 @@ A cluster that hosts no platform outputs no such address and runs no guard.
 
 The policy writer is the Deployment `mitstack-egress-policy` in
 `mitstack-node`. It runs `egress-report follow` on a control-plane node, as
-the node report's account. Each of its steps does three things in order:
+the node report's account. Over two locations of the control plane or more it
+runs one instance in each, up to three, of which
+[one at a time writes](#the-parts-of-which-one-instance-acts-at-a-time).
+Each of its steps does three things in order:
 
 1. It mints the guard's token for the reach route once half of the token's
    ten-minute lifetime has passed. The token names the guard's account and
@@ -7339,6 +7709,28 @@ allow.
 The writer may not read, list, watch or delete any of the guard's objects. The
 node report's own read of `copySubjects` uses the rights its ClusterRole
 already holds to list namespaces and service accounts.
+
+#### How long the guard's token lasts when the policy writer is lost
+
+The guard shows its token to the platform on every fetch of the reach set. The
+platform refuses a token from the second it expires, and a guard with no valid
+token refuses every call. A new token must therefore reach the guard before the
+last one ends, also when the location of the active writer is lost.
+
+An instance that takes over mints a new token in its first step. The table
+follows a token of 600 seconds through the worst moment to lose the active
+writer:
+
+| What happens | Seconds left |
+|---|---|
+| The writer starts a step one second before the token is due for renewal | 301 |
+| Its fetch of the reach set lasts as long as it may, 70 seconds, and then its node is lost | 231 |
+| Another instance takes the Lease over within a minute and mints a token | 171 |
+| The kubelet brings the new token into the guard's pods, within about 90 seconds | 81 |
+
+Tests hold the kit to the first three rows. The 90 seconds are the kubelet's
+sync period of one minute and up to half as much again. Nobody has measured
+them on a cluster, and calls to the Kubernetes API that hang would add to them.
 
 A cluster that hosts the platform always checks image signatures, and
 `HostingSigners` adds the guard's signer to its list once. That signer,
@@ -9404,8 +9796,10 @@ autoscaler, and `robotcluster.New` panics on a `Config` that does not. The
 plane's `Autoscaler` field carries the pool, and `controlplane.Plane.Release`
 adds the `cluster-autoscaler` component:
 
-1. The autoscaler's Deployment runs one replica on the control plane only,
-   with the Hetzner provider and these flags:
+1. The autoscaler's Deployment runs on the control plane only, as one replica in
+   each zone the control-plane nodes span, up to three.
+   [One of them acts at a time](#the-parts-of-which-one-instance-acts-at-a-time).
+   It runs with the Hetzner provider and these flags:
    - `--expander=priority` makes it grow, for a pod that waits for room,
      the highest ranked group whose workers could take that pod.
    - `--balance-similar-node-groups=true` makes it spread the servers it
@@ -11176,7 +11570,7 @@ API, which answers on the cluster's private network alone. Then run
 With `-every-location` the pool keeps one worker in each of the three
 locations. Together with `-autoscaler` it may grow to a fourth, which leaves
 the autoscaler room to order one server. Use `-every-location` for a change to
-where the cluster's controllers run, since [a release spreads them](#how-the-controllers-keep-a-replica-in-a-second-zone)
+where the cluster's controllers run, since [a release spreads them](#how-the-controllers-run-one-replica-in-each-zone)
 only once their workers stand in two locations or more.
 
 With `-gateway-egress-ports` the gateways forward the TCP ports you list
@@ -11987,10 +12381,10 @@ second Collector pod on the node's own network, called the host copy. Talos
 sends them there because the node's configuration sets `machine.logging`. The
 run knows both ways, so it can prove an upgrade from such a kit.
 
-One more Collector pod runs in the whole cluster, called the cluster copy. It
-alone ships the cluster's events, such as a pod that was scheduled, and the
+One more Collector pod runs on each node, called the cluster copy. One of them at
+a time ships the cluster's events, such as a pod that was scheduled, and the
 metrics of the cluster's own state, such as how many pods of a Deployment are
-available. The run calls the second kind cluster metrics. The copy also ships
+available. The run calls the second kind cluster metrics. Each copy also ships
 [what it scrapes](#what-the-cluster-copy-scrapes).
 
 The run looks for the host copy in what its own kit renders, and judges the
@@ -12001,10 +12395,10 @@ cluster by that. On either kit, each of these fails it:
   hash of its configuration;
 - a node sends no line of Talos's or no container line;
 - a node has sent no kubelet metric since the run started;
-- the cluster runs no ready cluster copy of this kit, told from an earlier
-  kit's in the same way;
-- the cluster copy has sent neither an event nor a cluster metric since both it
-  and the run started;
+- a node runs no ready cluster copy of this kit, told from an earlier kit's in
+  the same way;
+- the cluster copies have sent neither an event nor a cluster metric since the
+  run started and the last of them became ready;
 - the run asks a node for its `machine.logging` and gets no answer.
 
 On a kit without the host copy, each of these fails it too:

@@ -31,10 +31,12 @@ func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedBy
 	}
 	goDirective := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, goDirective, "go.mod names the oldest Go a block importing the kit may build with")
-	program, err := os.ReadFile("cmd/egress-report/go.mod")
-	require.NoError(t, err)
-	assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
-		"egress-report's module asks for the root's Go, so the stage builds it with no toolchain download")
+	for _, command := range []string{"egress-report", "run-with-lease"} {
+		program, err := os.ReadFile("cmd/" + command + "/go.mod")
+		require.NoError(t, err)
+		assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
+			"%s's module asks for the root's Go, so the stage builds it with no toolchain download", command)
+	}
 }
 
 // The settings scan refuses an image that runs as root unless its Dockerfile names the user, even when its base names one.
@@ -83,6 +85,24 @@ func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceB
 	assert.NotContains(t, string(root), "github.com/mitstack-eu/block-kit", "the kit's root module takes nothing of block-kit")
 }
 
+// Other images run run-with-lease too, so it must need no library of the image it was built in.
+func TestToolsDockerfile_BuildsRunWithLeaseStaticallyFromItsOwnModuleAndInstallsItOnThePath(t *testing.T) {
+	dockerfile, err := os.ReadFile("tools/Dockerfile")
+	require.NoError(t, err)
+	root, err := os.ReadFile("go.mod")
+	require.NoError(t, err)
+
+	for _, line := range []string{
+		`COPY cmd/run-with-lease/go\.mod cmd/run-with-lease/go\.sum cmd/run-with-lease/`,
+		`RUN .*go mod download -C cmd/run-with-lease\b.*`,
+		`RUN CGO_ENABLED=0 .*go build -C cmd/run-with-lease .*-o /run-with-lease \.`,
+		`COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease`,
+	} {
+		assert.Regexp(t, `(?m)^`+line+`$`, string(dockerfile))
+	}
+	assert.NotContains(t, string(root), "k8s.io/client-go", "the kit's root module takes no client-go")
+}
+
 func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPackagesEachBinaryOfTheGoStageImports(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
@@ -114,7 +134,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 6, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper and egress-report")
+	assert.Equal(t, 7, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, egress-report and run-with-lease")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

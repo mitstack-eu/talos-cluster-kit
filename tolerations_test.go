@@ -252,7 +252,7 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 
 	assert.Contains(t, selecting, "report: CronJob mitstack-node-report.spec.jobTemplate.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "etcd remove-member: Job mitstack-etcd-remove-shop-node-nbg1.spec.template.spec", "the pods that select control-plane nodes")
-	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
+	assert.Contains(t, selecting, "runners/gha-runner-scale-set-controller: Deployment arc-gha-rs-controller.spec.template.spec", "the pods that select control-plane nodes")
 }
 
 // neededBeforeTheFirstWorker are the workloads that lead to the first worker of a cluster whose autoscaler alone orders
@@ -322,7 +322,7 @@ func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneO
 					}
 				}
 			}
-			assert.Equal(t, 8, checked, "istiod and Argo CD's seven workloads")
+			assert.Equal(t, 9, checked, "istiod, Argo CD's seven workloads and the empty StatefulSet beside its application controller")
 		})
 	}
 }
@@ -390,5 +390,5 @@ func TestManifests_ALongRunningPodThatSelectsControlPlaneNodesWaitsForTheCordonT
 			"%s tolerates %s:NoSchedule, so the pod a drain evicts may be placed back on the node it empties, which Talos then reboots", where, cordonTaint)
 	}
 
-	assert.Contains(t, longRunning, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the long-running pods that select control-plane nodes")
+	assert.Contains(t, longRunning, "runners/gha-runner-scale-set-controller: Deployment arc-gha-rs-controller.spec.template.spec", "the long-running pods that select control-plane nodes")
 }

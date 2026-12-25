@@ -226,7 +226,7 @@ func checkEvery(t *testing.T, e *robotclustertest.Env, checkID string) (map[stri
 func settledOnDedicatedServer(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := onDedicatedServer(t)
-	settledPresent(e)
+	e.SettlePresent()
 	return e
 }
 

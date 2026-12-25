@@ -65,6 +65,9 @@ type Plane struct {
 	// WorkerAddresses are the private addresses of the workers outside Hetzner Cloud, each inside a vSwitch subnet of
 	// the network.
 	WorkerAddresses []string
+	// WorkerLocations is the location each running worker of WorkerAddresses carries as its node's zone, by address; a
+	// worker it leaves out counts toward no zone the release spreads over.
+	WorkerLocations map[string]string
 	// AwaitsWorker tells the plane that a worker outside Hetzner Cloud waits on its install, so the cluster seals the
 	// Hetzner token its image server is ordered with, and on a plane whose apps run on workers Argo CD and istiod stay
 	// able to run on the control-plane nodes.

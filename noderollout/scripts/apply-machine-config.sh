@@ -10,7 +10,7 @@
 # the release renders it the same one, while its kubelet and its Talos are still judged.
 # Usage: RELEASE=<the release's digest> [WORKER_CONFIG=<worker configuration's name>] ZONE=<zone> \
 #        TALOS_VERSION=<vX.Y.Z> KUBERNETES_VERSION=<vX.Y.Z> INSTALLERS="<platform>=<image> ..." \
-#        NODE_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> VERIFY_KUBELETS=true|false \
+#        NODE_WAIT_SECONDS=<s> DRAIN_WAIT_SECONDS=<s> UPGRADE_WAIT_SECONDS=<s> VERIFY_KUBELETS=true|false \
 #        ISOLATE_JOBS=true|false HOLD_TAINT=<taint key> PROBE_IMAGE=<image> PROBE_NAMESPACE=<namespace> \
 #        API_NODES=<address>,... apply-machine-config.sh
 # It exists because a node keeps the configuration and the Talos it was installed with until something changes them,
@@ -28,8 +28,9 @@ mark=mitstack.dev/upgrading-talos
 # until Talos reboots the node.
 rollout_label=mitstack.dev/rollout
 zone_label=topology.kubernetes.io/zone
-# The Job's deadline is reckoned from these waits, so the Job gives both.
+# The Job's deadline is reckoned from these waits, so the Job gives each.
 node_wait=${NODE_WAIT_SECONDS:?bounds each call to a node or the API server}
+drain_wait=${DRAIN_WAIT_SECONDS:?bounds each drain of a node, in which its pods finish the work they hold}
 upgrade_wait=${UPGRADE_WAIT_SECONDS:?bounds each wait for a node to come back from its Talos upgrade}
 render_flags=(--release "${RELEASE:?names the release each node takes}")
 case ${VERIFY_KUBELETS:?says whether the API server of each control-plane node verifies the serving certificate of each kubelet} in
@@ -330,7 +331,7 @@ drain() {
   local name=$1 held=$2 status
   admin_kubeconfig
   kubectl --kubeconfig "$work/admin.kubeconfig" drain "$name" --ignore-daemonsets --delete-emptydir-data --force \
-    --pod-selector="$rollout_label!=machine-config" --timeout="${node_wait}s" >/dev/null 2>"$work/call.err" ||
+    --pod-selector="$rollout_label!=machine-config" --timeout="${drain_wait}s" >/dev/null 2>"$work/call.err" ||
     { status=$?; restore "$name" "$held"; failed_call "$status" kubectl "draining $name" ", so its Talos stays as it is"; }
 }
 

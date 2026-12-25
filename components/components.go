@@ -49,6 +49,17 @@ type Manifest struct {
 	Hooks []byte
 	// LiveFields are the fields of Bytes that a writer in the cluster keeps once Argo CD has created their object.
 	LiveFields []LiveField
+	// Votes is whether the component's instances elect the one that writes, so none may stop while another is away.
+	Votes bool
+	// Spread is each Deployment and StatefulSet of Bytes the release runs as one instance in each zone of the nodes apps
+	// may use.
+	Spread []ZoneSpread
+}
+
+// ZoneSpread is a Deployment, or else a StatefulSet, that runs one instance in each of Zones, which are sorted.
+type ZoneSpread struct {
+	Namespace, Deployment, StatefulSet string
+	Zones                              []string
 }
 
 // LiveField is the field at JSONPointer of the object of Kind, in Group, named Name in Namespace.
@@ -180,7 +191,8 @@ func (m Manifest) Images() ([]Image, error) {
 
 func (s Set) Images() ([]Image, error) {
 	images := append(slices.Clone(s.TalosImages), collectorImage)
-	for _, m := range slices.Concat(s.Served, s.Inline) {
+	redis := Manifest{Name: argoCDRedis.name, Bytes: argoCDRedisServers}
+	for _, m := range append(slices.Concat(s.Served, s.Inline), redis) {
 		found, err := m.Images()
 		if err != nil {
 			return nil, err

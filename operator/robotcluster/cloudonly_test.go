@@ -42,16 +42,8 @@ func cloudOnly(e *robotclustertest.Env) {
 func settledCloudOnly(t *testing.T) *robotclustertest.Env {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
-	settledPresent(e)
+	e.SettlePresent()
 	return e
-}
-
-// settledPresent settles e, requires that its subscribe succeeds, and answers the observe, which must read Present.
-func settledPresent(e *robotclustertest.Env) contract.Observation {
-	e.T.Helper()
-	obs := settled(e)
-	assert.Equal(e.T, contract.Present, obs.State, obs.StatusDetail)
-	return obs
 }
 
 func noRobotLogin(e *robotclustertest.Env) { e.NoRobotLogin = true }
@@ -76,7 +68,7 @@ func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsW
 	steps := robotclustertest.CaptureSteps(t)
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	obs := settledPresent(e)
+	obs := e.SettlePresent()
 
 	assert.Contains(t, obs.StatusDetail, "its ingress load balancer in fsn1 the Cloud pool's workers", "the ingress load balancer's targets")
 	assert.NotContains(t, obs.StatusDetail, "10.0.1.2", "the ingress load balancer targets no Robot worker")
@@ -97,7 +89,7 @@ func TestCloudOnlyCluster_OfAnOperatorsOwnConfigSettlesOnTheFakesUnderItsBlockID
 		Block: "test-runner-cluster", Boundary: "test-boundary", DeclaredSize: 1, DedicatedServerOptional: true,
 	}))
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	for _, s := range e.ByRole(controlplane.RoleCloudWorker) {
 		assert.Equal(t, "test-runner-cluster", s.Labels[controlplane.KeyBlock], "pool worker %s's block label", s.Name)
@@ -114,7 +106,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 		ClusterType: runnerCluster,
 	}))
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	assert.Contains(t, e.Created, contract.CreatedResource{Name: runnerCluster, Type: runnerCluster, Identity: map[string]string{"subscriptionId": cloudOnlySub}},
 		"the cluster the subscribe reports")
@@ -145,7 +137,7 @@ func TestCloudOnlyCluster_BuildsAndIsRemovedOnAConnectionWithNoRobotLogin(t *tes
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	require.NoError(t, e.Delete(), "the unsubscribe, which must not refuse robot-left-in-place")
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left after the unsubscribe")
@@ -172,7 +164,7 @@ func TestCloudOnlyCluster_CreatesAPoolWorkerBackUpToTheMinimumOnceOneIsDeletedOu
 	require.Len(t, gone, 1)
 
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
-	settledPresent(e)
+	e.SettlePresent()
 
 	back := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, back, 1, "the pool's workers back at its minimum")
@@ -228,7 +220,7 @@ func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAg
 		return len(nodes) == 1 && nodes[0].ID != earlier.ID && len(e.ByRole(controlplane.RoleBuilder)) == 0
 	})
 	e.Unenrolled = false
-	settledPresent(e)
+	e.SettlePresent()
 
 	node := e.ByRole(controlplane.RoleNode)[0]
 	var images []string
@@ -310,7 +302,7 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 		"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1", "cloudPoolMin": "1", "cloudPoolMax": "1",
 	}), func(e *robotclustertest.Env) { e.Config.DedicatedServerOptional = true })
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
-	settledPresent(e)
+	e.SettlePresent()
 	e.Params[robotcluster.ParamRobotServer] = ""
 	requests := len(e.Robot.Requests())
 
@@ -330,7 +322,7 @@ func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsApplie
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	root, err := url.Parse(e.RootAddress())
 	require.NoError(t, err, "the root Application's address")
@@ -355,7 +347,7 @@ func TestCloudOnlyCluster_UpgradeMovesEveryComponentApplicationAtTheSSHAddressTo
 	}
 	before := len(e.GitHub.Landed(e.Repo()))
 
-	settledPresent(e)
+	e.SettlePresent()
 
 	var moves [][]string
 	for _, commit := range e.GitHub.Landed(e.Repo())[before:] {

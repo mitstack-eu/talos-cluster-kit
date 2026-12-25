@@ -11581,6 +11581,28 @@ When a count is not zero, the teardown fails and keeps
 delete the cluster. Read the error, fix what it names, and run the teardown
 again with the same label until every count reads zero.
 
+An account that may not delete repositories tears a run down with
+`-keep-github`:
+
+```bash
+(cd cmd/scratch-cluster && go run . -label "$label" -teardown -keep-github)
+```
+
+This deletes the same at Hetzner and Scaleway, and sends GitHub no delete at
+all. `GITHUB_SCRATCH_TOKEN` then needs only the scopes `repo`, `read:org` and
+`read:packages`, since the teardown still reads what stands at GitHub. Its last
+lines name the run's repository and each image version whose every tag is the
+run's, and say that a person has to delete them. GitHub's count is then not
+zero until somebody has. The teardown exits with status 0 once Hetzner and
+Scaleway read zero, and removes `~/.cache/scratch-cluster/<label>/`, which no
+later teardown or build needs. When anything stands at Hetzner or Scaleway, or
+a provider cannot be read, it exits with status 1 and keeps that directory.
+
+A new build with the same label may not finish while the repository left behind
+holds `openbao-init.asc`, the file with an earlier cluster's OpenBao root token
+and recovery key. The Job that sets OpenBao up starts no new store while that
+file stands. Delete the repository first, or give the build another label.
+
 ### How a scratch run measures the loss of a location
 
 A cluster with a node and a web entrance in each of the three locations should

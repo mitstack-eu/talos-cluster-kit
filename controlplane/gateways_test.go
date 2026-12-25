@@ -1750,8 +1750,12 @@ func TestPlane_JudgesNoGatewayFailedWhileHetznerDoesNotNameItsLastStartAndSaysSo
 		{"its actions cannot be read", "server error (server_error)", func(h *harness, _ controlplane.Server) {
 			h.cloud.FailPowerActions = errors.New("server error (server_error)")
 		}},
-		{"its list of actions no longer reaches back to the start", "Hetzner lists no start of it", func(h *harness, gw controlplane.Server) {
+		{"its list names no start, though it reaches back to the gateway's creation", "Hetzner lists no start of it", func(h *harness, gw controlplane.Server) {
 			h.cloud.ForgetPowerActions(gw.ID)
+		}},
+		{"its list names a stop last, though the gateway runs", "Hetzner lists no start of it", func(h *harness, gw controlplane.Server) {
+			h.cloud.StopServer(gw.ID)
+			h.cloud.Servers[gw.ID].Status = controlplane.ServerRunning
 		}},
 	} {
 		for _, plane := range planesInOneAndThreeLocations {
@@ -1774,6 +1778,27 @@ func TestPlane_JudgesNoGatewayFailedWhileHetznerDoesNotNameItsLastStartAndSaysSo
 				assert.Contains(t, h.unjudged(), tc.says, "the note")
 			})
 		}
+	}
+}
+
+func TestPlane_JudgesAGatewayThatStartedBeforeHetznersListOfActionsReachesBackToFailedOnTwoReadings(t *testing.T) {
+	for _, plane := range planesInOneAndThreeLocations {
+		t.Run(plane.name, func(t *testing.T) {
+			h := builtHarness(t, plane.option)
+			gw := h.gatewayIn(controlplane.GatewayLocation)
+			h.cloud.ForgetPowerActions(gw.ID)
+			h.failing = []string{controlplane.GatewayAddress}
+
+			causes := map[int]string{}
+			for _, days := range []int{89, 91} {
+				h.now = gw.Created.AddDate(0, 0, days)
+				h.unhealthy()
+				h.now = h.now.Add(reportEvery)
+				causes[days], _ = h.unhealthy()
+			}
+
+			assert.Equal(t, map[int]string{89: "", 91: controlplane.CauseGatewayOverdue}, causes, "the cause by the gateway's age in days")
+		})
 	}
 }
 

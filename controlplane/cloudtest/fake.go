@@ -69,9 +69,10 @@ type Fake struct {
 	// SoldOut holds the server types no location can order, and SoldOutIn the types each location cannot.
 	SoldOut   []string
 	SoldOutIn map[string][]string
-	// powerActions holds each server's power actions Hetzner finished, the newest last; FailPowerActions, when set, fails
-	// every read of them.
+	// powerActions holds each server's power actions Hetzner finished, the newest last, of which its list no longer holds
+	// the first forgottenActions; FailPowerActions, when set, fails every read of them.
 	powerActions     map[int64][]powerAction
+	forgottenActions map[int64]int
 	FailPowerActions error
 	// HoldNext, when set, keeps the next action of that command sent at a server of that role running past the caller's
 	// wait, as an action Hetzner takes longer over than a call's deadline, until FinishAction or FailAction ends it.
@@ -125,7 +126,7 @@ func New(now func() time.Time) *Fake {
 		Firewalls: map[int64]*controlplane.Firewall{}, LoadBalancers: map[int64]*controlplane.LoadBalancer{},
 		Snapshots: map[int64]*controlplane.Snapshot{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
-		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{},
+		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{}, forgottenActions: map[int64]int{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
 		EndAfterList: map[int64]bool{}, Unmeasured: map[int64]bool{},
 	}
@@ -619,7 +620,7 @@ func (f *Fake) LastPowerAction(_ context.Context, id int64) (string, time.Time, 
 	if f.FailPowerActions != nil {
 		return "", time.Time{}, f.FailPowerActions
 	}
-	actions := f.powerActions[id]
+	actions := f.powerActions[id][f.forgottenActions[id]:]
 	if len(actions) == 0 {
 		return "", time.Time{}, nil
 	}
@@ -647,11 +648,12 @@ func (f *Fake) ResetServer(id int64) {
 	f.powerActions[id] = append(f.powerActions[id], powerAction{"reset_server", f.now()})
 }
 
-// ForgetPowerActions stands in for Hetzner's list of a server's actions once it no longer reaches back to them.
+// ForgetPowerActions stands in for Hetzner's list of a server's actions once it no longer reaches back to the ones the
+// server has had, which RanAt still knows.
 func (f *Fake) ForgetPowerActions(id int64) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	delete(f.powerActions, id)
+	f.forgottenActions[id] = len(f.powerActions[id])
 }
 
 // StopServer stands in for a power-off from Hetzner's side, which Hetzner records as a stop_server action.

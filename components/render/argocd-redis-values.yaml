@@ -1,4 +1,4 @@
-# The Redis Argo CD uses on a cluster with workers in three zones, by the settings its own chart gives this one.
+# The Redis Argo CD uses on a cluster whose nodes that may run it lie in three zones, by the settings its own chart gives this one.
 auth: true
 existingSecret: argocd-redis
 redis:

@@ -982,12 +982,13 @@ func TestUpdateReadings_SayWhatEachRouteKeeperLoggedDuringTheUpdate(t *testing.T
 	}
 }
 
-func TestBeginUpdate_BeginsNoUpdateThatAPodInEachLocationCannotReadSoALaterRunMayStillReadItWhole(t *testing.T) {
+func TestBeginUpdate_BeginsNoUpdateItCannotReadSoALaterRunMayStillReadItWhole(t *testing.T) {
 	for quirk, says := range map[string]string{
 		"":                                     "",
 		"the readers log nothing":              "no outgoing call was answered from a pod in fsn1",
 		"an earlier run's reader never leaves": "this run's reader ran on 2 of 3 nodes",
 		"the gateways mirror no image of the readers": "trying and failing to pull image",
+		"no pod answers at its own address":           "no answer came from the page at its pods' addresses over http through fsn1 (",
 	} {
 		t.Run(quirk, func(t *testing.T) {
 			w := newOutageWorld(t, quirk)

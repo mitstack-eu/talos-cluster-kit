@@ -17,11 +17,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
@@ -470,6 +472,37 @@ func TestZoneOutage_TakesNothingFurtherWhileAPartIsNotBack(t *testing.T) {
 			assert.NotContains(t, w.changes(), "poweroff node-hel1", "the servers switched off")
 		})
 	}
+}
+
+func TestAwaitPresent_SaysWhyTheKitHoldsTheClusterBackEachTimeThatChanges(t *testing.T) {
+	unknown := func(why string) contract.Observation {
+		return contract.Observation{State: contract.Unknown, StatusDetail: why}
+	}
+	synctest.Test(t, func(t *testing.T) {
+		answers := []func() (contract.Observation, error){
+			func() (contract.Observation, error) { return unknown("node-1 is not Ready"), nil },
+			func() (contract.Observation, error) { return unknown("node-1 is not Ready"), nil },
+			func() (contract.Observation, error) { return contract.Observation{}, errors.New("GitHub answered 502") },
+			func() (contract.Observation, error) { return unknown("the gateway does not serve"), nil },
+			func() (contract.Observation, error) { return contract.Observation{State: contract.Present}, nil },
+		}
+		var said []string
+		z := &zoneOutage{results: outageResults{say: func(format string, args ...any) { said = append(said, fmt.Sprintf(format, args...)) }}}
+
+		err := z.awaitPresent(t.Context(), func(context.Context) (contract.Observation, error) {
+			answer := answers[0]
+			answers = answers[1:]
+			return answer()
+		})
+
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"0.0s after every node was Ready, the kit reads the cluster unknown: node-1 is not Ready",
+			"45.0s after every node was Ready, the kit cannot read the cluster: GitHub answered 502",
+			"105.0s after every node was Ready, the kit reads the cluster unknown: the gateway does not serve",
+			"225.0s after every node was Ready, the kit reads the cluster present",
+		}, said)
+	})
 }
 
 func TestZoneOutage_LeavesTheAPILoadBalancerOnWhenNoNodeTakesTheChecksOwnWay(t *testing.T) {

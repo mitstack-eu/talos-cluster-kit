@@ -884,14 +884,20 @@ func (z *zoneOutage) awaitWhole(ctx context.Context, before clusterParts, observ
 	}); err != nil {
 		return fmt.Errorf("the nodes %s are not Ready: %w", strings.Join(missing(), ", "), err)
 	}
-	return z.awaitPresent(ctx, observe)
+	return z.awaitPresent(ctx, observe, func(ctx context.Context) <-chan time.Time { return followReports(ctx, z.in, z.results.reading) })
 }
 
-// awaitPresent asks the kit until it reads the cluster present, and prints what it answers each time that changes.
-func (z *zoneOutage) awaitPresent(ctx context.Context, observe func(context.Context) (contract.Observation, error)) error {
+// awaitPresent asks the kit until it reads the cluster present, again at each node report that reports hands over and
+// otherwise on the timer of a build, and prints what the kit answers each time that changes.
+func (z *zoneOutage) awaitPresent(ctx context.Context, observe func(context.Context) (contract.Observation, error), reports func(context.Context) <-chan time.Time) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
 	ready := time.Now()
 	var last string
+	var news <-chan time.Time
 	for unanswered := 0; ; unanswered++ {
+		// The ask about to start reads any report received before it.
+		forgetReport(news)
 		obs, err := observe(ctx)
 		answer := fmt.Sprintf("the kit reads the cluster %s: %s", obs.State, obs.StatusDetail)
 		switch {
@@ -907,7 +913,10 @@ func (z *zoneOutage) awaitPresent(ctx context.Context, observe func(context.Cont
 		if err == nil && obs.State == contract.Present {
 			return nil
 		}
-		if err := askAgain(ctx, askDelay(nil, false, unanswered, 0)); err != nil {
+		if news == nil {
+			news = reports(ctx)
+		}
+		if err := askAgainOnReport(ctx, askDelay(nil, false, unanswered, 0), news, z.results.reading); err != nil {
 			return fmt.Errorf("at the last answer, %s: %w", last, err)
 		}
 	}

@@ -3,7 +3,7 @@
 // down what carries its label.
 //
 // Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location [-update-readings | -zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
-// or go run . -label <run> -teardown
+// or go run . -label <run> -teardown [-keep-github]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
 package main
@@ -70,6 +70,8 @@ type inputs struct {
 	// gatewayEgressPorts are the TCP ports the gateways forward beside 443; nil leaves 443 alone.
 	gatewayEgressPorts []int
 	teardown           bool
+	// keepGitHub has a teardown send GitHub no delete and name what a person has to delete there.
+	keepGitHub bool
 	// toolsImage is the image the kit's CI pushed for the commit under the run's label, named by its digest.
 	toolsImage string
 	// inCommitTree is set when the run already stands in the named commit's tree with its tools image pinned.
@@ -148,6 +150,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 			return err
 		})
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
+	flags.BoolVar(&in.keepGitHub, "keep-github", false, "with -teardown, delete nothing at GitHub and name the repository and the image versions a person has to delete")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
 	flags.StringVar(&in.reachHosts, "reach-hosts", "", `a file of the hosts the stand-in's reach route serves, one "<block> <host> <port>" a line`)
@@ -174,6 +177,9 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
 	}
 	refusals = append(refusals, checkOutageFlags(in)...)
+	if in.keepGitHub && !in.teardown {
+		refusals = append(refusals, "-keep-github changes what -teardown deletes, so it takes -teardown beside it")
+	}
 	if !in.label.valid() {
 		refusals = append(refusals, fmt.Sprintf("-label %q is no run name: it takes %s", label, labelPattern))
 	}

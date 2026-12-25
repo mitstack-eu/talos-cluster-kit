@@ -101,6 +101,7 @@ type members struct {
 	Nodes []node `json:"nodes"`
 	Etcd  struct {
 		Members []struct {
+			ID       string `json:"id"`
 			Hostname string `json:"hostname"`
 			Healthy  bool   `json:"healthy"`
 		} `json:"members"`
@@ -274,6 +275,25 @@ func (r Read) EtcdMembers() ([]Member, error) {
 		out = append(out, Member{Name: e.Hostname, Reading: r.reading(e.Healthy)})
 	}
 	return out, nil
+}
+
+// EtcdMemberID is the id of the etcd member hostname holds, empty when the report lists no member of it, and fails on a
+// member listed without one.
+func (r Read) EtcdMemberID(hostname string) (string, error) {
+	m, err := r.members()
+	if err != nil {
+		return "", err
+	}
+	for _, e := range m.Etcd.Members {
+		if e.Hostname != hostname {
+			continue
+		}
+		if e.ID == "" {
+			return "", fmt.Errorf("the node report read at %s lists the etcd member of %s without its id", r.At.UTC().Format(time.RFC3339), hostname)
+		}
+		return e.ID, nil
+	}
+	return "", nil
 }
 
 // Nodes reads each named node, serving when the report reads it Ready and under no disk pressure; a node the report

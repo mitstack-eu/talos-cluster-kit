@@ -65,7 +65,8 @@ type RemoveMember struct {
 }
 
 // RemoveMemberJob renders the objects that remove r's member, in the namespace the node report creates, once r.Guard
-// finds a majority of the other members read serving since r.StepStart.
+// finds a majority of the other members read serving since r.StepStart. The Job names the member by the id r.Report
+// gives it and the time of that report, by which it leaves a successor of the same name alone.
 func RemoveMemberJob(r RemoveMember) ([]byte, error) {
 	if err := check.DNS1123Label(r.Hostname); err != nil {
 		return nil, fmt.Errorf("lost node: %w", err)
@@ -89,12 +90,18 @@ func RemoveMemberJob(r RemoveMember) ([]byte, error) {
 	if err := r.Guard.Allow(set, r.Hostname, r.StepStart); err != nil {
 		return nil, err
 	}
+	memberID, err := r.Report.EtcdMemberID(r.Hostname)
+	if err != nil {
+		return nil, err
+	}
 	return tmpl.Execute(removeMemberJob, map[string]string{
-		"Name":      JobName(r.Hostname),
-		"Namespace": nodeconfig.TalosAPINamespace,
-		"Hostname":  r.Hostname,
-		"Image":     r.ToolsImage,
-		"Script":    removeMemberScript,
+		"Name":       JobName(r.Hostname),
+		"Namespace":  nodeconfig.TalosAPINamespace,
+		"Hostname":   r.Hostname,
+		"MemberID":   memberID,
+		"ReportedAt": r.Report.At.UTC().Format(time.RFC3339),
+		"Image":      r.ToolsImage,
+		"Script":     removeMemberScript,
 	})
 }
 

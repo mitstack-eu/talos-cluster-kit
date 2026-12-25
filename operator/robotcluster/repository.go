@@ -29,16 +29,22 @@ func (k *Cluster) dialRepository(d contract.Desired, appName string) (*clusterre
 	return clusterrepo.Dial(d, k.cfg.Block, appName, k.cfg.GitHubClient)
 }
 
-// commit lands changes on head under message and the subscription's trailer, and tells the platform of a commit it
-// lands so Argo CD reads it at once; a report that fails is only logged, since Argo CD's timed read is the backstop.
 func (g *githubAccess) commit(ctx context.Context, head, message string, changes map[string]*string) error {
+	_, err := g.land(ctx, head, message, changes)
+	return err
+}
+
+// land lands changes on head under message and the subscription's trailer, returns main's new head, and tells the
+// platform of a commit it lands so Argo CD reads it at once; a report that fails is only logged, since Argo CD's timed
+// read is the backstop.
+func (g *githubAccess) land(ctx context.Context, head, message string, changes map[string]*string) (string, error) {
 	repository := g.Repo.FullName()
 	landed, err := g.Client.CommitChanges(ctx, repository, head, message+"\n\n"+observe.GitHubSubscriptionTrailer(g.SubscriptionID()), changes)
 	if err != nil || landed == head {
-		return err
+		return landed, err
 	}
 	if err := events.ReportCommit(ctx, repository, landed); err != nil {
 		log.Printf("%s: subscription %s: Argo CD takes the commit at its next timed read: %v", g.k.cfg.Block, g.SubscriptionID(), err)
 	}
-	return nil
+	return landed, nil
 }

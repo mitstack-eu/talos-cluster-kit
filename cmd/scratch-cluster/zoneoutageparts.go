@@ -429,6 +429,9 @@ type kubeObject struct {
 	Status struct {
 		Phase         string `json:"phase"`
 		ReadyReplicas int    `json:"readyReplicas"`
+		// These two are a Job's.
+		StartTime      time.Time `json:"startTime"`
+		CompletionTime time.Time `json:"completionTime"`
 		// These three are a DaemonSet's.
 		ObservedGeneration     int64           `json:"observedGeneration"`
 		DesiredNumberScheduled int             `json:"desiredNumberScheduled"`

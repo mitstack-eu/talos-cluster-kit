@@ -283,8 +283,12 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 			say("Harbor serves at %s, which sslip.io resolves to the ingress load balancer's address", host)
 			harborNamed = host
 		}
-		op := askOperation(first, before.State)
-		if op == robotcluster.OperationUpgrade {
+		if d.Replace, err = outage.replace(ctx); err != nil {
+			return err
+		}
+		// Only an upgrade's call carries the worker a run replaces.
+		op := askOperation(first || len(d.Replace) > 0, before.State)
+		if first && op == robotcluster.OperationUpgrade {
 			say("the kit reads the cluster %s already, so the first call is an upgrade, which replaces any gateway built from an earlier tools image",
 				before.State)
 		}
@@ -349,6 +353,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	}
 	defer access.close()
 	stood := unfinished == nil
+	outage.replaced(ctx, access, stood)
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
 		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access, upgrade))

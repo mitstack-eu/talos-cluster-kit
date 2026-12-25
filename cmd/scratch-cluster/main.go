@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings | -zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings [-replace cloud-worker/<key>] |-zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown [-keep-github]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -59,6 +59,8 @@ type inputs struct {
 	everyLocation bool
 	// updateReadings reads the page, the API and the pods' outgoing calls through an Update, and switches nothing off.
 	updateReadings bool
+	// replace is the one Cloud worker the update replaces, by the name an upgrade knows it by.
+	replace string
 	// zoneOutage takes the same readings through an Update, and then with each location switched off in turn.
 	zoneOutage bool
 	// wayBack deletes the web entrances an older commit never made, and reads what that commit then does.
@@ -144,6 +146,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.BoolVar(&in.updateReadings, "update-readings", false, "read the page, the API and the pods' calls to the outside during the Update to -commit, "+
 		"or while the run's settings change a cluster that stands at it, and switch nothing off")
+	flags.StringVar(&in.replace, "replace", "", "with -update-readings, replace this one Cloud worker of a cluster that stands at -commit, such as cloud-worker/nbg1-1; "+
+		"the same command carries on a replacement that a stopped run began")
 	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page, the API and the pods' calls to the outside during the Update to -commit, then the page and the API with each location switched off in turn")
 	flags.BoolVar(&in.wayBack, "way-back-check", false, "delete the web entrances outside the first location, then report what the older -commit does with the cluster")
 	flags.BoolVar(&in.telemetry, "telemetry", false, "ship the cluster's telemetry to the stand-in and check what arrives from each node")

@@ -80,7 +80,7 @@ func checkOutageFlags(in inputs) []string {
 		refusals = append(refusals, "-update-readings, -zone-outage-check and -way-back-check need a worker in each location, "+
 			"so they take -every-location beside them")
 	}
-	return refusals
+	return append(refusals, checkReplaceFlag(in)...)
 }
 
 func outageRunArgs(in inputs) []string {
@@ -194,8 +194,10 @@ type zoneOutage struct {
 	// pull takes one image from Harbor as a visitor of the first entrance; nil on a run without Harbor.
 	pull func(context.Context) error
 	// began is set once the reads of an Update run, so a run that failed before them never reads as a way back.
-	began       bool
-	updateBegan time.Time
+	began                    bool
+	updateBegan, updateEnded time.Time
+	// replacing is nil on a run that replaces no Cloud worker.
+	replacing *replacing
 	// others are the project's servers that are not the run's, as the run found them; nil until it listed them.
 	others map[int64]otherServer
 }
@@ -233,11 +235,27 @@ func cannotRead(why string) error {
 	return errors.New("the run stopped before its first call to the kit, since it cannot take the reads during a whole Update: " + why)
 }
 
-// start begins the reads of an Update before the kit's first call, and fails when one of them cannot be taken.
+// start begins the reads of an Update before the kit's first call, and fails when one of them cannot be taken. A worker's
+// replacement that an earlier run began goes on without them, since the cluster stands short of the worker until it ends.
 func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	if z == nil {
 		return nil
 	}
+	if err := z.openReplacement(ctx, built); err != nil {
+		return err
+	}
+	err := z.startReads(ctx, built)
+	if err != nil && z.replacing != nil && z.replacing.underWay {
+		z.results.notTaken("the reads while "+z.in.replace+" is replaced", err.Error())
+		err = nil
+	}
+	if err == nil && z.replacing != nil && z.a != nil {
+		z.followDrain(ctx)
+	}
+	return err
+}
+
+func (z *zoneOutage) startReads(ctx context.Context, built builtCommits) error {
 	why := built.noUpdateTo(z.in.commit)
 	stands := built.Stands == z.in.commit
 	switch {
@@ -297,6 +315,10 @@ func (z *zoneOutage) updated(ctx context.Context) {
 	if z == nil {
 		return
 	}
+	if z.updateEnded.IsZero() {
+		z.updateEnded = time.Now()
+	}
+	z.stopDrain()
 	if z.watched != nil {
 		z.watched.stop()
 		z.pull = nil
@@ -338,7 +360,7 @@ func (z *zoneOutage) end(ctx context.Context, result error) error {
 			result = nil
 		}
 	}
-	return errors.Join(result, z.results.err())
+	return errors.Join(result, z.results.err(), z.closeReplacement(ctx))
 }
 
 // check takes one entrance out and puts it back, then the API load balancer, each control-plane node and each location in

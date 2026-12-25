@@ -147,6 +147,9 @@ func commitRunArgs(in inputs) []string {
 	if in.attack {
 		args = append(args, "-attack")
 	}
+	if in.replace != "" {
+		args = append(args, "-replace", in.replace)
+	}
 	args = append(args, outageRunArgs(in)...)
 	return args
 }

@@ -6778,13 +6778,22 @@ each manifest object once, so a cluster gains the wiring at its build alone.
 Argo CD reads each repository on a timer, so left alone it finds a commit up to
 three minutes after the commit landed. The push listener shortens that to
 seconds. It is one pod that asks Argo CD to read a repository as soon as the
-platform names a commit to it. Every cluster this kit builds runs it, as the
-Deployment `mitstack-push-listener` in `mitstack-node`.
+platform names a commit to it, as the Deployment `mitstack-push-listener` in
+`mitstack-node`.
 
 The listener reaches the cluster through Argo CD, as part of the release in the
-cluster repository. The build does not carry it, since the builder's user data
-has no room for it, and before Argo CD reads that repository the listener has
-nothing to refresh.
+cluster repository, and nobody switches it on. A new cluster gets it with its
+first release, and a running one with the Update to a version that carries it.
+That holds for one control-plane node or three, with or without a dedicated
+server, and for a runner cluster. A block that assembles its own components
+instead of using `Plane.Release`, as hcloud-talos-cluster does, has to add
+`report.PushListenerManifests` itself. The platform's address and the cluster's
+subscription come from what the cluster is already rendered with, and the
+listener refuses to start without either.
+
+The build does not carry the listener, since the builder's user data has no
+room for it, and before Argo CD reads that repository the listener has nothing
+to refresh.
 
 | File | What it holds |
 |---|---|
@@ -6827,9 +6836,11 @@ can wait for the timed read.
 The pod's log names each refresh it asked for, each repository no Application
 reads, and why a stream failed, on one line each.
 
-The timed read stays as the backstop for a signal that never arrives.
-Argo CD's chart sets it to 120 seconds, plus up to 60 seconds that Argo CD adds
-at random, and `pushlistener_test.go` fails when a chart update changes either.
+While the listener is down, apps keep running and every commit still arrives,
+up to three minutes late, because Argo CD's timed read stays as the backstop.
+Once the listener is back, it refreshes every Application. Argo CD's chart sets
+the timed read to 120 seconds, plus up to 60 seconds that Argo CD adds at
+random, and `pushlistener_test.go` fails when a chart update changes either.
 
 The listener holds no secret. It mints a ten-minute token of its own service
 account for two audiences, the platform's origin and `cluster-signals`. It sends

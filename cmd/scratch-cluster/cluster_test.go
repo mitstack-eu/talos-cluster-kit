@@ -152,6 +152,31 @@ func TestAskOperation_UpgradesOnlyTheFirstCallToAClusterTheKitAlreadyReads(t *te
 	}
 }
 
+func TestBuildDeadline_GivesFourHoursToARunThatMayReplaceEachGatewayOrKeepsAWorkerInEachLocation(t *testing.T) {
+	for name, c := range map[string]struct {
+		everyLocation bool
+		read          contract.State
+		want          time.Duration
+	}{
+		"a new cluster": {read: contract.Absent, want: 90 * time.Minute},
+		"a new cluster with a worker in each location": {everyLocation: true, read: contract.Absent, want: 4 * time.Hour},
+		"a cluster that stands":                        {read: contract.Present, want: 4 * time.Hour},
+		"a cluster an earlier run left part built":     {read: contract.Unknown, want: 4 * time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := scratchInputs(false)
+			in.everyLocation = c.everyLocation
+
+			assert.Equal(t, c.want, buildDeadline(in, c.read))
+		})
+	}
+}
+
+func TestNeverPresent_SaysThatNoCheckOfTheRunProvesTheCommit(t *testing.T) {
+	assert.EqualError(t, neverPresent(4*time.Hour, "0123abc"), "the kit never read the cluster present within 4h0m0s, so each check "+
+		"reads what still runs, which may be the release before 0123abc, and a pass proves nothing about 0123abc")
+}
+
 func TestWithOperation_SetsTheOperationTheKitReadsAndKeepsTheCallback(t *testing.T) {
 	in := scratchInputs(false)
 	in.platform = "https://198.51.100.20"

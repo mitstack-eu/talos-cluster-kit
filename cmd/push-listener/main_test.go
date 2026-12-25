@@ -1,5 +1,5 @@
-// push-listener refuses to start without a platform to listen to, opens each stream on a connection of its own, and ends
-// cleanly once it is stopped.
+// push-listener refuses to start without a platform to listen to, opens each stream on a connection of its own, sends its
+// token to the platform alone, and ends cleanly once it is stopped.
 package main
 
 import (
@@ -16,6 +16,8 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 func TestRun_RefusesToStartOnAnArgumentAnOriginThatIsNoHTTPSOriginOrNoSubscriptionAndEndsCleanlyOnceStopped(t *testing.T) {
@@ -57,13 +59,7 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 	}
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	system := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = system })
-	http.DefaultTransport = server.Client().Transport
-	values := map[string]string{"MITSTACK_PLATFORM_ORIGIN": server.URL, "SUBSCRIPTION_ID": "sub_0123456789ab"}
-	token := func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte("a-token"), nil }
-	f, err := follower(func(key string) string { return values[key] }, token, t.Output())
-	require.NoError(t, err)
+	f := following(t, server)
 	f.Silence = 200 * time.Millisecond
 
 	for range 2 {
@@ -71,4 +67,32 @@ func TestFollower_OpensANewConnectionAfterAStreamFellSilent(t *testing.T) {
 	}
 
 	assert.EqualValues(t, 2, connections.Load(), "connections opened for two streams")
+}
+
+func TestFollower_SendsItsTokenNowhereAStreamRedirectsTo(t *testing.T) {
+	var redirected []string
+	elsewhere := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		redirected = append(redirected, r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(elsewhere.Close)
+	platform := httptest.NewTLSServer(http.RedirectHandler(elsewhere.URL, http.StatusTemporaryRedirect))
+	t.Cleanup(platform.Close)
+
+	err := following(t, platform).Step(t.Context())
+
+	assert.ErrorContains(t, err, "307")
+	assert.Empty(t, redirected, "the credentials of each request the redirect led to")
+}
+
+// following is a follower whose platform is server, trusted by its test certificate.
+func following(t *testing.T, server *httptest.Server) *report.PushFollow {
+	t.Helper()
+	system := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = system })
+	http.DefaultTransport = server.Client().Transport
+	values := map[string]string{"MITSTACK_PLATFORM_ORIGIN": server.URL, "SUBSCRIPTION_ID": "sub_0123456789ab"}
+	token := func(context.Context, []byte, string, ...string) ([]byte, error) { return []byte("a-token"), nil }
+	f, err := follower(func(key string) string { return values[key] }, token, t.Output())
+	require.NoError(t, err)
+	return f
 }

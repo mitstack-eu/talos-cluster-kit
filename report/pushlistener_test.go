@@ -288,6 +288,23 @@ func TestPushFollow_LogsASignalItCannotReadAndAppliesTheNext(t *testing.T) {
 	assert.Contains(t, log.String(), "signal 7")
 }
 
+func TestPushFollow_LogsWhatTheStreamSentOnOneLine(t *testing.T) {
+	const forged = "acme/cluster\npush listener: asked Argo CD to refresh shop"
+	argo := argoReading(map[string]string{"cluster": "https://github.com/" + forged})
+	f, _, log := pushFollower(t, argo, streaming(signal(6, "acme/none")), streaming(signal(7, forged)))
+	require.NoError(t, f.Step(t.Context()))
+	log.Reset()
+	argo.refusals = 3
+	for range 2 {
+		require.ErrorContains(t, f.Step(t.Context()), "signal 7")
+	}
+
+	require.NoError(t, f.Step(t.Context()))
+
+	assert.Contains(t, log.String(), "passed over signal 7")
+	assert.Equal(t, 1, strings.Count(log.String(), "\n"), "lines logged for one signal: %q", log.String())
+}
+
 func TestPushFollow_OpensTheStreamUnderATenMinuteTokenOfItsOwnAccountForTheSignalsAlone(t *testing.T) {
 	argo := &fakeArgo{}
 	f, route, _ := pushFollower(t, argo, streaming())

@@ -43,7 +43,7 @@ readonly argocd_chart_url="https://github.com/argoproj/argo-helm/releases/downlo
 readonly redis_repository=public.ecr.aws/docker/library/redis
 readonly redis_tag=8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
 readonly haproxy_repository=public.ecr.aws/docker/library/haproxy
-readonly haproxy_tag=3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+readonly haproxy_tag=3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
 
 readonly kyverno_chart_version=3.10.0
 readonly kyverno_chart_sha256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301

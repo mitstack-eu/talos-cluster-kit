@@ -31,6 +31,11 @@ exceptions:
     reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and the Secrets they hash render with no data.
     proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
     expires: "2027-06-01"
+  - rule: gitleaks:generic-api-key
+    object: components/testdata/golden/harbor-with-a-bucket.yaml
+    reason: A test's recorded copy of the rendered Harbor manifest, and the line found is the chart's checksum/secret pod annotation, the sha256 of a chart template so a changed setting restarts Harbor's scanner, whose Secret holds the address of its Redis without a password and an empty GitHub token.
+    proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
+    expires: "2027-06-01"
   - rule: semgrep:kit.security.semgrep.go.go-weak-hash
     object: packagecache/npm.go
     reason: The cache checks a tarball against the strongest digest its integrity names, and against the SHA-1 shasum only when the registry names no integrity, since npm defines shasum as the tarball's SHA-1.

@@ -1228,7 +1228,7 @@ spec:
                 topologyKey: kubernetes.io/hostname
       initContainers:
       - name: config-init
-        image: public.ecr.aws/docker/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+        image: public.ecr.aws/docker/library/haproxy:3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
         imagePullPolicy: IfNotPresent
         resources:
           limits:
@@ -1258,7 +1258,7 @@ spec:
           mountPath: /data
       containers:
       - name: haproxy
-        image: public.ecr.aws/docker/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388
+        image: public.ecr.aws/docker/library/haproxy:3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
         imagePullPolicy: IfNotPresent
         securityContext:
           allowPrivilegeEscalation: false

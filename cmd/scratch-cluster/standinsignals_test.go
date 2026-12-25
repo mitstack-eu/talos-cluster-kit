@@ -135,6 +135,9 @@ func TestStandInSignals_ARestartedStandInNumbersACommitAfterEachOneBeforeIt(t *t
 func TestStandInSignals_StreamsToTheListenersOwnTokenAlone(t *testing.T) {
 	s, key, _ := reachingStandIn(t, nil)
 	now := s.now()
+	// Ended, so a token or an id accepted by mistake fails at once and streams nothing.
+	ended, end := context.WithCancel(t.Context())
+	end()
 	for name, c := range map[string]struct {
 		token, path, lastID string
 		want                int
@@ -148,7 +151,7 @@ func TestStandInSignals_StreamsToTheListenersOwnTokenAlone(t *testing.T) {
 		"a negative last signal id":           {token: key.token(t, listenerSubject, streamAudience, now), lastID: "-1", want: http.StatusBadRequest},
 	} {
 		t.Run(name, func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, cmp.Or(c.path, signalsPath), nil)
+			req := httptest.NewRequestWithContext(ended, http.MethodGet, cmp.Or(c.path, signalsPath), nil)
 			req.RemoteAddr = "203.0.113.9:41000"
 			req.Header.Set("Authorization", "Bearer "+c.token)
 			req.Header.Set("Last-Event-ID", c.lastID)

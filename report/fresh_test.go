@@ -4,6 +4,7 @@ package report_test
 
 import (
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -90,6 +91,14 @@ func TestAsk_ALaterStepKeepsTheJobsOfAGatewayStillAwaitedAndReplacesTheEarlierSt
 	}
 }
 
+func TestAsk_RetriesTheWaitOfAReportButNeverAReportThatRan(t *testing.T) {
+	job, _ := askedJob(t, renderedAsk(t, bootingAsk), "mitstack-node-report-asked-")
+
+	assert.Equal(t, 3, testutil.Field(t, job, "spec", "backoffLimit"))
+	assert.Equal(t, []any{map[string]any{"action": "FailJob", "onExitCodes": map[string]any{"operator": "In", "values": []any{1}}}},
+		testutil.Field(t, job, "spec", "podFailurePolicy", "rules"), "a second run would send a second report")
+}
+
 func TestAsk_ALaterStepCarriesOverOnlyWhatIsStillAwaited(t *testing.T) {
 	next := report.Ask{Gateways: map[string]report.Window{"10.0.1.248": {From: askedAt, Until: askedLimits["serving"]}}}
 
@@ -136,23 +145,25 @@ func TestAsk_EachJobActsOnceItsWaitEndsAndEndsQuietlyAtItsLimit(t *testing.T) {
 		// started and then are when the script reads the clock first, and after its wait.
 		started, then time.Time
 		calls         []string
-		fails         bool
+		command       string
+		exits         int
 	}{
 		"a gateway answers":                                  {job: probe, started: askedAt, then: askedAt, calls: []string{curl("10.0.0.248", "10.0.0.248"), "cron-command .*", mark}},
 		"a standby answers under its gateway's name":         {job: probe, env: []string{"GATEWAYS=10.0.0.2 10.0.0.248@10.0.0.2:443"}, started: askedAt, then: askedAt, calls: []string{curl("10.0.0.2:443", "10.0.0.248"), "cron-command .*", mark}},
 		"a gateway never answers":                            {job: probe, wait: "exit 28", started: askedAt, then: limit, calls: []string{curl("10.0.0.248", "10.0.0.248")}},
-		"the check of a gateway ends before its limit":       {job: probe, wait: "exit 35", started: askedAt, then: askedAt, calls: []string{curl("10.0.0.248", "10.0.0.248")}, fails: true},
+		"the check of a gateway ends before its limit":       {job: probe, wait: "exit 35", started: askedAt, then: askedAt, calls: []string{curl("10.0.0.248", "10.0.0.248")}, exits: 35},
 		"the probe reads no such gateway":                    {job: probe, env: []string{"GATEWAYS=10.0.0.2"}, started: askedAt, then: askedAt},
 		"a probe starts at its limit":                        {job: probe, started: limit, then: limit},
 		"the probe marked its result":                        {job: reports, started: askedAt, then: askedAt, calls: []string{wait, "cron-command .*"}},
 		"the probe never marks a result":                     {job: reports, wait: "exit 1", started: askedAt, then: limit, calls: []string{wait}},
-		"the wait on the probe's mark ends before its limit": {job: reports, wait: "exit 1", started: askedAt, then: askedAt, calls: []string{wait}, fails: true},
+		"the wait on the probe's mark ends before its limit": {job: reports, wait: "exit 1", started: askedAt, then: askedAt, calls: []string{wait}, exits: 75},
+		"the report fails, which may be after it was sent":   {job: reports, started: askedAt, then: askedAt, calls: []string{wait, "cron-command .*"}, command: "exit 2", exits: 1},
 		"a report starts at its limit":                       {job: reports, started: limit, then: limit},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, container := askedJob(t, renderedAsk(t, bootingAsk), tc.job)
 			read := filepath.Join(t.TempDir(), "read")
-			tools := testutil.NewTools(t, map[string]string{"curl": tc.wait, "kubectl": tc.wait, "cron-command": "",
+			tools := testutil.NewTools(t, map[string]string{"curl": tc.wait, "kubectl": tc.wait, "cron-command": tc.command,
 				"date": fmt.Sprintf(`if [ -e %[1]s ]; then echo %[3]d; else touch %[1]s; echo %[2]d; fi`, read, tc.started.Unix(), tc.then.Unix())})
 			env := []string{"GATEWAYS=10.0.0.2 10.0.0.248"}
 			for name, value := range testutil.ContainerEnv(t, container) {
@@ -163,7 +174,12 @@ func TestAsk_EachJobActsOnceItsWaitEndsAndEndsQuietlyAtItsLimit(t *testing.T) {
 
 			out, err := testutil.RunBash(t, testutil.KubeletCommand(t, container)[2], tools.Env(slices.Concat(env, []string{"POD_NAMESPACE=kube-system"}, tc.env)...), "cron-command")
 
-			assert.Equal(t, tc.fails, err != nil, "whether the Job failed: %v\n%s", err, out)
+			var exit *exec.ExitError
+			if tc.exits == 0 {
+				require.NoError(t, err, out)
+			} else if assert.ErrorAs(t, err, &exit, out) {
+				assert.Equal(t, tc.exits, exit.ExitCode(), out)
+			}
 			calls := slices.DeleteFunc(tools.Calls(t), func(call string) bool { return strings.HasPrefix(call, "date ") })
 			require.Len(t, calls, len(tc.calls), "the calls %v\n%s", calls, out)
 			for i, want := range tc.calls {

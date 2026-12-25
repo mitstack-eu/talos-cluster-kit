@@ -12358,8 +12358,15 @@ On a commit with the rules, the run checks them:
    also asks for an ordinary label and for a pod that meets the rules, and both
    must be admitted. All four are dry runs, requests the API server judges and
    does not carry out.
-3. It deletes one of the app's pods, and a new one must start.
-4. The README's commands must print nothing, so each namespace holds the labels
+3. As the cluster's administrator, it asks for the pod `pod-security-restricted`,
+   the one that
+   [the node report tries](#how-the-report-tries-each-admission-rule) because it
+   breaks Pod Security and none of the kit's rules. This too is a dry run. Pod
+   Security must refuse it at its `restricted` level, for the missing
+   `allowPrivilegeEscalation: false`, and Kyverno must have no part in the
+   refusal.
+4. It deletes one of the app's pods, and a new one must start.
+5. The README's commands must print nothing, so each namespace holds the labels
    its repository states. The run prints each namespace's level.
 
 To prove the update that brings the rules, run the command twice with one label,
@@ -12384,10 +12391,10 @@ Then build the cluster without the rules, and update it to the change:
 The second run must print a line with the words `kept running through the update
 from`. Look for that line and not only for the exit status.
 
-Once the rules have refused the app's account both the other level and the
-privileged pod, the run records the app anew and deletes one of its pods. A
-rerun after a failure from that point on says that it judged no update, and can
-still pass. A rerun after an earlier failure judges the update again.
+Once each refusal of steps 2 and 3 has come as it should, the run records the
+app anew and deletes one of its pods. A rerun after a failure from that point on
+says that it judged no update, and can still pass. A rerun after an earlier
+failure judges the update again.
 
 Harbor and the Collector are on so that the rules meet their pods too. No
 scratch run can show the cluster autoscaler's pod, for the reason given at

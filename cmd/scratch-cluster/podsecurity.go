@@ -30,6 +30,11 @@ const (
 	rulesCheckPod       = "shares-process-ids"
 	updateCheckHeading  = "### What to check before a running cluster takes the pod-security rules"
 	mergePatch          = "application/merge-patch+json"
+
+	probeNamespacePath = "/api/v1/namespaces/mitstack-admission-probe"
+	levelFixture       = "pod-security-restricted"
+	// levelRefusal is Pod Security's own wording inside the API server's JSON answer, hence the escaped quotes.
+	levelRefusal = `violates PodSecurity \"restricted:latest\"`
 )
 
 // podSecurityCheck proves the pod-security rules on one cluster, whichever side of the update that brings them it is on.
@@ -182,6 +187,9 @@ func (c podSecurityCheck) afterUpdate(ctx context.Context) error {
 	if err := c.checkRefusals(ctx); err != nil {
 		return err
 	}
+	if err := c.checkLevelRefusal(ctx); err != nil {
+		return err
+	}
 	if err := c.replaceAppPod(ctx, pods); err != nil {
 		return err
 	}
@@ -266,6 +274,29 @@ func judgeAnswer(answer error, refusal string) error {
 		}
 	}
 	return fmt.Errorf("the refusal is not the rule's own %q: %w", refusal, answer)
+}
+
+// checkLevelRefusal tries the one fixture of the node report that breaks Pod Security and no rule of the kit's, so a
+// refusal shows that Pod Security itself still judges pods.
+func (c podSecurityCheck) checkLevelRefusal(ctx context.Context) error {
+	var fixtures struct{ Data map[string]string }
+	if err := c.api.get(ctx, probeNamespacePath+"/configmaps/admission-fixtures", &fixtures); err != nil {
+		return fmt.Errorf("reading the node report's fixtures: %w", err)
+	}
+	fixture, held := fixtures.Data[levelFixture]
+	if !held {
+		return fmt.Errorf("the node report has no fixture %s", levelFixture)
+	}
+	answer := c.api.do(ctx, http.MethodPost, probeNamespacePath+"/pods?dryRun=All", json.RawMessage(fixture), nil)
+	if answer == nil {
+		return fmt.Errorf("%s: the cluster admitted it, and Pod Security was due to refuse it", levelFixture)
+	}
+	text := answer.Error()
+	if !strings.Contains(text, levelRefusal) || !strings.Contains(text, "allowPrivilegeEscalation") || strings.Contains(strings.ToLower(text), "kyverno") {
+		return fmt.Errorf("%s: the refusal is not Pod Security's own for allowPrivilegeEscalation: %w", levelFixture, answer)
+	}
+	say("Pod Security itself refuses the node report's pod %s at restricted:latest, for allowPrivilegeEscalation, and Kyverno has no part in it", levelFixture)
+	return nil
 }
 
 // replaceAppPod drops the pod from the record first, so a rerun of a run that ends here takes its absence for no update.

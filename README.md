@@ -3411,8 +3411,9 @@ rule.
 the host path, resource limits, registry and privileged pod policies that skips
 it too, each under the policy's usual name.
 
-The policies judge every namespace of an app, the control plane's own app
-included. They also judge `mitstack-admission-probe`, where the node report
+The policies judge every namespace of an app. On a cluster that hosts the
+platform, the platform's own control plane runs as an app, so they judge its
+namespace too. They also judge `mitstack-admission-probe`, where the node report
 tries its refused fixtures, as
 [the section on the report's admission rules](#how-the-report-tries-each-admission-rule)
 explains.
@@ -7324,8 +7325,9 @@ server. The serving server carries the policy, and takes about 10,550 bytes,
 or about 31,350 on a cluster that hosts the platform. Test processes have read
 that second size at 31,343 to 31,351 bytes, so it leaves at least 1,417 of
 Hetzner's 32,768 bytes free. With a one-line proof script and no signer list,
-as the tests in `controlplane/render_test.go` and `controlplane/hosting_test.go` log it, the
-builder takes about 27,400 and 28,000 bytes. Those two sizes move by up to
+the builder takes about 27,400 bytes, as `controlplane/render_test.go` logs it,
+and about 28,000 on a cluster that hosts the platform, as
+`controlplane/hosting_test.go` logs it. Those two sizes move by up to
 about 250 bytes from one run to the next, since those tests mint new keys on
 each run instead of taking the seeds.
 

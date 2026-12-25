@@ -6873,8 +6873,11 @@ since the commit has landed and the timed read finds it.
 An Update waits on a node report before it deletes a gateway, builds the next
 one or moves on. Reports leave the cluster every five minutes, so each such
 wait could last that long. A step that begins to wait therefore asks the
-cluster for a report, which arrives within about a minute. Every cluster this
-kit builds does this from the release that carries it, with nothing to set.
+cluster for a report, which arrives within about a minute. Every cluster built
+through `operator/robotcluster` does this from the release that carries it,
+with nothing to set. A block that drives `controlplane.Plane` itself has to set
+`Plane.AwaitReport` and commit what `Ask.Manifests` renders. Until it does, its
+steps wait for the five-minute report.
 
 A step asks through `Plane.AwaitReport`, with the time its report must be newer
 than. It can name a gateway too, and then asks for a report made once that

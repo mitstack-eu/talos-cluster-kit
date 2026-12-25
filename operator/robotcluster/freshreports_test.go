@@ -111,18 +111,30 @@ func TestUpgrade_StartsEachGatewayStepWithinAMinuteOnTheReportsItAsksForAndAQuie
 
 func TestUpgrade_ReplacesEveryGatewayOnTheFiveMinuteReportsAloneWhenNoRequestIsAnsweredOrOneCannotBeCommitted(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	e.GatewayBoots, e.Reporting = 5*time.Minute, robotclustertest.ReportsOnSchedule
-	e.GitHub.RefuseRefUpdates = 1
+	for _, tc := range []struct {
+		name               string
+		cluster            func(*testing.T) *robotclustertest.Env
+		gateways, requests int
+	}{
+		{"a gateway in each of three locations", func(t *testing.T) *robotclustertest.Env { return subscribedOnHel1(t) }, 3, 3},
+		{"one gateway", func(t *testing.T) *robotclustertest.Env { e, _ := settledGateway(t); return e }, 1, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e := tc.cluster(t)
+			e.GatewayBoots, e.Reporting = 5*time.Minute, robotclustertest.ReportsOnSchedule
+			e.GitHub.RefuseRefUpdates = 1
 
-	turns := gatewayTurns(e)
+			turns := gatewayTurns(e)
 
-	require.Len(t, turns, len(controlplane.Locations), "the gateways replaced")
-	assert.Len(t, askCommits(e), 3*len(turns)-1, "the requests that landed after the first was refused")
-	for _, turn := range turns {
-		assert.True(t, reportedBetween(e, turn.began, turn.deleted), "the gateway in %s was deleted at %s on no report after its removal began at %s", turn.old.Location, turn.deleted, turn.began)
+			require.Len(t, turns, tc.gateways, "the gateways replaced")
+			assert.Len(t, askCommits(e), tc.gateways*tc.requests-1, "the requests that landed after the first was refused")
+			for _, turn := range turns {
+				assert.True(t, reportedBetween(e, turn.began, turn.deleted), "the gateway in %s was deleted at %s on no report after its removal began at %s", turn.old.Location, turn.deleted, turn.began)
+			}
+			settledOnFiveMinuteReports(e)
+		})
 	}
-	settledOnFiveMinuteReports(e)
 }
 
 func TestUpgrade_AsksAgainForALostGatewayWithoutForgettingTheSuccessorItStillAwaitsUntilThatOnesDeadline(t *testing.T) {

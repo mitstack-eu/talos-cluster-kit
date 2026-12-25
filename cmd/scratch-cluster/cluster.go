@@ -32,6 +32,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"go.yaml.in/yaml/v4"
@@ -358,10 +359,35 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	unfinished = errors.Join(unfinished, checkTelemetry(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkEgressGuard(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkPodSecurityRules(ctx, in, access))
-	outage.check(ctx, access, stood, func(ctx context.Context) (contract.Observation, error) {
-		return cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+	outage.check(ctx, access, stood, kitCalls{
+		observe: func(ctx context.Context) (contract.Observation, error) {
+			return cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+		},
+		repair: func(ctx context.Context) error {
+			kept, err := cluster.EnsureOwning(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+			if len(kept) > 0 {
+				own = kept
+				return errors.Join(err, writeJSON(ownFile, own))
+			}
+			return err
+		},
+		reported: func(ctx context.Context) (time.Time, error) { return newestReport(ctx, in) },
 	})
 	return unfinished
+}
+
+// newestReport is when the platform's stand-in received the cluster's newest node report, and the zero time while it
+// holds none.
+func newestReport(ctx context.Context, in inputs) (time.Time, error) {
+	reports, err := robotcluster.PlatformReports{}.NodeReports(ctx, contract.Desired{}, in.label.subscription())
+	if err != nil {
+		return time.Time{}, err
+	}
+	newest := operator.NewestReport(reports, time.Time{})
+	if newest == nil {
+		return time.Time{}, nil
+	}
+	return newest.ReceivedAt, nil
 }
 
 // harborIngress is the ingress load balancer a run with Harbor names Harbor by, read before each call since the kit

@@ -22,6 +22,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 const (
@@ -46,6 +47,11 @@ type outageTimes struct {
 	entranceOff, apiOff       time.Duration
 	outageAtLeast, outageMost time.Duration
 	recoverMost, settleMost   time.Duration
+	// silence is how long the platform waits for a node report before it sends a health check, and repairMost how much
+	// longer the outbound route may take to lead off a lost gateway.
+	silence, repairMost time.Duration
+	// routeOutageMost bounds the outage of the location whose gateway holds the outbound route.
+	routeOutageMost time.Duration
 }
 
 var scratchOutageTimes = outageTimes{
@@ -55,6 +61,7 @@ var scratchOutageTimes = outageTimes{
 	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
 	outageAtLeast: 3 * time.Minute, outageMost: 12 * time.Minute,
 	recoverMost: 30 * time.Minute, settleMost: 10 * time.Minute,
+	silence: 3 * report.Interval, repairMost: 5 * time.Minute, routeOutageMost: 30 * time.Minute,
 }
 
 // checkOutageFlags refuses the combinations of the three outage flags no run can take.
@@ -295,7 +302,7 @@ func (z *zoneOutage) end(ctx context.Context, result error) error {
 
 // check takes one entrance out and puts it back, then the API load balancer, each control-plane node and each location in
 // turn, on a cluster that stands.
-func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, observe func(context.Context) (contract.Observation, error)) {
+func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, kit kitCalls) {
 	if z == nil || !z.in.zoneOutage {
 		return
 	}
@@ -322,7 +329,7 @@ func (z *zoneOutage) check(ctx context.Context, a *access, stood bool, observe f
 		return
 	}
 	for i, step := range steps {
-		if !z.measureOutage(ctx, step, observe) {
+		if !z.measureOutage(ctx, step, kit) {
 			for _, left := range steps[i+1:] {
 				z.results.notTaken("the outage of "+left.name, "the check stopped at "+step.name+", which did not end with a whole cluster")
 			}
@@ -685,7 +692,7 @@ func (z *zoneOutage) readKept(ctx context.Context, taken entrance, when string) 
 
 // measureOutage switches off what l names, reads what goes on without it, switches it on again, and reports whether the
 // cluster became whole.
-func (z *zoneOutage) measureOutage(ctx context.Context, l loss, observe func(context.Context) (contract.Observation, error)) bool {
+func (z *zoneOutage) measureOutage(ctx context.Context, l loss, kit kitCalls) bool {
 	what := "the outage of " + l.name
 	refused := func(err error) bool {
 		z.results.notTaken(what, err.Error())
@@ -737,7 +744,7 @@ func (z *zoneOutage) measureOutage(ctx context.Context, l loss, observe func(con
 	z.results.reading("switching off %s at %s: %s", l.name, utc(o.began), l.off)
 	err = z.switchOff(ctx, l.off)
 	if err == nil {
-		o.read(ctx, w)
+		o.read(ctx, w, kit)
 		if !l.alone() {
 			z.readSpread(ctx, "while "+l.name+" is off", false)
 			o.readRedis(ctx)
@@ -759,7 +766,7 @@ func (z *zoneOutage) measureOutage(ctx context.Context, l loss, observe func(con
 	}
 	// A read that began before goBack may have passed the API load balancer by.
 	throughAll := time.Now()
-	if err := z.awaitWhole(ctx, before, observe); err != nil {
+	if err := z.awaitWhole(ctx, before, kit.observe); err != nil {
 		z.results.failed("the cluster did not become whole again after the outage of %s: %v", l.name, err)
 		return false
 	}

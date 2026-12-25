@@ -26,6 +26,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
@@ -332,6 +333,19 @@ func (z *zoneOutage) until(ctx context.Context, try func(context.Context) error)
 			return nil
 		}
 		if ended := askAgain(ctx, z.times.retry); ended != nil {
+			return fmt.Errorf("%w, after %w", ended, err)
+		}
+	}
+}
+
+// untilSpaced is until with a pause that grows, for a try that spends calls of Hetzner's rate limit.
+func (z *zoneOutage) untilSpaced(ctx context.Context, try func(context.Context) error) error {
+	for round := 0; ; round++ {
+		err := try(ctx)
+		if err == nil {
+			return nil
+		}
+		if ended := askAgain(ctx, callhold.Grow(z.times.retry, firstAsk, round)); ended != nil {
 			return fmt.Errorf("%w, after %w", ended, err)
 		}
 	}
@@ -740,12 +754,15 @@ func (o *outage) since(at time.Time) string { return seconds(max(at.Sub(o.began)
 
 // read takes every reading of the outage side by side and returns once each has ended, no sooner than the loss's least
 // nor before w read each target often enough to judge it.
-func (o *outage) read(ctx context.Context, w *watch) {
-	ctx, cancel := context.WithTimeout(ctx, o.z.times.outageMost)
-	defer cancel()
+func (o *outage) read(ctx context.Context, w *watch, kit kitCalls) {
 	throughout, ended := context.WithCancel(ctx)
 	var heartbeats, readings sync.WaitGroup
 	heartbeats.Go(func() { o.readHeartbeats(throughout) })
+	if o.routeGone {
+		readings.Go(func() { o.readRepair(throughout, w, kit) })
+	}
+	ctx, cancel := context.WithTimeout(ctx, o.z.times.outageMost)
+	defer cancel()
 	readings.Go(func() { _ = askAgain(ctx, o.loss.least) })
 	readings.Go(func() { w.awaitJudgeable(ctx, o.visited(w), o.began) })
 	for _, zone := range o.remaining {
@@ -779,7 +796,7 @@ func (o *outage) readLocation(ctx context.Context, readings *sync.WaitGroup) {
 // errNoCommit marks a change that never reached the cluster repository, so the part that syncs it had nothing to do.
 var errNoCommit = errors.New("committing the change")
 
-// works times one function of a supporting part. One that needs the outside is not taken while the outbound route leads
+// works times one function of a supporting part. One that needs the outside is not taken when the outbound route led
 // through a gateway that is off, since its silence then says nothing of the part.
 func (o *outage) works(ctx context.Context, readings *sync.WaitGroup, what string, needsOutside bool, try func(context.Context) error) {
 	readings.Go(func() {
@@ -791,7 +808,7 @@ func (o *outage) works(ctx context.Context, readings *sync.WaitGroup, what strin
 		case errors.Is(err, errNoCommit):
 			o.z.results.notTaken(what+" while "+o.location+" was off", err.Error())
 		case needsOutside && o.routeGone:
-			o.z.results.reading("not taken: %s while %s was off, since the outbound route leads through a gateway there", what, o.location)
+			o.z.results.reading("not taken: %s while %s was off, since the outbound route led through a gateway there", what, o.location)
 		default:
 			o.z.results.failed("%s did not work while %s was off: %v", what, o.location, err)
 		}
@@ -820,14 +837,9 @@ func (o *outage) readNewPod(ctx context.Context, zone string) {
 func (o *outage) readRoute() {
 	if !o.route.IsValid() {
 		o.z.results.notTaken("the outbound route while "+o.location+" was off", "the cluster's network has none")
-		return
-	}
-	if !o.routeGone {
+	} else if !o.routeGone {
 		o.z.results.reading("the outbound route leads through %s, outside %s, so it had nothing to move from", o.route, o.location)
-		return
 	}
-	o.z.results.reading("not taken: how soon the kit's route keeper moves the outbound route, since its token reaches the whole project, " +
-		"where a scratch run holds servers the cluster does not own, so none runs here")
 }
 
 // readLeaders times when each part whose active instance held its Lease in the location is active elsewhere.
@@ -1061,7 +1073,7 @@ func (o *outage) judge(what string, reads []timedRead, mustAnswer bool) {
 // readFromPods judges what the readers in the other locations saw, from their logs.
 func (o *outage) readFromPods(ctx context.Context) {
 	for _, zone := range o.remaining {
-		reads, err := o.podReads(ctx, zone)
+		reads, err := o.podReads(ctx, zone, o.began.Add(-readerLead))
 		if err != nil {
 			o.z.results.notTaken("the page and the API from a pod in "+zone+" while "+o.location+" was off", err.Error())
 			continue
@@ -1078,8 +1090,8 @@ func (o *outage) readFromPods(ctx context.Context) {
 	}
 }
 
-// podReads are what a reader in zone logged, from shortly before the outage on.
-func (o *outage) podReads(ctx context.Context, zone string) (map[string][]timedRead, error) {
+// podReads are what a reader in zone logged since from.
+func (o *outage) podReads(ctx context.Context, zone string, from time.Time) (map[string][]timedRead, error) {
 	pods, err := o.z.list(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods?labelSelector="+url.QueryEscape(appLabel+"="+outageReader))
 	if err != nil {
 		return nil, err
@@ -1092,7 +1104,7 @@ func (o *outage) podReads(ctx context.Context, zone string) (map[string][]timedR
 	}
 	var log string
 	if err := o.z.a.get(ctx, "/api/v1/namespaces/"+outageNamespace+"/pods/"+pods[i].Metadata.Name+"/log?sinceTime="+
-		url.QueryEscape(o.began.Add(-readerLead).UTC().Format(time.RFC3339)), &log); err != nil {
+		url.QueryEscape(from.UTC().Format(time.RFC3339)), &log); err != nil {
 		return nil, fmt.Errorf("the reader in %s: %w", zone, err)
 	}
 	return readerReads(log), nil

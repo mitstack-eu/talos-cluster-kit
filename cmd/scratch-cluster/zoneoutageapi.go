@@ -124,14 +124,28 @@ func (z *zoneOutage) losses(ctx context.Context) ([]loss, error) {
 		steps = append(steps, loss{name: "the control-plane node " + node.name, node: node.name,
 			off: switchedOff{Location: node.location, Servers: []int64{node.id}}, least: z.times.outageAtLeast})
 	}
+	route, err := z.routeGateway(ctx)
+	if err != nil {
+		return nil, err
+	}
+	// The outage of the location whose gateway holds the outbound route lasts longest and moves the route, so it comes last.
+	var holdsRoute []loss
 	for _, location := range controlplane.Locations {
 		off, servers, err := z.partsIn(ctx, location)
 		if err != nil {
 			return nil, err
 		}
-		steps = append(steps, loss{name: location, location: location, off: off, servers: servers, least: z.times.outageAtLeast})
+		step := loss{name: location, location: location, off: off, servers: servers, least: z.times.outageAtLeast}
+		if gatewayAmong(servers, route) {
+			holdsRoute = append(holdsRoute, step)
+		} else {
+			steps = append(steps, step)
+		}
 	}
-	return steps, nil
+	if len(holdsRoute) == 0 {
+		z.results.notTaken("how the outbound route moves off a lost gateway", "the route leads through none of the run's gateways")
+	}
+	return append(steps, holdsRoute...), nil
 }
 
 // goAround leads the check's own reads of the API to a control-plane node l leaves on, and returns what leads them back.
@@ -351,7 +365,7 @@ func (o *outage) readRedis(ctx context.Context) {
 func (o *outage) readOutboundGone(ctx context.Context) {
 	for _, zone := range o.remaining {
 		said := "the outside from a pod in " + zone
-		reads, err := o.podReads(ctx, zone)
+		reads, err := o.podReads(ctx, zone, o.began.Add(-readerLead))
 		if err == nil {
 			reads[fromPodOutbound], err = o.sinceItBegan(reads[fromPodOutbound])
 		}

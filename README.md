@@ -2184,6 +2184,49 @@ health check alone. Its account may get that one Secret and take that one
 Lease. Its pod has no privilege on the node and a read-only root, and its
 network policy lets it reach the gateways' port 8443 and the API server alone.
 
+Without a keeper, calls to the outside therefore stay unanswered for about 15
+to 20 minutes, until the health check and the repair after it. No failover has
+measured that yet either. When the block's program runs on the cluster itself,
+a cluster without a keeper gets its way out back only once the lost gateway
+runs again or a person moves the route. The next section says how. Web and API
+requests from outside come in through the load balancers and leave the same
+way, so they do not need the route.
+
+### How you move the default route by hand
+
+Do this when a gateway is lost, calls from the cluster to the outside go
+unanswered, and you do not want to wait for the health check. You need write
+access to the cluster's Hetzner project. These steps are untested on a live
+cluster.
+
+1. In Hetzner Cloud Console, open the cluster's project, then its network, whose
+   name ends in `-network`, then its routes. The default route has the
+   destination `0.0.0.0/0`. The gateway address it names is the lost one.
+2. Choose the gateway to move to. In the project's list of servers, find one in
+   another location whose name contains `-gateway-` and whose status is running.
+   Its private address is `10.0.0.2` in `fsn1`, `10.0.0.248` in `nbg1` and
+   `10.0.0.249` in `hel1`.
+3. Delete the default route. Hetzner refuses a second one, so the old one goes
+   first. The cluster has no way out from here until the next step is done.
+4. Add a route with the destination `0.0.0.0/0` and the private address of the
+   gateway you chose.
+5. Check that it helped, with a call from a pod that may reach the outside. The
+   next node report also arrives within five minutes, and the cluster's problems
+   no longer name the default route.
+6. If calls stay unanswered, repeat steps 3 and 4 with the gateway in the third
+   location. A gateway can run and still have lost its own way out.
+
+With Hetzner's command line tool, steps 3 and 4 are these two commands. Fill in
+the network's name and both addresses:
+
+```bash
+hcloud network remove-route --destination 0.0.0.0/0 --gateway "$lost" "$network"
+hcloud network add-route --destination 0.0.0.0/0 --gateway "$working" "$network"
+```
+
+Leave the route where it is once the lost gateway runs again. The kit keeps any
+route whose gateway serves, and it starts or replaces the lost gateway itself.
+
 ### The order a cluster boots in
 
 A cluster boots in one order: the gateway, then a complete mirror, then the
@@ -7615,7 +7658,10 @@ goes on once that one serves. Reports leave the cluster every five minutes, so
 each such wait could last that long. Each of these three steps therefore asks
 the cluster for a report as it begins to wait. That report is expected within
 about a minute, which the test harness shows and no live cluster has measured
-yet. The Update's other waits, such as those for a replaced node, a replaced
+yet. The Update that first brings this release replaces the gateways before the
+cluster's [push listener](#how-argo-cd-hears-of-a-commit-at-once) runs. In
+that one, Argo CD finds each request on its own timer, up to three minutes
+later. The Update's other waits, such as those for a replaced node, a replaced
 Cloud worker and the end of a release, still take the five-minute report.
 
 Every cluster built through `operator/robotcluster` does this from the release
@@ -12591,9 +12637,11 @@ The run with `-zone-outage-check` takes its readings in this order:
 4. It takes the cluster API's load balancer off the cluster's network for at
    least ten minutes, and puts it back at the same address.
 5. It switches off each control-plane node in turn, for at least three minutes.
-6. It switches off the servers and the entrance of `fsn1`, then of `nbg1`, then
-   of `hel1`. The API's load balancer goes with the location it stands in. Each
-   outage lasts at least three minutes and at most twelve.
+6. It switches off the servers and the entrance of each location in turn. The
+   location whose gateway holds the outbound route goes last, which on a new
+   cluster is `fsn1`. The API's load balancer goes with the location it stands
+   in. An outage lasts at least three minutes and at most twelve, and that of
+   the route's location at most 30, since it waits for the way out to come back.
 
 An outage also lasts until everything that must answer has been read three
 times, since the check needs three reads to call something silent.
@@ -12612,9 +12660,7 @@ reading can make that time look longer.
 
 While a whole location is off it reads more:
 
-- It times when each part with one active instance has moved. When the gateway
-  of the outbound route went with the location, it also prints how long the
-  outside was gone for a pod elsewhere.
+- It times when each part with one active instance has moved.
 - It reads from the Sentinels' logs when a Redis had a new writer. Sentinel is
   the program that picks one.
 - It asks each gateway that is on to pass a call on to Hetzner's API.
@@ -12631,10 +12677,33 @@ it checks the load balancer's, and goes back to the load balancer afterwards.
 When no node answers that way, the load balancer stays on and its outage is
 reported as not taken.
 
-The check does not read how soon the kit's route keeper, which moves the
-outbound route to another gateway, does so. The keeper's token reaches a whole
-Hetzner project, and a scratch run holds servers there that the cluster does not
-own, so none runs on a scratch cluster.
+The last outage also takes the gateway of the outbound route. The check then
+proves the repair from outside the cluster, which
+[the section on the route](#what-moves-the-default-route-off-a-lost-gateway)
+describes:
+
+1. It prints when calls from a pod in each remaining location to the outside
+   first went unanswered.
+2. It waits until the newest node report is 15 minutes old, the time the
+   platform waits before a health check. It then makes the health check's own
+   call, which must name the lost gateway.
+3. It makes the call that repairs the cluster, and repeats it until the route
+   leads through another gateway. It then stops, since the next repair would
+   switch the lost gateway on again. One of these calls puts the API's load
+   balancer back on the network, so the API answers there again before the
+   location returns.
+4. It prints when calls from each remaining location were answered again. It
+   then counts how many reads of the page and the API went unanswered from the
+   switch-off until that moment.
+
+Steps 2 and 3 together must finish within 20 minutes of the newest node report:
+the 15 minutes, and a margin of five. The run makes both calls itself, so it
+does not prove that a platform makes them on time.
+
+The check does not read the kit's route keeper, which moves the route from
+inside the cluster. The keeper's token reaches a whole Hetzner project, and a
+scratch run holds servers there that the cluster does not own, so none runs on
+a scratch cluster.
 
 When Hetzner refuses to switch something on again, the check keeps trying for up
 to 30 minutes. When that does not help, the check fails and takes no further
@@ -12657,6 +12726,8 @@ says which findings fail the run.
 | A node outside the outage that is not Ready at its end | A node's longest time without a heartbeat |
 | A node that was not Ready for a moment while the API's load balancer or one control-plane node was off | The same during the outage of a location |
 | A gateway a pod reaches, but that does not pass its call on | When a Redis had a new writer |
+| A lost gateway that no health check finds, or that still holds the outbound route, 20 minutes after the newest node report | When calls to the outside stopped and were answered again |
+| Calls to the outside that stay unanswered after the route moved, or a route that leads through none of the run's gateways | How many reads of the page and the API went unanswered before then |
 | A part of three without a ready instance in each location after the update | The same count during an outage and after it |
 | An entrance whose address or reverse name changes while it is off or comes back, or that stays gone | A single active instance that does not move |
 | Anything the check cannot switch on again, or a cluster that does not become whole again, which also ends the check | Harbor's silence, while one of its disks is in the location that is off |
@@ -12681,7 +12752,8 @@ only once everything it names is on again in Hetzner or deleted there.
 
 The readings are in `cmd/scratch-cluster/zoneoutage.go`, and what they ask of
 the cluster is in `zoneoutageparts.go` beside it. `zoneoutageapi.go` holds what
-is read of the API's load balancer, the nodes, the gateways and Redis.
+is read of the API's load balancer, the nodes, the gateways and Redis, and
+`zoneoutageroute.go` what is read of the outbound route.
 
 ### How a scratch run proves the cluster's telemetry
 

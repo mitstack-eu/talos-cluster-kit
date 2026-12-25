@@ -996,9 +996,15 @@ func (e *Env) isWorkerImageJob(name string) bool {
 	return held
 }
 
-// SendReport adds report to the node reports the cluster reads, received now.
+// SendReport adds report to the node reports the cluster reads, received now. Unless the cluster reports at each
+// Progress it carries what Argo CD holds now, so nothing that happens later is read from it.
 func (e *Env) SendReport(report map[string]any) {
 	e.T.Helper()
+	if e.Reporting != ReportsEachProgress {
+		argocd, err := e.argoCD()
+		require.NoError(e.T, err)
+		report["argocd"] = argocd
+	}
 	body, err := json.Marshal(report)
 	require.NoError(e.T, err)
 	e.Reports = append(e.Reports, observe.NodeReport{ReceivedAt: e.Now, Body: body})
@@ -1042,7 +1048,9 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 		if err := json.Unmarshal(r.Body, &body); err != nil {
 			return nil, err
 		}
-		body["argocd"] = argocd
+		if body["argocd"] == nil {
+			body["argocd"] = argocd
+		}
 		r.Body, _ = json.Marshal(body)
 		out = append(out, r)
 	}

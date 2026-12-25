@@ -66,5 +66,5 @@ func (p *Pause) extend(reset string) {
 
 // refusal is no answer of Hetzner's, since hcloud-go sends a call it reads as rate-limited again by itself.
 func (p *Pause) refusal() error {
-	return fmt.Errorf("Hetzner's rate limit is reached, so no call goes out before %s", p.until.UTC().Format(time.RFC3339))
+	return fmt.Errorf("the rate limit of Hetzner is reached, so no call goes out before %s", p.until.UTC().Format(time.RFC3339))
 }

@@ -209,7 +209,7 @@ func (p Plane) ingressPublicAddresses(st State, network Network) ([]netip.Addr, 
 func (st State) openIngressLocations() []string {
 	return slices.DeleteFunc(slices.Clone(Locations), func(loc string) bool {
 		lb, _ := st.LoadBalancerIn(RoleIngress, loc)
-		return loc != GatewayLocation && !(lb.servesWeb() && lb.targetsAny())
+		return loc != GatewayLocation && (!lb.servesWeb() || !lb.targetsAny())
 	})
 }
 

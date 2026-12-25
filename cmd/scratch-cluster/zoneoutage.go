@@ -787,7 +787,7 @@ func (z *zoneOutage) awaitWhole(ctx context.Context, before clusterParts, observ
 	}); err != nil {
 		return fmt.Errorf("the nodes %s are not Ready: %w", strings.Join(missing(), ", "), err)
 	}
-	last := "nothing yet"
+	var last string
 	for unanswered := 0; ; unanswered++ {
 		obs, err := observe(ctx)
 		switch {

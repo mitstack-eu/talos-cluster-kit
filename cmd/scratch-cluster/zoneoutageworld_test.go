@@ -82,6 +82,20 @@ type outageWorld struct {
 	hasty bool
 	// repairs is how often the check asked the kit to repair the cluster.
 	repairs int
+	// kept is when the cluster's route keeper moved the outbound route.
+	kept time.Time
+}
+
+// keeperNotices is how long this world's route keeper takes to find the route's gateway gone.
+const keeperNotices = 100 * time.Millisecond
+
+// keepRoute moves the outbound route off a gateway that is off, as a route keeper does, and takes w.mu as held.
+func (w *outageWorld) keepRoute() {
+	lost := w.route == "10.0.0.2" && !w.servers[21].on
+	if !w.broken["a route keeper runs"] || w.broken["the route keeper moves nothing"] || !lost || time.Since(w.reported) < keeperNotices {
+		return
+	}
+	w.route, w.kept = "10.0.0.3", time.Now()
 }
 
 // worldSilence is how long this world's platform waits for a node report before it sends a health check.
@@ -187,6 +201,10 @@ func newOutageWorld(t *testing.T, broken ...string) *outageWorld {
 		}
 		w.storePod("web", "front-7d9-"+location, "node-"+where, "ReplicaSet", "front-7d9", object{"pod-template-hash": "7d9"})
 		w.storePod(outageNamespace, "reader-"+location, "node-"+location, "DaemonSet", outageReader, object{appLabel: outageReader})
+		if w.broken["a route keeper runs"] {
+			w.storePod(components.AutoscalerNamespace, components.RouteKeeperName+"-"+location, "node-"+location, "DaemonSet", components.RouteKeeperName,
+				object{"app.kubernetes.io/name": components.RouteKeeperName})
+		}
 	}
 	w.store("/apis/apps/v1/namespaces/web/deployments/front", object{"metadata": object{"name": "front", "namespace": "web"},
 		"spec": object{"replicas": 3}, "status": object{"readyReplicas": 3}})
@@ -378,6 +396,11 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 	}
 	switch r.URL.Path {
 	case "/v1/servers":
+		if w.broken["Hetzner lists no servers"] {
+			rw.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(rw, `{"error":{"code":"forbidden","message":"the token reads nothing"}}`)
+			return
+		}
 		var items []any
 		for id, s := range w.servers {
 			if selected(s.labels, selector) {
@@ -399,6 +422,7 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 		list("load_balancers", items)
 		return
 	case "/v1/networks":
+		w.keepRoute()
 		list("networks", []any{object{"id": 4, "ip_range": "10.0.0.0/8", "routes": []any{object{"destination": "0.0.0.0/0", "gateway": w.route}}}})
 		return
 	case "/v1/actions":
@@ -622,6 +646,17 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 	case r.URL.Query().Get("container") == "sentinel":
 		fmt.Fprintf(rw, "%s 1:X +sdown master shared 10.96.0.1 6379\n%s 1:X +switch-master shared 10.96.0.1 6379 10.96.0.2 6379\n",
 			now.Format(time.RFC3339Nano), now.Format(time.RFC3339Nano))
+	case strings.HasPrefix(pod, components.RouteKeeperName):
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		if w.broken["the route keepers' logs are not served"] {
+			http.Error(rw, "the kubelet does not answer", http.StatusBadGateway)
+			return
+		}
+		fmt.Fprintf(rw, "%s route-keeper: moved the default route to 10.0.0.3, since an earlier fault\n", now.Add(-time.Hour).UTC().Format(time.RFC3339Nano))
+		if !w.kept.IsZero() && pod == components.RouteKeeperName+"-nbg1" && !w.broken["the route keepers say nothing of a move"] {
+			fmt.Fprintf(rw, "%s route-keeper: moved the default route to 10.0.0.3, since gateway 10.0.0.2 does not answer\n", w.kept.UTC().Format(time.RFC3339Nano))
+		}
 	case strings.HasPrefix(pod, "gateway-port"):
 		passes, reached := "0 401", "60 no such authority 000"
 		if w.broken["the gateways pass nothing on"] || w.broken["the pods reach no gateway"] {
@@ -635,8 +670,11 @@ func (w *outageWorld) serveLog(rw http.ResponseWriter, r *http.Request, pod stri
 		}
 	case !w.broken["the readers log nothing"]:
 		w.mu.Lock()
-		reached := w.outsideReached()
+		reached, kept := w.outsideReached(), w.kept
 		w.mu.Unlock()
+		if !kept.IsZero() {
+			fmt.Fprintf(rw, "READ %d outbound 5 28 timed out 000\n", kept.Add(-time.Millisecond).UnixMilli())
+		}
 		for _, at := range []time.Time{now.Add(-30 * time.Second), now.Add(-4 * time.Millisecond), now.Add(-3 * time.Millisecond), now} {
 			status, outbound := "0 200", "0 404"
 			if w.broken["the pods lose the API"] && now.Sub(at) < time.Second {
@@ -745,7 +783,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	}
 	in := scratchInputs(false)
 	in.zoneOutage, in.everyLocation, in.commit, in.platform = true, true, strings.Repeat("b", 40), "https://198.51.100.20"
-	in.toolsImage = testToolsImage
+	in.toolsImage, in.routeKeeper = testToolsImage, w.broken["a route keeper runs"]
 	hc := hcloud.NewClient(hcloud.WithToken("hetzner-token"), hcloud.WithEndpoint(hetzner.URL+"/v1"),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: hcloud.ConstantBackoff(time.Millisecond)}))
 	z := newZoneOutage(in, hc, t.TempDir())
@@ -781,7 +819,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 	z.times = outageTimes{every: 25 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
 		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, apiOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second,
-		silence: worldSilence, repairMost: 2 * time.Second, routeOutageMost: 10 * time.Second}
+		silence: worldSilence, repairMost: 2 * time.Second, keeperMost: 3 * time.Second, routeOutageMost: 10 * time.Second}
 	return z
 }
 

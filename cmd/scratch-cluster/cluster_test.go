@@ -77,9 +77,22 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 	}
 }
 
+func TestScratchRequest_AsksForTheRouteKeeperOnlyWhenTheRunDoes(t *testing.T) {
+	keeping := scratchInputs(false)
+	keeping.routeKeeper = true
+
+	on := scratchRequest(keeping, []byte("recipient"), nil, testIngress).Params
+	off := scratchRequest(scratchInputs(false), []byte("recipient"), nil, testIngress).Params
+
+	assert.Equal(t, "true", on[robotcluster.ParamRouteKeeper], "the setting in a run with -route-keeper")
+	assert.NotContains(t, off, robotcluster.ParamRouteKeeper, "the settings of a run without it")
+}
+
 func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
 	withAutoscaler, spread, onDisk := scratchInputs(false), scratchInputs(false), scratchInputs(true)
 	withAutoscaler.autoscaler, spread.everyLocation, onDisk.harborOnDisk = true, true, true
+	keeping := spread
+	keeping.routeKeeper = true
 	shipping := scratchInputs(false)
 	shipping.telemetry, shipping.platform = true, "https://198.51.100.20"
 	for name, in := range map[string]inputs{
@@ -89,6 +102,7 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testi
 		"Harbor off":                 scratchInputs(false),
 		"the autoscaler on":          withAutoscaler,
 		"a worker in every location": spread,
+		"the route keeper on":        keeping,
 	} {
 		t.Run(name, func(t *testing.T) {
 			recipient, err := keptRecipient(t.TempDir())

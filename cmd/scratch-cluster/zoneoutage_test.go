@@ -307,6 +307,102 @@ func TestZoneOutage_AsksForNoRepairOfARouteTheClusterMovedItself(t *testing.T) {
 	assert.Zero(t, w.repairs, "how often the kit was asked to repair the cluster")
 }
 
+func TestZoneOutage_ProvesTheRouteKeeperOfAClusterThatRunsOneAndRepairsNothingFromOutside(t *testing.T) {
+	for name, autoscaled := range map[string]bool{"a run with -route-keeper": false, "a run with -autoscaler, whose cluster runs the keeper too": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newOutageWorld(t, "a route keeper runs")
+			z := w.check(t)
+			z.in.autoscaler, z.in.routeKeeper = autoscaled, !autoscaled
+
+			require.NoError(t, w.runCheck(t, z), "the check; it said:\n%s", w.said())
+
+			for _, reading := range []string{
+				"outgoing calls from a pod in nbg1 stopped ", "outgoing calls from a pod in hel1 stopped ",
+				"the route keeper on node-nbg1 moved the outbound route from 10.0.0.2 to 10.0.0.3 ",
+				"since gateway 10.0.0.2 does not answer",
+				"outgoing calls from a pod in nbg1 were answered again ", "outgoing calls from a pod in hel1 were answered again ",
+			} {
+				assert.Contains(t, w.said(), reading, "a reading of the check")
+			}
+			assert.NotContains(t, w.said(), "an earlier fault", "a move of before the outage")
+			assert.NotContains(t, w.said(), "health check", "the repair from outside")
+			assert.Zero(t, w.repairs, "how often the kit was asked to repair the cluster")
+			assert.Contains(t, w.changes(), "poweron gateway-fsn1", "the gateway switched on again")
+		})
+	}
+}
+
+func TestZoneOutage_FailsARouteKeeperThatDoesNotMoveTheRoute(t *testing.T) {
+	for name, c := range map[string]struct{ quirk, fails string }{
+		"the route stays": {"the route keeper moves nothing",
+			"FAILED: the route keeper did not move the outbound route off 10.0.0.2 within 3s after fsn1 was switched off"},
+		"the route moves and no keeper says it moved it": {"the route keepers say nothing of a move",
+			"FAILED: the outbound route moved to 10.0.0.3 while fsn1 was off, and no route keeper's log says that it moved it"},
+		"the route moves and no keeper's log is served": {"the route keepers' logs are not served",
+			"NOT TAKEN: when the route keeper moved the outbound route while fsn1 was off: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := newOutageWorld(t, "a route keeper runs", c.quirk)
+			z := w.check(t)
+			z.times.readLimit = time.Second
+
+			err := w.runCheck(t, z)
+
+			assert.ErrorContains(t, err, c.fails, "the run's end; it said:\n%s", w.said())
+			assert.Zero(t, w.repairs, "how often the kit was asked to repair the cluster")
+			assert.Contains(t, w.changes(), "poweron gateway-fsn1", "the gateway switched on again")
+		})
+	}
+}
+
+func TestZoneOutage_FailsWhenAnotherServerOfTheProjectChangedDuringTheRun(t *testing.T) {
+	for name, c := range map[string]struct {
+		change func(w *outageWorld)
+		fails  string
+	}{
+		"nothing changed":                          {func(*outageWorld) {}, ""},
+		"a server of the run's own cluster is off": {func(w *outageWorld) { w.servers[2].on = false }, ""},
+		"another server is off": {func(w *outageWorld) { w.servers[91].on = false },
+			"FAILED: another server of the project changed during the run: another run's node (91) was "},
+		"another server is gone": {func(w *outageWorld) { delete(w.servers, 91) },
+			"FAILED: another server of the project went during the run: another run's node (91)"},
+		"another server came": {func(w *outageWorld) { w.servers[92] = &worldServer{name: "newcomer", location: "nbg1", on: true} },
+			"FAILED: another server of the project came during the run: newcomer (92)"},
+		"Hetzner no longer lists the servers": {func(w *outageWorld) { w.broken["Hetzner lists no servers"] = true },
+			"NOT TAKEN: whether the project's other servers are unchanged: "},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newOutageWorld(t)
+			z := w.check(t)
+			require.NoError(t, z.resume(t.Context()), "the run's first act")
+			c.change(w)
+
+			err := z.end(t.Context(), nil)
+
+			if c.fails == "" {
+				require.NoError(t, err, "the run's end")
+				assert.Contains(t, w.said(), "the project's other servers are unchanged since the run began: another run's node (91)", "the reading")
+				return
+			}
+			assert.ErrorContains(t, err, c.fails, "the run's end")
+		})
+	}
+}
+
+func TestZoneOutageResume_RefusesARunThatCannotListTheProjectsOtherServers(t *testing.T) {
+	w := newOutageWorld(t, "Hetzner lists no servers")
+	z := w.check(t)
+	require.NoError(t, writeJSON(z.offFile(), switchedOff{Location: "nbg1", Servers: []int64{2}}))
+	w.servers[2].on = false
+
+	err := z.resume(t.Context())
+
+	assert.ErrorContains(t, err, "listing the project's other servers", "the run's first act")
+	assert.Equal(t, []string{"poweron node-nbg1"}, w.changes(), "what an earlier run left off is switched on all the same")
+}
+
 func TestZoneOutage_CountsTheVisitorsWhoGotNoAnswerWhileTheWayOutWasGone(t *testing.T) {
 	w := newOutageWorld(t, "the page needs the outside")
 	z := w.check(t)

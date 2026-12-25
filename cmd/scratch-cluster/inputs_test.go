@@ -107,11 +107,12 @@ func TestCLI_StartsWithTheOwnerAndTokensReadFromTheEnvironment(t *testing.T) {
 	assert.WithinDuration(t, time.Now(), got.started, time.Minute, "when the run started")
 }
 
-func TestCLI_TakesTheAutoscalerEveryLocationTelemetryAndThePodSecurityRulesOnlyWhenAsked(t *testing.T) {
+func TestCLI_TakesTheAutoscalerTheRouteKeeperEveryLocationTelemetryAndThePodSecurityRulesOnlyWhenAsked(t *testing.T) {
 	for name, c := range map[string]struct {
-		flags                                                  []string
-		autoscaler, everyLocation, telemetry, podSecurityRules bool
+		flags                                                               []string
+		autoscaler, routeKeeper, everyLocation, telemetry, podSecurityRules bool
 	}{
+		"a run with -route-keeper":       {flags: []string{"-route-keeper"}, routeKeeper: true},
 		"a run with -pod-security-rules": {flags: []string{"-pod-security-rules"}, podSecurityRules: true},
 		"a run with -telemetry":          {flags: []string{"-telemetry"}, telemetry: true},
 		"a run with -autoscaler":         {flags: []string{"-autoscaler"}, autoscaler: true},
@@ -130,6 +131,7 @@ func TestCLI_TakesTheAutoscalerEveryLocationTelemetryAndThePodSecurityRulesOnlyW
 
 			require.Equal(t, exitOK, code, "the exit code; stderr: %s", stderr.String())
 			assert.Equal(t, c.autoscaler, got.autoscaler, "the autoscaler after cli(%v)", c.flags)
+			assert.Equal(t, c.routeKeeper, got.routeKeeper, "the route keeper after cli(%v)", c.flags)
 			assert.Equal(t, c.everyLocation, got.everyLocation, "a worker in every location after cli(%v)", c.flags)
 			assert.Equal(t, c.telemetry, got.telemetry, "telemetry after cli(%v)", c.flags)
 			assert.Equal(t, c.podSecurityRules, got.podSecurityRules, "the check of the pod-security rules after cli(%v)", c.flags)

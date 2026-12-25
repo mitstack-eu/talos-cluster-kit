@@ -637,22 +637,21 @@ func (e *Env) syncArgo() {
 		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
 			continue
 		}
-		for _, role := range testutil.Kind(testutil.Documents(e.T, content), "ClusterRole") {
-			rules, _ := role["rules"].([]any)
-			for _, rule := range rules {
-				names, _ := rule.(map[string]any)["resourceNames"].([]any)
-				for _, name := range names {
-					e.removeNodeObject(name.(string))
-				}
-			}
+		for _, job := range testutil.Kind(testutil.Documents(e.T, content), "Job") {
+			env := containerEnv(testutil.Field(e.T, job, "spec", "template", "spec").(map[string]any), "containers")
+			e.removeNodeObject(env["NODE"], env["LISTED_AT"])
 		}
 	}
 }
 
-// removeNodeObject deletes the Node object of each Cloud worker server called name that stands now.
-func (e *Env) removeNodeObject(name string) {
+// removeNodeObject deletes the Node object of each Cloud worker server called name that stands now, and leaves a
+// running one, whose kubelet reports now, when its removal Job names an earlier time in listedAt.
+func (e *Env) removeNodeObject(name, listedAt string) {
 	for _, s := range e.ByRole(pools.RoleCloudWorker) {
 		if s.Name != name || e.nodesRemoved[s.ID] {
+			continue
+		}
+		if listedAt != "" && s.Status == controlplane.ServerRunning && e.Now.UTC().Format(time.RFC3339) > listedAt {
 			continue
 		}
 		if e.nodesRemoved == nil {

@@ -366,6 +366,8 @@ func (x replacer) next(ctx context.Context) (progress, error) {
 		return x.endRemoval(ctx, held)
 	case !ok:
 		return x.createSuccessor(ctx, held)
+	case worker.ID != x.r.old && len(held) > 0:
+		return x.takeOut(held[0], "which an overlapping request wrote before it read the successor of Cloud worker "+x.r.key)
 	case worker.ID != x.r.old:
 		return x.endStep(ctx, worker)
 	}
@@ -385,7 +387,10 @@ func (x replacer) next(ctx context.Context) (progress, error) {
 
 // byStatus is the replacement's next step or wait, judged by the worker's listed status.
 func (x replacer) byStatus(ctx context.Context, worker controlplane.Server, held []string) (progress, error) {
+	removal := jobPath(removeNodeStep, x.r.key)
 	switch {
+	case worker.Status == controlplane.ServerRunning && slices.Contains(held, removal):
+		return x.takeOut(removal, "since Cloud worker "+x.r.key+" runs")
 	case worker.Status == controlplane.ServerRunning && slices.Contains(held, jobPath(drainStep, x.r.key)):
 		return x.draining(ctx, worker)
 	case worker.Status == controlplane.ServerRunning:
@@ -650,14 +655,15 @@ func (x replacer) off(ctx context.Context, worker controlplane.Server, held []st
 	if err != nil {
 		return progress{}, err
 	}
-	if len(listed) == 0 || slices.ContainsFunc(listed, func(m report.Member) bool { return m.Name == worker.Name }) {
-		return waitsOn("its Node object's removal completed, and the node report read at %s still lists the Node object", stamp(read.At))
+	if len(listed) == 0 {
+		return waitsOn("its Node object's removal completed, and the node report read at %s lists no node", stamp(read.At))
 	}
 	return x.deleteServer(worker, *read)
 }
 
 // removal carries on the Job that removes the Node object of hostname, and reports whether read reads it complete
-// while main holds its file, which only this replacement writes.
+// while main holds its file and no longer lists that object. A Job that left the object, whose kubelet wrote to it
+// after the listing the Job names, runs again under a later one.
 func (x replacer) removal(read report.Read, hostname string, held []string) (progress, bool, error) {
 	path, job, at := jobPath(removeNodeStep, x.r.key), jobName(removeNodeStep, x.r.key), stamp(read.At)
 	jobs, readable, err := read.AppliedJobs(controlplane.RemovalApplication)
@@ -671,6 +677,13 @@ func (x replacer) removal(read report.Read, hostname string, held []string) (pro
 	case !readable:
 		return pending(waitsOn("%s, so the Job %s that removes its Node object cannot be read", read.UnreadJobs(controlplane.RemovalApplication), job))
 	case holds && status.Health == report.JobCompleted:
+		listed, err := read.ListedNodes()
+		if err != nil {
+			return progress{}, false, err
+		}
+		if slices.ContainsFunc(listed, func(m report.Member) bool { return m.Name == hostname }) {
+			return pending(x.takeOut(path, "whose Job completed while the node report read at "+at+" still lists the Node object, so it runs again"))
+		}
 		return progress{}, true, nil
 	case holds && status.Health == report.JobFailed:
 		failure, err := read.JobFailure(nodeconfig.TalosAPINamespace, job)
@@ -690,7 +703,7 @@ func (x replacer) removal(read report.Read, hostname string, held []string) (pro
 }
 
 func (x replacer) write(step, hostname, why string) (progress, error) {
-	spec := workerJobSpec{step: step, key: x.r.key, hostname: hostname, idleOnly: x.r.removal && step == drainStep}
+	spec := workerJobSpec{step: step, key: x.r.key, hostname: hostname, idleOnly: x.r.removal && step == drainStep, listedAt: x.st.ListedAt}
 	job, err := spec.render()
 	if err != nil {
 		return progress{}, err

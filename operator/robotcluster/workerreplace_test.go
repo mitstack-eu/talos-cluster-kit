@@ -4,6 +4,7 @@ package robotcluster_test
 // deletion, and refuses one a guard or a disruption budget holds.
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
@@ -168,6 +169,49 @@ func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacemen
 	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
 	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+}
+
+// lateSuccessor runs meanwhile once, just before Hetzner takes the order of a Cloud worker.
+type lateSuccessor struct {
+	controlplane.API
+	meanwhile func()
+}
+
+func (l lateSuccessor) CreateServers(ctx context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {
+	if specs[0].Labels[controlplane.KeyRole] == string(pools.RoleCloudWorker) {
+		l.meanwhile()
+	}
+	return l.API.CreateServers(ctx, specs...)
+}
+
+func TestSubscribe_ASuccessorWhoseOrderReachesHetznerAfterANewInstanceWroteItsNodeRemovalAgainKeepsItsNodeObjectAndEndsTheReplacement(t *testing.T) {
+	t.Parallel()
+	e, old := replacingFsn1(t, "cpx32", "fsn1,nbg1", 2)
+	creates, nbg1, cloudAPI := len(e.Cloud.ServerSpecs), cloudWorker(e, "nbg1-1"), e.Config.CloudAPI
+	written := func() bool { _, held := e.GitHub.RepoFiles(e.Repo())[removePath]; return held }
+	var writtenAgain bool
+	e.Config.CloudAPI = func(token string) controlplane.API {
+		return lateSuccessor{API: cloudAPI(token), meanwhile: func() {
+			e.Config.CloudAPI = cloudAPI
+			e.Restart()
+			_, last := e.DrivenUntil("subscribe", written)
+			writtenAgain = written()
+			assert.True(t, writtenAgain, "precondition: the new instance wrote the removal again: %s", last.Detail)
+		}}
+	}
+	e.Restart()
+
+	e.SettledUpgrade()
+
+	require.True(t, writtenAgain, "precondition: the successor's order came after the new instance's removal")
+	successor := cloudWorker(e, "fsn1-1")
+	assert.NotEqual(t, old.ID, successor.ID, "the Cloud worker fsn1-1 after its replacement")
+	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
+	assert.Equal(t, nbg1.ID, cloudWorker(e, "nbg1-1").ID, "the Cloud worker the request does not name")
+	assert.False(t, e.RemovedWhileRunning(), "the second removal took the running successor's Node object")
+	assert.Equal(t, append(slices.Clone(wholeReplacement), "write "+removePath, "delete "+removePath), workerJobCommits(e), "the commits of both instances")
+	assert.False(t, recordsWorkerReplacement(e), "the network still records the replacement: %v", e.Network().Labels)
+	assert.Len(t, e.EventsWith("began replacing Cloud worker"), 1, "the events of a beginning: %v", e.EventsSoFar())
 }
 
 func TestUpgrade_RefusesToReplaceTheOnlyReadyWorkerThroughBlockKitsGuardNamingItAndKeepsItRunning(t *testing.T) {

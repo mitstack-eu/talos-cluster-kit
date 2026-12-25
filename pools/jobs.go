@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
@@ -48,11 +49,12 @@ func IsRemovalPath(path string) bool {
 	return false
 }
 
-// RemovalJobs renders, as one manifest, the Jobs a replacement drains the Cloud worker of key and removes its node with.
+// RemovalJobs renders, as one manifest, the Jobs a replacement drains the Cloud worker of key and removes its node with,
+// as for a worker listed off now.
 func RemovalJobs(key, hostname string) ([]byte, error) {
 	var jobs [][]byte
 	for _, step := range []string{drainStep, removeNodeStep} {
-		job, err := workerJobSpec{step: step, key: key, hostname: hostname}.render()
+		job, err := workerJobSpec{step: step, key: key, hostname: hostname, listedAt: time.Now()}.render()
 		if err != nil {
 			return nil, err
 		}
@@ -66,6 +68,8 @@ type workerJobSpec struct {
 	step, key, hostname string
 	// idleOnly drains only a node that runs no pod but the cluster's own, and gives a busy one back to the scheduler.
 	idleOnly bool
+	// listedAt is when the worker's server was listed off or gone, so a kubelet heard from since is its successor's.
+	listedAt time.Time
 }
 
 func (s workerJobSpec) render() ([]byte, error) {
@@ -79,6 +83,6 @@ func (s workerJobSpec) render() ([]byte, error) {
 	return tmpl.Execute(workerJob, map[string]any{
 		"Name": jobName(s.step, s.key), "Namespace": nodeconfig.TalosAPINamespace, "Hostname": s.hostname, "Step": s.step,
 		"Image": tools.Image, "Script": workerJobScript, "BackoffLimit": attempts - 1, "Attempts": attempts, "DrainTimeout": drainTimeout,
-		"IdleOnly": s.idleOnly,
+		"IdleOnly": s.idleOnly, "ListedAt": stamp(s.listedAt),
 	})
 }

@@ -1234,7 +1234,7 @@ func TestPlane_ReadsACachedGatewayListWithoutCopyingTheComponentManifests(t *tes
 var outage = fmt.Sprintf("this begins an outage, since it is the plane's only gateway: the nodes pull no image and reach nothing outside the network until its successor serves, within %s of the successor's creation",
 	gateway.Deadline)
 
-// replacedGateway is what an upgrade told and asked for as it replaced one gateway.
+// replacedGateway is a gateway an upgrade replaced, the one built in its place, and when the replacement began.
 type replacedGateway struct {
 	old, successor controlplane.Server
 	began          time.Time

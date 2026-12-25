@@ -64,8 +64,8 @@ func (e *Env) reportDue() {
 	}
 }
 
-// playAskedReports sends the report of each asked Job that Argo CD holds, one Progress after it created the Job. A Job
-// that waits on a gateway reports once that gateway serves, and one past its limit ends with no report.
+// playAskedReports has each asked Job report one Progress after Argo CD holds it, once any gateway it waits on serves,
+// and never past its limit.
 func (e *Env) playAskedReports() {
 	e.T.Helper()
 	jobs := testutil.Kind(testutil.Documents(e.T, []byte(e.GitHub.RepoFiles(e.Repo())[report.AskFile])), "Job")
@@ -107,7 +107,8 @@ func (e *Env) askEnv(job map[string]any) map[string]string {
 	return testutil.ContainerEnv(e.T, testutil.Field(e.T, job, "spec", "template", "spec", "containers", "0"))
 }
 
-// gatewayServes is whether the gateway at address answers now: it runs there, and GatewayBoots passed since its creation.
+// gatewayServes is whether the gateway at address answers now: it runs there, GatewayBoots passed since its creation, and
+// Failing does not name the address.
 func (e *Env) gatewayServes(address string) bool {
 	e.T.Helper()
 	network := e.Cloud.OnlyNetwork(e.T, e.Plane().Selector())

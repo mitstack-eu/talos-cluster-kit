@@ -432,7 +432,8 @@ func releasePlane(p controlplane.Plane, hosting bool, repo clusterrepo.Repo) con
 	return p
 }
 
-// rollOut lands the carriage in one commit for Argo CD to apply, since Talos never re-applies a manifest.
+// rollOut lands what of the carriage waits on nothing, and the request to read it back, in one commit for Argo CD to
+// apply, since Talos never re-applies a manifest.
 func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 	files, err := c.release.Files(g.Repo.FullName())
 	if err != nil {

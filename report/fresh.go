@@ -28,7 +28,7 @@ const (
 	askAnnotation = "mitstack.dev/asked"
 	// A pod lost with its node, or a watch the API server cut, must not cost the step its report.
 	askRetries = 3
-	// asked-report.sh exits with this once the report itself ran, and with another status when only its wait failed.
+	// Each asked report script exits with this once the report itself ran, and with another status when only its wait failed.
 	askedReportRan = 1
 	// A Job that waits on a gateway reads Progressing for as long, which must not keep the cluster's Application from Healthy.
 	ignoreHealthAnnotation = "argocd.argoproj.io/ignore-healthcheck"
@@ -140,8 +140,8 @@ func (a Ask) waits() []askWait {
 	return waits
 }
 
-// Manifests renders the Jobs that answer a from the CronJobs of component, the node report's manifest the cluster runs,
-// and nothing, without an error, from a component that lacks either.
+// Manifests renders the Jobs that answer a, and the rights they need, from the CronJobs of component, a node report's
+// manifest, and nothing, without an error, from a component that lacks either.
 func (a Ask) Manifests(component []byte) ([]byte, error) {
 	cronJobs, err := decodeAll[cronJobManifest](component)
 	if err != nil {

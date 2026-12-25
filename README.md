@@ -7955,8 +7955,10 @@ The file holds these Jobs, a pair for each step and one for a release:
 `Ask.Manifests` copies each Job's pod from the CronJob of the release the
 cluster runs, so its image, addresses and account are the cluster's own. A
 Role and its binding let the report's account wait on that one ConfigMap.
-While a release waits, a second Role and binding let that account watch Argo
-CD's Applications in the `argocd` namespace, which it may already get and list.
+A release's request adds a second Role and binding, which let that account watch
+Argo CD's Applications in the `argocd` namespace. It may already get and list
+them. The file and these rights stay until a later step's request replaces them,
+since taking them out would cost a quiet cluster a commit.
 
 | What could go wrong | What happens |
 |---|---|

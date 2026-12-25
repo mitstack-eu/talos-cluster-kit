@@ -903,7 +903,7 @@ func (e *Env) Report() map[string]any {
 	for _, s := range e.ByRole(controlplane.RoleNode) {
 		if !e.TrackMembers {
 			add(s.Name, s.Location, s.Status == controlplane.ServerRunning)
-			members = append(members, map[string]any{"hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
+			members = append(members, map[string]any{"id": memberID(s.ID), "hostname": s.Name, "healthy": s.Status == controlplane.ServerRunning && s.Name != e.EtcdDown})
 		}
 	}
 	serving := len(slices.DeleteFunc(slices.Clone(members), func(m map[string]any) bool { return m["healthy"] != true }))

@@ -5,8 +5,11 @@ package robotcluster_test
 
 import (
 	"bytes"
+	"context"
+	"fmt"
 	"log"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strings"
@@ -238,6 +241,106 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
 	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+}
+
+// removalDue is a replacement of the node in fsn1 whose next step writes the removal of its etcd member.
+func removalDue(t *testing.T) (*robotclustertest.Env, controlplane.Server) {
+	t.Helper()
+	e := builtWithFsn1OnCpx22(t)
+	old := nodeIn(e, "fsn1")
+	upgrade, _ := e.DrivenUntil("upgrade", func() bool { return nodeIn(e, "fsn1").Status == controlplane.ServerOff })
+	require.NoError(t, upgrade.Err(), "the upgrade")
+	var standing string
+	for range 20 {
+		e.Now = e.Now.Add(6 * time.Minute)
+		e.ReportNodes()
+		standing = e.Observe().StatusDetail
+		if strings.Contains(standing, "its next step is to write the removal of "+old.Name) {
+			require.Empty(t, removalCommits(e), "precondition: the removals committed so far")
+			return e, old
+		}
+		require.NoError(t, e.Post("subscribe").Err(), "a subscribe while the replacement runs")
+	}
+	require.Fail(t, "the replacement never came to the removal of the etcd member", "the cluster's last reading: %s", standing)
+	return nil, old
+}
+
+// betweenReadAndCommit runs meanwhile once Hetzner answered how the server old stands, the plane's last read before it
+// commits the removal.
+type betweenReadAndCommit struct {
+	controlplane.API
+	old       int64
+	meanwhile func()
+}
+
+func (b betweenReadAndCommit) GetServer(ctx context.Context, id int64) (controlplane.Server, bool, error) {
+	server, found, err := b.API.GetServer(ctx, id)
+	if id == b.old {
+		b.meanwhile()
+	}
+	return server, found, err
+}
+
+func TestSubscribe_ARemovalWhoseCommitComesAfterANewInstanceEndedTheReplacementIsRefusedByGitHubAndAnsweredToBeSentAgain(t *testing.T) {
+	t.Parallel()
+	e, old := removalDue(t)
+	cloudAPI, repo := e.Config.CloudAPI, e.Repo()
+	var ended bool
+	e.Config.CloudAPI = func(token string) controlplane.API {
+		return betweenReadAndCommit{API: cloudAPI(token), old: old.ID, meanwhile: func() {
+			e.Config.CloudAPI = cloudAPI
+			e.Restart()
+			_, last := e.DrivenUntil("subscribe", nil)
+			ended = !last.Pending && last.Err() == nil
+			assert.True(t, ended, "precondition: the new instance ended the replacement: %s", last.Detail)
+		}}
+	}
+	e.Restart()
+
+	late := e.Post("subscribe")
+	head := e.GitHub.Head(repo)
+	e.Settled("subscribe")
+
+	require.True(t, ended, "precondition: the new instance ran between the old one's read and its commit")
+	require.Error(t, late.Err(), "the old instance's answer: %s", late.Detail)
+	assert.Equal(t, http.StatusInternalServerError, late.Status, "the status of an answer the platform sends the call again for: %s", late.Detail)
+	assert.NotContains(t, late.Detail, "refused:", "an answer that would end the replacement as refused")
+	assert.Equal(t, head, e.GitHub.Head(repo), "main after the call that follows the late one")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits, all the new instance's: %v", removalCommits(e))
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 after its replacement")
+	assert.Equal(t, []int64{old.ID}, e.RemovedStanding(), "the servers that stood while a Job removed their etcd member and Node object")
+}
+
+func TestSubscribe_ARepositoryThatOtherCommitsReachBeforeEachRemovalCommitHoldsTheRemovalBackOnlyWhileTheyDo(t *testing.T) {
+	t.Parallel()
+	const landings = 3
+	e, old := removalDue(t)
+	cloudAPI, repo, landed := e.Config.CloudAPI, e.Repo(), 0
+	e.Config.CloudAPI = func(token string) controlplane.API {
+		return betweenReadAndCommit{API: cloudAPI(token), old: old.ID, meanwhile: func() {
+			if landed < landings {
+				landed++
+				e.GitHub.Plant(repo, "apps/another.yaml", fmt.Sprintf("commit: %d\n", landed))
+			}
+		}}
+	}
+	e.Restart()
+
+	var details []string
+	for range landings {
+		refused := e.Post("subscribe")
+		assert.Equal(t, http.StatusInternalServerError, refused.Status, "the status of an answer the platform sends the call again for: %s", refused.Detail)
+		details = append(details, refused.Detail)
+	}
+	require.Empty(t, removalCommits(e), "the removals committed while other commits landed first")
+	e.Settled("subscribe")
+
+	for _, detail := range details {
+		assert.NotContains(t, detail, "refused:", "an answer that would end the replacement as refused")
+	}
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 once no other commit lands first")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits: %v", removalCommits(e))
+	assert.Equal(t, fmt.Sprintf("commit: %d\n", landings), e.GitHub.RepoFiles(repo)["apps/another.yaml"], "the file the other commits wrote")
 }
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.

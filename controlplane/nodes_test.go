@@ -35,6 +35,11 @@ type cluster struct {
 	// members and objects hold each hostname with an etcd member and a Node object, and jobs each removal Job's health.
 	members, objects map[string]bool
 	jobs             map[string]string
+	// serverOf is the server each hostname's member and Node object belong to, and heard when its kubelet last wrote.
+	serverOf map[string]int64
+	heard    map[string]time.Time
+	// sent holds the content each path was last written with.
+	sent map[string][]byte
 	// unhealthy names the nodes whose etcd member reads unhealthy, and sealed those whose OpenBao member reads sealed.
 	unhealthy, sealed []string
 	// failJobs is how many removal Jobs fail before one removes its member, halfway has a failing Job remove the etcd
@@ -71,6 +76,7 @@ func (c *cluster) Commit(_ context.Context, path string, content []byte) error {
 	verb := "delete "
 	if content != nil {
 		verb = "write "
+		c.sent[path] = content
 		for _, doc := range testutil.Documents(c.h.t, content) {
 			if doc["kind"] == "Job" && c.argo.Object(removalJob(testutil.Field(c.h.t, doc, "metadata", "name").(string))) != nil {
 				c.overwrote = append(c.overwrote, path)
@@ -87,6 +93,7 @@ func (c *cluster) sync(received time.Time) {
 	for _, node := range c.h.byRole(controlplane.RoleNode) {
 		if node.Status == controlplane.ServerRunning && !received.Before(node.Created.Add(c.joinTakes)) {
 			c.members[node.Name], c.objects[node.Name] = true, true
+			c.serverOf[node.Name], c.heard[node.Name] = node.ID, received
 		}
 	}
 	c.argo.Sync()
@@ -98,6 +105,10 @@ func (c *cluster) sync(received time.Time) {
 	for hostname := range maps.Clone(c.objects) {
 		job := etcd.JobName(hostname)
 		if _, ran := c.jobs[job]; ran || c.argo.Object(removalJob(job)) == nil {
+			continue
+		}
+		if c.spares(hostname) {
+			c.jobs[job] = "Healthy"
 			continue
 		}
 		if c.failJobs > 0 {
@@ -113,6 +124,19 @@ func (c *cluster) sync(received time.Time) {
 		c.jobs[job] = "Healthy"
 	}
 }
+
+// spares is whether hostname's removal Job leaves its member and Node object alone, as the Job's script does when
+// another member than the one it names holds the hostname, or a kubelet wrote after the report it was written from.
+func (c *cluster) spares(hostname string) bool {
+	env := testutil.ContainerEnv(c.h.t, testutil.Field(c.h.t, c.argo.Object(removalJob(etcd.JobName(hostname))), "spec", "template", "spec", "containers", "0"))
+	reported, named := env["REPORTED_AT"]
+	if !named {
+		return false
+	}
+	return c.heard[hostname].UTC().Format(time.RFC3339) > reported || c.members[hostname] && env["MEMBER_ID"] != memberID(c.serverOf[hostname])
+}
+
+func memberID(server int64) string { return fmt.Sprintf("%016x", server) }
 
 func (c *cluster) body() []byte {
 	running := map[string]bool{}
@@ -134,7 +158,7 @@ func (c *cluster) body() []byte {
 		openBao = append(openBao, map[string]any{"name": member, "initialized": true, "sealed": !running[hostname] || slices.Contains(c.sealed, hostname)})
 	}
 	for _, hostname := range slices.Sorted(maps.Keys(c.members)) {
-		members = append(members, map[string]any{"hostname": hostname, "healthy": running[hostname] && !slices.Contains(c.unhealthy, hostname)})
+		members = append(members, map[string]any{"id": memberID(c.serverOf[hostname]), "hostname": hostname, "healthy": running[hostname] && !slices.Contains(c.unhealthy, hostname)})
 	}
 	var body map[string]any
 	require.NoError(c.h.t, json.Unmarshal(c.argo.Report(), &body))
@@ -173,7 +197,8 @@ func (c *cluster) health(resource map[string]any) any {
 func withCluster(t *testing.T, opts ...func(*harness)) (*harness, *cluster) {
 	t.Helper()
 	h := newHarness(t, append([]func(*harness){withReports}, opts...)...)
-	c := &cluster{h: h, argo: testutil.BuildCluster(t), members: map[string]bool{}, objects: map[string]bool{}, jobs: map[string]string{}}
+	c := &cluster{h: h, argo: testutil.BuildCluster(t), members: map[string]bool{}, objects: map[string]bool{}, jobs: map[string]string{},
+		serverOf: map[string]int64{}, heard: map[string]time.Time{}, sent: map[string][]byte{}}
 	c.argo.Commit(map[string][]byte{"cluster/namespace.yaml": []byte("apiVersion: v1\nkind: Namespace\nmetadata:\n  name: mitstack-node\n")})
 	c.argo.Sync()
 	h.plane.Removals = &controlplane.Removals{Held: c.Held, Commit: c.Commit}
@@ -195,6 +220,7 @@ func withCluster(t *testing.T, opts ...func(*harness)) (*harness, *cluster) {
 func (c *cluster) joinsSlowly() {
 	for _, node := range c.h.byRole(controlplane.RoleNode) {
 		c.members[node.Name], c.objects[node.Name] = true, true
+		c.serverOf[node.Name], c.heard[node.Name] = node.ID, c.h.now
 	}
 	c.joinTakes = 2*reportEvery + time.Minute
 }
@@ -287,6 +313,51 @@ func TestPlane_AConfirmedUpgradeReplacesTheNamedNodeFromTheKeptSnapshotOnceItsEt
 	assert.Equal(t, []string{"write " + path, "delete " + path}, c.commits, "the removal's commits to the cluster repository")
 	assert.False(t, h.replacing(), "the network still carries a replacement's mark: %v", h.network().Labels)
 	assert.Len(t, h.eventsNaming("powered off node"), 1, "the events of a power-off: %v", h.events)
+}
+
+func TestPlane_ARemovalThatReachesTheRepositoryOnceTheSuccessorServesLeavesItsEtcdMemberAndNodeObjectAlone(t *testing.T) {
+	h, c := withCluster(t)
+	old := h.nodeIn("fsn1")
+	path := etcd.RemovalPath(old.Name)
+	require.NoError(t, h.replace(c, nil, "fsn1"))
+	successor := h.nodeIn("fsn1")
+	require.NotEqual(t, old.ID, successor.ID, "precondition: the node in fsn1 was replaced")
+	require.NotEmpty(t, c.sent[path], "precondition: the replacement wrote a removal")
+
+	c.argo.Commit(map[string][]byte{path: c.sent[path]})
+	h.now = h.now.Add(2 * reportEvery)
+	require.NoError(t, h.ensure())
+
+	c.sync(h.now)
+	assert.Equal(t, "Healthy", c.jobs[etcd.JobName(old.Name)], "the late removal's Job")
+	assert.Equal(t, []bool{true, true}, []bool{c.members[successor.Name], c.objects[successor.Name]}, "the successor's etcd member and Node object once the late Job ran")
+}
+
+func TestPlane_WritesNoRemovalFromANodeReportReceivedAfterItListedTheServersAndWritesItOnTheNextCall(t *testing.T) {
+	h, c := withCluster(t)
+	old := h.nodeIn("fsn1")
+	require.NoError(t, h.replace(c, func() bool { return h.cloud.Servers[old.ID].Status == controlplane.ServerOff }, "fsn1"))
+	readReport := h.plane.ReadReport
+	newer := func(ctx context.Context, since time.Time) (*report.Read, error) {
+		read, err := readReport(ctx, since)
+		if read != nil {
+			read.At = h.now.Add(time.Minute)
+		}
+		return read, err
+	}
+	h.plane.ReadReport = newer
+
+	for range 3 * int(reportEvery/time.Minute) {
+		require.NoError(t, h.ensure())
+		h.now = h.now.Add(time.Minute)
+	}
+	written, problems := slices.Clone(c.commits), h.problems()
+	h.plane.ReadReport = readReport
+	require.NoError(t, h.replace(c, nil))
+
+	assert.Empty(t, written, "the removals written from a report newer than the listing")
+	assert.Contains(t, problems, "after the servers were listed", "what the replacement says it waits for")
+	assert.NotEqual(t, old.ID, h.nodeIn("fsn1").ID, "the node in fsn1 once a call listed the servers after its report")
 }
 
 func TestPlane_ANodeWhosePowerOffOutlivesItsCallIsReadPoweringOffAndReplacedOnceItFinishes(t *testing.T) {

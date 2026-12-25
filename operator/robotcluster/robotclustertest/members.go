@@ -29,6 +29,9 @@ const drainJobPrefix = "mitstack-drain-"
 type members struct {
 	etcd, objects map[string]bool
 	zones         map[string]string
+	// serverOf is the server each node's member and Node object belong to, and heard when its kubelet last wrote.
+	serverOf map[string]int64
+	heard    map[string]time.Time
 	// removals holds each etcd removal Job Argo CD holds, which runs once, as Argo CD creates it.
 	removals map[string]bool
 	// removedStanding holds each server that stood while a Job removed its member and Node object.
@@ -54,7 +57,7 @@ func DrainLimits(t *testing.T, content []byte) (int, time.Duration) {
 }
 
 // playMembers registers each running control-plane node's member and Node object, then runs each etcd removal Job
-// Argo CD newly holds, which removes its node's.
+// Argo CD newly holds, which removes its node's unless it spares a successor's.
 func (e *Env) playMembers(files map[string][]byte) {
 	if !e.TrackMembers {
 		return
@@ -62,10 +65,12 @@ func (e *Env) playMembers(files map[string][]byte) {
 	m := &e.members
 	if m.etcd == nil {
 		m.etcd, m.objects, m.zones, m.removals = map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}
+		m.serverOf, m.heard = map[string]int64{}, map[string]time.Time{}
 	}
 	for _, node := range e.ByRole(controlplane.RoleNode) {
 		if node.Status == controlplane.ServerRunning {
 			m.etcd[node.Name], m.objects[node.Name], m.zones[node.Name] = true, true, node.Location
+			m.serverOf[node.Name], m.heard[node.Name] = node.ID, e.Now
 		}
 	}
 	if files == nil {
@@ -82,6 +87,9 @@ func (e *Env) playMembers(files map[string][]byte) {
 			continue
 		}
 		hostname := strings.TrimPrefix(job, etcd.JobName(""))
+		if e.removalSpares(content, hostname) {
+			continue
+		}
 		delete(m.etcd, hostname)
 		delete(m.objects, hostname)
 		for _, node := range e.ByRole(controlplane.RoleNode) {
@@ -93,6 +101,24 @@ func (e *Env) playMembers(files map[string][]byte) {
 	m.removals = held
 }
 
+// removalSpares is whether the removal Job content holds leaves hostname's member and Node object alone, as its script
+// does when another member than the one it names holds the hostname, or a kubelet wrote after the report it names.
+func (e *Env) removalSpares(content []byte, hostname string) bool {
+	job := testutil.Kind(testutil.Documents(e.T, content), "Job")[0]
+	spec, _ := job["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	pod, _ := template["spec"].(map[string]any)
+	env, m := containerEnv(pod, "containers"), e.members
+	reported, named := env["REPORTED_AT"]
+	if !named {
+		return false
+	}
+	return m.heard[hostname].UTC().Format(time.RFC3339) > reported || m.etcd[hostname] && env["MEMBER_ID"] != memberID(m.serverOf[hostname])
+}
+
+// memberID is the etcd member id a report gives the node that server runs.
+func memberID(server int64) string { return fmt.Sprintf("%016x", server) }
+
 // trackedNodes is the control-plane nodes and etcd members a report of a cluster TrackMembers plays reads.
 func (e *Env) trackedNodes(add func(name, zone string, ready bool)) (etcdMembers []map[string]any) {
 	running := map[string]bool{}
@@ -103,7 +129,7 @@ func (e *Env) trackedNodes(add func(name, zone string, ready bool)) (etcdMembers
 		add(name, e.members.zones[name], running[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.members.etcd)) {
-		etcdMembers = append(etcdMembers, map[string]any{"hostname": name, "healthy": running[name] && name != e.EtcdDown})
+		etcdMembers = append(etcdMembers, map[string]any{"id": memberID(e.members.serverOf[name]), "hostname": name, "healthy": running[name] && name != e.EtcdDown})
 	}
 	return etcdMembers
 }

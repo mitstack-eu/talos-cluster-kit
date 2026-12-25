@@ -868,7 +868,8 @@ func (w *outageWorld) nameHarbor(t *testing.T) (host string, roots *x509.CertPoo
 func (w *outageWorld) servePage(rw http.ResponseWriter, r *http.Request) {
 	w.mu.Lock()
 	_, routed := w.objects["/apis/networking.k8s.io/v1/namespaces/"+outageNamespace+"/ingresses/"+outagePage]
-	gone := w.broken["the page goes with hel1"] && !w.location("hel1") || w.broken["the page needs the outside"] && !w.outsideReached()
+	gone := w.broken["the page goes with hel1"] && !w.location("hel1") || w.broken["the page needs the outside"] && !w.outsideReached() ||
+		w.broken["no pod answers at its own address"] && r.URL.Path == "/page-by-pod"
 	w.mu.Unlock()
 	switch {
 	case strings.HasPrefix(r.Host, "harbor-"):

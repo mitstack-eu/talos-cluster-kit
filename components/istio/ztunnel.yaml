@@ -149,6 +149,8 @@ spec:
             resourceFieldRef:
               resource: requests.cpu
               divisor: "1"
+        - name: OUTBOUND_CONNECT_MAX_RETRIES
+          value: "4"
         volumeMounts:
         - mountPath: /var/run/secrets/istio
           name: istiod-ca-cert

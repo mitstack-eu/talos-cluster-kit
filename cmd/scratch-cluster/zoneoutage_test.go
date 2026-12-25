@@ -181,6 +181,7 @@ func TestZoneOutage_TakesEachLocationInTurnAndPutsItBack(t *testing.T) {
 		"Argo CD syncing one change worked while hel1 was off",
 		"issuing a certificate worked while nbg1 was off",
 		"while fsn1 was off, the page over https through nbg1: ",
+		"while fsn1 was off, the page at its pods' addresses over https through nbg1: ",
 		"while fsn1 was off, the API from outside: ",
 		"while fsn1 was off, the page from a pod in hel1: 3 reads, 0 unanswered",
 		"while fsn1 was off, the outside from a pod in hel1: 3 reads, 0 unanswered",
@@ -800,6 +801,7 @@ func TestZoneOutageStart_FailsTheRunOnOnePageReadThatFailedDuringTheUpdate(t *te
 			assert.GreaterOrEqual(t, seen, 10, "the reads of the Update")
 			if during.fails {
 				assert.ErrorContains(t, err, "reads of the page over http through nbg1 went unanswered during the Update", "the run's end")
+				assert.ErrorContains(t, err, "reads of the page at its pods' addresses over http through nbg1 went unanswered during the Update", "the run's end")
 			} else {
 				assert.NoError(t, err, "the run's end; it said:\n%s", w.said())
 			}
@@ -1062,12 +1064,13 @@ func TestUpdateReadings_SayWhatEachRouteKeeperLoggedDuringTheUpdate(t *testing.T
 	}
 }
 
-func TestBeginUpdate_BeginsNoUpdateThatAPodInEachLocationCannotReadSoALaterRunMayStillReadItWhole(t *testing.T) {
+func TestBeginUpdate_BeginsNoUpdateItCannotReadSoALaterRunMayStillReadItWhole(t *testing.T) {
 	for quirk, says := range map[string]string{
 		"":                                     "",
 		"the readers log nothing":              "no outgoing call was answered from a pod in fsn1",
 		"an earlier run's reader never leaves": "this run's reader ran on 2 of 3 nodes",
 		"the gateways mirror no image of the readers": "trying and failing to pull image",
+		"no pod answers at its own address":           "no answer came from the page at its pods' addresses over http through fsn1 (",
 	} {
 		t.Run(quirk, func(t *testing.T) {
 			w := newOutageWorld(t, quirk)
@@ -1357,4 +1360,38 @@ func TestPageObjects_LieInTheChecksOwnNamespaceAlone(t *testing.T) {
 	for _, o := range objects {
 		assert.Contains(t, o.path+"/", "/namespaces/"+outageNamespace+"/", "the place of the %v", o.obj["kind"])
 	}
+}
+
+func TestPageObjects_HaveTheIngressCallThePagesServiceOverANewConnectionForEachRequest(t *testing.T) {
+	applied := map[string]map[string]any{}
+	for _, o := range newOutageWorld(t).check(t).pageObjects("registry.example.org/web@sha256:abc", mirroredTools) {
+		applied[o.path] = o.obj
+	}
+
+	service := applied["/api/v1/namespaces/zone-outage-check/services/page"]
+	transport := applied["/apis/traefik.io/v1alpha1/namespaces/zone-outage-check/serverstransports/page"]
+	require.NotNil(t, transport, "the settings of the ingress's calls to the page")
+
+	assert.Equal(t, map[string]string{"traefik.ingress.kubernetes.io/service.nativelb": "true",
+		"traefik.ingress.kubernetes.io/service.serverstransport": "zone-outage-check-page@kubernetescrd"}, service["metadata"].(map[string]any)["annotations"])
+	assert.Equal(t, map[string]any{"maxIdleConnsPerHost": -1}, transport["spec"], "a connection kept open would hold the ingress to one pod")
+}
+
+func TestPageObjects_ServeTheSamePodsASecondTimeWithoutTheSetting(t *testing.T) {
+	applied := map[string]map[string]any{}
+	for _, o := range newOutageWorld(t).check(t).pageObjects("registry.example.org/web@sha256:abc", mirroredTools) {
+		applied[o.path] = o.obj
+	}
+	const inCheck = "/namespaces/zone-outage-check/"
+	page, byPod := applied["/api/v1"+inCheck+"services/page"], applied["/api/v1"+inCheck+"services/page-by-pod"]
+	require.NotNil(t, byPod, "the Service the ingress calls at its pods' addresses")
+
+	files := applied["/api/v1"+inCheck+"configmaps/page"]["data"].(map[string]string)
+	rule := applied["/apis/networking.k8s.io/v1"+inCheck+"ingresses/page"]["spec"].(map[string]any)["rules"].([]any)[0].(map[string]any)
+
+	assert.NotContains(t, byPod["metadata"], "annotations", "the second Service")
+	assert.Equal(t, page["spec"], byPod["spec"], "the pods behind both Services")
+	assert.Equal(t, files["index.html"], files["page-by-pod"], "the text at both addresses")
+	assert.Contains(t, rule["http"].(map[string]any)["paths"], map[string]any{"path": "/page-by-pod", "pathType": "Exact",
+		"backend": map[string]any{"service": map[string]any{"name": "page-by-pod", "port": map[string]any{"number": 80}}}})
 }

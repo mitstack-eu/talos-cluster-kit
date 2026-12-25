@@ -668,6 +668,14 @@ spec:
       targetPort: 4318
       protocol: TCP
 ---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: mitstack-telemetry-cluster
+description: Takes free room before an app's pod does, and deletes no pod to make room.
+value: 1000000000
+preemptionPolicy: Never
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -685,7 +693,7 @@ spec:
       annotations:
         mitstack.dev/config-sha256: "86643cdd9fde9af5571ded66410404064fc2a7c663cfe395ac93f175cf10c4a6"
     spec:
-      priorityClassName: system-cluster-critical
+      priorityClassName: mitstack-telemetry-cluster
       tolerations:
         - operator: Exists
       securityContext:

@@ -715,6 +715,14 @@ spec:
       targetPort: {{ .OTLPPort }}
       protocol: TCP
 ---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: {{ .ClusterCopy }}
+description: Takes free room before an app's pod does, and deletes no pod to make room.
+value: 1000000000
+preemptionPolicy: Never
+---
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -732,7 +740,7 @@ spec:
       annotations:
         mitstack.dev/config-sha256: "{{ index .ConfigSHA256 "cluster" }}"
     spec:
-      priorityClassName: system-cluster-critical
+      priorityClassName: {{ .ClusterCopy }}
       tolerations:
         - operator: Exists
       securityContext:

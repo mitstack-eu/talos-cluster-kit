@@ -191,6 +191,8 @@ type zoneOutage struct {
 	page    pageCertificate
 	watched *watch
 	boots   map[string]string
+	// pull takes one image from Harbor as a visitor of the first entrance; nil on a run without Harbor.
+	pull func(context.Context) error
 	// began is set once the reads of an Update run, so a run that failed before them never reads as a way back.
 	began       bool
 	updateBegan time.Time
@@ -265,6 +267,14 @@ func (z *zoneOutage) start(ctx context.Context, built builtCommits) error {
 	if z.boots, err = z.bootIDs(ctx); err != nil {
 		return err
 	}
+	if z.in.harbor {
+		if z.pull, err = z.harborPull(ctx); err != nil {
+			return cannotRead(err.Error())
+		}
+		if err := z.pull(ctx); err != nil {
+			return cannotRead("Harbor served no image: " + err.Error())
+		}
+	}
 	z.watched = z.startWatch(ctx)
 	silent := z.watched.awaitAnswered(ctx, time.Time{}, z.times.firstAnswer)
 	if silent == "" {
@@ -289,6 +299,7 @@ func (z *zoneOutage) updated(ctx context.Context) {
 	}
 	if z.watched != nil {
 		z.watched.stop()
+		z.pull = nil
 		z.sayBoots(ctx)
 		for _, what := range z.watched.names() {
 			lines, unanswered := describeReads(what, sinceFirstAnswer(z.watched.of(what, time.Time{})), z.times.slow)
@@ -1020,7 +1031,10 @@ type entrancePort struct {
 // pageReads starts the name of every read of the page from outside.
 const pageReads = "the page over "
 
-const apiReads = "the API from outside"
+const (
+	apiReads    = "the API from outside"
+	harborPulls = "an image pull from Harbor"
+)
 
 var entrancePorts = []entrancePort{{"http", "80"}, {"https", "443"}}
 
@@ -1062,6 +1076,9 @@ func (z *zoneOutage) startWatch(ctx context.Context) *watch {
 				}
 			}
 			reads.Go(func() { w.record(ctx, apiReads, func() error { return w.api.Load().get(ctx, "/readyz", nil) }) })
+			if z.pull != nil {
+				reads.Go(func() { w.record(ctx, harborPulls, func() error { return z.pull(ctx) }) })
+			}
 			if askAgain(ctx, z.times.every) != nil {
 				return
 			}
@@ -1199,6 +1216,30 @@ func (z *zoneOutage) readPage(ctx context.Context, e entrance, port entrancePort
 	client := z.visitor(e, z.page.roots)
 	defer client.CloseIdleConnections()
 	return expectPage(ctx, client, port.scheme+"://"+pageHost(z.in)+"/")
+}
+
+// harborPull logs in with the account the cluster's own nodes pull with, and pulls the image Harbor's check keeps there.
+func (z *zoneOutage) harborPull(ctx context.Context) (func(context.Context) error, error) {
+	found, err := z.entrances(ctx)
+	if err != nil {
+		return nil, err
+	}
+	first := slices.IndexFunc(found, func(e entrance) bool { return e.location == controlplane.GatewayLocation })
+	if first < 0 {
+		return nil, errors.New("Harbor's name leads to the web entrance in " + controlplane.GatewayLocation + ", and the cluster has none")
+	}
+	e := found[first]
+	host := harborHost(ingressBalancer{id: e.id, address: e.address})
+	user, password, err := readPullLogin(ctx, z.a, host)
+	if err != nil {
+		return nil, fmt.Errorf("reading Harbor's pull account: %w", err)
+	}
+	r := registryClient{http: z.visitor(e, z.publicRoots), origin: "https://" + host, repository: "mitstack-check/probe", actions: "pull", user: user, password: password}
+	return func(ctx context.Context) error {
+		ctx, cancel := context.WithTimeout(ctx, z.times.readLimit)
+		defer cancel()
+		return r.pull(ctx, "check")
+	}, nil
 }
 
 // fresh is a's API over a connection for each call, since a kept one may lead to a control-plane node that is off.

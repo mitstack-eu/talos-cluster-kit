@@ -269,6 +269,8 @@ metadata:
   namespace: harbor
 spec:
   instances: 3
+  # At the default, a stopping main instance refuses new connections for up to 180 seconds, and Harbor's core needs one to start.
+  smartShutdownTimeout: 0
   inheritedMetadata:
     labels:
       mitstack.dev/app: harbor-database

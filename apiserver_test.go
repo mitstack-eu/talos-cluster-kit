@@ -643,8 +643,8 @@ type wrongPatch struct {
 }
 
 // syncWaves applies the named manifest of release in the order of its sync waves, without the CiliumNetworkPolicy, whose
-// type the bare API server lacks, and calls applied after each object. A wave after one that binds an admission policy
-// starts once the API server enforces that policy on wrong.
+// type the bare API server lacks, calls applied after each object, and starts the wave after one that binds an admission
+// policy once the API server enforces that policy on wrong.
 func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, wrong wrongPatch, applied func(doc map[string]any)) {
 	t.Helper()
 	params := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes), "ConfigMap", "argocd-cmd-params-cm")
@@ -665,8 +665,8 @@ func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name 
 	}
 }
 
-// awaitRefusal returns once the policy refuses wrong, sent under the account's name in the group system:masters, whom
-// RBAC allows everything. Each try is a dry run, so one the API server lets through before that changes nothing.
+// awaitRefusal returns once the policy refuses wrong, tried as a dry run, which changes nothing when it is let through,
+// under the account's name in the group system:masters, so that RBAC allows it and only the policy can refuse it.
 func (s *apiServer) awaitRefusal(t *testing.T, wrong wrongPatch) {
 	t.Helper()
 	started := time.Now()

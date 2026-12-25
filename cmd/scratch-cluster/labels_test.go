@@ -168,7 +168,7 @@ func sweptGitHub(t *testing.T, answers map[string]string) (deleted []string, err
 			deleted = append(deleted, req.URL.Path)
 			answer.WriteHeader(http.StatusNoContent)
 		case known:
-			answer.WriteString(body)
+			_, _ = answer.WriteString(body)
 		default:
 			answer.WriteHeader(http.StatusNotFound)
 		}

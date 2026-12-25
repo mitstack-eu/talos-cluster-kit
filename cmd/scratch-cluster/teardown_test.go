@@ -142,12 +142,12 @@ func (r *leftRun) answerHetzner(w *httptest.ResponseRecorder, req *http.Request)
 			assert.NoError(r.t, err, "the labels of %s %d", kind, c.id)
 			items = append(items, fmt.Sprintf(`{"id":%d,"name":"%s-%d","labels":%s}`, c.id, kind, c.id, labels))
 		}
-		w.WriteString(listOf(kind, items...).body)
+		_, _ = w.WriteString(listOf(kind, items...).body)
 	case req.Method == http.MethodDelete:
 		id, err := strconv.Atoi(one)
 		assert.NoError(r.t, err, "the id in DELETE %s", req.URL.Path)
 		r.cloud = slices.DeleteFunc(r.cloud, func(c hetznerResource) bool { return c.kind == kind && c.id == id && !c.stays })
-		w.WriteString(`{"action":` + actionJSON(100+id, "success") + `}`)
+		_, _ = w.WriteString(`{"action":` + actionJSON(100+id, "success") + `}`)
 	default:
 		r.t.Errorf("the fake Hetzner serves no %s %s", req.Method, req.URL.Path)
 		w.WriteHeader(http.StatusNotImplemented)
@@ -177,7 +177,7 @@ func (r *leftRun) answerGitHub(w *httptest.ResponseRecorder, req *http.Request) 
 		}
 		w.WriteHeader(http.StatusNoContent)
 	case req.Method == http.MethodGet && known:
-		w.WriteString(body)
+		_, _ = w.WriteString(body)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}

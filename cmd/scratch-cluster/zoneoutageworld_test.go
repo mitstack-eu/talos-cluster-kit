@@ -402,7 +402,7 @@ func (w *outageWorld) serveHetzner(rw http.ResponseWriter, r *http.Request) {
 		w.follow()
 	case call[1] == "servers" && server != nil:
 		w.calls = append(w.calls, call[3]+" "+server.name)
-		server.on = call[3] == "poweron" && !(w.broken["nbg1 stays off"] && server.location == "nbg1")
+		server.on = call[3] == "poweron" && (!w.broken["nbg1 stays off"] || server.location != "nbg1")
 		w.follow()
 	case call[1] == "load_balancers" && entrance != nil && r.Method == http.MethodDelete:
 		w.calls = append(w.calls, "delete entrance "+entrance.location)

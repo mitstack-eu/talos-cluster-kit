@@ -1212,7 +1212,7 @@ body() {
       | def entry: container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end; {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
       ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0])}
-      + (if any(.metadata.ownerReferences[]?; .controller == true and .kind == "ReplicaSet") then {ready: $ready}
+      + (if any(.metadata.ownerReferences[]?; .controller == true and (.kind == "ReplicaSet" or .kind == "StatefulSet")) then {ready: $ready}
         + (if .metadata.deletionTimestamp then {terminating: true} else {} end) else {} end) + {
       unschedulable: ($unscheduled != null),
       startedAt: (.status.startTime // null),

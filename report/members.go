@@ -124,7 +124,9 @@ type reportedPod struct {
 	Ready         *bool   `json:"ready"`
 	Terminating   bool    `json:"terminating"`
 	Unschedulable bool    `json:"unschedulable"`
-	Containers    []struct {
+	// SchedulingMessage is the scheduler's reason, empty when its condition carried none.
+	SchedulingMessage string `json:"schedulingMessage"`
+	Containers        []struct {
 		Message string `json:"message"`
 	} `json:"containers"`
 	Placement *placement  `json:"placement"`
@@ -143,56 +145,52 @@ func (p reportedPod) finished() bool { return p.Phase == "Succeeded" || p.Phase 
 
 var (
 	replicaSuffix = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]{5}$`)
-	ordinalSuffix = regexp.MustCompile(`^[0-9]+$`)
+	podSuffix     = regexp.MustCompile(`^[a-z0-9]+$`)
 )
 
-// WorkloadPod is a pod of a Deployment or StatefulSet: the zone of its node, empty when it has none or the node names
-// none, whether it reads Ready, and whether it waits for a node, on which none of its containers ever started.
+// WorkloadPod is a pod of a workload: the zone of its node, or of the one node a DaemonSet's may run on, empty when none
+// is known, whether it reads Ready, and whether it waits for a node, on which none of its containers ever started, with
+// the scheduler's reason, empty when the report gives none.
 type WorkloadPod struct {
 	Zone                string
 	Ready, WaitsForNode bool
+	SchedulingMessage   string
 }
 
-// DeploymentPods reads each pod of the Deployment that has neither finished nor leaves a node that is not Ready, which
+// PodsOf reads each pod of the kind named that has neither finished nor leaves a node that is not Ready, which
 // Kubernetes lists until that node answers or its object goes, and false when r gives any without its readiness.
-func (r Read) DeploymentPods(namespace, name string) ([]WorkloadPod, bool, error) {
-	return r.podsOf(namespace, name, "ReplicaSet", replicaSuffix)
-}
-
-// StatefulSetPods reads the StatefulSet's pods as DeploymentPods reads a Deployment's.
-func (r Read) StatefulSetPods(namespace, name string) ([]WorkloadPod, bool, error) {
-	return r.podsOf(namespace, name, "StatefulSet", ordinalSuffix)
-}
-
-// podsOf reads each pod an ownerKind owns whose name is name, a dash and a suffix that suffixes accepts.
-func (r Read) podsOf(namespace, name, ownerKind string, suffixes *regexp.Regexp) ([]WorkloadPod, bool, error) {
+func (r Read) PodsOf(kind, namespace, name string) ([]WorkloadPod, bool, error) {
 	m, err := r.members()
 	if err != nil {
 		return nil, false, err
+	}
+	owner, suffixes := kind, podSuffix
+	if kind == "Deployment" {
+		owner, suffixes = "ReplicaSet", replicaSuffix
 	}
 	zones, ready := map[string]string{}, map[string]bool{}
 	for _, n := range m.Nodes {
 		zones[n.Name], ready[n.Name] = n.Zone, n.Ready
 	}
 	var out []WorkloadPod
+	readable := true
 	for _, p := range m.Pods {
 		suffix, ok := strings.CutPrefix(p.Name, name+"-")
-		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != ownerKind || !suffixes.MatchString(suffix) {
+		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != owner || !suffixes.MatchString(suffix) {
 			continue
 		}
 		if p.Terminating && p.Node != nil && !ready[*p.Node] {
 			continue
 		}
-		if p.Ready == nil {
-			return nil, false, nil
-		}
-		pod := WorkloadPod{Ready: *p.Ready, WaitsForNode: p.Phase == "Pending" && p.Unschedulable && p.Node == nil && len(p.Containers) == 0}
+		readable = readable && p.Ready != nil
+		pod := WorkloadPod{Zone: zones[p.Placement.nodeName()], Ready: p.Ready != nil && *p.Ready,
+			WaitsForNode: p.Phase == "Pending" && p.Unschedulable && p.Node == nil && len(p.Containers) == 0, SchedulingMessage: p.SchedulingMessage}
 		if p.Node != nil {
 			pod.Zone = zones[*p.Node]
 		}
 		out = append(out, pod)
 	}
-	return out, true, nil
+	return out, readable, nil
 }
 
 // WorkloadPods names, by node, each pod as namespace/name that has not finished and is not the cluster's own.

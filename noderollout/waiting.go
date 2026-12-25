@@ -22,9 +22,13 @@ const (
 // component of release that does not vote, serves from its other two locations and is held up by nothing else read
 // tells of.
 func awaitedLocations(release []components.Manifest, read report.Read) (map[string]string, error) {
-	empty, err := emptyLocations(release, read)
-	if err != nil || len(empty) == 0 {
+	staffed, err := staffedLocations(read)
+	if err != nil {
 		return nil, err
+	}
+	empty := emptyLocations(release, staffed)
+	if len(empty) == 0 {
+		return nil, nil
 	}
 	apps, err := read.Applications()
 	if err != nil {
@@ -49,9 +53,8 @@ func awaitedLocations(release []components.Manifest, read report.Read) (map[stri
 	return awaited, nil
 }
 
-// emptyLocations is each location release runs an instance in that has no serving worker, and none while a serving worker
-// names no zone, since it may stand in any of them.
-func emptyLocations(release []components.Manifest, read report.Read) ([]string, error) {
+// staffedLocations is the zone of each serving worker once, empty for a worker that names none.
+func staffedLocations(read report.Read) ([]string, error) {
 	nodes, err := read.NodeVersions()
 	if err != nil {
 		return nil, err
@@ -62,8 +65,15 @@ func emptyLocations(release []components.Manifest, read report.Read) ([]string, 
 			staffed = append(staffed, node.Zone)
 		}
 	}
+	slices.Sort(staffed)
+	return slices.Compact(staffed), nil
+}
+
+// emptyLocations is each location release runs an instance in that staffed lacks, and none while a serving worker names
+// no zone, since it may stand in any of them.
+func emptyLocations(release []components.Manifest, staffed []string) []string {
 	if slices.Contains(staffed, "") {
-		return nil, nil
+		return nil
 	}
 	var empty []string
 	for _, m := range release {
@@ -72,7 +82,18 @@ func emptyLocations(release []components.Manifest, read report.Read) ([]string, 
 		}
 	}
 	slices.Sort(empty)
-	return slices.DeleteFunc(slices.Compact(empty), func(location string) bool { return slices.Contains(staffed, location) }), nil
+	return slices.DeleteFunc(slices.Compact(empty), func(location string) bool { return slices.Contains(staffed, location) })
+}
+
+// spreadOf is how m spreads the instances of the workload object, and false when it spreads none of it.
+func spreadOf(m components.Manifest, object report.Resource) (components.ZoneSpread, bool) {
+	i := slices.IndexFunc(m.Spread, func(s components.ZoneSpread) bool {
+		return s.Namespace == object.Namespace && (object.Kind == "Deployment" && s.Deployment == object.Name || object.Kind == "StatefulSet" && s.StatefulSet == object.Name)
+	})
+	if i < 0 {
+		return components.ZoneSpread{}, false
+	}
+	return m.Spread[i], true
 }
 
 // awaitedLocation is the one location every unhealthy object of m waits for, and is empty while any is unhealthy for
@@ -84,21 +105,15 @@ func awaitedLocation(m components.Manifest, app report.Application, read report.
 	}
 	awaited := ""
 	for _, object := range unhealthy {
-		i := slices.IndexFunc(m.Spread, func(s components.ZoneSpread) bool {
-			return s.Namespace == object.Namespace && (object.Kind == "Deployment" && s.Deployment == object.Name || object.Kind == "StatefulSet" && s.StatefulSet == object.Name)
-		})
-		if i < 0 || !rollsOut(object) {
+		spread, spreads := spreadOf(m, object)
+		if !spreads || !rollsOut(object) {
 			return "", nil
 		}
-		podsOf := read.DeploymentPods
-		if object.Kind == "StatefulSet" {
-			podsOf = read.StatefulSetPods
-		}
-		pods, readable, err := podsOf(object.Namespace, object.Name)
+		pods, readable, err := read.PodsOf(object.Kind, object.Namespace, object.Name)
 		if err != nil || !readable {
 			return "", err
 		}
-		location := emptyLocation(m.Spread[i].Zones, pods)
+		location := emptyLocation(spread.Zones, pods)
 		if location == "" || awaited != "" && awaited != location {
 			return "", nil
 		}
@@ -203,11 +218,11 @@ func (b Baseline) whatHolds(voting []string, read report.Read) (string, error) {
 			held += fmt.Sprintf("; %s %s/%s does not read Healthy", object.Kind, object.Namespace, object.Name)
 		}
 	}
-	empty, err := emptyLocations(b.Components, read)
+	staffed, err := staffedLocations(read)
 	if err != nil {
 		return "", err
 	}
-	for _, location := range empty {
+	for _, location := range emptyLocations(b.Components, staffed) {
 		held += fmt.Sprintf("; location %s has no Ready worker, so power its server on or add a worker there", location)
 	}
 	return held, nil
@@ -234,4 +249,80 @@ func NamesWaiting(release []components.Manifest, read report.Read) (string, erro
 			location, names))
 	}
 	return strings.Join(sentences, "; "), nil
+}
+
+// unplaced is where no node takes an instance, empty when read cannot tell, and the scheduler's reason.
+type unplaced struct{ location, reason string }
+
+// NamesUnplaced says of which parts of release no node takes an instance, in which location, and the scheduler's reason,
+// and is empty while none waits for a node but those NamesWaiting names.
+func NamesUnplaced(release []components.Manifest, read report.Read) (string, error) {
+	awaited, err := awaitedLocations(release, read)
+	if err != nil {
+		return "", err
+	}
+	staffed, err := staffedLocations(read)
+	if err != nil {
+		return "", err
+	}
+	parts := map[unplaced][]string{}
+	for _, m := range release {
+		if awaited[m.Name] != "" {
+			continue
+		}
+		unhealthy, _, err := read.UnhealthyResources(rollout.ApplicationPrefix + m.Name)
+		if err != nil {
+			return "", err
+		}
+		for _, object := range unhealthy {
+			pods, _, err := read.PodsOf(object.Kind, object.Namespace, object.Name)
+			if err != nil {
+				return "", err
+			}
+			spread, _ := spreadOf(m, object)
+			for _, where := range unplacedOf(spread.Zones, staffed, pods) {
+				parts[where] = append(parts[where], object.Namespace+"/"+object.Name)
+			}
+		}
+	}
+	var sentences []string
+	for where, names := range parts {
+		place, reason := "the cluster", ": the node report gives no reason of the scheduler's"
+		if where.location != "" {
+			place = "location " + where.location
+		}
+		if where.reason != "" {
+			reason = fmt.Sprintf(": the scheduler says %q", where.reason)
+		}
+		sentences = append(sentences, place+" has no node for "+components.Series(names)+reason)
+	}
+	slices.Sort(sentences)
+	return strings.Join(sentences, "; "), nil
+}
+
+// unplacedOf is where each of pods that waits for a node finds none, once each: every one of zones that holds none of
+// pods, else the zone of the node the pod is tied to, else the only one of staffed.
+func unplacedOf(zones, staffed []string, pods []report.WorkloadPod) []unplaced {
+	free := slices.DeleteFunc(slices.Clone(zones), func(zone string) bool {
+		return slices.ContainsFunc(pods, func(pod report.WorkloadPod) bool { return pod.Zone == zone })
+	})
+	var out []unplaced
+	for _, pod := range pods {
+		if !pod.WaitsForNode {
+			continue
+		}
+		locations := free
+		if len(free) == 0 {
+			locations = []string{pod.Zone}
+			if pod.Zone == "" && len(staffed) == 1 {
+				locations = staffed
+			}
+		}
+		for _, location := range locations {
+			if where := (unplaced{location, pod.SchedulingMessage}); !slices.Contains(out, where) {
+				out = append(out, where)
+			}
+		}
+	}
+	return out
 }

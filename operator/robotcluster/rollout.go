@@ -222,8 +222,22 @@ func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read repo
 	if waiting != "" {
 		reason += "; " + waiting
 	}
-	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
+	unplaced, err := leadsWithUnplaced(due.release, read)
+	if err != nil {
+		return nil, "", err
+	}
+	return held, unplaced + fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
 		strings.Join(names, " and "), reason), nil
+}
+
+// leadsWithUnplaced starts a detail with the parts of release no node takes an instance of, since the engine keeps only
+// the first few bytes of a detail, and is empty while a node takes each.
+func leadsWithUnplaced(release rollout.Release, read report.Read) (string, error) {
+	unplaced, err := noderollout.NamesUnplaced(release.Components, read)
+	if err != nil || unplaced == "" {
+		return "", err
+	}
+	return unplaced + "; ", nil
 }
 
 // istiodReadiness names why istiod does not run due's release ready yet, judging read only once main holds the
@@ -529,7 +543,11 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 		if waiting != "" {
 			waiting += "; "
 		}
-		return "", waiting + reading.Problem, nil
+		unplaced, err := leadsWithUnplaced(held.release, readOf(*newest))
+		if err != nil {
+			return "", "", err
+		}
+		return "", unplaced + waiting + reading.Problem, nil
 	}
 	return fmt.Sprintf("Argo CD's component Applications hold each of the release's %d objects", len(reading.Applied)), "", nil
 }

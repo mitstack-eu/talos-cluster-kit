@@ -100,6 +100,14 @@ func behind(e *robotclustertest.Env) {
 	}
 }
 
+// kubeletsRun sets the Kubernetes release every node the cluster runs reads.
+func kubeletsRun(e *robotclustertest.Env, version string) {
+	e.Kubelets = map[string]string{}
+	for _, name := range nodeNames(e) {
+		e.Kubelets[name] = version
+	}
+}
+
 func holds(e *robotclustertest.Env, path string) bool {
 	_, held := e.GitHub.RepoFiles(e.Repo())[path]
 	return held
@@ -225,10 +233,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		running := otherMinor(t)
 		reads(func() {
 			behind(e)
-			e.Kubelets = map[string]string{}
-			for _, name := range nodeNames(e) {
-				e.Kubelets[name] = running
-			}
+			kubeletsRun(e, running)
 		})
 
 		obs := e.Observe()
@@ -334,10 +339,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("GivesTheFirstZoneItsRolloutWhileItsKubeletsRunAnotherPatchReleaseOfThePinnedMinor", func(t *testing.T) {
 		reads(func() {
 			behind(e)
-			e.Kubelets = map[string]string{}
-			for _, name := range nodeNames(e) {
-				e.Kubelets[name] = earlierKubernetes
-			}
+			kubeletsRun(e, earlierKubernetes)
 		})
 
 		e.EnsureOrWait("the subscribe that writes the rollout of " + first)
@@ -412,10 +414,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 	e := standingCluster(t)
 	release := e.Release()
 	pinned := tools.Pin("KUBERNETES_VERSION")
-	e.Kubelets = map[string]string{}
-	for _, name := range nodeNames(e) {
-		e.Kubelets[name] = earlierKubernetes
-	}
+	kubeletsRun(e, earlierKubernetes)
 	reportAMinuteOn(e)
 
 	before := e.Observe()
@@ -857,7 +856,7 @@ func clusterFindings(t *testing.T, e *robotclustertest.Env, manifest, clusterTyp
 func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlPlaneFirstWithItsRebootsThroughBlockKitsHandler(t *testing.T) {
 	t.Parallel()
 	e := standingCluster(t)
-	names, talos := nodeNames(e), tools.Pin("TALOS_VERSION")
+	talos := tools.Pin("TALOS_VERSION")
 	nodeIn := func(loc string) string { return controlplane.ServersIn(e.ByRole(controlplane.RoleNode), loc)[0].Name }
 	fsn1, worker, nbg1, hel1 := nodeIn("fsn1"), e.Plane().Name("worker"), nodeIn("nbg1"), nodeIn("hel1")
 	reads := func(set func()) {
@@ -940,10 +939,7 @@ func TestValidate_NamesTheMachineConfigurationRollAnUpdateRunsZoneByZoneControlP
 		running := otherMinor(t)
 		reads(func() {
 			behind(e)
-			e.Kubelets = map[string]string{}
-			for _, name := range names {
-				e.Kubelets[name] = running
-			}
+			kubeletsRun(e, running)
 		})
 
 		status, resp := e.Validate(dedicatedServerManifest)

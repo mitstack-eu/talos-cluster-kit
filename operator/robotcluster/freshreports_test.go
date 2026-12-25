@@ -4,10 +4,7 @@ package robotcluster_test
 // reports when nothing answers.
 
 import (
-	"bytes"
-	"log"
 	"slices"
-	"strconv"
 	"testing"
 	"time"
 
@@ -123,9 +120,9 @@ func TestUpgrade_StartsEachStepOfANodesAndACloudWorkersReplacementThatJudgesANew
 				e.DrivenUntil([]string{"upgrade", "subscribe"}[i], func() bool { return taken(e) })
 
 				require.True(t, taken(e), "step %d of the replacement", i)
-				unix, err := strconv.ParseInt(tc.old(e).Labels[controlplane.KeyRemovalBegan], 10, 64)
-				require.NoError(t, err, "the removal's mark")
-				began := time.Unix(unix, 0).UTC()
+				old := tc.old(e)
+				began, marked := controlplane.RemovalBegan(old, old.Labels[controlplane.KeyRemovalFor])
+				require.True(t, marked, "the removal's mark")
 				assert.LessOrEqual(t, e.Now.Sub(began), time.Minute, "from the removal's mark to step %d", i)
 				assert.True(t, e.ReportedBetween(began, e.Now), "step %d was taken at %s on no report since the removal's mark at %s", i, e.Now, began)
 			}
@@ -148,10 +145,7 @@ func TestUpdate_CommitsTheReleaseWithARequestOfItsOwnAndSaysSoInTheLogWhenTheHel
 			spoil(e)
 			reportAMinuteOn(e)
 			from := len(e.GitHub.Commits(e.Repo()))
-			var logged bytes.Buffer
-			writer := log.Writer()
-			log.SetOutput(&logged)
-			t.Cleanup(func() { log.SetOutput(writer) })
+			logged := robotclustertest.CaptureSteps(t)
 
 			e.EnsureOrWait("the subscribe that carries the release")
 

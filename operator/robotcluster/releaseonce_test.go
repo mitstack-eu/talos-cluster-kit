@@ -41,12 +41,7 @@ func TestValidate_RendersTheReleaseOnceAndHashesItOnceInOneRequest(t *testing.T)
 		assert.Equal(t, int64(1), keys, "the times one validate hashes its release for its rendering")
 	})
 	t.Run("a subscribe that changes nothing", func(t *testing.T) {
-		releases, keys := rendersOf(e, func() {
-			ctx := reqcache.With(context.Background())
-			_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
-			assert.NoError(t, err, "the subscribe of a cluster that is already present")
-			observeEach(t, ctx, e, e.Desired())
-		})
+		releases, keys := rendersOf(e, func() { subscribeChangingNothing(t, inRequest(), e) })
 		assert.Equal(t, int64(1), releases, "the releases one subscribe that changes nothing renders")
 		assert.Equal(t, int64(1), keys, "the times one subscribe that changes nothing hashes its release for its rendering")
 	})

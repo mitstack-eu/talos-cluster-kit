@@ -4,10 +4,8 @@ package robotcluster_test
 // nothing it began stands once its step ends, fails, or the cluster is unsubscribed.
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"log"
 	"net/netip"
 	"os"
 	"strconv"
@@ -360,9 +358,7 @@ func TestSubscribe_AWriteThatFindsTheServersCardChangedIsRefusedAndDeletesTheIma
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.
 func TestSubscribe_AServerWhoseRescueSystemBootedByLegacyBIOSIsRefusedBeforeAnyImageAndTheLogSaysWhy(t *testing.T) {
-	var logged bytes.Buffer
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logged := robotclustertest.CaptureSteps(t)
 	e := onHel1Server(t, func(e *robotclustertest.Env) { e.LegacyBIOS = true })
 
 	_, err := e.Settle()

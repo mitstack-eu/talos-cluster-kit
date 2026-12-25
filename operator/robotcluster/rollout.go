@@ -257,10 +257,10 @@ func (c convergence) istiodReadiness(ctx context.Context, due carriage, read rep
 	if err != nil {
 		return "", fmt.Errorf("reading when %s of %s was committed: %w", judged, gh.Repo.FullName(), err)
 	}
-	if reason := istiodReady(read, images, committed); reason != "" {
-		return reason, nil
+	reason := istiodReady(read, images, committed)
+	if reason == "" {
+		reason = istiodRevision(read, judged)
 	}
-	reason := istiodRevision(read, judged)
 	if reason != "" && incomparable != nil {
 		reason += fmt.Sprintf("; whether main changed more since than its request for a node report is unknown, since the two cannot be compared: %v", incomparable)
 	}

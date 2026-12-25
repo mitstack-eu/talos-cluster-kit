@@ -4123,10 +4123,16 @@ applies in order, and sync a wave earlier in Argo CD. The Role
 Jobs there. kubectl reads a Job before it patches it, and the report already
 lists every Job.
 
+An API server looks for new policies once a second and enforces one from then
+on. Argo CD waits 2 seconds after the policy's wave, which covers that in
+normal running. Talos applies the file once, at install, and does not wait, so
+the account can then hold the right for up to about a second before the policy
+limits it.
+
 While that manifest is missing or not yet synced, the question answers no.
 Each run that finds an older release's Job without a TTL then prints that one
 line, those Jobs' failed pods stay, and Argo CD shows the component missing. A
-yes means the policy is already in place, since it comes first.
+yes means the policy is already stored, since it comes first.
 
 When the body would pass the platform's 256 KiB after the mesh's lines are
 cut, only the pods of the DaemonSets `traefik/traefik`,
@@ -6853,9 +6859,14 @@ objects, all named `mitstack-push-listener`, keep the account to its one task:
 | The ValidatingAdmissionPolicy, a rule the API server checks on every change | Set the refresh annotation to `normal`. It refuses a patch by this account that changes anything else on an Application, such as its source, or that forges `managedFields`, the record of who set each field |
 | The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the listener |
 
-Argo CD applies objects in numbered groups, called sync waves. The policy is in
-an earlier wave than the Role, so the account never holds the right to patch
-without the rule that limits it.
+Argo CD applies objects in numbered groups, called sync waves, and by default
+waits 2 seconds after one wave before it starts the next. The policy and its
+binding are in an earlier wave than the Role. Each API server of the cluster
+looks for new policies by itself, once a second, and enforces one from then on.
+In normal running, every API server therefore already enforces the policy when
+the account gets its right to patch. Nothing checks that before the Role
+lands, so an API server that lags more than those 2 seconds, as an overloaded
+one may, can let a wrong patch through until it has caught up.
 
 The stream names only commits that somebody reported to the platform. The Go
 module in `operator/robotcluster`, which builds and updates a cluster, reports

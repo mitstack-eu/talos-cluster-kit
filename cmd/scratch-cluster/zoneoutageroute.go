@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -12,10 +13,16 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/callhold"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // lostRoute is in the kit's words for an outbound route whose gateway does not serve, and in no other problem it names.
 const lostRoute = "default route goes to"
+
+// keeperLabel marks the route keeper's pods in the kit's manifest.
+const keeperLabel = "app.kubernetes.io/name"
+
+var errNoKeeperMoved = errors.New("no route keeper that stayed on logged a move")
 
 // kitCalls are the calls the platform makes to the cluster's kit, which runs outside the cluster here.
 type kitCalls struct {
@@ -31,6 +38,11 @@ type kitCalls struct {
 func (o *outage) readRepair(ctx context.Context, w *watch, kit kitCalls) {
 	ctx, cancel := context.WithTimeout(ctx, o.z.times.routeOutageMost)
 	defer cancel()
+	// A cluster with the autoscaler runs the route keeper too.
+	if o.z.in.routeKeeper || o.z.in.autoscaler {
+		o.readKeeper(ctx, w)
+		return
+	}
 	reported, to := o.awaitHealthCheck(ctx, kit)
 	o.sayOutgoingStopped(ctx)
 	if to.IsValid() {
@@ -40,6 +52,86 @@ func (o *outage) readRepair(ctx context.Context, w *watch, kit kitCalls) {
 		return
 	}
 	o.awaitOutgoing(ctx, w, time.Now())
+}
+
+// readKeeper times how the cluster's own route keeper leads the outbound route off the lost gateway, and asks for no
+// repair, which would hide a keeper that does nothing.
+func (o *outage) readKeeper(ctx context.Context, w *watch) {
+	inTime, cancel := context.WithDeadline(ctx, o.began.Add(o.z.times.keeperMost))
+	defer cancel()
+	var to netip.Addr
+	stayed := o.z.untilSpaced(inTime, func(ctx context.Context) (err error) {
+		if to, err = o.movedTo(ctx); err == nil && !to.IsValid() {
+			err = errors.New("the route did not change")
+		}
+		return err
+	})
+	o.sayOutgoingStopped(ctx)
+	if stayed != nil {
+		o.z.results.failed("the route keeper did not move the outbound route off %s within %s after %s was switched off: %v",
+			o.route, o.z.times.keeperMost, o.location, stayed)
+		return
+	}
+	read := time.Now()
+	if moved := o.keptAt(ctx, to); !moved.IsZero() {
+		read = moved
+	}
+	o.awaitOutgoing(ctx, w, read)
+}
+
+// keptAt is when a route keeper that stayed on logged that it moved the outbound route to to, and the zero time when none
+// did.
+func (o *outage) keptAt(ctx context.Context, to netip.Addr) time.Time {
+	ctx, cancel := context.WithTimeout(ctx, 3*o.z.times.readLimit)
+	defer cancel()
+	var at time.Time
+	var node, why string
+	err := o.z.until(ctx, func(ctx context.Context) error {
+		read, unread := 0, errors.New("none runs outside "+o.location)
+		for _, pod := range o.before.pods {
+			if pod.Metadata.Namespace != components.AutoscalerNamespace || pod.Metadata.Labels[keeperLabel] != components.RouteKeeperName ||
+				!o.loss.keeps(pod.Spec.NodeName, o.before.zones[pod.Spec.NodeName]) {
+				continue
+			}
+			var log string
+			if err := o.z.a.get(ctx, "/api/v1/namespaces/"+pod.Metadata.Namespace+"/pods/"+pod.Metadata.Name+
+				"/log?timestamps=true&sinceTime="+url.QueryEscape(o.began.UTC().Format(time.RFC3339)), &log); err != nil {
+				unread = err
+				continue
+			}
+			read++
+			if at, why = keeperMove(log, to, o.began); !at.IsZero() {
+				node = pod.Spec.NodeName
+				return nil
+			}
+		}
+		if read == 0 {
+			return fmt.Errorf("no route keeper's log was read: %w", unread)
+		}
+		return errNoKeeperMoved
+	})
+	switch {
+	case err == nil:
+		o.z.results.reading("the route keeper on %s moved the outbound route from %s to %s %s after %s was switched off, at %s, %s",
+			node, o.route, to, o.since(at), o.location, utc(at), why)
+	case errors.Is(err, errNoKeeperMoved):
+		o.z.results.failed("the outbound route moved to %s while %s was off, and no route keeper's log says that it moved it", to, o.location)
+	default:
+		o.z.results.notTaken("when the route keeper moved the outbound route while "+o.location+" was off", err.Error())
+	}
+	return at
+}
+
+// keeperMove is the first move to to that a route keeper's log names after began, with the reason it gives.
+func keeperMove(log string, to netip.Addr, began time.Time) (time.Time, string) {
+	for _, line := range strings.Split(log, "\n") {
+		stamp, said, _ := strings.Cut(line, " ")
+		_, why, moved := strings.Cut(said, "moved the default route to "+to.String()+", ")
+		if at, err := time.Parse(time.RFC3339Nano, stamp); moved && err == nil && !at.Before(began) {
+			return at, why
+		}
+	}
+	return time.Time{}, ""
 }
 
 // movedTo is the gateway the outbound route leads through once that is another one than before the outage, and the zero

@@ -185,6 +185,9 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 		OwnSecrets: own,
 		Bindings:   telemetryBinding(in),
 	}
+	if in.routeKeeper {
+		d.Params[robotcluster.ParamRouteKeeper] = "true"
+	}
 	if !in.harbor || !ingress.address.IsValid() {
 		return d
 	}

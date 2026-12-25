@@ -50,6 +50,8 @@ type outageTimes struct {
 	// silence is how long the platform waits for a node report before it sends a health check, and repairMost how much
 	// longer the outbound route may take to lead off a lost gateway.
 	silence, repairMost time.Duration
+	// keeperMost is how long a route keeper inside the cluster may take to lead the outbound route off a lost gateway.
+	keeperMost time.Duration
 	// routeOutageMost bounds the outage of the location whose gateway holds the outbound route.
 	routeOutageMost time.Duration
 }
@@ -61,7 +63,7 @@ var scratchOutageTimes = outageTimes{
 	// Kubernetes moves a lost node's pods after 5 minutes by default, so an outage lasts long enough to read the move.
 	outageAtLeast: 3 * time.Minute, outageMost: 12 * time.Minute,
 	recoverMost: 30 * time.Minute, settleMost: 10 * time.Minute,
-	silence: 3 * report.Interval, repairMost: 5 * time.Minute, routeOutageMost: 30 * time.Minute,
+	silence: 3 * report.Interval, repairMost: 5 * time.Minute, keeperMost: 3 * time.Minute, routeOutageMost: 30 * time.Minute,
 }
 
 // checkOutageFlags refuses the combinations of the three outage flags no run can take.
@@ -185,6 +187,8 @@ type zoneOutage struct {
 	boots   map[string]string
 	// began is set once the reads of an Update run, so a run that failed before them never reads as a way back.
 	began bool
+	// others are the project's servers that are not the run's, as the run found them; nil until it listed them.
+	others map[int64]otherServer
 }
 
 func newZoneOutage(in inputs, hc *hcloud.Client, dir string) *zoneOutage {
@@ -201,15 +205,17 @@ func utc(at time.Time) string { return at.UTC().Format("15:04:05") + " UTC" }
 
 func seconds(d time.Duration) string { return fmt.Sprintf("%.1fs", d.Seconds()) }
 
-// resume switches on what a killed run left off, before anything reads or waits for the cluster.
-func (z *zoneOutage) resume(ctx context.Context) error {
+// resume switches on what a killed run left off, before anything reads or waits for the cluster, and then notes the
+// project's other servers.
+func (z *zoneOutage) resume(ctx context.Context) (err error) {
 	if z == nil {
 		return nil
 	}
 	if err := z.switchOn(ctx); err != nil {
 		return fmt.Errorf("switching on what an earlier outage left off: %w", err)
 	}
-	return nil
+	z.others, err = z.otherServers(ctx)
+	return err
 }
 
 // start begins the reads of an Update before the kit's first call.
@@ -287,6 +293,7 @@ func (z *zoneOutage) end(ctx context.Context, result error) error {
 		return result
 	}
 	z.updated(ctx)
+	z.compareOthers(ctx)
 	if z.in.wayBack && z.began {
 		var refused *handler.Refused
 		switch {

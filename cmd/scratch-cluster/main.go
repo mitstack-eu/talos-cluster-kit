@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-every-location [-update-readings | -zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings | -zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
 // or go run . -label <run> -teardown [-keep-github]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -53,6 +53,8 @@ type inputs struct {
 	// harborSlowPush is the least time the run's push of one layer to Harbor lasts; zero sends none.
 	harborSlowPush time.Duration
 	autoscaler     bool
+	// routeKeeper has the cluster hold the token of its whole Hetzner project, so it moves its own default route.
+	routeKeeper bool
 	// everyLocation keeps one worker in each location, so the cluster spreads its controllers as a large one does.
 	everyLocation bool
 	// updateReadings reads the page and the API through an Update, and switches nothing off.
@@ -137,6 +139,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 			return err
 		})
 	flags.BoolVar(&in.autoscaler, "autoscaler", false, "switch the cluster autoscaler on, on a pool that may grow by one worker")
+	flags.BoolVar(&in.routeKeeper, "route-keeper", false, "switch the route keeper on, which moves outgoing traffic off a lost gateway from inside the cluster "+
+		"and holds the scratch project's Hetzner token there")
 	flags.BoolVar(&in.everyLocation, "every-location", false, "keep one worker in each location instead of one worker in all")
 	flags.BoolVar(&in.updateReadings, "update-readings", false, "read the page and the API during the Update to -commit, and switch nothing off")
 	flags.BoolVar(&in.zoneOutage, "zone-outage-check", false, "read the page and the API during the Update to -commit, then with each location switched off in turn")

@@ -43,17 +43,30 @@ var (
 	}}
 	policyWriterStandby = standby{nodeReportName, "mitstack-node", components.EgressPolicyWriter, []leased{{"egress-policy", "mitstack-egress-policy",
 		installedLeaseCommand + " --lease mitstack-node/mitstack-egress-policy -- egress-report follow"}}}
+	pushListenerStandby = standby{report.PushListener, "mitstack-node", report.PushListener, []leased{{"push-listener", report.PushListener,
+		installedLeaseCommand + " --lease mitstack-node/mitstack-push-listener -- push-listener"}}}
 )
 
 const nodeReportName = "mitstack-node-report"
 
+func reportInputs(guard *report.EgressGuardInputs) report.Inputs {
+	return report.Inputs{URL: "https://platform.example.com/reports", ListsURL: "https://platform.example.com/lists",
+		SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: "exit 1", EgressGuard: guard}
+}
+
 // nodeReport is the manifest of the node report, beside the egress guard's policy writer where guard is given.
 func nodeReport(t *testing.T, guard *report.EgressGuardInputs) components.Manifest {
 	t.Helper()
-	rendered, err := report.Manifests(report.Inputs{URL: "https://platform.example.com/reports", ListsURL: "https://platform.example.com/lists",
-		SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: "exit 1", EgressGuard: guard})
+	rendered, err := report.Manifests(reportInputs(guard))
 	require.NoError(t, err)
 	return components.Manifest{Name: nodeReportName, Path: "report/report.yaml", Bytes: rendered}
+}
+
+func pushListener(t *testing.T) components.Manifest {
+	t.Helper()
+	rendered, err := report.PushListenerManifests(reportInputs(nil))
+	require.NoError(t, err)
+	return components.Manifest{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: rendered}
 }
 
 var guardInputs = report.EgressGuardInputs{Origin: "https://platform.example.com", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}
@@ -68,7 +81,7 @@ func oneActive(t *testing.T, set components.Set, pods, controlPlane []string, be
 func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHolderAloneRunsItsProgram(t *testing.T) {
 	hosted := components.HostingServed()
 	scaled, scaler := autoscalerManifests(t, components.Default(), autoscalerInputs())
-	scaler = append(scaler, nodeReport(t, &guardInputs))
+	scaler = append(scaler, nodeReport(t, &guardInputs), pushListener(t))
 	for _, tc := range []struct {
 		name           string
 		built, got     []components.Manifest
@@ -78,7 +91,7 @@ func TestOneActiveAcrossZones_RunsAnInstanceInEachOfThreeZonesOfWhichTheLeaseHol
 		{"the parts on the workers of a cluster whose control plane sits in one zone", hosted.Served, oneActive(t, hosted, threeZones, threeZones[:1]),
 			[]standby{provisionerStandby, sealedSecretsStandby}, false},
 		{"the parts on the control plane of a cluster whose workers sit in one zone", scaler, oneActive(t, scaled, threeZones[:1], threeZones, scaler...),
-			[]standby{autoscalerStandby, sealedSecretsStandby, policyWriterStandby}, true},
+			[]standby{autoscalerStandby, sealedSecretsStandby, policyWriterStandby, pushListenerStandby}, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, s := range tc.standbys {
@@ -192,12 +205,12 @@ func joined(t *testing.T, list any) string {
 
 func TestOneActiveAcrossZones_LeavesAPartOfOneZoneAsBuilt(t *testing.T) {
 	scaled, scaler := autoscalerManifests(t, components.HostingServed(), autoscalerInputs())
-	scaler = append(scaler, nodeReport(t, &guardInputs))
+	scaler = append(scaler, nodeReport(t, &guardInputs), pushListener(t))
 	one := []string{"fsn1"}
 
 	got := oneActive(t, scaled, one, one, scaler...)
 
-	for _, name := range []string{"local-path-provisioner", "sealed-secrets", components.AutoscalerName, nodeReportName} {
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", components.AutoscalerName, nodeReportName, report.PushListener} {
 		assert.Equal(t, testutil.Manifest(t, name, scaled.Served, scaler), testutil.Manifest(t, name, got), "the %s manifest", name)
 	}
 }

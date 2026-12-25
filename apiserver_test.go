@@ -205,16 +205,19 @@ func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakes
 	server := startAPIServer(t)
 	three := []string{"fsn1", "hel1", "nbg1"}
 	set, beside := renderAutoscaler(t)
-	nodeReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+	inputs := report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n",
-		EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}})
+		EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}}
+	nodeReport, err := report.Manifests(inputs)
 	require.NoError(t, err)
-	beside = append(beside, components.Manifest{Name: "mitstack-node-report", Bytes: nodeReport})
+	listener, err := report.PushListenerManifests(inputs)
+	require.NoError(t, err)
+	beside = append(beside, components.Manifest{Name: "mitstack-node-report", Bytes: nodeReport}, components.Manifest{Name: report.PushListener, Bytes: listener})
 	set, beside, err = set.OneActiveAcrossZones(three, three, beside, testutil.ToolsImage)
 	require.NoError(t, err)
 	manifests := slices.Concat(set.Served, set.Inline, beside)
 	var leases []string
-	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName, "mitstack-node-report"} {
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName, "mitstack-node-report", report.PushListener} {
 		rendered := testutil.Manifest(t, name, manifests).Bytes
 		server.admin(t, builtInObjects(t, rendered), "apply", "--server-side", "-f", "-")
 		for _, deployment := range testutil.Kind(testutil.Documents(t, rendered), "Deployment") {
@@ -238,7 +241,7 @@ func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakes
 			}
 		}
 	}
-	assert.Len(t, leases, 7, "the Leases the parts hold: %v", leases)
+	assert.Len(t, leases, 8, "the Leases the parts hold: %v", leases)
 }
 
 // takeTurns runs two instances under lease as account, the first beside a pod named replaced where it names one, and

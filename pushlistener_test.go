@@ -1,4 +1,4 @@
-// Every cluster's release carries the push listener with what limits it, and Argo CD's own timed read as its backstop.
+// Every cluster's release carries the push listener in each zone of its control plane with what limits it, and Argo CD's own timed read as its backstop.
 package talosclusterkit
 
 import (
@@ -9,20 +9,34 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const listenerAccount = "mitstack-push-listener"
 
-func TestRelease_CarriesThePushListenerWithItsAccountItsAdmissionPolicyAndItsNetworkPolicyAndArgoCDsTimedReadAsTheBackstop(t *testing.T) {
+func TestRelease_CarriesThePushListenerInEachZoneUnderOneLeaseWithItsAccountItsAdmissionPolicyAndItsNetworkPolicyAndArgoCDsTimedReadAsTheBackstop(t *testing.T) {
 	release, err := tokenAndLeasePlane(t, time.Now()).Release(controlplane.State{})
 	require.NoError(t, err)
 	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-push-listener", release.Components).Bytes)
 
-	pod := testutil.Field(t, testutil.Named(t, docs, "Deployment", listenerAccount), "spec", "template", "spec")
+	listener := testutil.Named(t, docs, "Deployment", listenerAccount)
+	pod := testutil.Field(t, listener, "spec", "template", "spec")
 	assert.Equal(t, listenerAccount, testutil.Field(t, pod, "serviceAccountName"))
-	assert.Equal(t, []any{"push-listener"}, testutil.Field(t, pod, "containers", "0", "command"))
+	assert.Equal(t, 3, testutil.Field(t, listener, "spec", "replicas"))
+	spread := testutil.Field(t, pod, "topologySpreadConstraints", "0")
+	assert.Equal(t, []any{components.ZoneLabel, 1, 3, "DoNotSchedule"}, []any{testutil.Field(t, spread, "topologyKey"), testutil.Field(t, spread, "maxSkew"),
+		testutil.Field(t, spread, "minDomains"), testutil.Field(t, spread, "whenUnsatisfiable")}, "the rule that keeps one instance in each zone")
+	assert.Equal(t, []any{"/usr/local/bin/run-with-lease", "--lease", "mitstack-node/" + listenerAccount, "--", "push-listener"},
+		testutil.Field(t, pod, "containers", "0", "command"), "the program, which one instance at a time runs")
+	leaseRole, leaseBinding := testutil.Named(t, docs, "Role", listenerAccount+"-lease"), testutil.Named(t, docs, "RoleBinding", listenerAccount+"-lease")
+	assert.Equal(t, []any{listenerAccount}, testutil.Field(t, leaseRole, "rules", "1", "resourceNames"), "the Lease its account may take")
+	for _, right := range []map[string]any{leaseRole, leaseBinding} {
+		assert.Equal(t, "mitstack-node", testutil.Field(t, right, "metadata", "namespace"), "the namespace of the %v", right["kind"])
+	}
+	assert.Equal(t, listenerAccount+"-lease", testutil.Field(t, leaseBinding, "roleRef", "name"))
+	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": listenerAccount, "namespace": "mitstack-node"}}, leaseBinding["subjects"])
 	assert.Equal(t, "mitstack-node", testutil.Field(t, testutil.Named(t, docs, "ServiceAccount", listenerAccount), "metadata", "namespace"))
 	assert.Equal(t, "mitstack-node", testutil.Field(t, testutil.Named(t, docs, "CiliumNetworkPolicy", listenerAccount), "metadata", "namespace"))
 	policy := testutil.Named(t, docs, "ValidatingAdmissionPolicy", listenerAccount)

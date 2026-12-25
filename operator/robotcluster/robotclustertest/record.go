@@ -179,14 +179,14 @@ const (
 )
 
 // Commit is one write that moved a main: its message, the paths it wrote or changed with their content, the ones it
-// took out, what OnCommit noted as it landed, and its SHA when it moved the ref through the git routes. Asks is whether
-// it wrote report.AskFile, which Written leaves out, since a step may ask for a node report beside any change.
+// took out, what OnCommit noted as it landed, and its SHA when it moved the ref through the git routes.
 type Commit struct {
 	Message, SHA      string
 	Written, TakenOut []string
 	Content           map[string]string
 	Noted             []string
-	Asks              bool
+	// Asks is whether it wrote report.AskFile, which Written leaves out, since a step may ask for a report beside any change.
+	Asks bool
 }
 
 func commitOf(message string, before, after map[string]string) Commit {

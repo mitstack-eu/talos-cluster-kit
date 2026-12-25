@@ -996,8 +996,8 @@ func (e *Env) isWorkerImageJob(name string) bool {
 	return held
 }
 
-// SendReport adds report to the node reports the cluster reads, received now. Unless the cluster reports at each
-// Progress it carries what Argo CD holds now, so nothing that happens later is read from it.
+// SendReport adds report to the node reports the cluster reads, received now and, unless the cluster reports at each
+// Progress, carrying what Argo CD holds now, so nothing that happens later is read from it.
 func (e *Env) SendReport(report map[string]any) {
 	e.T.Helper()
 	if e.Reporting != ReportsEachProgress {

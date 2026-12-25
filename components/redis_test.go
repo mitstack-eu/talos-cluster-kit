@@ -17,7 +17,7 @@ import (
 
 const (
 	redisImage   = "public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3"
-	haproxyImage = "public.ecr.aws/docker/library/haproxy:3.4.10-alpine@sha256:eb760ad68bff4bef110822057c299adf13919dcf21bcd4883e16516e8c7f9388"
+	haproxyImage = "public.ecr.aws/docker/library/haproxy:3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee"
 
 	harborSentinels = "harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379"
 )

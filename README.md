@@ -2976,19 +2976,20 @@ the nodes of a cluster:
 | The server that writes is lost | 11 to 13 seconds, of which the Sentinels wait 10 before they call it lost | 20 for each Redis |
 | It is lost and the two Sentinels left each vote for themselves | About 32 seconds, since they vote again after 20 | 10 for Harbor's |
 
-A server that is told to stop while it takes the writes listens to its Sentinel,
-holds its clients' writes and asks that Sentinel to make another server write.
-It stops once the Sentinel names another one. A server that is refused releases
-the writes and asks again at the Sentinel's next event.
+Before Kubernetes stops a server or its Sentinel, it runs a step in each, the
+`preStop` hook. The server that takes the writes listens to the events its
+Sentinel publishes, holds its clients' writes and asks that Sentinel to make
+another server write. It stops once the Sentinel names another one. If the
+Sentinel refuses, the server takes writes again and repeats its request at the
+next event, such as a server that follows it again.
 
-The Sentinel beside it stays until its server has ended and each other Sentinel
-it can reach names the new writer. It leaves after three seconds for each of
-them that does not, which happens when no server took over.
+The Sentinel stays until its server has ended and each other Sentinel it can
+reach names the new writer. It waits three seconds at most for each of the two.
 
 A server stops without a handover when its Sentinel is gone, or when no other
-server took over within 40 seconds. Kubernetes then records the event
-`FailedPreStopHook`, and the two other Sentinels make another server write as
-they do after a loss.
+server took over within 40 seconds. Kubernetes then records that the hook
+failed, as the event `FailedPreStopHook`. The two other Sentinels make another
+server write as they do after a loss.
 
 Seven limits follow from this form:
 

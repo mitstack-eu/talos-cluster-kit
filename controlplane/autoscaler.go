@@ -72,7 +72,7 @@ func (p Plane) steadyMembers() []Server {
 	pool := p.Autoscaler
 	members := make([]Server, pool.Min)
 	for i := range members {
-		members[i] = Server{Location: pool.Locations[i%len(pool.Locations)], Status: ServerRunning}
+		members[i] = Server{Location: pool.Locations[i%len(pool.Locations)]}
 	}
 	return members
 }

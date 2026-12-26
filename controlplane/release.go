@@ -3,8 +3,10 @@ package controlplane
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -61,7 +63,8 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if set, err = publishingIngress(set, st); err != nil {
 		return rollout.Release{}, err
 	}
-	poolWorkers, labelled := st.Servers[RoleCloudWorker], st.Servers[RoleCloudWorker]
+	poolWorkers := p.poolMembers(st)
+	labelled := poolWorkers
 	if p.Autoscaler != nil {
 		poolWorkers, labelled = p.steadyMembers(), nil
 	}
@@ -174,7 +177,8 @@ func (p Plane) istiodNodes(nodes []string) []string {
 
 // podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless
 // AppsOnWorkers taints them, each worker outside Hetzner Cloud, empty where the plane names no location for it, and each
-// running one of poolWorkers but a burst member, since a node counted that a pod may not use would leave a replica Pending.
+// one of poolWorkers but a burst member, since a node counted that a pod may never use would leave a replica Pending. One
+// that is off counts, so an outage restarts no instance that serves, and the lost zone's instance waits for its zone.
 func (p Plane) podNodes(poolWorkers []Server) []string {
 	var nodes []string
 	if !p.AppsOnWorkers {
@@ -184,11 +188,37 @@ func (p Plane) podNodes(poolWorkers []Server) []string {
 		nodes = append(nodes, p.WorkerLocations[address])
 	}
 	for _, worker := range poolWorkers {
-		if worker.Status == ServerRunning && worker.Labels[components.BurstLabel] != components.BurstValue {
+		if worker.Labels[components.BurstLabel] != components.BurstValue {
 			nodes = append(nodes, worker.Location)
 		}
 	}
 	return nodes
+}
+
+// poolMembers holds the Cloud pool's workers and, for each one under replacement whose server is gone, the successor
+// that takes its name, location and burst mark, so no call of a replacement changes a part that counts or names them.
+func (p Plane) poolMembers(st State) []Server {
+	members := slices.Clone(st.Servers[RoleCloudWorker])
+	network, _ := st.Network()
+	for _, label := range slices.Sorted(maps.Keys(network.Labels)) {
+		key, replaces := strings.CutPrefix(label, KeyWorkerReplace)
+		name := p.LocatedName(RoleCloudWorker, key)
+		if !replaces || slices.ContainsFunc(members, func(s Server) bool { return s.Name == name }) {
+			continue
+		}
+		successor := Server{Name: name, Location: MemberLocation(key)}
+		if strings.HasSuffix(network.Labels[label], ReplacedBurst) {
+			successor.Labels = map[string]string{components.BurstLabel: components.BurstValue}
+		}
+		members = append(members, successor)
+	}
+	return members
+}
+
+// MemberLocation is where the Cloud pool's member of key runs, the part of the key before its sequence number.
+func MemberLocation(key string) string {
+	loc, _, _ := strings.Cut(key, "-")
+	return loc
 }
 
 // publishingIngress names the first load balancer's address, which every cluster has, since Traefik writes only one on

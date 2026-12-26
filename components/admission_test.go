@@ -142,6 +142,33 @@ var sliceEndpoints = map[string]testutil.CiliumEndpoint{
 	"the collector's node copy":                testutil.Endpoint("kube-system", nil, map[string]string{"app.kubernetes.io/name": "mitstack-telemetry-node"}),
 }
 
+// A node that loses power leaves files Kyverno had just written empty, and it refuses each signed image while it holds
+// such a file, so what it fetched from Sigstore must not outlive the node's start.
+func TestAdmission_KyvernoKeepsWhatItFetchesFromSigstoreInMemory(t *testing.T) {
+	const cache = "/.sigstore"
+	mounts := map[string]bool{}
+	for _, d := range testutil.Kind(testutil.Documents(t, manifest(t, "kyverno").Bytes), "Deployment") {
+		name := testutil.Field(t, d, "metadata", "name").(string)
+		pod := testutil.Field(t, d, "spec", "template", "spec").(map[string]any)
+		for _, c := range pod["containers"].([]any) {
+			held, _ := c.(map[string]any)["volumeMounts"].([]any)
+			for _, m := range held {
+				mount := m.(map[string]any)
+				if mount["mountPath"] != cache {
+					continue
+				}
+				mounts[name] = true
+				i := slices.IndexFunc(pod["volumes"].([]any), func(v any) bool { return v.(map[string]any)["name"] == mount["name"] })
+				require.GreaterOrEqual(t, i, 0, "%s mounts %s from a volume it does not declare", name, cache)
+				volume := pod["volumes"].([]any)[i].(map[string]any)
+				assert.Equal(t, map[string]any{"medium": "Memory"}, volume["emptyDir"], "the volume %s holds at %s", name, cache)
+			}
+		}
+	}
+	assert.Equal(t, map[string]bool{"kyverno-admission-controller": true, "kyverno-reports-controller": true}, mounts,
+		"the controllers that keep Sigstore's files")
+}
+
 func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {
 	policy := namedDocument(t, manifest(t, "mitstack-database-slices"), "CiliumClusterwideNetworkPolicy", "mitstack-database-slices")
 	for pod, want := range map[string][]string{

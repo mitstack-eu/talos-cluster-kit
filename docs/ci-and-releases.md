@@ -14,8 +14,8 @@ flowchart TD
     Start("Push to main") -->|starts| Scans["rendered settings,<br/>installed images"]
     Start -->|starts| Others["test, components,<br/>two patched images"]
     Scans -->|finish before| Go["go"]
-    Scans -->|pass to| Security{{"security"}}
-    Go -->|passes to| Security
+    Go -->|passes to| Security{{"security"}}
+    Scans -->|pass to| Security
     Others -->|pass to| Security
     Security -->|if all passed, starts| Release["release"]
     Go -->|pushes two images to| Registry("ghcr.io")
@@ -23,7 +23,7 @@ flowchart TD
     Release -->|pushes three tags to| Repo("The repository")
     Release -->|if it passed, starts| Record["record delivery"]
     Record -->|moves the tag<br/>board-synced in| Repo
-    Record -->|records issues on| Board("mitstack's board")
+    Record -->|records issues on| Board["mitstack's board"]
 ```
 
 On a pull request the same checks run, and nothing is pushed.

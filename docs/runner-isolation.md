@@ -39,16 +39,16 @@ would want most run where no job does.
 
 ```mermaid
 flowchart LR
+    subgraph control [Control-plane nodes]
+        Token[Pods that use<br/>the GitHub token]
+        Readers[The default set's pods<br/>that may read every Secret]
+    end
     subgraph worker [Worker node]
         subgraph pod [Job's pod, with its own users]
             Steps[Job's steps] -->|ask over a socket| Docker[Docker daemon]
             Docker -->|starts| Containers[Job's containers]
         end
         Kernel[Node's kernel]
-    end
-    subgraph control [Control-plane nodes]
-        Token[Pods that use<br/>the GitHub token]
-        Readers[The default set's pods<br/>that may read every Secret]
     end
     pod -->|calls, as unprivileged users| Kernel
     pod -.->|never runs on| control

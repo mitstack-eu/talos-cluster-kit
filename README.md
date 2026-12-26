@@ -47,8 +47,8 @@ flowchart LR
     hetzner("Hetzner")
     mitstack -->|asks to create, check,<br/>upgrade or delete| operator
     operator -->|sends progress to, and<br/>reads node reports from| mitstack
-    operator -->|creates and deletes<br/>servers at| hetzner
     operator -->|commits files to| repo
+    operator -->|creates and deletes<br/>servers at| hetzner
     cluster -->|applies the files of| repo
     cluster -->|sends node reports and<br/>each sync's outcome to| mitstack
     cluster -->|orders workers at,<br/>when a pool scales| hetzner

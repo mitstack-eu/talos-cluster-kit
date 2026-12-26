@@ -40,8 +40,8 @@ flowchart LR
     Lease -->|asks for a GitHub token| Mitstack[mitstack]
     Lease -->|stores the token and<br/>restarts the listener through| API
     Report -->|removes dead runners from| GitHub
-    Listener -->|asks for waiting jobs| GitHub
     Listener -->|asks for a runner through| API
+    Listener -->|asks for waiting jobs| GitHub
     ARC -->|creates the job's pod through| API
     ARC -->|registers each runner with| GitHub
     Pod -->|takes its job from| GitHub

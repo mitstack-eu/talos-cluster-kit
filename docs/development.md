@@ -12,8 +12,8 @@ The picture shows who acts on a change. CI tests your branch, and only a push to
 
 ```mermaid
 flowchart TD
-    You(["Maintainer"]) -->|pushes a branch to| Repo{{"talos-cluster-kit"}}
-    You <-->|starts for a cluster change,<br/>and reads the result of| Scratch["Scratch cluster"]
+    You(["Maintainer"]) <-->|starts for a cluster change,<br/>and reads the result of| Scratch["Scratch cluster"]
+    You -->|pushes a branch to| Repo{{"talos-cluster-kit"}}
     Repo -->|starts| CI("CI on GitHub Actions")
     CI -->|reports checks to, and<br/>tags the release in| Repo
     CI -->|pushes images to| Registry("ghcr.io")

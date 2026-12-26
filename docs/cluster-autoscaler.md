@@ -21,19 +21,13 @@ flowchart TD
     Operator -->|reads the newest report from| Mitstack
     Operator -->|sets limits through the repository and Argo CD| Pod
     subgraph Pod[Autoscaler pod]
-        Scaler[Autoscaler]
-        Labeller[Labeller]
-        Retirer[Retirer]
-        Ranker[Ranker]
+        Scaler["Autoscaler: orders servers<br/>and deletes idle ones"]
+        Labeller["Labeller: labels<br/>new nodes"]
+        Retirer["Retirer: replaces old<br/>and dead servers"]
+        Ranker["Ranker: puts sold-out<br/>groups last"]
     end
-    Scaler -->|watches pods,<br/>drains nodes| API[Kubernetes API]
-    Labeller -->|labels<br/>new nodes| API
-    Retirer -->|drains and<br/>removes nodes| API
-    Ranker -->|writes the<br/>group order| API
-    Scaler -->|orders and<br/>deletes servers| Hetzner("Hetzner Cloud API")
-    Labeller -->|finds a<br/>node's server| Hetzner
-    Retirer -->|deletes old and<br/>dead servers| Hetzner
-    Ranker -->|reads<br/>the stock| Hetzner
+    Pod -->|each container reads<br/>and changes the cluster at| API[Kubernetes API]
+    Pod -->|two order or delete servers,<br/>the others only read, at| Hetzner("Hetzner Cloud API")
     Report[Node report] -->|reads the autoscaler's status| API
     Report -->|posts every five minutes to| Mitstack
 ```

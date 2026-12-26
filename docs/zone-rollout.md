@@ -18,14 +18,14 @@ block learns what the Job did only from the report the cluster sends to mitstack
 
 ```mermaid
 flowchart TD
-    Mitstack[mitstack] -->|asks to upgrade| Block["Block's operator"]
-    Block -->|commits one zone's Job to| Repo[("Cluster repository")]
-    Argo[Argo CD] -->|reads| Repo
     Argo -->|starts| Job[Rollout Job]
-    Argo -->|posts each sync's outcome to| Mitstack
-    Job -->|changes one by one| Nodes[Nodes of the zone]
     Report[Node report] -->|checks| Nodes
+    Mitstack[mitstack] -->|asks to upgrade| Block["Block's operator"]
     Report -->|reports to| Mitstack
+    Argo -->|posts each sync's outcome to| Mitstack
+    Argo[Argo CD] -->|reads| Repo
+    Block -->|commits one zone's Job to| Repo[("Cluster repository")]
+    Job -->|changes one by one| Nodes[Nodes of the zone]
     Block -->|reads the newest report from| Mitstack
 ```
 

@@ -26,9 +26,7 @@ func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsDri
 		"a pool of two whose inputs are all left out": {
 			settledWith: poolOfTwo,
 			change: func(e *robotclustertest.Env) {
-				for k := range poolOfTwo {
-					delete(e.Params, k)
-				}
+				maps.DeleteFunc(e.Params, func(name, _ string) bool { return poolOfTwo[name] != "" })
 			},
 			class: "cloud-pool-drain-missing",
 			drift: "still targets the servers",

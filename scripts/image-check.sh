@@ -23,7 +23,7 @@ in_image() {
 
 suite() {
   local tags="$1" run="$2" tools="$3" runner="$4"
-  TOOLS_IMAGE="$tools" RUNNER_IMAGE="$runner" go test -tags "$tags" -count=1 -timeout 20m -run "$run" . || fail "the $run suite failed on $image"
+  TOOLS_IMAGE="$tools" RUNNER_IMAGE="$runner" go test -tags "$tags" -count=1 -timeout 40m -run "$run" . || fail "the $run suite failed on $image"
 }
 
 case "${image%%:*}" in

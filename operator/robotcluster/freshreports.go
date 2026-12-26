@@ -62,8 +62,8 @@ func (g *githubAccess) logAskAnew(err error) {
 	log.Printf("%s: subscription %s: the request for a node report starts anew: %v", g.k.cfg.Block, g.SubscriptionID(), err)
 }
 
-// releaseAsk renders the request for the report that reads c's release back, for the release's own commit, and answers
-// nil where main at c.head runs no node report yet, whose namespace and account the request's Job needs.
+// releaseAsk renders the request for the report that reads c's release back, for the release's own commit, and nothing,
+// without an error, where main at c.head or the release itself holds no node report the request's Jobs could copy.
 func (g *githubAccess) releaseAsk(ctx context.Context, c carriage, files []rollout.File) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, askTimeout)
 	defer cancel()

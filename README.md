@@ -3207,8 +3207,8 @@ zones, and the unchanged set for one.
 `TestControllersAcrossZones_RefusesADeploymentItCannotSpreadAndNamesIt` check
 the refusals.
 `TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn` and
-`TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff` in
-`controlplane/release_test.go` check which nodes count.
+`TestRelease_CountsACloudWorkerThatIsOffAsItCountedItRunningAndCountsItNoMoreOnceItsServerIsGone`
+in `controlplane/release_test.go` check which nodes count.
 `TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsWrittenAndLeavesTheAutoscalerItsToken`
 in `operator/robotcluster/dedicatedworker_test.go` checks when a dedicated
 server does.
@@ -10119,8 +10119,8 @@ the same name.
 
 ### What a replacement restarts
 
-The drain evicts the pods on the named worker, and nothing else on the cluster
-restarts for the replacement:
+The drain evicts the pods on the named worker. The release
+restarts no other pod for the replacement:
 
 - **A component with an instance in each zone** loses the one on this worker,
   which waits as Pending until the successor joins. The others serve meanwhile.
@@ -10128,13 +10128,13 @@ restarts for the replacement:
   another worker that its placement and its disk allow, and waits for the
   successor when there is none.
 - **Every other pod** stays as it is, since each release rendered while the
-  worker is away is the one from before, as
-  [How the release counts the zones](#how-the-release-counts-the-zones) says.
+  worker is away spreads the components as the one before did.
+  [How the release counts the zones](#how-the-release-counts-the-zones) says why.
 
-One part may still change. The highest number of runners a scale set starts
-follows the room the node report measures on a worker of each server type.
-While the only worker of a type is away, that number follows the type's
-published size, which can differ.
+One setting may still change, on a cluster that runs GitHub Actions jobs. The
+highest number of runners a runner scale set starts follows the room the node
+report measures on a worker of each server type. While the only worker of a type
+is away, that number follows the type's published size, which can differ.
 
 ### How a worker's removal Job spares its successor
 

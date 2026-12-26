@@ -10,8 +10,18 @@
     "attach the ingress load balancer in fsn1 to the network",
     "add port 80 to the ingress load balancer in fsn1",
     "add port 443 to the ingress load balancer in fsn1",
+    "create the ingress load balancer in nbg1",
+    "attach the ingress load balancer in nbg1 to the network",
+    "add port 80 to the ingress load balancer in nbg1",
+    "add port 443 to the ingress load balancer in nbg1",
+    "create the ingress load balancer in hel1",
+    "attach the ingress load balancer in hel1 to the network",
+    "add port 80 to the ingress load balancer in hel1",
+    "add port 443 to the ingress load balancer in hel1",
     "create the gateway and the builders",
     "target the worker at 10.0.1.2 from the ingress load balancer in fsn1",
+    "target the worker at 10.0.1.2 from the ingress load balancer in nbg1",
+    "target the worker at 10.0.1.2 from the ingress load balancer in hel1",
     "attach the gateway in fsn1 to the network at its fixed address before its first boot",
     "attach the gateway in nbg1 to the network at its fixed address before its first boot",
     "attach the gateway in hel1 to the network at its fixed address before its first boot",
@@ -26,8 +36,14 @@
     "start the snapshot of the worker builder's disk",
     "delete the builder, whose disk holds every key of the cluster, beside its snapshot",
     "create the node in fsn1 from the snapshot",
+    "attach the node in fsn1 to the network before its first boot",
+    "power on the node in fsn1",
     "create the node in nbg1 from the snapshot",
+    "attach the node in nbg1 to the network before its first boot",
+    "power on the node in nbg1",
     "create the node in hel1 from the snapshot",
+    "attach the node in hel1 to the network before its first boot",
+    "power on the node in hel1",
     "delete the worker builder beside its snapshot"
   ],
   "API": {
@@ -40,7 +56,6 @@
       "mitstack.dev/subscription": "sub_0123456789ab"
     },
     "PublicInterface": false,
-    "PublicIPv4": "",
     "AssignedPublicIPv4": "198.51.100.3",
     "PrivateIPs": {
       "1001": "10.0.0.3"
@@ -67,7 +82,6 @@
       "mitstack.dev/subscription": "sub_0123456789ab"
     },
     "PublicInterface": true,
-    "PublicIPv4": "198.51.100.4",
     "AssignedPublicIPv4": "198.51.100.4",
     "PrivateIPs": {
       "1001": "10.0.0.4"
@@ -90,5 +104,5 @@
     ]
   },
   "Problems": null,
-  "Detail": "nodes 1012 in fsn1 at 10.0.0.5, 1013 in nbg1 at 10.0.0.6, 1014 in hel1 at 10.0.0.7 are on network 1001 behind gateways 1005 in fsn1, 1006 in nbg1, 1007 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer the workers at 10.0.1.2"
+  "Detail": "health checks guard its way out, nodes 1014 in fsn1 at 10.0.0.99, 1015 in nbg1 at 10.0.0.97, 1016 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2"
 }

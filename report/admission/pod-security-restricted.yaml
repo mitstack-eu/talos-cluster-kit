@@ -14,7 +14,6 @@ spec:
   - name: app
     image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
     securityContext:
-      privileged: true
       readOnlyRootFilesystem: true
       capabilities:
         drop: [ALL]

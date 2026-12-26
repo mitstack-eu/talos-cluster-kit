@@ -183,7 +183,7 @@ func TestAPIServer_EachRunsSelfCheckAnswersNoWithoutItsRightAndYesOnceItsManifes
 	}
 }
 
-func TestAPIServer_EachRightOverFinishedJobsAppliedObjectByObjectInFileOrderLetsNoWrongPatchThroughOnceItsRoleLands(t *testing.T) {
+func TestAPIServer_EachRightOverFinishedJobsSyncedWaveByWaveWithItsPolicyEnforcedFirstLetsNoWrongPatchThroughOnceItsRoleLands(t *testing.T) {
 	release := jobsRelease(t)
 	server := startAPIServer(t)
 	server.admin(t, builtInObjects(t, renderedOf(t, release, "mitstack-node-report", "mitstack-cluster-tokens")), "apply", "-f", "-")
@@ -192,19 +192,19 @@ func TestAPIServer_EachRightOverFinishedJobsAppliedObjectByObjectInFileOrderLets
 		{"mitstack-lease-finished-jobs", leaseAccount},
 	} {
 		t.Run(tc.manifest, func(t *testing.T) {
-			own := tc.account + "-in-file-order"
+			own := tc.account + "-synced"
 			server.createJob(t, own, tc.account, nil)
+			wrong := wrongPatch{account: tc.account, namespace: "mitstack-node", object: "job/" + own, body: oneHourTTL, refusal: finishedJobPolicy[tc.account]}
 			landed := false
 
-			for _, doc := range testutil.Documents(t, testutil.Manifest(t, tc.manifest, release).Bytes) {
-				server.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+			server.syncWaves(t, release, tc.manifest, wrong, func(doc map[string]any) {
 				landed = landed || doc["kind"] == "Role"
 				if !landed {
-					continue
+					return
 				}
 				out, err := server.asIn(t, "mitstack-node", tc.account, nil, patchJob(tc.account, own, "mitstack-node", oneHourTTL)...)
 				require.Error(t, err, "a one-hour TTL once the %v %v landed printed:\n%s", doc["kind"], testutil.Field(t, doc, "metadata", "name"), out)
-			}
+			})
 
 			require.True(t, landed, "%s grants its right in a Role", tc.manifest)
 			assert.EventuallyWithT(t, func(c *assert.CollectT) {

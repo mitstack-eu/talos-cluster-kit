@@ -124,7 +124,7 @@ func (r RunnerRoom) Capacity() []string {
 		for i, size := range sizes {
 			maxima[i] = fmt.Sprintf("%s %d", size.Name, r.MaxRunners(size))
 		}
-		lines = append(lines, "runners at once: "+series(maxima)+", on "+strings.Join(r.holders(sizes), " and "))
+		lines = append(lines, "runners at once: "+Series(maxima)+", on "+strings.Join(r.holders(sizes), " and "))
 	}
 	for _, node := range r.UnreportedDedicated {
 		lines = append(lines, node+" adds no room until a node report reads it")
@@ -146,7 +146,7 @@ func (r RunnerRoom) holders(sizes []RunnerSize) []string {
 			counts[i], total = strconv.Itoa(pods), total+pods
 		}
 		if total > 0 {
-			held = append(held, node.Name+" holding "+series(counts))
+			held = append(held, node.Name+" holding "+Series(counts))
 		}
 	}
 	return held
@@ -171,13 +171,13 @@ func (r RunnerRoom) cloudHolders(sizes []RunnerSize) string {
 	case r.CloudPoolMax == 0 || len(types) == 0:
 		return ""
 	case len(types) == 1:
-		return fmt.Sprintf("%d %s holding %s each", r.CloudPoolMax, types[0], series(counts))
+		return fmt.Sprintf("%d %s holding %s each", r.CloudPoolMax, types[0], Series(counts))
 	}
-	return fmt.Sprintf("%d servers each holding %s", r.CloudPoolMax, series(typed))
+	return fmt.Sprintf("%d servers each holding %s", r.CloudPoolMax, Series(typed))
 }
 
-// series joins words as a sentence lists them: "a", "a and b", "a, b and c".
-func series(words []string) string {
+// Series joins words as a sentence lists them: "a", "a and b", "a, b and c".
+func Series(words []string) string {
 	if len(words) < 2 {
 		return strings.Join(words, "")
 	}

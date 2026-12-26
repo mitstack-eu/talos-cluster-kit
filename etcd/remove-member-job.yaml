@@ -1,6 +1,7 @@
 # Removes the etcd member of the lost node {{ .Hostname }}, then deletes its
-# Node object. The Talos identity holds os:admin, the only role Talos accepts
-# for a member removal, and the Kubernetes identity may delete that one Node.
+# Node object, unless a successor of that name holds either by now. The Talos
+# identity holds os:admin, the only role Talos accepts for a member removal, and
+# the Kubernetes identity may delete that one Node.
 apiVersion: talos.dev/v1alpha1
 kind: ServiceAccount
 metadata:
@@ -86,6 +87,10 @@ spec:
           env:
             - name: MEMBER_HOSTNAME
               value: {{ printf "%q" .Hostname }}
+            - name: MEMBER_ID
+              value: {{ printf "%q" .MemberID }}
+            - name: REPORTED_AT
+              value: {{ printf "%q" .ReportedAt }}
             - name: HOST_IP
               valueFrom:
                 fieldRef:

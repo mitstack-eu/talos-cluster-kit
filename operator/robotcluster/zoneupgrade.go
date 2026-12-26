@@ -312,6 +312,6 @@ func (g *githubAccess) zoneGate(ctx context.Context, read report.Read, carried r
 	if err != nil {
 		return "", fmt.Errorf("%s in %s: %w", path, g.Repo.FullName(), err)
 	}
-	baseline.WithoutOpenBao = !carried.RunsOpenBao()
+	baseline.WithoutOpenBao, baseline.Components = !carried.RunsOpenBao(), carried.Components
 	return baseline.Gate(read)
 }

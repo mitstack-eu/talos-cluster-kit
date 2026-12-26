@@ -153,34 +153,38 @@ func TestBuilder_EmbedsAConfigurationThatCarriesTheReportTheCredentialsAndTheApp
 	endpoint := testutil.Field(t, clusterDocs[0], "endpoint")
 	assert.Equal(t, "https://"+h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID]+":6443", endpoint, "the control-plane endpoint")
 	assert.Equal(t, []string{controlplane.BuilderScriptPath, image.PinnedImager, controlplane.BuilderConfigPath, controlplane.RouterAddress,
-		builderMirrorURL, builderGatewayCA}, c.RunCmd[0], "the build command")
+		builderMirrorURL}, c.RunCmd[0], "the build command")
 }
 
-// The builder asks the gateway's mirror, at the gateway's fixed address, under the CA its user data carries.
-const (
-	builderMirrorURL = "https://" + controlplane.GatewayAddress + "/v2/"
-	builderGatewayCA = "/root/mitstack-build/gateway-ca.crt"
-)
+const builderMirrorURL = "https://" + controlplane.GatewayAddress + "/v2/"
 
-func TestBuilder_BothBuildersWaitForTheGatewaysMirrorUnderTheGatewaysOwnCA(t *testing.T) {
+func TestBuilder_BothBuildersWaitForTheGatewaysMirrorUnderTheCATheirConfigurationTrustsWhichTheirUserDataCarriesOnce(t *testing.T) {
 	h := installedOnce(t)
 	require.Len(t, h.installed, 1, "installs")
 
 	for _, r := range []controlplane.Role{controlplane.RoleBuilder, controlplane.RoleWorkerBuilder} {
-		c := decodeCloudConfig(t, h.cloud.SpecFor(t, r).UserData)
+		t.Run(string(r), func(t *testing.T) {
+			data := h.cloud.SpecFor(t, r).UserData
+			c := decodeCloudConfig(t, data)
+			require.Len(t, c.RunCmd, 1, "commands")
+			require.GreaterOrEqual(t, len(c.RunCmd[0]), 5, "the build command: %v", c.RunCmd[0])
+			assert.Equal(t, builderMirrorURL, c.RunCmd[0][4], "where it asks for the mirror")
+			assert.NotContains(t, data, "BEGIN CERTIFICATE", "a certificate beside the configuration costs the user data its size in full")
+			config := c.file(t, controlplane.BuilderConfigPath).Content
+			require.Equal(t, []string{rootDocument("mitstack-gateway", string(h.installed[0].GatewayCA))}, gatewayRoot.FindAllString(config, -1), "the CA the configuration trusts")
+			mirror := newGatewayMirror(t, 0)
 
-		require.Len(t, c.RunCmd, 1, "the %s's commands", r)
-		require.GreaterOrEqual(t, len(c.RunCmd[0]), 6, "the %s's build command: %v", r, c.RunCmd[0])
-		assert.Equal(t, []string{builderMirrorURL, builderGatewayCA}, c.RunCmd[0][4:6], "where the %s asks for the mirror, and the CA it trusts", r)
-		ca := c.file(t, builderGatewayCA)
-		assert.Equal(t, string(h.installed[0].GatewayCA), ca.Content, "the CA the %s trusts for the mirror", r)
-		assert.Equal(t, "0644", ca.Permissions, "the %s's gateway CA's permissions", r)
+			run := runBuildAgainst(t, mirror, 0, config, nil, "BUILD_MIRROR_ATTEMPTS=0")
+
+			require.NoError(t, run.err, run.out)
+			assert.Len(t, mirror.requests(), 1, "requests to the mirror")
+		})
 	}
 }
 
-func TestBuilder_TheAPIServersCertificateNamesTheAPILoadBalancer(t *testing.T) {
+func TestBuilder_TheAPIServersCertificateNamesTheAPILoadBalancerAndEachControlPlaneNodesAddress(t *testing.T) {
 	h := installedOnce(t)
-	want := []any{h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID]}
+	want := []any{h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID], "10.0.0.99", "10.0.0.97", "10.0.0.98"}
 
 	docs := builderConfiguration(t, h)
 
@@ -393,15 +397,22 @@ func TestGateway_StartsTheMirrorBesideItsFirewallAndPassesPullsThroughIt(t *test
 		"Docker writes iptables rules the gateway's nftables deletes, so the mirror never starts")
 }
 
-func TestGateway_ForwardsPort80ToTheIngressLoadBalancersPublicAddressAlone(t *testing.T) {
+func TestGateway_ForwardsPort80ToTheIngressLoadBalancersPublicAddressesAlone(t *testing.T) {
 	h := installedOnce(t)
-	ingress := h.loadBalancer(controlplane.RoleIngress)
 
 	nftables := h.gatewayKitPart().file(t, "/etc/nftables.conf").Content
 
-	require.NotEmpty(t, ingress.PublicIPv4, "the ingress load balancer's public address")
-	assert.Contains(t, nftables, " ip daddr "+ingress.PublicIPv4+" tcp dport 80 accept\n", "cert-manager's HTTP-01 self-check to an app's hostname")
+	assert.Contains(t, nftables, h.port80Rule(), "cert-manager's HTTP-01 self-check to an app's hostname")
 	assert.Len(t, regexp.MustCompile(`\b80\b`).FindAllString(nftables, -1), 1, "the gateway's rules naming port 80")
+}
+
+// port80Rule is the end of the one firewall rule of a gateway that names port 80, to every ingress load balancer.
+func (h *harness) port80Rule() string {
+	var public []string
+	for _, loc := range controlplane.Locations {
+		public = append(public, h.ingressIn(loc).AssignedPublicIPv4)
+	}
+	return " ip daddr { " + strings.Join(public, ", ") + " } tcp dport 80 accept\n"
 }
 
 func TestBuilder_TheNodeRoutesThroughTheNetworksRouterAndKeepsItsDHCPAddress(t *testing.T) {
@@ -635,10 +646,7 @@ func TestPlane_EveryServerOfAnInstallKeepsTheUserDataReserveWithTheLongestProofS
 	testutil.Recipient(t)
 	testutil.WriteKey(t)
 	testutil.ReadKey(t)
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster whose apps run on workers", []func(*harness){appsOnWorkers}},
 		{"a cluster that hosts the platform", []func(*harness){hosting}},
@@ -677,7 +685,7 @@ func TestCluster_RendersTheRecordedComponentsMirrorAndBuilderApartFromTheNodeRep
 	testutil.Golden(t, "testdata/default-cluster.golden", got)
 }
 
-// defaultClusterRecord lists the component set, the gateway's mirror and the builder's cloud-config and documents, one per line.
+// defaultClusterRecord lists the component set, the gateway's mirror and label and the builder's cloud-config and documents, one per line.
 func defaultClusterRecord(t *testing.T) []byte {
 	t.Helper()
 	h := newHarness(t, sequential)
@@ -702,6 +710,7 @@ func defaultClusterRecord(t *testing.T) []byte {
 	for _, ref := range strings.Fields(h.gatewayKitPart().file(t, "/etc/mitstack-gateway/images.txt").Content) {
 		record("mirror", ref)
 	}
+	record("gateway-label", h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList])
 	builder := decodeCloudConfig(t, h.cloud.UserData[h.byRole(controlplane.RoleBuilder)[0].ID])
 	for _, f := range builder.WriteFiles {
 		record("builder-file", f.Path, f.Permissions, f.Encoding)
@@ -844,19 +853,12 @@ func TestBuilder_EveryManifestTheNodeAppliesDecodesToTheSameObjectsOnceTalosTrim
 }
 
 func TestPlane_CarriesEachInlineManifestOfItsSetWithoutYAMLCommentsAsTalosReadsItsFile(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster that hosts the platform, runs runners and its apps on workers and ships its telemetry", []func(*harness){hosting, runners, appsOnWorkers, telemetry}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
-			set, err := plane.BuildSet(t.Context(), testStart, "enrolment-token")
-			require.NoError(t, err)
+			_, _, set := builtSet(t, tc.opts...)
 
 			config, err := nodeconfig.InlineManifests(set.Inline)
 

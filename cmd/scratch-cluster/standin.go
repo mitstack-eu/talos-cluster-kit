@@ -67,7 +67,8 @@ type storedReport struct {
 }
 
 // standIn answers the calls a scratch cluster makes to the platform: it enrols the run's subscription once, keeps its node
-// reports for the run alone to read back, takes Argo CD's verdicts and refuses every lease but the telemetry push token's.
+// reports for the run alone to read back, streams the commits the run's kit reports to the push listener, takes Argo CD's
+// verdicts and refuses every lease but the telemetry push token's.
 type standIn struct {
 	subscription string
 	run          netip.Addr
@@ -83,7 +84,8 @@ type standIn struct {
 	// keepArrivals adds one push's counts to those the next start reads back; nil keeps none.
 	keepArrivals func([]arrival) error
 
-	// reachHold is how long the reach route holds a fetch whose after names the current set.
+	// reachHold is how long the reach route holds a fetch whose after names the current set, and the run's fetch of the
+	// next report is held.
 	reachHold time.Duration
 	// onHold, when set, is called as a fetch starts to hold.
 	onHold func()
@@ -95,22 +97,30 @@ type standIn struct {
 	hosts        reachHosts
 	// reachChanged is closed, and replaced, each time the reach set may have changed.
 	reachChanged chan struct{}
+	signals      []landedSignal
+	// signalled is closed, and replaced, at each commit the run's kit reports.
+	signalled chan struct{}
+	keepalive time.Duration
 }
 
 func newStandIn(subscription string, run netip.Addr, logf func(format string, args ...any)) *standIn {
 	s := &standIn{subscription: subscription, run: run, logf: logf, now: time.Now, mux: http.NewServeMux(),
-		reportTokens: map[string]bool{}, reachHold: egressnames.ReachHoldLimit, reachChanged: make(chan struct{})}
+		reportTokens: map[string]bool{}, reachHold: egressnames.ReachHoldLimit, reachChanged: make(chan struct{}),
+		signalled: make(chan struct{}), keepalive: signalKeepalive}
 	s.mux.HandleFunc("POST /v1/cluster-enrolments", s.enrol)
 	s.mux.HandleFunc("GET /v1/reach/{subscription}", s.serveReach)
 	s.mux.HandleFunc("POST /v1/cluster-reports", s.takeReport)
 	s.mux.HandleFunc("POST /v1/cluster-report-lists", s.takeLists)
 	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports", s.listReports)
+	s.mux.HandleFunc("GET /v1/subscriptions/{subscription}/node-reports/next", s.serveNextReport)
 	s.mux.HandleFunc("POST /v1/cluster-leases", s.lease)
 	taken := func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, io.LimitReader(r.Body, maxReportBody))
 		w.WriteHeader(http.StatusOK)
 	}
 	s.mux.HandleFunc("POST /v1/gitops-notifications", taken)
+	s.mux.HandleFunc("POST /v1/gitops-commits", s.takeCommit)
+	s.mux.HandleFunc("GET /v1/cluster-signals/{subscription}", s.streamSignals)
 	s.mux.HandleFunc("POST "+robotcluster.OperatorEventsPath, taken)
 	return s
 }
@@ -152,6 +162,9 @@ func (w *statusWriter) WriteHeader(status int) {
 	w.status = status
 	w.ResponseWriter.WriteHeader(status)
 }
+
+// Unwrap lets http.ResponseController flush the signal stream.
+func (w *statusWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // ServeHTTP logs each call by its method, its escaped path, its source and its answer, never a header, and leaves out a
 // telemetry push it took, since the run judges the whole log again on each new line.
@@ -329,13 +342,21 @@ func keepReports(file string) func(reports []storedReport) error {
 	}
 }
 
-func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
+// fromTheRun is whether the run's own address reads its own subscription, having answered 403 or 404 when false.
+func (s *standIn) fromTheRun(w http.ResponseWriter, r *http.Request) bool {
 	if source(r) != s.run {
 		answer(w, http.StatusForbidden, map[string]string{"error": "only the run's own address reads the node reports"})
-		return
+		return false
 	}
 	if r.PathValue("subscription") != s.subscription {
 		w.WriteHeader(http.StatusNotFound)
+		return false
+	}
+	return true
+}
+
+func (s *standIn) listReports(w http.ResponseWriter, r *http.Request) {
+	if !s.fromTheRun(w, r) {
 		return
 	}
 	s.mu.Lock()

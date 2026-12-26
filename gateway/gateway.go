@@ -79,8 +79,8 @@ type Inputs struct {
 	// interface until it serves and Hetzner gives it Address as an alias.
 	Standby netip.Addr
 	Network netip.Prefix
-	// Ingress is the ingress load balancer's public address, the one host the nodes reach on port 80; zero for none.
-	Ingress netip.Addr
+	// Ingress are the ingress load balancers' public addresses, the only hosts the nodes reach on port 80; empty for none.
+	Ingress []netip.Addr
 	TLS     TLS
 	// List is what the gateway mirrors and serves, as NewList makes it from the cluster's component set.
 	List List
@@ -120,8 +120,13 @@ func (in Inputs) validate() error {
 	case in.Standby == in.Address:
 		errs = append(errs, fmt.Errorf("standby address %s is the gateway's own address", in.Standby))
 	}
-	if in.Ingress.IsValid() && in.Network.Contains(in.Ingress) {
-		errs = append(errs, fmt.Errorf("ingress address %s is inside network %s", in.Ingress, in.Network))
+	for _, ingress := range in.Ingress {
+		switch {
+		case !ingress.IsValid():
+			errs = append(errs, fmt.Errorf("ingress address %s names no host", ingress))
+		case in.Network.Contains(ingress):
+			errs = append(errs, fmt.Errorf("ingress address %s is inside network %s", ingress, in.Network))
+		}
 	}
 	if err := in.TLS.validate(); err != nil {
 		errs = append(errs, err)
@@ -144,10 +149,7 @@ func (in Inputs) validate() error {
 }
 
 func (in Inputs) templateData() map[string]string {
-	var ingress, standby string
-	if in.Ingress.IsValid() {
-		ingress = in.Ingress.String()
-	}
+	var standby string
 	served, binds := in.Address.String(), in.Address.String()
 	if in.Standby.IsValid() {
 		standby = in.Standby.String()
@@ -159,10 +161,12 @@ func (in Inputs) templateData() map[string]string {
 		"Served":          served,
 		"Binds":           binds,
 		"Network":         in.Network.String(),
-		"Resolvers":       joinAddrs(nodeconfig.HetznerResolvers),
+		"Resolvers":       components.JoinAddresses(nodeconfig.HetznerResolvers),
 		"EgressPorts":     in.egressPorts(),
 		"ExtraPorts":      joinPorts(beyondHTTPS(in.EgressPorts)),
-		"Ingress":         ingress,
+		"Ingress":         components.JoinAddresses(in.Ingress),
+		"CloudAPIHost":    components.CloudAPIHost,
+		"CloudAPIPort":    strconv.Itoa(components.CloudAPIPort),
 		"CA":              string(in.TLS.CA),
 		"Cert":            string(in.TLS.Cert),
 		"Key":             string(in.TLS.Key),
@@ -261,14 +265,10 @@ func encodeDigest(sum []byte) string {
 // Digest names the list's images and manifests by their digests.
 func (l List) Digest() string { return l.digest }
 
-// Mark labels a gateway built from the list that forwards egressPorts: the list's digest while no port beyond 443 is
-// set, so a gateway built without the setting keeps its label, and a digest of both once one is.
+// Mark labels a gateway built from the list that forwards egressPorts, so a change to the list or to any port it passes on
+// marks the gateway stale.
 func (l List) Mark(egressPorts []int) string {
-	extra := beyondHTTPS(egressPorts)
-	if len(extra) == 0 {
-		return l.digest
-	}
-	sum := sha256.Sum256([]byte(l.digest + " " + joinPorts(extra)))
+	sum := sha256.Sum256(fmt.Appendf(nil, "%s %s %d", l.digest, joinPorts(beyondHTTPS(egressPorts)), components.CloudAPIPort))
 	return encodeDigest(sum[:])
 }
 
@@ -288,14 +288,6 @@ func (in Inputs) manifestList() string {
 		lines = append(lines, fmt.Sprintf("%s.yaml %s %s", m.TalosName(), m.SHA256(), tools.ManifestPath(m.Path)))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func joinAddrs(addrs []netip.Addr) string {
-	s := make([]string, 0, len(addrs))
-	for _, a := range addrs {
-		s = append(s, a.String())
-	}
-	return strings.Join(s, ", ")
 }
 
 type TLS struct {

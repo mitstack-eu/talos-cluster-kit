@@ -16,6 +16,7 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -24,7 +25,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-const testToolsImage = "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
+const testToolsImage = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
 
 // testIngress is the cluster's ingress load balancer, by the id and the public address Hetzner gave it.
 var testIngress = ingressBalancer{id: 4711, address: netip.MustParseAddr("203.0.113.10")}
@@ -77,9 +78,22 @@ func TestScratchRequest_KeepsOneWorkerInEachLocationOnlyWhenAsked(t *testing.T) 
 	}
 }
 
+func TestScratchRequest_AsksForTheRouteKeeperOnlyWhenTheRunDoes(t *testing.T) {
+	keeping := scratchInputs(false)
+	keeping.routeKeeper = true
+
+	on := scratchRequest(keeping, []byte("recipient"), nil, testIngress).Params
+	off := scratchRequest(scratchInputs(false), []byte("recipient"), nil, testIngress).Params
+
+	assert.Equal(t, "true", on[robotcluster.ParamRouteKeeper], "the setting in a run with -route-keeper")
+	assert.NotContains(t, off, robotcluster.ParamRouteKeeper, "the settings of a run without it")
+}
+
 func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testing.T) {
 	withAutoscaler, spread, onDisk := scratchInputs(false), scratchInputs(false), scratchInputs(true)
 	withAutoscaler.autoscaler, spread.everyLocation, onDisk.harborOnDisk = true, true, true
+	keeping := spread
+	keeping.routeKeeper = true
 	shipping := scratchInputs(false)
 	shipping.telemetry, shipping.platform = true, "https://198.51.100.20"
 	for name, in := range map[string]inputs{
@@ -89,6 +103,7 @@ func TestScratchRequest_IsOneTheKitsEnsureTakesWithEachSwitchOnOrAllOff(t *testi
 		"Harbor off":                 scratchInputs(false),
 		"the autoscaler on":          withAutoscaler,
 		"a worker in every location": spread,
+		"the route keeper on":        keeping,
 	} {
 		t.Run(name, func(t *testing.T) {
 			recipient, err := keptRecipient(t.TempDir())
@@ -150,6 +165,33 @@ func TestAskOperation_UpgradesOnlyTheFirstCallToAClusterTheKitAlreadyReads(t *te
 			assert.Equal(t, c.want, askOperation(c.first, c.read))
 		})
 	}
+}
+
+func TestBuildDeadline_GivesTheKitsBoundForEveryGatewayAndANewClustersWaitToARunThatMayReplaceEachOrKeepsAWorkerInEachLocation(t *testing.T) {
+	const ofANewCluster = 90 * time.Minute
+	replacing := controlplane.GatewayUpgradeBound + ofANewCluster
+	for name, c := range map[string]struct {
+		everyLocation bool
+		read          contract.State
+		want          time.Duration
+	}{
+		"a new cluster": {read: contract.Absent, want: ofANewCluster},
+		"a new cluster with a worker in each location": {everyLocation: true, read: contract.Absent, want: replacing},
+		"a cluster that stands":                        {read: contract.Present, want: replacing},
+		"a cluster an earlier run left part built":     {read: contract.Unknown, want: replacing},
+	} {
+		t.Run(name, func(t *testing.T) {
+			in := scratchInputs(false)
+			in.everyLocation = c.everyLocation
+
+			assert.Equal(t, c.want, buildDeadline(in, c.read))
+		})
+	}
+}
+
+func TestNeverPresent_SaysThatNoCheckOfTheRunProvesTheCommit(t *testing.T) {
+	assert.EqualError(t, neverPresent(4*time.Hour, "0123abc"), "the kit never read the cluster present within 4h0m0s, so each check "+
+		"reads what still runs, which may be the release before 0123abc, and a pass proves nothing about 0123abc")
 }
 
 func TestWithOperation_SetsTheOperationTheKitReadsAndKeepsTheCallback(t *testing.T) {

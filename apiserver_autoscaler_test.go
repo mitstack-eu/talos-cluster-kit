@@ -21,17 +21,24 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
-// startAutoscaler starts an API server holding the built-in objects of a rendered one-location autoscaler, which it returns.
-func startAutoscaler(t *testing.T) (*apiServer, []byte) {
+// renderAutoscaler is the set of a cluster that scales itself in one location, and its autoscaler's manifests.
+func renderAutoscaler(t *testing.T) (components.Set, []components.Manifest) {
 	t.Helper()
-	server := startAPIServer(t)
 	in := components.AutoscalerInputs{
 		Pool:       components.AutoscalerPool{Min: 1, Max: 3, ServerTypes: []string{"cpx32"}, Locations: []string{"fsn1"}, IdleMinutes: 15},
 		NamePrefix: "shop-sub-0123", SnapshotLabels: "mitstack.dev/role=worker-image", Network: "4711", Firewall: "4712",
 		ServerLabels: map[string]string{"mitstack.dev/role": "cloud-worker"}, Region: "eu-central",
 	}
-	_, manifests, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
+	set, manifests, err := components.Default().Autoscaler(&in, testutil.ToolsImage)
 	require.NoError(t, err)
+	return set, manifests
+}
+
+// startAutoscaler starts an API server holding the built-in objects of a rendered one-location autoscaler, which it returns.
+func startAutoscaler(t *testing.T) (*apiServer, []byte) {
+	t.Helper()
+	server := startAPIServer(t)
+	_, manifests := renderAutoscaler(t)
 	rendered := testutil.Manifest(t, components.AutoscalerName, manifests).Bytes
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	return server, rendered

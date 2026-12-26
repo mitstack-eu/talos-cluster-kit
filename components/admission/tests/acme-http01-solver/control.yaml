@@ -26,7 +26,7 @@ spec:
     - --domain=s4338-a1.apps.mitstack.dev
     - --token=token
     - --key=key
-    image: quay.io/jetstack/cert-manager-acmesolver:v1.21.3
+    image: quay.io/jetstack/cert-manager-acmesolver:v1.21.4
     imagePullPolicy: IfNotPresent
     name: acmesolver
     ports:

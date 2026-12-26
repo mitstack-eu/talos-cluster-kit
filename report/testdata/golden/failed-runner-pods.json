@@ -134,6 +134,7 @@
     "node": "runners-cloud-worker-nbg1-1",
     "phase": "Running",
     "ownerKind": "ReplicaSet",
+    "ready": false,
     "unschedulable": false,
     "startedAt": "2026-11-30T21:00:01Z",
     "meshRedirection": null,

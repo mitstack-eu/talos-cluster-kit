@@ -69,11 +69,11 @@ func TestGitHub_RecordsEachCommitWithWhatItWroteTheContentItWroteWhatItTookOutAn
 	notes := 0
 	e.GitHub.OnCommit = func() []string { notes++; return []string{"note", string(rune('0' + notes))} }
 
-	_, err := github(e).CommitChanges(t.Context(), e.Repo(), e.GitHub.Head(e.Repo()), "the change",
+	sha, err := github(e).CommitChanges(t.Context(), e.Repo(), e.GitHub.Head(e.Repo()), "the change",
 		map[string]*string{"a.yaml": text("a: 2\n"), "b.yaml": nil, "c.yaml": text("c: 1\n")})
 
 	require.NoError(t, err, "the commit")
-	assert.Equal(t, []robotclustertest.Commit{{Message: "the change", Written: []string{"a.yaml", "c.yaml"}, TakenOut: []string{"b.yaml"},
+	assert.Equal(t, []robotclustertest.Commit{{Message: "the change", SHA: sha, Written: []string{"a.yaml", "c.yaml"}, TakenOut: []string{"b.yaml"},
 		Content: map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, Noted: []string{"note", "1"}}}, e.GitHub.Commits(e.Repo()))
 	assert.Equal(t, [][]string{{"a.yaml", "b.yaml", "c.yaml"}}, e.GitHub.Landed(e.Repo()), "the paths the commit changed")
 	assert.Equal(t, map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, e.GitHub.RepoFiles(e.Repo()), "main after the commit")
@@ -243,7 +243,7 @@ func TestEnv_ReportReadsTheNodesNotReadyTheGatewaysFailingAndWhatEditReportChang
 		ready[n["name"].(string)] = n["ready"]
 	}
 	assert.Equal(t, false, ready[node], "the node NotReady names")
-	assert.Equal(t, []map[string]any{{"address": controlplane.GatewayAddresses["fsn1"], "passed": false, "reason": "no answer within 5s"}}, body["gateways"], "the gateways")
+	assert.Equal(t, []map[string]any{{"address": controlplane.GatewayAddresses["fsn1"], "passed": false, "reason": "no answer within 5s", "probedAt": e.Now.UTC().Format(time.RFC3339Nano)}}, body["gateways"], "the gateways")
 	assert.Equal(t, true, body["edited"], "what EditReport set")
 }
 
@@ -258,7 +258,7 @@ func TestEnv_TrackMembersKeepsTheMemberAndNodeObjectOfAStoppedNodeUntilAnEtcdRem
 	e.SyncArgo()
 	after := e.Report()
 
-	assert.Equal(t, []map[string]any{{"hostname": node.Name, "healthy": false}}, before["etcd"].(map[string]any)["members"], "the members of the stopped node before the removal")
+	assert.Equal(t, []map[string]any{{"id": fmt.Sprintf("%016x", node.ID), "hostname": node.Name, "healthy": false}}, before["etcd"].(map[string]any)["members"], "the members of the stopped node before the removal")
 	assert.Empty(t, after["etcd"].(map[string]any)["members"], "the members once the removal Job ran")
 	assert.Contains(t, nodeNames(before), node.Name, "the Node objects before the removal")
 	assert.NotContains(t, nodeNames(after), node.Name, "the Node objects once the removal Job ran")

@@ -593,8 +593,9 @@ func TestHosting_ServesOpenBaoACertificateForEveryAddressItsMembersAndClientsDia
 		hosts = append(hosts, m[1])
 	}
 	require.Len(t, hosts, 2+components.OpenBaoMembers)
-	for _, target := range testutil.Field(t, testutil.ScrapeJobs(t, collectorDocs(t, set, testutil.TelemetryExport()))["openbao"], "static_configs").([]any) {
-		hosts = append(hosts, strings.Split(testutil.Field(t, target, "targets", "0").(string), ":")[0])
+	scrape := testutil.ScrapeJobs(t, collectorDocs(t, set, testutil.TelemetryExport()))["openbao"]
+	for i := range components.OpenBaoMembers {
+		hosts = append(hosts, strings.Split(testutil.ScrapedAddress(t, scrape, fmt.Sprintf("openbao-%d", i)), ":")[0])
 	}
 	for _, host := range hosts {
 		assert.True(t, slices.ContainsFunc(patterns, func(p string) bool { return regexp.MustCompile(p).MatchString(host) }), "the certificate does not name %s", host)
@@ -812,12 +813,21 @@ func TestHosting_ServesTraefikOnNodePorts30080And30081OnEveryNode(t *testing.T) 
 	namedDocument(t, traefik, "DaemonSet", "traefik")
 }
 
-func TestHosting_TraefikTrustsTheLoadBalancersProxyProtocolOnWebAndWebsecureFromTheIngressLoadBalancerAlone(t *testing.T) {
+func TestHosting_TraefikTrustsAProxyHeaderOnWebAndWebsecureFromEachLocationsIngressLoadBalancerAlone(t *testing.T) {
+	const senders = "10.0.0.4/32,10.0.0.242/32,10.0.0.243/32"
 	for name, traefik := range traefikInEachSet(t) {
-		assert.ElementsMatch(t, []string{
-			"--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.4/32",
-			"--entryPoints.websecure.proxyProtocol.trustedIPs=10.0.0.4/32",
-		}, testutil.TraefikArgs(t, traefik, "proxyProtocol"), "the PROXY protocol arguments of Traefik in %s", name)
+		assert.ElementsMatch(t, []string{"--entryPoints.web.proxyProtocol.trustedIPs=" + senders, "--entryPoints.websecure.proxyProtocol.trustedIPs=" + senders},
+			testutil.TraefikArgs(t, traefik, "proxyProtocol"), "the PROXY protocol arguments of Traefik in %s", name)
+	}
+}
+
+func TestHosting_ANewTraefikServesBeforeTheOneItReplacesStopsWhichStillTakesTheRequestsOnTheirWay(t *testing.T) {
+	for name, traefik := range traefikInEachSet(t) {
+		daemonSet := namedDocument(t, traefik, "DaemonSet", "traefik")
+		assert.Equal(t, map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 1, "maxUnavailable": 0}},
+			testutil.Field(t, daemonSet, "spec", "updateStrategy"), "how a change of Traefik rolls out in %s", name)
+		assert.ElementsMatch(t, []string{"--entryPoints.web.transport.lifeCycle.requestAcceptGraceTimeout=10s", "--entryPoints.websecure.transport.lifeCycle.requestAcceptGraceTimeout=10s"},
+			testutil.TraefikArgs(t, traefik, "requestAcceptGraceTimeout"), "how long a stopping Traefik takes new requests in %s", name)
 	}
 }
 
@@ -837,24 +847,24 @@ func traefikInEachSet(t *testing.T) map[string]components.Manifest {
 	}
 }
 
-func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromMoreThanOneHostAndNamesWhatItTrusts(t *testing.T) {
+func TestHosting_RefusesATraefikRenderThatTrustsAProxyHeaderFromARangeOrUnevenlyAndNamesWhatItTrusts(t *testing.T) {
 	served := testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes
 	bothTrust := "proxyProtocol.trustedIPs=10.0.0.4/32"
 	webTrust := "--entryPoints.web." + bothTrust
 	for _, tc := range []struct {
 		name, old, new, want string
 	}{
-		{"both entry points trusting the subnet the nodes join", bothTrust, "proxyProtocol.trustedIPs=10.0.0.0/24", "want the ingress load balancer's address alone"},
-		{"both entry points trusting a second host beside the load balancer", bothTrust, bothTrust + ",10.0.0.2/32",
-			`trusts PROXY headers from "10.0.0.4/32,10.0.0.2/32"`},
-		{"web trusting another host than websecure", webTrust, "--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.2/32", "want [web websecure] trusting the same one host"},
-		{"web trusting no host at all", webTrust, "--entryPoints.web.address=:8000/tcp", "want [web websecure] trusting the same one host"},
+		{"both entry points trusting the subnet the nodes join", bothTrust, "proxyProtocol.trustedIPs=10.0.0.0/24",
+			"trusts PROXY headers from 10.0.0.0/24, want each ingress load balancer's address alone"},
+		{"both entry points trusting a value that is no address", bothTrust, "proxyProtocol.trustedIPs=anyone", `trusts PROXY headers from "anyone"`},
+		{"web trusting another host than websecure", webTrust, "--entryPoints.web.proxyProtocol.trustedIPs=10.0.0.2/32", "want [web websecure] trusting the same hosts"},
+		{"web trusting no host at all", webTrust, "--entryPoints.web.address=:8000/tcp,", "want [web websecure] trusting the same hosts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			render := bytes.ReplaceAll(served, []byte(tc.old), []byte(tc.new))
 			require.NotEqual(t, served, render, "the render with %s", tc.name)
 
-			_, err := components.TrustedProxySender(render)
+			_, err := components.TrustedProxySenders(render)
 
 			assert.ErrorContains(t, err, tc.want)
 		})

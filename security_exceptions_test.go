@@ -25,7 +25,7 @@ type settingsException struct {
 	Expires string `yaml:"expires"`
 }
 
-// The probe the node report dry-runs to prove Pod Security refuses a privileged pod; it never runs.
+// The probe the node report dry-runs to prove Pod Security refuses a pod outside the restricted level; it never runs.
 const refusedAdmissionProbe = "report/admission/pod-security-restricted.yaml"
 
 // reviewedExceptions are the rule and file of each high or critical settings finding the owner reviewed, keyed on
@@ -36,15 +36,15 @@ var reviewedExceptions = [][2]string{
 	{"trivy:KSV-0005", "components/istio/ztunnel.yaml"},
 	{"trivy:KSV-0041", "components/cert-manager/cert-manager.yaml"},
 	{"trivy:KSV-0056", "components/cert-manager/cert-manager.yaml"},
-	{"trivy:KSV-0017", refusedAdmissionProbe},
 }
 
 // definedValueExceptions key each finding on a value an upstream specification defines to the text its rendered manifest
 // must hold, or to none for Go source, whose package's own tests prove the value it sends or checks.
 var definedValueExceptions = map[[2]string]string{
-	{"gitleaks:generic-api-key", "components/harbor/harbor.yaml"}:                     "checksum/secret",
-	{"semgrep:kit.security.semgrep.go.go-weak-hash", "packagecache/npm.go"}:           "",
-	{"semgrep:kit.security.semgrep.go.go-weak-hash", "cmd/scratch-cluster/harbor.go"}: "",
+	{"gitleaks:generic-api-key", "components/harbor/harbor.yaml"}:                        "checksum/secret",
+	{"gitleaks:generic-api-key", "components/testdata/golden/harbor-with-a-bucket.yaml"}: "checksum/secret:",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "packagecache/npm.go"}:              "",
+	{"semgrep:kit.security.semgrep.go.go-weak-hash", "cmd/scratch-cluster/harbor.go"}:    "",
 }
 
 func securityExceptions(t *testing.T) []settingsException {
@@ -82,8 +82,6 @@ func TestSecurityExceptions_EachNamesAFileTheKitStillRendersProbesWithOrHoldsThe
 		raw, _ := os.ReadFile(e.Object)
 		value, defined := definedValueExceptions[[2]string{e.Rule, e.Object}]
 		switch {
-		case e.Object == refusedAdmissionProbe:
-			assert.NotEmpty(t, raw, "the node report's refused probe %s is still in the kit", e.Object)
 		case defined:
 			assert.NotEmpty(t, raw, "%s on %s names a file the kit still ships", e.Rule, e.Object)
 			if value != "" {

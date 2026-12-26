@@ -38,8 +38,7 @@ func scalingCluster(t *testing.T, lowest, highest int) *robotclustertest.Env {
 	t.Helper()
 	e := subscribedOnHel1(t)
 	withScalingPool(lowest, highest)(e)
-	_, settled := e.Driven("upgrade")
-	require.False(t, settled.Pending, "the upgrade onto a pool of %d to %d did not settle: %s", lowest, highest, settled.Detail)
+	e.SettledUpgrade()
 	return e
 }
 
@@ -77,8 +76,7 @@ func grow(e *robotclustertest.Env, waiting int) []controlplane.Server {
 		}
 	}
 	require.NotEmpty(e.T, grown, "the subscribe created no worker for %d waiting pods", waiting)
-	_, settled := e.Driven("subscribe")
-	require.False(e.T, settled.Pending, "the cluster did not settle once the pool grew: %s", settled.Detail)
+	e.Settled("subscribe")
 	return grown
 }
 
@@ -113,7 +111,11 @@ func cloudWorkersCreated(e *robotclustertest.Env) int {
 }
 
 func ingressLoadBalancer(e *robotclustertest.Env) controlplane.LoadBalancer {
-	return e.Cloud.OnlyLoadBalancer(e.T, e.Plane().RoleSelector(controlplane.RoleIngress))
+	return ingressIn(e, controlplane.GatewayLocation)
+}
+
+func ingressIn(e *robotclustertest.Env, loc string) controlplane.LoadBalancer {
+	return e.Cloud.LoadBalancerIn(e.T, e.Plane().RoleSelector(controlplane.RoleIngress), loc)
 }
 
 // eventsAbout is each event that holds part.
@@ -124,7 +126,7 @@ func eventsAbout(e *robotclustertest.Env, part string) []string {
 func TestSubscribe_PodsThatWaitBringUpACloudWorkerForEachFromTheWorkerImageUpToThePoolsMaximumAndNoMore(t *testing.T) {
 	t.Parallel()
 	e := scalingCluster(t, 0, 3)
-	image := workerImage(e)
+	image := e.WorkerImage()
 	reportPods(e, waitingPods(5))
 
 	dryRun := e.Post("validate")
@@ -187,11 +189,10 @@ func TestValidate_APoolAtItsMaximumWhilePodsWaitReadsThatInTheClusterResourcesHe
 	worker := grow(e, 1)[0]
 	reportPods(e, append([]map[string]any{runningOn(worker, "build-0")}, waitingPods(2)...))
 
-	obs := e.Observe()
+	obs := e.ObservePresent("with its pool held at its maximum")
 	dryRun := e.Post("validate")
 	err := e.Ensure()
 
-	require.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
 	require.NotNil(t, obs.Unhealthy, "the health of a pool held at its maximum while pods wait")
 	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause, "the cause the cluster resource reads")
 	assert.Equal(t, "2 pods wait for a node, and the Cloud pool holds its maximum of 1: ci/job-0, ci/job-1", obs.Unhealthy.Detail)
@@ -255,25 +256,20 @@ func TestSubscribe_AGrowthHetznerRefusesForTheProjectsServerLimitFailsWithHetzne
 
 func TestSubscribe_APoolOfASetSizeCreatesNoWorkerForWaitingPodsAndReadsNoHeldCause(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 	reportPods(e, waitingPods(3))
 
-	obs := e.Observe()
+	obs := e.ObservePresent("while pods wait")
 	err := e.Ensure()
 
 	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
 	assert.Nil(t, obs.Unhealthy, "the health of a pool of a set size")
 	assert.Len(t, cloudWorkers(e), 2, "the pool's workers")
 }
 
 func TestUpgrade_APoolOfASetSizeUpgradedToBoundsScalesFromThenOnAndKeepsItsWorker(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 1)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 1)
 	kept := cloudWorkers(e)[0]
 	withScalingPool(1, 3)(e)
 	e.SettledUpgrade()
@@ -324,22 +320,21 @@ func TestUpgrade_RaisingTheCloudPoolFromZeroToTwoOverFsn1AndNbg1CreatesOneWorker
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	before, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
-	image, ingress := workerImage(e), ingressLoadBalancer(e)
+	image, ingress := e.WorkerImage(), map[string]controlplane.LoadBalancer{}
+	for _, loc := range controlplane.Locations {
+		ingress[loc] = ingressIn(e, loc)
+	}
 	withCloudPool("cpx32,cx43", "fsn1,nbg1", 2)(e)
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check once a node report named each worker: %s", settled.Detail)
-	retargeted := ingressLoadBalancer(e)
-	assert.Equal(t, append(slices.Clone(ingress.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker)), retargeted.TargetSelectors,
-		"the ingress load balancer's label targets, which gain the Cloud pool's workers")
-	retargeted.TargetSelectors = ingress.TargetSelectors
-	assert.Equal(t, ingress, retargeted, "the ingress load balancer apart from its label targets")
-	delete(before, ingress.ID)
 	workers, after := cloudWorkers(e), e.Cloud.Resources()
-	delete(after, ingress.ID)
+	for loc, lb := range ingress {
+		lb.TargetSelectors = append(slices.Clone(lb.TargetSelectors), e.Plane().RoleSelector(pools.RoleCloudWorker))
+		assert.Equal(t, lb, ingressIn(e, loc), "the ingress load balancer in %s, which gains the Cloud pool's workers and changes in nothing else", loc)
+		delete(before, lb.ID)
+		delete(after, lb.ID)
+	}
 	var locations []string
 	for _, w := range workers {
 		locations = append(locations, w.Location)
@@ -387,9 +382,7 @@ func TestUpgrade_AChangeThatWouldRemoveACloudWorkerIsRefusedNamingTheMissingDrai
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			e := subscribedOnHel1(t)
-			withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-			e.Driven("upgrade")
+			e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 			for _, node := range controlplane.ServersIn(e.ByRole(controlplane.RoleNode), tc.lostNode) {
 				require.NoError(t, e.Cloud.DeleteServer(t.Context(), node.ID))
 			}
@@ -418,7 +411,7 @@ func TestUpgrade_AChangeThatWouldRemoveACloudWorkerIsRefusedNamingTheMissingDrai
 func TestUpgrade_RaisingTheCloudPoolOnAClusterWhoseInstallKeptNoWorkerImageIsRefusedNamingTheImageAndCreatesNoServer(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
-	require.NoError(t, e.Cloud.DeleteSnapshot(t.Context(), workerImage(e)))
+	require.NoError(t, e.Cloud.DeleteSnapshot(t.Context(), e.WorkerImage()))
 	resources, writes := e.Cloud.Resources(), e.Cloud.Writes()
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 
@@ -445,13 +438,10 @@ func TestUpgrade_OntoTheReleaseWithNoCloudPoolInputsPassesTheDryRunTheUpgradeAnd
 			resources, changes, creates, installs := e.Cloud.Resources(), e.Changes(), len(e.Cloud.ServerSpecs), e.Installed()
 
 			dryRun := e.Post("validate")
-			upgrade, settled := e.Driven("upgrade")
+			e.SettledUpgrade()
 			retry := e.Post("subscribe")
 
 			require.Equal(t, http.StatusOK, dryRun.Status, "the dry run's validate: %s", dryRun.Detail)
-			require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-			require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-			assert.False(t, settled.Pending, "the settle check: %s", settled.Detail)
 			require.Equal(t, http.StatusOK, retry.Status, "the retry's subscribe: %s", retry.Detail)
 			assert.True(t, maps.Equal(resources, e.Cloud.Resources()), "the Cloud resources the three calls left")
 			assert.Equal(t, changes, e.Changes(), "the writes to Hetzner Cloud, Robot and the cluster repository the three calls made")
@@ -468,7 +458,10 @@ func TestUpgrade_ReadsTheClusterUnknownUntilANodeReportAfterTheWorkersCreationNa
 	e := subscribedOnHel1(t)
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 	e.Unenrolled = true
-	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the ingress load balancer at the Cloud pool")
+	require.NoError(t, e.Post("upgrade").Err(), "the upgrade, which points the first ingress load balancer at the Cloud pool")
+	for _, loc := range controlplane.Locations[1:] {
+		require.NoError(t, e.Post("subscribe").Err(), "the subscribe that points the ingress load balancer in %s at the Cloud pool", loc)
+	}
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe that creates the workers")
 	require.NoError(t, e.Post("subscribe").Err(), "the subscribe the settle check re-drives once the workers stand")
 	e.Progress()
@@ -483,33 +476,29 @@ func TestUpgrade_ReadsTheClusterUnknownUntilANodeReportAfterTheWorkersCreationNa
 	unnamed := e.Observe()
 	e.Now = e.Now.Add(report.Interval)
 	e.ReportNodes()
-	named := e.Observe()
+	e.ObservePresent("once a report named each worker Ready")
 
 	assert.Equal(t, contract.Unknown, waiting.State, "the cluster before any report named a worker: %s", waiting.StatusDetail)
 	assert.Equal(t, contract.Unknown, unnamed.State, "the cluster once a report named no worker: %s", unnamed.StatusDetail)
 	assert.Contains(t, unnamed.StatusDetail, "Cloud worker", "why the cluster is not present")
-	assert.Equal(t, contract.Present, named.State, "the cluster once a report named each worker Ready: %s", named.StatusDetail)
 }
 
 func TestObserve_ACloudWorkerMemberReadsPresentWhileItsServerStandsAndAbsentOnceItIsGone(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 	observer, observed := e.Cluster.Observers()[robotcluster.ResourceCloudWorker]
 	require.True(t, observed, "the cluster declares an observer for the cloud-worker entry")
-	member := contract.ResourceRef{Name: robotcluster.MemberName("fsn1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
-	other := contract.ResourceRef{Name: robotcluster.MemberName("nbg1-1"), Type: robotcluster.TypeServer, Desired: e.Desired()}
+	reading := func(slot string) contract.Observation {
+		obs, err := observer.ObserveResource(t.Context(), contract.ResourceRef{Name: robotcluster.MemberName(slot), Type: robotcluster.TypeServer, Desired: e.Desired()})
+		require.NoError(t, err, slot)
+		return obs
+	}
 
-	standing, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
+	standing := reading("fsn1-1")
 	fsn1 := controlplane.ServersIn(cloudWorkers(e), "fsn1")
 	require.Len(t, fsn1, 1)
 	require.NoError(t, e.Cloud.DeleteServer(t.Context(), fsn1[0].ID))
-	gone, err := observer.ObserveResource(t.Context(), member)
-	require.NoError(t, err)
-	kept, err := observer.ObserveResource(t.Context(), other)
-	require.NoError(t, err)
+	gone, kept := reading("fsn1-1"), reading("nbg1-1")
 
 	assert.Equal(t, contract.Present, standing.State, "the fsn1 member while its server stands: %s", standing.StatusDetail)
 	assert.Equal(t, contract.Absent, gone.State, "the fsn1 member once its server is deleted: %s", gone.StatusDetail)
@@ -544,10 +533,7 @@ func TestSubscribe_RefusesACloudPoolThatBreaksARuleBeforeAnyChange(t *testing.T)
 
 func TestUnsubscribe_DeletesTheCloudPoolsWorkersWithTheRestOfTheCluster(t *testing.T) {
 	t.Parallel()
-	e := subscribedOnHel1(t)
-	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
-	e.Driven("upgrade")
-	require.Len(t, cloudWorkers(e), 2, "the pool's workers before the unsubscribe")
+	e := withCloudWorkers(t, "cpx32", "fsn1,nbg1", 2)
 
 	require.NoError(t, e.Delete())
 

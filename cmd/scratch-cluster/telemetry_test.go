@@ -203,7 +203,7 @@ func TestTelemetryCheckJudge_PrintsWhatTheClusterCopySentAndFailsWhereNothingOfI
 		for kit, rendered := range map[string]map[string]collectorCopy{"with the host copy": {hostCopyName: {}}, "without it": {}} {
 			t.Run(name+" "+kit, func(t *testing.T) {
 				r := movedReading()
-				r.nodes[0].hostStart, r.clusterStart, r.clusterArrivals = copyStart, copyStart, c.sent
+				r.nodes[0].hostStart, r.nodes[0].clusterStart, r.clusterArrivals = copyStart, copyStart, c.sent
 
 				lines, err := telemetryCheck{rendered: rendered}.judge(r)
 
@@ -232,7 +232,7 @@ spec: {template: {metadata: {annotations: {mitstack.dev/config-sha256: %q}}, spe
 
 func TestRenderedCopies_TellsEachCopysPodsByTheirImageAndConfiguration(t *testing.T) {
 	copies, err := renderedCopies([]components.Manifest{copyManifest("DaemonSet", "mitstack-telemetry-node", "collector:1", "aa"),
-		copyManifest("DaemonSet", "mitstack-telemetry-host", "collector:1", "bb"), copyManifest("Deployment", "mitstack-telemetry-cluster", "collector:1", "cc")})
+		copyManifest("DaemonSet", "mitstack-telemetry-host", "collector:1", "bb"), copyManifest("DaemonSet", "mitstack-telemetry-cluster", "collector:1", "cc")})
 
 	require.NoError(t, err)
 	assert.Equal(t, map[string]collectorCopy{"mitstack-telemetry-node": {image: "collector:1", config: "aa"},
@@ -242,7 +242,7 @@ func TestRenderedCopies_TellsEachCopysPodsByTheirImageAndConfiguration(t *testin
 func TestRenderedCopies_RefusesAKitWhoseCopyItCannotTellFromAnEarlierOne(t *testing.T) {
 	for unhashed, configs := range map[string][2]string{"mitstack-telemetry-node": {"", "cc"}, "mitstack-telemetry-cluster": {"aa", ""}} {
 		_, err := renderedCopies([]components.Manifest{copyManifest("DaemonSet", "mitstack-telemetry-node", "collector:1", configs[0]),
-			copyManifest("Deployment", "mitstack-telemetry-cluster", "collector:1", configs[1])})
+			copyManifest("DaemonSet", "mitstack-telemetry-cluster", "collector:1", configs[1])})
 
 		assert.ErrorContains(t, err, unhashed+" with the annotation mitstack.dev/config-sha256")
 	}
@@ -262,7 +262,7 @@ func TestNewTelemetryCheck_LooksForTheVeryPodsTheRunsClusterIsGiven(t *testing.T
 	require.NoError(t, err)
 	plane.GatewayCA = &ca
 	release, err := plane.Release(controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: testIngress.address.String()}}}})
+		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: testIngress.address.String()}}}})
 	require.NoError(t, err)
 	given, err := renderedCopies(release.Components)
 	require.NoError(t, err)
@@ -646,7 +646,15 @@ func TestTelemetryCheck_FailsANodeWhoseCopiesAreNotReadyWhateverArrivedFromIt(t 
 
 	assert.ErrorContains(t, err, "node cp-1 runs no ready node copy")
 	assert.ErrorContains(t, err, "node cp-1 runs no ready host copy")
-	assert.ErrorContains(t, err, "the cluster runs no ready cluster copy")
+	assert.ErrorContains(t, err, "node cp-1 runs no ready cluster copy")
+}
+
+func TestJudgeClusterCopy_FailsEachNodeWithoutOneThoughAnotherNodesIsReady(t *testing.T) {
+	r := movedReading()
+	r.nodes[0].clusterStart = copyStart
+	r.nodes = append(r.nodes, secondNode(&r))
+
+	assert.EqualError(t, judgeClusterCopy(r), "node cp-2 runs no ready cluster copy of this kit")
 }
 
 func TestTelemetryCheck_FailsWhereTheClusterCopyIsNotThisKitsOrSentNothingSinceItAndTheRunStarted(t *testing.T) {
@@ -658,7 +666,7 @@ func TestTelemetryCheck_FailsWhereTheClusterCopyIsNotThisKitsOrSentNothingSinceI
 		started           time.Time
 		want              string
 	}{
-		"its pod is still an earlier kit's":  {notRolled: true, want: "the cluster runs no ready cluster copy of this kit"},
+		"its pod is still an earlier kit's":  {notRolled: true, want: "node cp-1 runs no ready cluster copy of this kit"},
 		"only an earlier pod of it sent":     {silent: true, want: nothing},
 		"it stopped sending before this run": {started: copyStart.Add(time.Hour), want: nothing},
 	} {

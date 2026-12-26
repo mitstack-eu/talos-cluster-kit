@@ -92,8 +92,25 @@ type harborCalls struct {
 
 // engineSync is a sync of OpenBao that finished at syncStart, whose register and settle Jobs ended as named.
 func engineSync(registered, settled string) lastSync {
-	return lastSync{finished: syncStart, hooks: []hookEnd{{"mitstack-openbao-engine-register", registered},
+	return lastSync{application: "component-openbao", finished: syncStart, hooks: []hookEnd{{"mitstack-openbao-engine-register", registered},
 		{"mitstack-openbao-rollout", "Succeeded"}, {"mitstack-openbao-engine-settle", settled}}}
+}
+
+// setupSync is a sync of Harbor that finished at syncStart, whose hooks ended as named.
+func setupSync(hooks ...hookEnd) lastSync {
+	return lastSync{application: "component-harbor", finished: syncStart, hooks: hooks}
+}
+
+// syncOf answers with synced for component, and with what run answered before for any other.
+func (run harborRun) syncOf(component string, synced lastSync, err error) harborRun {
+	before := run.lastSync
+	run.lastSync = func(ctx context.Context, asked string) (lastSync, error) {
+		if asked == component {
+			return synced, err
+		}
+		return before(ctx, asked)
+	}
+	return run
 }
 
 // settledOn is the settle Job's log once each of members runs the engine the kit pins.
@@ -137,7 +154,15 @@ func fakeHarborRun(jobs []string, calls *harborCalls) harborRun {
 			return "pushed and pulled back by its digest", nil
 		},
 		setupSucceeded: func(context.Context) (time.Time, error) { return syncStart, nil },
-		openBaoSync:    func(context.Context) (lastSync, error) { return engineSync("Succeeded", "Succeeded"), nil },
+		lastSync: func(_ context.Context, component string) (lastSync, error) {
+			if component != "openbao" {
+				return lastSync{}, fmt.Errorf("the run read the last sync of %s", component)
+			}
+			return engineSync("Succeeded", "Succeeded"), nil
+		},
+		manifest: func(_ context.Context, component string) (string, error) {
+			return "", fmt.Errorf("the run read the manifest of %s", component)
+		},
 		settleEngine: func(context.Context) (string, error) {
 			calls.settles++
 			return settledOn("openbao-0", "openbao-1", "openbao-2"), nil
@@ -186,6 +211,56 @@ func TestCheckHarbor_FailsUnlessTheEnginesAccountJobEndsWithHarborTakingTheAccou
 	}
 }
 
+func TestCheckHarbor_AnUpgradeThatLeftOpenBaosObjectsAsTheyWereTakesTheirEarlierSync(t *testing.T) {
+	const before = "kind: ConfigMap\ndata: {listener: \"8200\"}\n---\nkind: Job\nmetadata: {name: mitstack-openbao-engine-settle}\n"
+	const older = "the last sync of component-openbao finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:00:01Z"
+	for _, tc := range []struct {
+		name    string
+		after   string
+		readErr error
+		synced  lastSync
+		says    string
+		settles int
+	}{
+		{name: "the same objects under another comment", after: "# Generated again\n" + before, synced: engineSync("Succeeded", "Succeeded"), settles: 1},
+		{name: "one object differs", after: strings.Replace(before, "8200", "8201", 1), synced: engineSync("Succeeded", "Succeeded"), says: older, settles: 1},
+		{name: "one object is gone", after: "kind: ConfigMap\ndata: {listener: \"8200\"}\n", synced: engineSync("Succeeded", "Succeeded"), says: older, settles: 1},
+		{name: "the same objects, whose settle Job failed", after: before, synced: engineSync("Succeeded", "Failed"),
+			says: "mitstack-openbao-engine-settle did not succeed"},
+		{name: "a cluster repository that does not answer", readErr: errors.New("HTTP 502"), synced: engineSync("Succeeded", "Succeeded"), says: "HTTP 502", settles: 1},
+		{name: "a manifest that is no YAML", after: "kind: [", synced: engineSync("Succeeded", "Succeeded"), says: "reading the cluster repository's openbao manifest", settles: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls harborCalls
+			run := fakeHarborRun(setupJobs, &calls).syncOf("openbao", tc.synced, nil)
+			run.upgrade = engineUpgrade{began: syncStart.Add(time.Second), before: map[string]string{"openbao": before}}
+			run.manifest = func(context.Context, string) (string, error) { return tc.after, tc.readErr }
+
+			err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+			if tc.says == "" {
+				require.NoError(t, err)
+			} else {
+				require.ErrorContains(t, err, tc.says)
+			}
+			assert.Equal(t, tc.settles, calls.settles, "the settle Jobs the run started to read every member")
+		})
+	}
+}
+
+func TestCheckHarbor_AnUpgradeWithNoNewSyncStillReportsAMemberWithoutTheEngine(t *testing.T) {
+	var calls harborCalls
+	run := fakeHarborRun(setupJobs, &calls)
+	run.upgrade = engineUpgrade{began: syncStart.Add(time.Second), before: map[string]string{"openbao": "kind: ConfigMap\n"}}
+	run.manifest = func(context.Context, string) (string, error) { return "kind: Secret\n", nil }
+	run.settleEngine = func(context.Context) (string, error) { return settledOn("openbao-0", "openbao-2"), nil }
+
+	err := checkHarborWith(context.Background(), scratchInputs(true), run)
+
+	assert.ErrorContains(t, err, "before this run's upgrade began", "the sync that never came")
+	assert.ErrorContains(t, err, "on openbao-1", "the member the settle Job named no engine on")
+}
+
 func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToTheirEnd(t *testing.T) {
 	began := syncStart.Add(-time.Minute)
 	for _, tc := range []struct {
@@ -196,8 +271,6 @@ func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToThe
 	}{
 		{name: "both Jobs succeeded", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Succeeded")},
 		{name: "a new cluster, whatever its sync ran", synced: lastSync{finished: syncStart}},
-		{name: "the last sync is older than the upgrade", upgrade: engineUpgrade{began: syncStart.Add(time.Second)}, synced: engineSync("Succeeded", "Succeeded"),
-			says: "the last sync of component-openbao finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:00:01Z"},
 		{name: "the settle Job failed", upgrade: engineUpgrade{began: began}, synced: engineSync("Succeeded", "Failed"),
 			says: "mitstack-openbao-engine-settle did not succeed"},
 		{name: "the sync ran no hook", upgrade: engineUpgrade{began: began}, synced: lastSync{finished: syncStart},
@@ -207,9 +280,8 @@ func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToThe
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var calls harborCalls
-			run := fakeHarborRun(setupJobs, &calls)
+			run := fakeHarborRun(setupJobs, &calls).syncOf("openbao", tc.synced, nil)
 			run.upgrade = tc.upgrade
-			run.openBaoSync = func(context.Context) (lastSync, error) { return tc.synced, nil }
 
 			err := checkHarborWith(context.Background(), scratchInputs(true), run)
 
@@ -268,21 +340,77 @@ func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload
 	}
 }
 
-func TestCheckHarbor_AnUpgradeWhoseSetupJobsLeftNoEventStillChecksTheEngine(t *testing.T) {
-	for upgraded, settles := range map[bool]int{true: 1, false: 0} {
-		var calls harborCalls
-		run := fakeHarborRun(setupJobs, &calls)
-		run.started = func(context.Context) (map[string]time.Time, error) { return map[string]time.Time{}, nil }
-		if upgraded {
-			run.upgrade.began = syncStart.Add(-time.Minute)
-		}
+func TestCheckHarbor_SetupJobsThatLeftNoJobOrEventPassOnlyAsHarborsLastSyncRanThemToTheirEnd(t *testing.T) {
+	key, library := hookEnd{"mitstack-harbor-bucket-key-sync", "Succeeded"}, hookEnd{"mitstack-harbor-library", "Succeeded"}
+	account := hookEnd{"mitstack-harbor-pull-account-sync", "Succeeded"}
+	const manifest = "kind: ConfigMap\ndata: {host: harbor.example.com}\n"
+	// The upgrades began before or after the sync, over a repository that held manifest for both components.
+	earlier := engineUpgrade{began: syncStart.Add(-time.Minute), before: map[string]string{"openbao": manifest, "harbor": manifest}}
+	later := engineUpgrade{began: syncStart.Add(time.Minute), before: earlier.before}
+	for _, tc := range []struct {
+		name     string
+		bucket   bool
+		upgrade  engineUpgrade
+		synced   lastSync
+		unsynced error
+		after    string
+		says     string
+		settles  int
+	}{
+		{name: "an upgrade that left Harbor as it was, both succeeded", upgrade: later, synced: setupSync(library, account), after: manifest, settles: 1},
+		{name: "a sync since the upgrade, both succeeded", upgrade: earlier, synced: setupSync(library, account), settles: 1},
+		{name: "a new cluster, both succeeded", synced: setupSync(library, account), settles: 1},
+		{name: "a bucket, all three succeeded", bucket: true, synced: setupSync(key, library, account), settles: 1},
+		{name: "a bucket, whose key Job is missing from the sync", bucket: true, synced: setupSync(library, account),
+			says: "mitstack-harbor-bucket-key-sync did not succeed"},
+		{name: "one failed", upgrade: later, synced: setupSync(library, hookEnd{account.name, "Failed"}), after: manifest,
+			says: "mitstack-harbor-pull-account-sync did not succeed", settles: 1},
+		{name: "one is missing from the sync", upgrade: later, synced: setupSync(account), after: manifest,
+			says: "mitstack-harbor-library did not succeed", settles: 1},
+		{name: "a sync nobody can read", upgrade: later, unsynced: errors.New("HTTP 503"), after: manifest, says: "HTTP 503", settles: 1},
+		{name: "an upgrade that changed Harbor, with no sync since", upgrade: later, synced: setupSync(library, account), after: "kind: Secret\n",
+			says: "the last sync of component-harbor finished at 2026-12-08T03:00:00Z, before this run's upgrade began at 2026-12-08T03:01:00Z", settles: 1},
+		{name: "an upgrade of a cluster the run could not read", upgrade: engineUpgrade{unread: errors.New("no tunnel")}, synced: setupSync(library, account),
+			says: "the setup Jobs of Harbor: the run cannot tell what this upgrade changed: no tunnel"},
+		{name: "a new cluster, one failed", synced: setupSync(library, hookEnd{account.name, "Failed"}),
+			says: "mitstack-harbor-pull-account-sync did not succeed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := scratchInputs(true)
+			in.harborOnDisk = !tc.bucket
+			var calls harborCalls
+			run := fakeHarborRun(harborSetupJobs(in), &calls).syncOf("harbor", tc.synced, tc.unsynced)
+			run.started = func(context.Context) (map[string]time.Time, error) { return map[string]time.Time{}, nil }
+			run.upgrade = tc.upgrade
+			run.manifest = func(context.Context, string) (string, error) { return tc.after, nil }
 
-		err := checkHarborWith(context.Background(), scratchInputs(true), run)
+			err := checkHarborWith(context.Background(), in, run)
 
-		require.ErrorContains(t, err, "the setup Jobs of Harbor")
-		assert.Equal(t, settles, calls.settles, "the settle Jobs the run started, upgraded %t", upgraded)
-		assert.Zero(t, calls.bucketsAsked, "the buckets the run asks Scaleway for")
+			if tc.says == "" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, calls.checks, "the Harbor check the run starts")
+			} else {
+				require.ErrorContains(t, err, "the setup Jobs of Harbor")
+				require.ErrorContains(t, err, tc.says)
+				assert.Zero(t, calls.bucketsAsked, "the buckets the run asks Scaleway for")
+			}
+			assert.Equal(t, tc.settles, calls.settles, "the settle Jobs the run started to read every member")
+		})
 	}
+}
+
+func TestCheckHarbor_AJobMissingFromTheRepositoryFailsWhateverHarborsLastSyncRan(t *testing.T) {
+	in := scratchInputs(true)
+	in.harborOnDisk = true
+	var calls harborCalls
+	run := fakeHarborRun([]string{harborLibraryJob}, &calls).syncOf("harbor",
+		setupSync(hookEnd{harborLibraryJob, "Succeeded"}, hookEnd{harborPullAccountJob, "Succeeded"}), nil)
+	run.started = func(context.Context) (map[string]time.Time, error) { return map[string]time.Time{}, nil }
+
+	err := checkHarborWith(context.Background(), in, run)
+
+	require.ErrorContains(t, err, harborPullAccountJob+" is missing from the cluster repository and from the cluster")
+	assert.NotContains(t, err.Error(), harborLibraryJob, "the Job the repository holds and the sync ran")
 }
 
 func TestBeforeEngineUpgrade_WaitsForTheEngineOfAClusterThatHasItsAccountJob(t *testing.T) {
@@ -300,6 +428,7 @@ func TestBeforeEngineUpgrade_WaitsForTheEngineOfAClusterThatHasItsAccountJob(t *
 		name          string
 		status        int
 		tunnel        error
+		readErr       error
 		judged        bool
 		unreadBecause string
 	}{
@@ -307,13 +436,18 @@ func TestBeforeEngineUpgrade_WaitsForTheEngineOfAClusterThatHasItsAccountJob(t *
 		{name: "a cluster with no Harbor yet", status: http.StatusNotFound},
 		{name: "an API that refuses", status: http.StatusForbidden, unreadBecause: "403"},
 		{name: "no way in", status: http.StatusOK, tunnel: errors.New("no tunnel"), unreadBecause: "no tunnel"},
+		{name: "a cluster repository that does not answer", status: http.StatusOK, readErr: errors.New("HTTP 502"), unreadBecause: "HTTP 502"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			start := time.Now()
 
-			upgrade := beforeEngineUpgrade(context.Background(), func(context.Context) (*access, error) { return setup(t, tc.status), tc.tunnel })
+			upgrade := beforeEngineUpgrade(context.Background(), func(context.Context) (*access, error) { return setup(t, tc.status), tc.tunnel },
+				func(_ context.Context, component string) (string, error) { return "of " + component, tc.readErr })
 
 			assert.Equal(t, tc.judged, !upgrade.began.Before(start), "whether the run judges the upgrade's sync from now on")
+			if tc.judged {
+				assert.Equal(t, map[string]string{"openbao": "of openbao", "harbor": "of harbor"}, upgrade.before, "the manifests the upgrade found")
+			}
 			if tc.unreadBecause == "" {
 				assert.NoError(t, upgrade.unread)
 			} else {
@@ -361,7 +495,7 @@ func TestSetupSucceeded_WatchesTheHourlySetupUntilARunSucceededSinceTheEnginesAc
 	assert.Equal(t, []string{"GET /apis/batch/v1/namespaces/harbor/cronjobs/mitstack-harbor-engine-account", watch, watch, watch}, *asked, "the calls the wait sent")
 }
 
-func TestOpenBaoSync_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
+func TestLastSyncOf_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
 	applied := map[string]any{"kind": "StatefulSet", "name": "openbao", "status": "Synced"}
 	settled := map[string]any{"kind": "Job", "name": "mitstack-openbao-engine-settle", "hookType": "PostSync", "hookPhase": "Succeeded"}
 	for _, tc := range []struct {
@@ -370,7 +504,7 @@ func TestOpenBaoSync_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
 		says      string
 	}{
 		{"a whole sync", []any{applied, settled}, ": mitstack-openbao-engine-settle Succeeded"},
-		{"a sync that only healed an object", []any{applied}, " and ran no hook, so it says nothing of the engine"},
+		{"a sync that only healed an object", []any{applied}, " and ran no hook, so it says how no Job ended"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			a, asked := scratchAPI(t, func(w http.ResponseWriter, _ *http.Request, _ []string) {
@@ -378,7 +512,7 @@ func TestOpenBaoSync_SaysHowEachHookEndedOrThatTheSyncRanNone(t *testing.T) {
 					"finishedAt": syncStart, "syncResult": map[string]any{"resources": tc.resources}}}})
 			})
 
-			last, err := openBaoSync(context.Background(), a)
+			last, err := lastSyncOf(context.Background(), a, "openbao")
 
 			require.NoError(t, err)
 			assert.Equal(t, "Argo CD's last sync of component-openbao finished at 2026-12-08T03:00:00Z"+tc.says, last.String())

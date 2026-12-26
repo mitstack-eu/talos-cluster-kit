@@ -36,8 +36,7 @@ func TestRobotServerList_RefusesAServerItDoesNotNameInEveryVerbWithNoRobotCall(t
 
 	refused := refusedAs(t, e.Cluster.Ensure(context.Background(), e.Desired()), "robot-server-not-listed")
 	assert.Contains(t, refused.Detail, "2345678", "the refusal names the server")
-	obs, err := e.Cluster.Observers()[robotcluster.ResourceDedicatedServer].ObserveResource(context.Background(), contract.ResourceRef{Desired: e.Desired()})
-	require.NoError(t, err)
+	obs := robotReading(t, e, robotcluster.ResourceDedicatedServer)
 	assert.Equal(t, contract.Unknown, obs.State, "the dedicated server's reading: %s", obs.StatusDetail)
 	assertRefused(t, e.Delete(), "robot-left-in-place")
 
@@ -103,7 +102,8 @@ func TestRobotServerList_AdoptsAServerItNames(t *testing.T) {
 	t.Parallel()
 	e := onListedServer(t, "2345679, 2345678 ")
 
-	settled(e)
+	e.SettlePresent()
+
 	assert.Equal(t, robotcluster.RobotName(listedSub), e.Robot.State(listedServer).Name, "the adopted server's Robot name")
 }
 

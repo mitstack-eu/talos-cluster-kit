@@ -66,10 +66,7 @@ func TestPlane_ReadsTheClusterUnhealthyLeadingWithTheSizeNoServerOnSaleHoldsSoTh
 }
 
 func TestPlane_ReadsNoRoomCauseForAPlaneWhoseServersHoldItsJobsOrThatRunsNoRunners(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a pool of cpx32s, which hold no large job", []func(*harness){runners}},
 		{"a pool of a measured cpx32 and a published cx43 beside a cx53 no location sells", []func(*harness){listedPool("cx53")}},
 		{"a plane without runners", nil},

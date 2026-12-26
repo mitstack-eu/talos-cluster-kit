@@ -67,6 +67,23 @@ func TestRead_UnderTheAutoscalerListsTheProjectOnceKeepingTheClustersServersByTh
 	assert.Equal(t, []string{worker.Name}, serverNames(st.Servers[controlplane.RoleCloudWorker]), "the cluster's worker")
 }
 
+func TestRead_ListsTheWholeProjectWhereTheClusterHoldsItsTokenForTheRouteKeeperAndNotElsewhere(t *testing.T) {
+	t.Parallel()
+	p, cloud := projectPlane(t)
+	p.Autoscaler = nil
+	putServer(cloud, "shop-sub-0123-node-fsn1", p.Labels(controlplane.RoleNode))
+	box := putServer(cloud, "ci-box", map[string]string{"team": "ops"})
+
+	without, err := p.Read(context.Background())
+	require.NoError(t, err)
+	p.RouteKeeper = true
+	with, err := p.Read(context.Background())
+	require.NoError(t, err)
+
+	assert.Empty(t, without.Project, "the listing of a cluster that holds no token")
+	assert.Equal(t, []string{box.Name}, serverNames(p.Foreign(with.Project)), "the project's servers that are not the cluster's")
+}
+
 func serverNames(servers []controlplane.Server) []string {
 	out := make([]string, 0, len(servers))
 	for _, s := range servers {

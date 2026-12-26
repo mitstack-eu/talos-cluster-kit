@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
@@ -43,7 +42,7 @@ func (c convergence) buildWorkerImage(ctx context.Context, due carriage, rolled 
 		return err
 	}
 	gh := c.req.gh
-	if _, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), b.head, b.message+"\n\n"+observe.GitHubSubscriptionTrailer(gh.SubscriptionID()), b.changes); err != nil {
+	if err := gh.commit(ctx, b.head, b.message, b.changes); err != nil {
 		return fmt.Errorf("committing the worker image Job to %s: %w", gh.Repo.FullName(), err)
 	}
 	return nil

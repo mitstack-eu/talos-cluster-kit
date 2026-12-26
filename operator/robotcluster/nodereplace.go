@@ -9,7 +9,6 @@ import (
 	"slices"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
@@ -40,6 +39,9 @@ func (k *Cluster) PlanReplacements(ctx context.Context, d contract.Desired) ([]s
 		return nil, err
 	}
 	if err := k.refuseUndeclaredSize(size); err != nil {
+		return nil, err
+	}
+	if err := refuseRouteKeeper(d, size); err != nil {
 		return nil, err
 	}
 	if _, err := k.readSigners(d); err != nil {
@@ -108,9 +110,17 @@ func (k *Cluster) staleGateways(ctx context.Context, reader controlplane.Plane, 
 }
 
 // removals lets the plane write a member removal, and the Cloud pool the Jobs of a worker it replaces or removes, to
-// the cluster repository, each call reading main's head anew.
+// the cluster repository.
 func (g *githubAccess) removals() *controlplane.Removals {
-	return &controlplane.Removals{Held: g.heldRemovals, Commit: g.commitRemoval}
+	r := &removalFiles{g: g}
+	return &controlplane.Removals{Held: r.held, Commit: r.commit}
+}
+
+// removalFiles commits on the head held read the removals at, or on its own commit since, so GitHub refuses the commit
+// when another instance's landed after that read.
+type removalFiles struct {
+	g    *githubAccess
+	head string
 }
 
 func isRemovalPath(path string) bool { return etcd.IsRemovalPath(path) || pools.IsRemovalPath(path) }
@@ -123,25 +133,25 @@ func removalMessages(path string) (write, takeOut string) {
 	return "Remove a replaced node's etcd member and Node object", "Take out the removal of a replaced node's etcd member"
 }
 
-func (g *githubAccess) heldRemovals(ctx context.Context) ([]string, error) {
-	head, err := g.Client.HeadCommit(ctx, g.Repo.FullName())
-	if err != nil || head == "" {
+func (r *removalFiles) held(ctx context.Context) ([]string, error) {
+	head, err := r.g.Client.HeadCommit(ctx, r.g.Repo.FullName())
+	if err != nil {
 		return nil, err
 	}
-	held, err := g.heldBlobs(ctx, head)
+	r.head = head
+	if head == "" {
+		return nil, nil
+	}
+	held, err := r.g.heldBlobs(ctx, head)
 	if err != nil {
 		return nil, err
 	}
 	return slices.DeleteFunc(slices.Sorted(maps.Keys(held)), func(path string) bool { return !isRemovalPath(path) }), nil
 }
 
-func (g *githubAccess) commitRemoval(ctx context.Context, path string, content []byte) error {
-	head, err := g.Client.HeadCommit(ctx, g.Repo.FullName())
-	if err != nil {
-		return err
-	}
-	if head == "" {
-		return fmt.Errorf("the cluster repository %s has no main to commit %s to", g.Repo.FullName(), path)
+func (r *removalFiles) commit(ctx context.Context, path string, content []byte) error {
+	if r.head == "" {
+		return fmt.Errorf("no main of the cluster repository %s was read to commit %s to", r.g.Repo.FullName(), path)
 	}
 	write, takeOut := removalMessages(path)
 	changes, message := map[string]*string{path: nil}, takeOut
@@ -149,8 +159,10 @@ func (g *githubAccess) commitRemoval(ctx context.Context, path string, content [
 		written := string(content)
 		changes[path], message = &written, write
 	}
-	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), head, message+"\n\n"+observe.GitHubSubscriptionTrailer(g.SubscriptionID()), changes); err != nil {
-		return fmt.Errorf("committing %s to %s: %w", path, g.Repo.FullName(), err)
+	landed, err := r.g.land(ctx, r.head, message, changes)
+	if err != nil {
+		return fmt.Errorf("committing %s to %s: %w", path, r.g.Repo.FullName(), err)
 	}
+	r.head = landed
 	return nil
 }

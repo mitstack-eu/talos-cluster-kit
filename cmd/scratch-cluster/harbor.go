@@ -105,10 +105,12 @@ type harborRun struct {
 	started      func(ctx context.Context) (map[string]time.Time, error)
 	askForBucket func(ctx context.Context) (created bool, refusal string, err error)
 	runCheck     func(ctx context.Context) (string, error)
-	// setupSucceeded waits until OpenBao's setup Job has succeeded, openBaoSync says how OpenBao's last sync ended, and
-	// settleEngine and runEngineAccount run the engine's settle and account Jobs and return their logs.
+	// setupSucceeded waits until OpenBao's setup Job has succeeded, lastSync says how a component's last sync ended,
+	// manifest is what the cluster repository holds of a component, and settleEngine and runEngineAccount run the engine's
+	// settle and account Jobs and return their logs.
 	setupSucceeded   func(ctx context.Context) (time.Time, error)
-	openBaoSync      func(ctx context.Context) (lastSync, error)
+	lastSync         func(ctx context.Context, component string) (lastSync, error)
+	manifest         func(ctx context.Context, component string) (string, error)
 	settleEngine     func(ctx context.Context) (string, error)
 	runEngineAccount func(ctx context.Context) (string, error)
 	upgrade          engineUpgrade
@@ -117,17 +119,28 @@ type harborRun struct {
 // engineUpgrade is an upgrade of a cluster whose OpenBao already ran the Harbor engine, and zero for any other run.
 type engineUpgrade struct {
 	began time.Time
-	// unread says why the run could not tell whether the engine ran before the upgrade.
+	// before is what the cluster repository held of OpenBao and of Harbor before the upgrade.
+	before map[string]string
+	// unread says why the run could not read the cluster or its repository before the upgrade.
 	unread error
+}
+
+// asked is whether the run upgrades a cluster that ran the engine, or cannot tell.
+func (u engineUpgrade) asked() bool { return !u.began.IsZero() || u.unread != nil }
+
+func (u engineUpgrade) unknown() error {
+	if u.unread == nil {
+		return nil
+	}
+	return fmt.Errorf("the run cannot tell what this upgrade changed: %w", u.unread)
 }
 
 // checkHarbor checks the run's Harbor on the live cluster repository, cluster and Scaleway.
 func checkHarbor(ctx context.Context, in inputs, a *access, upgrade engineUpgrade) error {
-	repo := string(in.label) + "-cluster"
 	return checkHarborWith(ctx, in, harborRun{
 		upgrade: upgrade,
 		inRepository: func(ctx context.Context, jobs []string) (map[string]bool, error) {
-			return setupJobsInRepository(ctx, newGitHub(in), repo, jobs)
+			return setupJobsInRepository(ctx, newGitHub(in), clusterRepository(in), jobs)
 		},
 		started:      func(ctx context.Context) (map[string]time.Time, error) { return setupJobsStarted(ctx, a) },
 		askForBucket: func(ctx context.Context) (bool, string, error) { return askForBucket(ctx, in) },
@@ -135,11 +148,13 @@ func checkHarbor(ctx context.Context, in inputs, a *access, upgrade engineUpgrad
 			return runFromCronJob(ctx, a, in, components.HarborCheckJob)
 		},
 		setupSucceeded: func(ctx context.Context) (time.Time, error) { return setupSucceeded(ctx, a) },
-		openBaoSync:    func(ctx context.Context) (lastSync, error) { return openBaoSync(ctx, a) },
+		lastSync: func(ctx context.Context, component string) (lastSync, error) {
+			return lastSyncOf(ctx, a, component)
+		},
+		manifest: manifestsOf(in),
 		settleEngine: func(ctx context.Context) (string, error) {
-			var manifest string
-			if err := newGitHub(in).raw(ctx, "/repos/"+url.PathEscape(in.githubOwner)+"/"+url.PathEscape(repo)+"/contents/"+
-				rollout.ComponentFile(components.OpenBaoName), &manifest); err != nil {
+			manifest, err := manifestsOf(in)(ctx, components.OpenBaoName)
+			if err != nil {
 				return "", err
 			}
 			return runSettleJob(ctx, a, in, manifest)
@@ -162,13 +177,24 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 	if err != nil {
 		return err
 	}
-	lines, judged := judgeSetupJobs(jobs, inRepository, started)
+	traced := slices.DeleteFunc(slices.Clone(jobs), func(job string) bool {
+		_, ran := started[job]
+		return inRepository[job] && !ran
+	})
+	var synced error
+	if len(traced) < len(jobs) {
+		if synced = judgeSetupSync(ctx, run, jobs); synced != nil {
+			traced = jobs
+		}
+	}
+	lines, judged := judgeSetupJobs(traced, inRepository, started)
 	for _, line := range lines {
 		say("%s", line)
 	}
+	judged = errors.Join(synced, judged)
 	if judged != nil {
 		judged = fmt.Errorf("the setup Jobs of Harbor: %w", judged)
-		if run.upgrade == (engineUpgrade{}) {
+		if !run.upgrade.asked() {
 			return judged
 		}
 		// An upgrade can outlast the setup Jobs' Events, which says nothing of the engine.
@@ -191,6 +217,87 @@ func checkHarborWith(ctx context.Context, in inputs, run harborRun) error {
 		say("the Harbor check's log:\n%s", log)
 	}
 	return errors.Join(engine, err)
+}
+
+// judgeSetupSync fails unless Harbor's last sync ran each of jobs to its end, which that sync still tells once Argo CD
+// deleted the Jobs and Kubernetes their Events.
+func judgeSetupSync(ctx context.Context, run harborRun, jobs []string) error {
+	if err := run.upgrade.unknown(); err != nil {
+		return err
+	}
+	last, err := run.lastSync(ctx, components.HarborName)
+	if err != nil {
+		return fmt.Errorf("reading Harbor's last sync: %w", err)
+	}
+	say("%s", last)
+	return errors.Join(run.missedSync(ctx, components.HarborName, last), last.ran(jobs...))
+}
+
+// missedSync fails when last finished before the run's upgrade began and that upgrade changed component. Argo CD starts
+// no sync for an upgrade that left the component's objects as they were, so an earlier one counts then.
+func (run harborRun) missedSync(ctx context.Context, component string, last lastSync) error {
+	if !last.finished.Before(run.upgrade.began) {
+		return nil
+	}
+	now, err := run.manifest(ctx, component)
+	same := false
+	if err == nil {
+		same, err = sameObjects(run.upgrade.before[component], now)
+	}
+	if err != nil {
+		return fmt.Errorf("the run cannot tell whether its upgrade changed %s: reading the cluster repository's %s manifest: %w", component, component, err)
+	}
+	if same {
+		say("this run's upgrade left the objects of %s as they were, so its earlier sync counts", last.application)
+		return nil
+	}
+	return fmt.Errorf("the last sync of %s finished at %s, before this run's upgrade began at %s", last.application,
+		last.finished.UTC().Format(time.RFC3339), run.upgrade.began.UTC().Format(time.RFC3339))
+}
+
+// sameObjects is whether two manifests hold the same objects, whatever their comments and order.
+func sameObjects(a, b string) (bool, error) {
+	before, err := objectsOf(a)
+	if err != nil {
+		return false, err
+	}
+	after, err := objectsOf(b)
+	return slices.Equal(before, after), err
+}
+
+func objectsOf(manifest string) ([]string, error) {
+	var objects []string
+	docs := yaml.NewDecoder(strings.NewReader(manifest))
+	for {
+		var doc any
+		err := docs.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			slices.Sort(objects)
+			return objects, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		if doc == nil {
+			continue
+		}
+		object, err := yaml.Marshal(doc)
+		if err != nil {
+			return nil, err
+		}
+		objects = append(objects, string(object))
+	}
+}
+
+func clusterRepository(in inputs) string { return string(in.label) + "-cluster" }
+
+// manifestsOf reads what the run's cluster repository holds of a component, which Argo CD applies.
+func manifestsOf(in inputs) func(ctx context.Context, component string) (string, error) {
+	return func(ctx context.Context, component string) (manifest string, err error) {
+		err = newGitHub(in).raw(ctx, "/repos/"+url.PathEscape(in.githubOwner)+"/"+url.PathEscape(clusterRepository(in))+"/contents/"+
+			rollout.ComponentFile(component), &manifest)
+		return manifest, err
+	}
 }
 
 func setupJobsInRepository(ctx context.Context, g gitHub, repo string, jobs []string) (map[string]bool, error) {
@@ -268,7 +375,8 @@ func setupJobsStarted(ctx context.Context, a *access) (map[string]time.Time, err
 
 // beforeEngineUpgrade waits, before an upgrade's first call, until the setup Job of a cluster that lists a pushing
 // repository mounted the engine, since the upgrade of a cluster that never ran it says nothing of a rebuilt one.
-func beforeEngineUpgrade(ctx context.Context, open func(ctx context.Context) (*access, error)) engineUpgrade {
+func beforeEngineUpgrade(ctx context.Context, open func(ctx context.Context) (*access, error),
+	manifest func(ctx context.Context, component string) (string, error)) engineUpgrade {
 	a, err := open(ctx)
 	if err != nil {
 		return engineUpgrade{unread: err}
@@ -284,7 +392,13 @@ func beforeEngineUpgrade(ctx context.Context, open func(ctx context.Context) (*a
 		return engineUpgrade{unread: err}
 	}
 	say("OpenBao's setup Job last succeeded at %s, before this run's upgrade", at.UTC().Format(time.RFC3339))
-	return engineUpgrade{began: time.Now()}
+	before := map[string]string{}
+	for _, component := range []string{components.OpenBaoName, components.HarborName} {
+		if before[component], err = manifest(ctx, component); err != nil {
+			return engineUpgrade{unread: fmt.Errorf("reading the cluster repository's %s manifest: %w", component, err)}
+		}
+	}
+	return engineUpgrade{began: time.Now(), before: before}
 }
 
 // checkEngine reads OpenBao's last sync and each member's engine, then the account the engine holds at Harbor.
@@ -297,17 +411,29 @@ func checkEngine(ctx context.Context, run harborRun) error {
 	return errors.Join(checkEngineMembers(ctx, run), checkEngineAccount(ctx, run))
 }
 
-// checkEngineMembers fails unless the settle Job names the pinned engine on each member and reloaded none, and starts no
-// such Job after a sync it judged wrong, since a reload would hide what that sync left.
+// checkEngineMembers judges the engine's two Jobs in OpenBao's last sync, then every member. It starts no settle Job after
+// a sync whose own failed, since a reload would hide what that sync left; a sync that never came left nothing to hide.
 func checkEngineMembers(ctx context.Context, run harborRun) error {
-	last, err := run.openBaoSync(ctx)
+	last, err := run.lastSync(ctx, components.OpenBaoName)
 	if err != nil {
 		return fmt.Errorf("reading OpenBao's last sync: %w", err)
 	}
 	say("%s", last)
-	if err := run.upgrade.judge(last); err != nil {
+	if err := run.upgrade.unknown(); err != nil {
 		return err
 	}
+	missed := run.missedSync(ctx, components.OpenBaoName, last)
+	if missed == nil && run.upgrade.asked() {
+		if err := last.ran(engineRegisterJob, engineSettleJob); err != nil {
+			return err
+		}
+	}
+	return errors.Join(missed, settleMembers(ctx, run))
+}
+
+// settleMembers fails unless the settle Job names the pinned engine on each member and reloaded none.
+func settleMembers(ctx context.Context, run harborRun) error {
+	var err error
 	for range 2 {
 		var log string
 		log, err = run.settleEngine(ctx)
@@ -342,25 +468,6 @@ func judgeEngineMembers(log string) error {
 	return nil
 }
 
-// judge fails unless last finished since the upgrade began, with both engine Jobs succeeded.
-func (u engineUpgrade) judge(last lastSync) error {
-	switch {
-	case u.unread != nil:
-		return fmt.Errorf("the run cannot tell whether OpenBao ran the Harbor engine before this upgrade: %w", u.unread)
-	case u.began.IsZero():
-		return nil
-	case last.finished.Before(u.began):
-		return fmt.Errorf("the last sync of %s finished at %s, before this run's upgrade began at %s", openBaoApplication,
-			last.finished.UTC().Format(time.RFC3339), u.began.UTC().Format(time.RFC3339))
-	}
-	for _, job := range []string{engineRegisterJob, engineSettleJob} {
-		if !slices.Contains(last.hooks, hookEnd{job, "Succeeded"}) {
-			return fmt.Errorf("%s did not succeed in the upgrade: %s", job, last)
-		}
-	}
-	return nil
-}
-
 // checkEngineAccount fails unless one of two runs of the engine's account Job, since the first may only make the account,
 // ends with Harbor taking the account OpenBao's engine holds.
 func checkEngineAccount(ctx context.Context, run harborRun) error {
@@ -379,22 +486,19 @@ func checkEngineAccount(ctx context.Context, run harborRun) error {
 	return errors.New("two runs of the engine's account Job never read Harbor taking the account OpenBao's engine holds")
 }
 
-// openBaoApplication is Argo CD's Application of OpenBao.
-const openBaoApplication = rollout.ApplicationPrefix + components.OpenBaoName
-
-// lastSync is when Argo CD's last sync of OpenBao finished and how each hook it ran ended, of which the engine's settle
-// Job succeeds only once every member runs the pinned engine.
+// lastSync is when Argo CD's last sync of an Application finished and how each hook it ran ended.
 type lastSync struct {
-	finished time.Time
-	hooks    []hookEnd
+	application string
+	finished    time.Time
+	hooks       []hookEnd
 }
 
 type hookEnd struct{ name, phase string }
 
 func (s lastSync) String() string {
-	line := fmt.Sprintf("Argo CD's last sync of %s finished at %s", openBaoApplication, s.finished.UTC().Format(time.RFC3339))
+	line := fmt.Sprintf("Argo CD's last sync of %s finished at %s", s.application, s.finished.UTC().Format(time.RFC3339))
 	if len(s.hooks) == 0 {
-		return line + " and ran no hook, so it says nothing of the engine"
+		return line + " and ran no hook, so it says how no Job ended"
 	}
 	var ended []string
 	for _, h := range s.hooks {
@@ -403,7 +507,18 @@ func (s lastSync) String() string {
 	return line + ": " + strings.Join(ended, ", ")
 }
 
-func openBaoSync(ctx context.Context, a *access) (lastSync, error) {
+// ran fails unless the sync ran each of jobs to its end.
+func (s lastSync) ran(jobs ...string) error {
+	for _, job := range jobs {
+		if !slices.Contains(s.hooks, hookEnd{job, "Succeeded"}) {
+			return fmt.Errorf("%s did not succeed in the last sync: %s", job, s)
+		}
+	}
+	return nil
+}
+
+func lastSyncOf(ctx context.Context, a *access, component string) (lastSync, error) {
+	last := lastSync{application: rollout.ApplicationPrefix + component}
 	var app struct {
 		Status struct {
 			OperationState struct {
@@ -418,10 +533,10 @@ func openBaoSync(ctx context.Context, a *access) (lastSync, error) {
 			} `json:"operationState"`
 		} `json:"status"`
 	}
-	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/"+openBaoApplication, &app); err != nil {
-		return lastSync{}, err
+	if err := a.get(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications/"+last.application, &app); err != nil {
+		return last, err
 	}
-	last := lastSync{finished: app.Status.OperationState.FinishedAt}
+	last.finished = app.Status.OperationState.FinishedAt
 	for _, r := range app.Status.OperationState.SyncResult.Resources {
 		if r.HookType != "" {
 			last.hooks = append(last.hooks, hookEnd{r.Name, r.HookPhase})

@@ -1,0 +1,44 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accepted-with-every-capability-dropped
+  namespace: mitstack-admission-probe
+spec:
+  selector:
+    matchLabels:
+      mitstack.dev/app: probe
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: accepted-with-net-bind-service
+  namespace: mitstack-admission-probe
+spec:
+  selector:
+    matchLabels:
+      mitstack.dev/app: probe
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+            add: [NET_BIND_SERVICE]

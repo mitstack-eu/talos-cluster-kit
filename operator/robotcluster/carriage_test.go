@@ -4,6 +4,7 @@ package robotcluster_test
 
 import (
 	"encoding/base64"
+	"fmt"
 	"maps"
 	"net/http"
 	"path/filepath"
@@ -46,11 +47,21 @@ var (
 	approverFiles      = []string{"components/kubelet-serving-cert-approver/manifest.yaml", "cluster/component-kubelet-serving-cert-approver.yaml"}
 )
 
-func commitCount(e *robotclustertest.Env) int { return len(e.GitHub.Commits(e.Repo())) }
+func commitCount(e *robotclustertest.Env) int { return len(commitsSince(e, 0)) }
 
-// commitsSince is each commit to the cluster repository's main after the first from.
+// commitsSince is each commit to the cluster repository's main after the first from, leaving out the ones that only ask
+// for a node report, which askCommits lists.
 func commitsSince(e *robotclustertest.Env, from int) []robotclustertest.Commit {
-	return e.GitHub.Commits(e.Repo())[from:]
+	return slices.DeleteFunc(slices.Clone(e.GitHub.Commits(e.Repo())), asksForAReport)[from:]
+}
+
+// askCommits is each commit to the cluster repository's main that only asks for a node report.
+func askCommits(e *robotclustertest.Env) []robotclustertest.Commit {
+	return slices.DeleteFunc(slices.Clone(e.GitHub.Commits(e.Repo())), func(c robotclustertest.Commit) bool { return !asksForAReport(c) })
+}
+
+func asksForAReport(c robotclustertest.Commit) bool {
+	return slices.Equal(c.Written, []string{report.AskFile}) && len(c.TakenOut) == 0
 }
 
 func writes(path string) func(robotclustertest.Commit) bool {
@@ -61,12 +72,9 @@ func writes(path string) func(robotclustertest.Commit) bool {
 func carriedCommit(e *robotclustertest.Env) robotclustertest.Commit {
 	e.T.Helper()
 	from := commitCount(e)
-	upgrade, settled := e.Driven("upgrade")
-	require.Equal(e.T, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
+	e.SettledUpgrade()
 	commits := commitsSince(e, from)
 	require.Len(e.T, commits, 1, "the commits the upgrade landed")
-	require.Equal(e.T, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(e.T, settled.Pending, "the settle check once the node report read each component back: %s", settled.Detail)
 	return commits[0]
 }
 
@@ -99,7 +107,7 @@ func builtOnCarriedTools(t *testing.T) (*robotclustertest.Env, []string) {
 			changed = append(changed, path)
 		}
 	}
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	return e, slices.Sorted(slices.Values(changed))
 }
@@ -121,26 +129,22 @@ func rolloutPaths(e *robotclustertest.Env) (paths []string) {
 func publishesIngressAddress(e *robotclustertest.Env) bool {
 	held := e.GitHub.RepoFiles(e.Repo())[traefikFile]
 	endpoint := testutil.IngressEndpointArgs(e.T, components.Manifest{Bytes: []byte(held)})
-	return slices.Equal(endpoint, []string{testutil.PublishedAddressArg + ingressLoadBalancer(e).PublicIPv4})
+	return slices.Equal(endpoint, []string{testutil.PublishedAddressArg + ingressLoadBalancer(e).AssignedPublicIPv4})
 }
 
-func assertTraefikTrustsOnlyTheIngressLoadBalancer(e *robotclustertest.Env, when string) {
+func assertTraefikTrustsOnlyTheIngressLoadBalancers(e *robotclustertest.Env, when string) {
 	e.T.Helper()
-	joined := slices.Collect(maps.Values(ingressLoadBalancer(e).PrivateIPs))
-	require.Len(e.T, joined, 1, "the networks the ingress load balancer joined %s", when)
+	var senders []string
+	for _, loc := range controlplane.Locations {
+		joined := slices.Collect(maps.Values(ingressIn(e, loc).PrivateIPs))
+		require.Len(e.T, joined, 1, "the networks the ingress load balancer in %s joined %s", loc, when)
+		senders = append(senders, joined[0]+"/32")
+	}
 	assert.ElementsMatch(e.T, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined[0] + "/32",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined[0] + "/32",
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + strings.Join(senders, ","),
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(senders, ","),
 	}, regexp.MustCompile(`--entryPoints\.\w+\.proxyProtocol\.trustedIPs=\S*`).FindAllString(e.GitHub.RepoFiles(e.Repo())[traefikFile], -1),
 		"the PROXY trust of Traefik's manifest on main %s", when)
-}
-
-func gatewayRows(e *robotclustertest.Env) []string {
-	var rows []string
-	for _, gw := range e.ByRole(controlplane.RoleGateway) {
-		rows = append(rows, gw.Location+" "+gw.Labels[controlplane.KeyGatewayList]+" "+string(gw.Status))
-	}
-	return slices.Sorted(slices.Values(rows))
 }
 
 // reportGateways sends the next report, which reads each of failing not serving.
@@ -215,8 +219,7 @@ func observedAskingForARedrive(e *robotclustertest.Env, identity map[string]stri
 
 func settledWithTheOutputsOf(e *robotclustertest.Env, before contract.Observation) {
 	e.T.Helper()
-	after := e.Observe()
-	assert.Equal(e.T, contract.Present, after.State, "detail: %s", after.StatusDetail)
+	after := e.ObservePresent("after the upgrade")
 	for _, name := range []string{"enrolmentTokenSha256", "issuerBucket", "issuerUrl"} {
 		assert.Equal(e.T, before.Outputs[name], after.Outputs[name], "the cluster's output %s after the upgrade", name)
 	}
@@ -242,7 +245,7 @@ func TestUpgrade_OfAClusterWhoseEnvoyAddsSysAdminGivesEnvoyNetAdminAndBPFInItsPl
 	t.Parallel()
 	e, path := subscribedOnHel1(t), "components/cilium/manifest.yaml"
 	e.GitHub.Plant(e.Repo(), path, strings.Replace(e.GitHub.RepoFiles(e.Repo())[path], "- BPF\n", "- SYS_ADMIN\n", 1))
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	envoy := func() any {
 		return testutil.Field(t, e.Argo.Object(ciliumEnvoy), "spec", "template", "spec", "containers", "0", "securityContext", "capabilities", "add")
@@ -258,12 +261,12 @@ func TestUpgrade_CommitsTheComponentSetOnlyOnceEveryZonesGatewayIsBuiltFromTheNe
 	t.Parallel()
 	e := builtBefore(subscribedOnHel1(t))
 	from := commitCount(e)
-	e.GitHub.OnCommit = func() []string { return gatewayRows(e) }
+	e.GitHub.OnCommit = e.GatewayRows
 
 	final := rebuiltGateways(e)
 
 	require.False(t, final.Pending, "the upgrade's last validate: %s", final.Detail)
-	rows := gatewayRows(e)
+	rows := e.GatewayRows()
 	require.Len(t, rows, len(controlplane.Locations), "the gateways after the upgrade")
 	for _, row := range rows {
 		require.True(t, strings.HasSuffix(row, " "+string(controlplane.ServerRunning)), "a gateway after the upgrade: %s", row)
@@ -292,9 +295,10 @@ func TestUpgrade_GivesAHostingClusterHoldingTheLegacyHostingFilesEachComponentsA
 	assert.NotNil(t, e.Argo.Object(hostingFlows), "the hosting flows the cluster's API serves")
 }
 
-func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithTheNewAddress(t *testing.T) {
+func TestSubscribe_CommitsATraefikThatTrustsTheIngressLoadBalancersAloneAndOnceALostOneIsRebuiltOneWithTheNewAddress(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the subscribe")
 	lost := ingressLoadBalancer(e)
 	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), lost.ID))
 
@@ -302,33 +306,35 @@ func TestSubscribe_RebuildsALostIngressLoadBalancerBeforeItCommitsTraefikWithThe
 	presentThroughHooks(t, e)
 
 	assert.Contains(t, without.StatusDetail, "no ingress load balancer in "+controlplane.GatewayLocation, "what the observe names without it")
-	require.NotEqual(t, lost.PublicIPv4, ingressLoadBalancer(e).PublicIPv4, "the replacement load balancer's address")
+	require.NotEqual(t, lost.AssignedPublicIPv4, ingressLoadBalancer(e).AssignedPublicIPv4, "the replacement load balancer's address")
 	assert.True(t, publishesIngressAddress(e), "Traefik's manifest on main names the replacement's address")
+	assertTraefikTrustsOnlyTheIngressLoadBalancers(e, "after the rebuild")
 }
 
-func TestSubscribe_CommitsATraefikThatTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
+func TestSubscribe_WaitsNamingAnIngressLoadBalancerWithoutAPublicAddressAndWritesNothingUntilTheAddressIsBack(t *testing.T) {
 	t.Parallel()
-	assertTraefikTrustsOnlyTheIngressLoadBalancer(hostingOnHel1(t), "after the subscribe")
-}
+	for _, loc := range controlplane.Locations {
+		t.Run(loc, func(t *testing.T) {
+			t.Parallel()
+			e := hostingOnHel1(t)
+			lb := e.Cloud.LoadBalancers[ingressIn(e, loc).ID]
+			address, before := lb.AssignedPublicIPv4, e.Changes()
+			lb.AssignedPublicIPv4 = ""
 
-func TestSubscribe_KeepsTraefikTrustingTheIngressLoadBalancerOnceALostOneIsRebuilt(t *testing.T) {
-	t.Parallel()
-	e := hostingOnHel1(t)
-	require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
+			waiting := []robotclustertest.Answer{e.Post("subscribe"), e.Post("validate"), e.Post("subscribe")}
+			after := e.Changes()
+			lb.AssignedPublicIPv4 = address
 
-	presentThroughHooks(t, e)
-
-	assertTraefikTrustsOnlyTheIngressLoadBalancer(e, "after the rebuild")
-}
-
-func TestSubscribe_FailsNamingAnIngressLoadBalancerThatStandsWithoutAPublicAddress(t *testing.T) {
-	t.Parallel()
-	e := hostingOnHel1(t)
-	e.Cloud.LoadBalancers[ingressLoadBalancer(e).ID].PublicIPv4 = ""
-
-	err := e.Post("subscribe").Err()
-
-	assert.ErrorContains(t, err, "the ingress load balancer in "+controlplane.GatewayLocation, "what a subscribe that cannot carry the release answers")
+			for _, answer := range waiting {
+				assert.True(t, answer.Pending && answer.Err() == nil, "the %s waits while the address is missing: %s", answer.Op, answer.Detail)
+				require.NotNil(t, answer.Observed(robotcluster.ResourceCluster), "the %s's observe of the cluster", answer.Op)
+				assert.Contains(t, answer.Observed(robotcluster.ResourceCluster).StatusDetail,
+					fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, loc), "what the %s waits for", answer.Op)
+			}
+			assert.Equal(t, before, after, "the writes to Hetzner and the repository while the address is missing")
+			presentThroughHooks(t, e)
+		})
+	}
 }
 
 func TestUpgrade_ReadsTheClusterUnknownUntilTheNodeReportReadsTheReleaseBack(t *testing.T) {
@@ -494,8 +500,7 @@ func TestUpgrade_AHostingClusterOfTheReleaseBeforeHoldingThreeRecoveryFilesTakes
 	}
 	file, held := e.GitHub.RepoFiles(e.Repo())[robotclustertest.TalosSecretsFile]
 	require.True(t, held, "the Talos secrets CronJobs committed no %s", robotclustertest.TalosSecretsFile)
-	obs := e.Observe()
-	assert.Equal(t, contract.Present, obs.State, "the cluster once the upgrade settled: %s", obs.StatusDetail)
+	obs := e.ObservePresent("once the upgrade settled")
 	assert.Equal(t, file, obs.Outputs["talosSecrets"], "the cluster's talosSecrets output")
 	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
 	for _, loc := range controlplane.Locations {
@@ -573,27 +578,16 @@ func TestUpgrade_ARunningClusterAskedForOneControlPlaneServerIsRefusedNamingTheT
 
 func TestUpgrade_ARunningCx23ClusterTakesTheListCx23Cpx22AndCreatesAndDeletesNoServer(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		soldOut []string
-	}{
-		{name: "with cx23 orderable everywhere"},
-		{name: "with cx23 sold out everywhere", soldOut: []string{"cx23"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	for name, soldOut := range map[string][]string{"with cx23 orderable everywhere": nil, "with cx23 sold out everywhere": {"cx23"}} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := subscribedOnHel1(t, withParam("serverType", "cx23"))
-			e.Cloud.SoldOut = tc.soldOut
+			e.Cloud.SoldOut = soldOut
 			resources, creates := e.Cloud.Resources(), len(e.Cloud.ServerSpecs)
 			e.Params["serverType"] = "cx23,cpx22"
 
-			upgrade := e.Post("upgrade")
-			e.Progress()
-			settled := e.Post("validate")
+			e.SettledUpgrade()
 
-			require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-			require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-			assert.False(t, settled.Pending, "the settle check after the upgrade: %s", settled.Detail)
 			assert.True(t, maps.Equal(resources, e.Cloud.Resources()), "the Cloud resources the upgrade left")
 			assert.Equal(t, creates, len(e.Cloud.ServerSpecs), "servers the upgrade created")
 			for _, node := range e.ByRole(controlplane.RoleNode) {
@@ -637,7 +631,7 @@ func TestValidate_AClusterHoldingAnEarlierReleasesComponentReadsPresentUntilItsU
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	e.Driven("upgrade")
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.GitHub.Plant(e.Repo(), releasePaths(e)[0], string(components.HostingPolicies()[0].Bytes))
 	e.Progress()
 
@@ -677,13 +671,12 @@ func TestUpgrade_OfAClusterTheReleaseBeforeUpgradedChangesNothingOnASubscribeAnd
 	gateways := gatewayServerIDs(e)
 	before, from := e.Changes(), commitCount(e)
 
-	subscribe, observed, validated := e.Post("subscribe"), e.Observe(), e.Post("validate")
+	subscribe, observed, validated := e.Post("subscribe"), e.ObservePresent("before its upgrade while main holds the earlier release"), e.Post("validate")
 
 	require.NoError(t, subscribe.Err(), "a subscribe before the upgrade")
 	assert.Equal(t, before, e.Changes(), "what a subscribe, an observe and a validate before the upgrade wrote")
 	assert.Empty(t, commitsSince(e, from), "the commits a subscribe before the upgrade landed")
 	assert.Equal(t, gateways, gatewayServerIDs(e), "the gateways after a subscribe before the upgrade")
-	assert.Equal(t, contract.Present, observed.State, "the cluster before its upgrade while main holds the earlier release: %s", observed.StatusDetail)
 	assert.NotContains(t, observed.StatusDetail, "component Applications", "the observe before the upgrade reads no component set back")
 	assert.False(t, validated.Pending, "the validate before the upgrade: %s", validated.Detail)
 	assert.False(t, validated.Redrive, "a redrive would carry the release without an upgrade")
@@ -695,8 +688,7 @@ func TestUpgrade_OfAClusterTheReleaseBeforeUpgradedChangesNothingOnASubscribeAnd
 	}
 	assert.Equal(t, changed, commit.Written, "what the commit wrote")
 	assert.Empty(t, commit.TakenOut, "what the commit took out")
-	assert.Equal(t, contract.Present, e.Observe().State, "the cluster once the upgrade settled")
-	assert.Contains(t, e.Observe().StatusDetail, "component Applications", "what the cluster's observe read back once the upgrade settled")
+	assert.Contains(t, e.ObservePresent("once the upgrade settled").StatusDetail, "component Applications", "what the cluster's observe read back once the upgrade settled")
 }
 
 func TestValidate_OfAnUpgradeNamingASignerListThePolicyCannotHoldIsRefusedNamingTheEntryAndChangesNothing(t *testing.T) {
@@ -733,13 +725,8 @@ func TestUpgrade_AClusterWhoseGatewaysAloneHoldItsIdentityLabelsReadsUnknownAsks
 		assert.Empty(t, networkAfterReads.Labels[key], "the network's %s label after the observe and the validate", key)
 	}
 
-	upgrade := e.Post("upgrade")
-	e.Progress()
-	settled := e.Post("validate")
+	settled := e.SettledUpgrade()
 
-	require.Equal(t, http.StatusOK, upgrade.Status, "the upgrade: %s", upgrade.Detail)
-	require.Equal(t, http.StatusOK, settled.Status, "the settle check: %s", settled.Detail)
-	assert.False(t, settled.Pending, "the settle check after the upgrade: %s", settled.Detail)
 	assert.False(t, settled.Redrive, "the settle check after the upgrade asks for no redrive: %s", settled.Detail)
 	network := e.Network()
 	for key, value := range identity {
@@ -760,7 +747,7 @@ func TestUpgrade_AClusterOfAnEarlierReleaseWhoseGatewaysAloneHoldItsIdentityLabe
 	builtBefore(e)
 	from := commitCount(e)
 	identity := builtByAnEarlierRelease(e)
-	gateways, creates := gatewayRows(e), len(e.Cloud.ServerSpecs)
+	gateways, creates := e.GatewayRows(), len(e.Cloud.ServerSpecs)
 
 	observedAskingForARedrive(e, identity)
 	redriven := e.Post("subscribe")
@@ -769,7 +756,7 @@ func TestUpgrade_AClusterOfAnEarlierReleaseWhoseGatewaysAloneHoldItsIdentityLabe
 	for key, value := range identity {
 		assert.Equal(t, value, e.Network().Labels[key], "the network's %s label after the redriven subscribe", key)
 	}
-	assert.Equal(t, gateways, gatewayRows(e), "the gateways after the redriven subscribe")
+	assert.Equal(t, gateways, e.GatewayRows(), "the gateways after the redriven subscribe")
 	assert.Equal(t, creates, len(e.Cloud.ServerSpecs), "servers the redriven subscribe created")
 	assert.Empty(t, commitsSince(e, from), "the commits the redriven subscribe landed")
 

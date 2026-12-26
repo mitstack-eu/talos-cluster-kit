@@ -136,9 +136,9 @@ holds the following parts, beside every component a cluster runs anyway:
   [How the jobs share package caches](#how-the-jobs-share-package-caches)
   explains them.
 
-The three pod policies `mitstack-disallow-host-path`,
-`mitstack-require-resource-limits` and `mitstack-restrict-image-registries`
-skip `mitstack-runners`, as
+The four pod policies `mitstack-disallow-host-path`,
+`mitstack-require-resource-limits`, `mitstack-restrict-image-registries` and
+`mitstack-disallow-privileged-pods` skip `mitstack-runners`, as
 [the README's table of skipped namespaces](../README.md#which-namespaces-the-pod-policies-skip)
 explains. The cluster runs each one under its usual name, so nothing that
 names a policy changes.
@@ -825,7 +825,9 @@ container runtime the earlier sections install, in its own user namespace.
 
 That is why, with the switch on, a dedicated worker joins the cluster carrying
 the taint `mitstack.dev/job-isolation-unproven`. The taint keeps a job's pod
-off the worker, since that pod holds no toleration for it. The kubelet adds a
+off the worker, since that pod holds no toleration for it. The parts the kit
+runs as one instance per zone do hold one, since the node rollout that lifts the
+taint waits for each of their instances to serve. The kubelet adds a
 taint of its configuration only when it first registers the node with
 Kubernetes. A taint that is lifted therefore stays lifted when the worker
 reboots. A Cloud worker and a control-plane node never carry this taint, and
@@ -1038,29 +1040,29 @@ that controller on the control plane.
 
 Each of the three pods selects `node-role.kubernetes.io/control-plane` and
 tolerates its NoSchedule taint, so it runs on a control-plane node alone. A
-one-node control plane runs one copy of each. A three-node control plane runs
-two copies of the operator, each in a zone of its own, and two of istiod,
-since the release runs two copies of each wherever two nodes may take them.
-Argo CD's application controller stays at the one copy its manifest declares,
-since it is a StatefulSet and the release raises only Deployments to two
-copies.
+one-node control plane runs one copy of each. A control plane with a node in
+each of three zones runs three copies of the operator and three of istiod, one
+per zone, since the release runs one copy of each in every zone that may take
+them. Argo CD's application controller runs as one copy, which starts on another
+control-plane node when its own is lost, as
+[the README explains](../README.md#the-parts-of-which-one-instance-acts-at-a-time).
 
 When a Deployment's pod template changes, Kubernetes by default starts the new
 pod first and stops the old one only once the new one is ready. On a cluster
 that isolates its jobs, the CloudNativePG operator's rollout stops its old pod
 first instead, whether the control plane has one node or three. That rollout
-is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`. The first
-value lets no pod start beyond the Deployment's copy count, and the second
-lets one pod stop, so Kubernetes stops an old pod before it starts its
-replacement.
+is the Deployment strategy `maxSurge: 0` and `maxUnavailable: 1`, or 2 over
+three zones. The first value lets no pod start beyond the Deployment's copy
+count, and the second lets a pod stop, so Kubernetes stops an old pod before it
+starts its replacement.
 
 The rollout matters at the Update that first moves the operator from workers
 onto the control plane. An Update is the call, made through mitstack, that
 moves a running cluster onto a new kit release, a published version of the
 kit such as 0.256.0. A zone is a Hetzner location
 such as fsn1, and a worker and a control-plane node may stand in the same one.
-Before that Update, the operator ran on workers in two or more zones, and the
-kit release the cluster ran before the Update gave each of its pods a pod
+Before that Update, the operator ran on workers in two or more zones, and an
+earlier kit release may have given each of its pods a pod
 anti-affinity. A pod anti-affinity is a rule that keeps a pod out of any zone
 where another copy runs. The old pod left on a worker still carries that rule
 during the move.
@@ -1078,21 +1080,22 @@ rollout the old pod stops only once the new one is ready, so neither moves.
 With the stop-first rollout the old pod stops at once, and the new pod then
 starts on the control-plane node.
 
-The kit's zone spread is the step that runs two copies of a controller in
-separate zones. It is `Set.ControllersAcrossZones` in `components/zones.go`,
+The kit's zone spread is the step that runs one copy of a controller in each
+zone, up to three. It is `Set.ControllersAcrossZones` in `components/zones.go`,
 where `Set` is the kit's type for the manifests of one release, the ones the
 kit commits to the cluster's repository. The spread skips a controller whose
 nodes lie in fewer than two zones. In that case
 `Set.SecretReadersOnControlPlane`, the placement on the control plane
 described below, sets the stop-first strategy. On a control plane in two or
-more zones the spread runs and sets that same strategy, so every control plane
-rolls the operator out alike.
+more zones the spread runs and sets the stop-first strategy too, so every control
+plane stops the operator's old pod before it starts the new one.
 
 istiod, the control program of the Istio service mesh, keeps the rollout its
-chart declares. Its pods spread across nodes by a topology spread constraint
-whose `matchLabelKeys: [pod-template-hash]` compares a pod only with pods made
-from the same pod template. Each rollout makes a new template, so an old
-istiod pod never blocks a new one.
+chart declares on a one-node control plane. There its topology spread
+constraint, whose `matchLabelKeys: [pod-template-hash]` compares a pod only
+with pods made from the same pod template, lets no old istiod pod block a new
+one. Over two zones or more it takes the zone rule and the stop-first strategy,
+as [the README explains](../README.md#how-istiod-keeps-a-copy-when-a-node-is-lost).
 
 On a one-node control plane, the three pods add 600m of CPU and 2176Mi of
 memory to what that node's pods ask for. istiod asks for 500m and 2048Mi, the
@@ -1112,7 +1115,7 @@ build, and its method `Plane.Release` renders the release that cluster takes. It
 calls `SecretReadersOnControlPlane` only for a cluster with `IsolateJobs` on.
 
 `spreadManifests` in `components/zones.go` lists each controller the zone
-spread runs in two copies, and marks those that keep their chart's rollout. A
+spread runs in one copy per zone, and marks those that keep their chart's rollout. A
 reader the list names, and does not mark as keeping its chart's rollout, gets
 the stop-first strategy on the control plane too. The list therefore stays the
 one place that says which controllers roll out that way. Of the three readers,
@@ -1669,7 +1672,7 @@ kit holds no GitHub key and renders no token. The scale set names the Secret
 `mitstack-runner-token`, and the lease job fills it.
 
 The kit builds two sets from the inputs. `Set.WithRunnerServices` adds only
-the served services: the namespace, ARC's controller and the three pod
+the served services: the namespace, ARC's controller and the four pod
 policies that skip the namespace. A gateway mirrors that set, since it needs
 no scale set. `Set.WithRunners` adds the same services and the scale set
 rendered from the inputs, which the build and every release carry.
@@ -2113,7 +2116,7 @@ controller starts each later job on the new image.
 | `components/runner_caches.go` and `components/runners/caches.yaml` | Each cache's sizes, upstreams and address, and the template of the caches, the registry's configuration and their Cilium policy |
 | `packagecache/` and `cmd/package-cache/` | The Go and npm caches' server, its digest checks and the sweep |
 | `controlplane/runners.go` | `CauseRunnerCacheDown` and the reading of each cache's health, and `CauseRunnerRoomShort` with the reading of the runner room's shortfalls |
-| `components/runners/policies/` | The three pod policies that skip `mitstack-runners`, which `scripts/render-components.sh` writes |
+| `components/runners/policies/` | The four pod policies that skip `mitstack-runners`, which `scripts/render-components.sh` writes |
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | ARC's controller and its CRDs, which `scripts/render-components.sh` renders |
 | `controlplane/runners.go` and `controlplane/manifests/runner-token.yaml` | The runner token's Secret, the sweep's Secret and the lease CronJob |
 | `controlplane/scripts/cluster-tokens.sh` | The `runner-lease` verb the CronJob runs |

@@ -18,6 +18,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -101,10 +102,62 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 	database := testutil.Named(t, docs, "Cluster", "harbor-database")
 	assert.EqualValues(t, 3, testutil.Field(t, database, "spec", "instances"))
 	assert.Equal(t, "topology.kubernetes.io/zone", testutil.Field(t, database, "spec", "topologySpreadConstraints", "0", "topologyKey"))
+	assert.EqualValues(t, 0, testutil.Field(t, database, "spec", "smartShutdownTimeout"),
+		"a stopping main instance refuses Harbor's new connections for this many seconds before it ends the old ones")
+}
+
+func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAndLeavesHarborAsItIsForFewer(t *testing.T) {
+	onDisk := components.HarborInputs{Host: harborHost}
+	for _, tc := range []struct {
+		name  string
+		in    components.HarborInputs
+		zones []string
+		parts []string
+	}{
+		{"three zones, one named twice", harborInputs(), []string{"fsn1", "nbg1", "hel1", "fsn1"},
+			[]string{"harbor-core", "harbor-database", "harbor-jobservice", "harbor-portal", "harbor-registry", "harbor-trivy"}},
+		{"three zones and one registry, on the cluster's disks", onDisk, []string{"fsn1", "nbg1", "hel1"},
+			[]string{"harbor-core", "harbor-database", "harbor-jobservice", "harbor-portal", "harbor-trivy"}},
+		{"two zones", harborInputs(), []string{"fsn1", "nbg1"}, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rendered, err := components.HostingServed().Harbor(&tc.in, harborSubscription, testutil.ToolsImage, snapshotPlatform)
+			require.NoError(t, err)
+
+			placed, err := components.HarborAcrossZones(rendered, tc.zones)
+
+			require.NoError(t, err)
+			want := testutil.Documents(t, rendered[0].Bytes)
+			var changed []string
+			for i, doc := range testutil.Documents(t, placed[0].Bytes) {
+				name := testutil.Field(t, doc, "metadata", "name").(string)
+				if name == "harbor-redis-ha-server" || reflect.DeepEqual(want[i], doc) {
+					continue
+				}
+				changed = append(changed, name)
+				spec := want[i]["spec"].(map[string]any)
+				pod, tolerating := spec, spec["affinity"]
+				if doc["kind"] != "Cluster" {
+					pod = testutil.Field(t, spec, "template", "spec").(map[string]any)
+					tolerating = pod
+				}
+				if doc["kind"] == "Deployment" {
+					spec["strategy"] = map[string]any{"type": "RollingUpdate", "rollingUpdate": map[string]any{"maxSurge": 0, "maxUnavailable": 1}}
+				}
+				testutil.Field(t, pod, "topologySpreadConstraints", "0").(map[string]any)["minDomains"] = 3
+				tolerating.(map[string]any)["tolerations"] = []any{map[string]any{"key": components.JobIsolationHold, "operator": "Exists", "effect": "NoSchedule"}}
+				assert.Equal(t, want[i], doc, "the fields the zones change, and no other")
+			}
+			slices.Sort(changed)
+			assert.Equal(t, tc.parts, changed, "the parts that keep an instance for a lost zone")
+		})
+	}
 }
 
 func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCertificate(t *testing.T) {
-	docs := harborDocs(t, harborInputs())
+	docs := slices.DeleteFunc(harborDocs(t, harborInputs()), func(doc map[string]any) bool {
+		return testutil.Field(t, doc, "metadata", "name") == "harbor-redis-ha-server"
+	})
 
 	var images []string
 	for _, kind := range []string{"Deployment", "StatefulSet"} {
@@ -114,7 +167,7 @@ func TestHarbor_ServesItsPinnedVersionAtTheHostThroughTheIngressOnACertManagerCe
 			}
 		}
 	}
-	require.Len(t, images, 7, "core, portal, jobservice, the registry and its controller, Redis, and the scanner")
+	require.Len(t, images, 6, "core, portal, jobservice, the registry and its controller, and the scanner")
 	for _, image := range images {
 		assert.Regexp(t, `^docker\.io/goharbor/[a-z-]+:v2\.15\.4@sha256:[0-9a-f]{64}$`, image)
 	}
@@ -165,7 +218,7 @@ func TestHarbor_RunsTheTrivyScannerItShipsAsTheDefaultScannerReadingItsSettingsF
 	assert.EqualValues(t, 8080, testutil.Field(t, service, "spec", "ports", "0", "port"))
 	assert.Equal(t, testutil.Field(t, scanner, "spec", "selector", "matchLabels"), testutil.Field(t, service, "spec", "selector"))
 	for _, name := range []string{"SCANNER_REDIS_URL", "SCANNER_STORE_REDIS_URL", "SCANNER_JOB_QUEUE_REDIS_URL"} {
-		assert.Equal(t, "redis://harbor-redis:6379/5?idle_timeout_seconds=30", env[name], name)
+		assert.Equal(t, "redis+sentinel://:@"+harborSentinels+"/harbor/5?idle_timeout_seconds=30", env[name], name)
 	}
 	assert.Empty(t, env["SCANNER_TRIVY_GITHUB_TOKEN"], "the scanner downloads its databases with no GitHub token")
 }
@@ -251,7 +304,7 @@ func rendered(t *testing.T, docs []map[string]any, kind, name string) bool {
 	return slices.ContainsFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "name") == name })
 }
 
-// With a bucket bound, Harbor's render matches the golden file byte for byte.
+// With a bucket bound, Harbor's render is the golden file and then its Redis as rendered, byte for byte.
 func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing.T) {
 	in := harborInputs()
 	in.Pushers = harborPushers
@@ -260,7 +313,11 @@ func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing
 
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests Harbor renders")
-	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", manifests[0].Bytes)
+	redis, err := os.ReadFile("harbor/redis.yaml")
+	require.NoError(t, err)
+	chart, ends := strings.CutSuffix(string(manifests[0].Bytes), "\n---\n"+string(redis))
+	require.True(t, ends, "Harbor's manifests end with those of its Redis as rendered")
+	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", []byte(chart))
 }
 
 // With no bucket bound, Harbor keeps its layers on one local-path volume claim, so one registry copy holds the claim

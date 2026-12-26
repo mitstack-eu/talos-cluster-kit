@@ -35,14 +35,7 @@ func parseSlowPush(value string) (time.Duration, error) {
 // checkSlowPush sends the run's Harbor one slow layer over its public name, once Traefik runs what the cluster
 // repository holds, since a kit that reads the cluster present may do so before an upgraded Traefik rolled out.
 func checkSlowPush(ctx context.Context, in inputs, a *access, host string) error {
-	repo := "/repos/" + url.PathEscape(in.githubOwner) + "/" + url.PathEscape(string(in.label)+"-cluster")
-	err := awaitTraefik(ctx, a, func(ctx context.Context) (string, error) {
-		var head struct {
-			SHA string `json:"sha"`
-		}
-		_, err := newGitHub(in).call(ctx, http.MethodGet, repo+"/commits/HEAD", &head)
-		return head.SHA, err
-	})
+	err := awaitTraefik(ctx, a, func(ctx context.Context) (string, error) { return repositoryHead(ctx, in) })
 	if err != nil {
 		return err
 	}
@@ -54,33 +47,32 @@ func checkSlowPush(ctx context.Context, in inputs, a *access, host string) error
 	return err
 }
 
-// awaitTraefik reads the head again on each event, since the cluster's own Jobs commit to the repository too.
 func awaitTraefik(ctx context.Context, a *access, head func(context.Context) (string, error)) error {
-	return a.watch(ctx, "/apis/argoproj.io/v1alpha1/namespaces/argocd/applications", "Application "+traefikApplication, traefikApplication,
-		checkJobWait, func(object json.RawMessage) (bool, error) {
-			var app struct {
-				Status struct {
-					Sync struct {
-						Status   string `json:"status"`
-						Revision string `json:"revision"`
-					} `json:"sync"`
-					Health struct {
-						Status string `json:"status"`
-					} `json:"health"`
-				} `json:"status"`
-			}
-			if err := json.Unmarshal(object, &app); err != nil {
-				return false, err
-			}
-			if app.Status.Sync.Status != "Synced" || app.Status.Health.Status != "Healthy" {
-				return false, nil
-			}
-			want, err := head(ctx)
-			if err != nil {
-				return false, fmt.Errorf("reading the head of the cluster repository: %w", err)
-			}
-			return app.Status.Sync.Revision == want, nil
-		})
+	return awaitApplication(ctx, a, traefikApplication, head)
+}
+
+func repositoryHead(ctx context.Context, in inputs) (string, error) {
+	var head struct {
+		SHA string `json:"sha"`
+	}
+	repo := "/repos/" + url.PathEscape(in.githubOwner) + "/" + url.PathEscape(string(in.label)+"-cluster")
+	_, err := newGitHub(in).call(ctx, http.MethodGet, repo+"/commits/HEAD", &head)
+	return head.SHA, err
+}
+
+// awaitApplication reads the head again on each event, since the cluster's own Jobs commit to the repository too.
+func awaitApplication(ctx context.Context, a *access, name string, head func(context.Context) (string, error)) error {
+	return a.watch(ctx, applicationsPath, "Application "+name, name, checkJobWait, func(object json.RawMessage) (bool, error) {
+		var app struct{ Status applicationStatus }
+		if err := json.Unmarshal(object, &app); err != nil || !app.Status.wellAndSynced() {
+			return false, err
+		}
+		want, err := head(ctx)
+		if err != nil {
+			return false, fmt.Errorf("reading the head of the cluster repository: %w", err)
+		}
+		return app.Status.Sync.Revision == want, nil
+	})
 }
 
 // pushSlowly uploads one layer of random bytes to the registry at origin over at least lasting, reads it back by its
@@ -92,7 +84,7 @@ func pushSlowly(ctx context.Context, a *access, origin string, client *http.Clie
 	if err != nil {
 		return nil, err
 	}
-	r := registryClient{http: client, origin: origin, repository: project + "/slow-push", password: password}
+	r := registryClient{http: client, origin: origin, repository: project + "/slow-push", actions: "push,pull", user: "admin", password: password}
 	layer := make([]byte, slowPushBytes)
 	if _, err := rand.Read(layer); err != nil {
 		return nil, err
@@ -172,6 +164,30 @@ func readCheckLogin(ctx context.Context, a *access) (project, password string, e
 	return project, string(secret.Data[key]), nil
 }
 
+// readPullLogin is the login the cluster's own nodes pull from host with.
+func readPullLogin(ctx context.Context, a *access, host string) (user, password string, err error) {
+	var secret struct {
+		Data map[string][]byte `json:"data"`
+	}
+	if err := a.get(ctx, "/api/v1/namespaces/"+components.HarborNamespace+"/secrets/"+components.HarborPullSecret, &secret); err != nil {
+		return "", "", err
+	}
+	var config struct {
+		Auths map[string]struct {
+			Auth []byte `json:"auth"`
+		} `json:"auths"`
+	}
+	// The parser's own error could quote the login.
+	if json.Unmarshal(secret.Data[".dockerconfigjson"], &config) != nil {
+		return "", "", errors.New("its Secret holds no login a container runtime reads")
+	}
+	user, password, held := strings.Cut(string(config.Auths[host].Auth), ":")
+	if !held {
+		return "", "", errors.New("its Secret holds no login for " + host)
+	}
+	return user, password, nil
+}
+
 // uploadAnswer is what came back of an upload; proto and status are empty when its connection broke with no answer.
 type uploadAnswer struct {
 	proto, status, next string
@@ -189,10 +205,36 @@ func (u uploadAnswer) lines() []string {
 	return []string{"the upload used " + u.proto, ended, "the upload was answered " + u.status}
 }
 
-// registryClient pushes as Harbor's admin, whose password and tokens reach no message it returns.
+// registryClient calls a registry under one login, whose password and tokens reach no message it returns.
 type registryClient struct {
-	http                         *http.Client
-	origin, repository, password string
+	http                                        *http.Client
+	origin, repository, actions, user, password string
+}
+
+// pull reads the manifest under tag, with a token of its own as each image pull has.
+func (r registryClient) pull(ctx context.Context, tag string) error {
+	token, err := r.token(ctx)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.origin+"/v2/"+r.repository+"/manifests/"+tag, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "application/vnd.oci.image.manifest.v1+json")
+	resp, err := r.do(req)
+	if err != nil {
+		return fmt.Errorf("reading the image's manifest: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("reading the image's manifest was answered %s", resp.Status)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		return fmt.Errorf("reading the image's manifest: %w", unaddressed(err))
+	}
+	return nil
 }
 
 // upload opens an upload and sends layer into it over at least lasting.
@@ -283,12 +325,12 @@ func (r registryClient) send(ctx context.Context, token, method, path string, bo
 }
 
 func (r registryClient) token(ctx context.Context) (string, error) {
-	query := url.Values{"service": {"harbor-registry"}, "scope": {"repository:" + r.repository + ":push,pull"}}
+	query := url.Values{"service": {"harbor-registry"}, "scope": {"repository:" + r.repository + ":" + r.actions}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, r.origin+"/service/token?"+query.Encode(), nil)
 	if err != nil {
 		return "", err
 	}
-	req.SetBasicAuth("admin", r.password)
+	req.SetBasicAuth(r.user, r.password)
 	resp, err := r.do(req)
 	if err != nil {
 		return "", fmt.Errorf("asking the registry for a token: %w", err)

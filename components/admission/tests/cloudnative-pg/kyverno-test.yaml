@@ -4,6 +4,7 @@ metadata:
   name: cloudnative-pg
 policies:
 - ../../policies/mitstack-disallow-host-path.yaml
+- ../../policies/mitstack-disallow-privileged-pods.yaml
 - ../../policies/mitstack-require-image-digest.yaml
 - ../../policies/mitstack-require-resource-limits.yaml
 - ../../policies/mitstack-restrict-image-registries.yaml
@@ -15,11 +16,31 @@ resources:
 - unpinned.yaml
 - archiving.yaml
 - recovery.yaml
+- initdb.yaml
+- join.yaml
 - sidecar-without-limits.yaml
 - sidecar-other-release.yaml
 - plugin.yaml
 variables: values.yaml
 results:
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Pod
+  resources:
+  - cloudnative-pg-instance
+  - cloudnative-pg-pooler
+  - cloudnative-pg-instance-archiving
+  - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
+  result: pass
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Pod
+  resources:
+  - cloudnative-pg-operator
+  - cloudnative-pg-barman-cloud-plugin
+  result: skip
 - isValidatingPolicy: true
   policy: mitstack-disallow-host-path
   kind: Pod
@@ -30,6 +51,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   - cloudnative-pg-instance-sidecar-other-release
   result: pass
@@ -43,6 +66,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-other-release
   result: pass
 - isValidatingPolicy: true
@@ -59,6 +84,8 @@ results:
   - cloudnative-pg-pooler
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   result: pass
 - isValidatingPolicy: true
@@ -99,6 +126,8 @@ results:
   - cloudnative-pg-instance-unpinned
   - cloudnative-pg-instance-archiving
   - cloudnative-pg-recovery
+  - cloudnative-pg-initdb
+  - cloudnative-pg-join
   - cloudnative-pg-instance-sidecar-without-limits
   - cloudnative-pg-instance-sidecar-other-release
   result: pass

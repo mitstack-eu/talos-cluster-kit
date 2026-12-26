@@ -7,12 +7,20 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
+
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
-const toolsPackage = "talos-cluster-kit-tools"
+// toolsRepository is where the kit's CI pushes the tools image, which need not be the organisation that holds the
+// cluster's repository.
+var toolsRepository, _, _ = strings.Cut(tools.Image, ":")
+
+var toolsOwner, toolsPackage = path.Base(path.Dir(toolsRepository)), path.Base(toolsRepository)
 
 var imageLine = regexp.MustCompile(`(?m)^const Image = ".*"$`)
 
@@ -72,17 +80,37 @@ func buildInCommit(ctx context.Context, in inputs) error {
 	if err := copyCommand(filepath.Join(root, "cmd", "scratch-cluster"), command); err != nil {
 		return err
 	}
+	if err := keepUpdateCheck(root, in); err != nil {
+		return err
+	}
 	say("building the cluster from %s with the tools image %s", in.commit, in.toolsImage)
-	// go run puts its own toolchain's bin first on PATH, so "go" is the go that runs this command.
-	cmd := exec.CommandContext(ctx, "go", commitRunArgs(in)...)
-	cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
-	cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
-	return cmd.Run()
+	// go run puts its own toolchain's bin first on PATH, so "go" is the go that runs this command. The run is a program
+	// of its own, since `go run` passes no stop on to the program it starts.
+	program := filepath.Join(command, "scratch-cluster")
+	for _, cmd := range []*exec.Cmd{
+		exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", program, "."),
+		stoppable(ctx, program, commitRunArgs(in)...),
+	} {
+		cmd.Dir, cmd.Stdout, cmd.Stderr = command, os.Stdout, os.Stderr
+		cmd.Env = append(os.Environ(), "GOFLAGS=-mod=mod")
+		if err := cmd.Run(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// commitRunArgs are the go arguments of the run inside the named commit's tree.
+// stoppable is a command that is asked to end once ctx does, and waited for, since it may first have to switch on again
+// what it switched off.
+func stoppable(ctx context.Context, program string, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, program, args...)
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	return cmd
+}
+
+// commitRunArgs are the arguments of the run inside the named commit's tree.
 func commitRunArgs(in inputs) []string {
-	args := []string{"run", ".", "-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
+	args := []string{"-label", string(in.label), "-commit", in.commit, "-tools-image", in.toolsImage, "-in-commit-tree"}
 	switch {
 	case in.harborOnDisk:
 		args = append(args, "-harbor-on-disk")
@@ -95,11 +123,17 @@ func commitRunArgs(in inputs) []string {
 	if in.autoscaler {
 		args = append(args, "-autoscaler")
 	}
+	if in.routeKeeper {
+		args = append(args, "-route-keeper")
+	}
 	if in.everyLocation {
 		args = append(args, "-every-location")
 	}
 	if in.telemetry {
 		args = append(args, "-telemetry")
+	}
+	if in.podSecurityRules {
+		args = append(args, "-pod-security-rules")
 	}
 	if len(in.gatewayEgressPorts) > 0 {
 		args = append(args, "-gateway-egress-ports", joinPorts(in.gatewayEgressPorts))
@@ -113,6 +147,10 @@ func commitRunArgs(in inputs) []string {
 	if in.attack {
 		args = append(args, "-attack")
 	}
+	if in.replace != "" {
+		args = append(args, "-replace", in.replace)
+	}
+	args = append(args, outageRunArgs(in)...)
 	return args
 }
 
@@ -138,15 +176,14 @@ func checkoutCommit(ctx context.Context, root string, in inputs) (string, error)
 	return tree, err
 }
 
-// checkToolsImage refuses any image but the run's own tag for the commit in the owner's package, named by its digest,
+// checkToolsImage refuses any image but the run's own tag for the commit in the kit's package, named by its digest,
 // since the run's teardown deletes only that tag there.
 func (in inputs) checkToolsImage() error {
-	want := "ghcr.io/" + strings.ToLower(in.githubOwner) + "/" + toolsPackage + ":" + in.label.toolsTag(in.commit)
+	want := toolsRepository + ":" + in.label.toolsTag(in.commit)
 	tagged, digest, found := strings.Cut(in.toolsImage, "@")
 	if !found || tagged != want || !digestPattern.MatchString(digest) {
 		return refuse("-tools-image %s is not %s@sha256:<digest>, the image the kit's CI pushes for the commit %s under the "+
-			"run's label in the package of the organisation %s names, where the run's teardown deletes it",
-			in.toolsImage, want, in.commit, keyGitHubOwner)
+			"run's label in the kit's own package, where the run's teardown deletes it", in.toolsImage, want, in.commit)
 	}
 	return nil
 }
@@ -193,8 +230,13 @@ func copyCommand(from, to string) error {
 }
 
 func output(ctx context.Context, dir, name string, args ...string) (string, error) {
+	return outputWith(ctx, dir, nil, name, args...)
+}
+
+// outputWith adds env to the run's own environment, and no failure repeats it.
+func outputWith(ctx context.Context, dir string, env []string, name string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.Dir = dir
+	cmd.Dir, cmd.Env = dir, append(os.Environ(), env...)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()

@@ -1,0 +1,114 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refused-privileged-container
+  namespace: mitstack-admission-probe
+spec:
+  selector:
+    matchLabels:
+      mitstack.dev/app: probe
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        securityContext:
+          privileged: true
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refused-privileged-init-container
+  namespace: mitstack-admission-probe
+spec:
+  selector:
+    matchLabels:
+      mitstack.dev/app: probe
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      initContainers:
+      - name: init
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        securityContext:
+          privileged: true
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: refused-host-network
+  namespace: mitstack-admission-probe
+spec:
+  selector:
+    matchLabels:
+      mitstack.dev/app: probe
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      hostNetwork: true
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: refused-host-processes
+  namespace: mitstack-admission-probe
+spec:
+  schedule: 0 3 * * *
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            mitstack.dev/app: probe
+        spec:
+          hostPID: true
+          restartPolicy: Never
+          containers:
+          - name: app
+            image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: refused-added-capability
+  namespace: mitstack-admission-probe
+spec:
+  template:
+    metadata:
+      labels:
+        mitstack.dev/app: probe
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: app
+        image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        securityContext:
+          capabilities:
+            drop: [ALL]
+            add: [NET_BIND_SERVICE, SYS_ADMIN]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: refused-host-shared-memory
+  namespace: mitstack-admission-probe
+  labels:
+    mitstack.dev/app: probe
+spec:
+  hostIPC: true
+  containers:
+  - name: app
+    image: ghcr.io/mitstack-eu/probe@sha256:0000000000000000000000000000000000000000000000000000000000000000

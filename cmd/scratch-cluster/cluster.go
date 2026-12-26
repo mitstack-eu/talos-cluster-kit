@@ -32,6 +32,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
+	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
 	"go.yaml.in/yaml/v4"
@@ -56,13 +57,19 @@ const (
 	// then one of the same 4 cores and 8 GB, so one type out of stock does not stop a run.
 	controlPlaneServerTypes = "cx33,cpx32"
 
-	adminCertificateLifetime = 8 * time.Hour
-	firstAsk                 = 15 * time.Second
-	longestAsk               = 2 * time.Minute
-	ensureDeadline           = 90 * time.Minute
+	firstAsk       = 15 * time.Second
+	longestAsk     = 2 * time.Minute
+	ensureDeadline = 90 * time.Minute
 	// redrivesAtOnce bounds the asks in a row with no wait that read the cluster the same, so a kit that reads the same
 	// step ready each time cannot spend the rate limit in a tight loop.
 	redrivesAtOnce = 3
+)
+
+var (
+	// longEnsureDeadline leaves room for the kit's own bound on replacing the three gateways one after another.
+	longEnsureDeadline = controlplane.GatewayUpgradeBound + ensureDeadline
+	// A check opens its access before the wait and still reads through it after.
+	adminCertificateLifetime = longEnsureDeadline + 4*time.Hour
 )
 
 // scratchConfig is a Cloud-only operator under the scratch block id whose cluster calls the run's stand-in in place of
@@ -182,6 +189,9 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 		OwnSecrets: own,
 		Bindings:   telemetryBinding(in),
 	}
+	if in.routeKeeper {
+		d.Params[robotcluster.ParamRouteKeeper] = "true"
+	}
 	if !in.harbor || !ingress.address.IsValid() {
 		return d
 	}
@@ -193,9 +203,23 @@ func scratchRequest(in inputs, recipient []byte, own map[string]string, ingress 
 	return d
 }
 
-// buildCluster stops waiting for the cluster after ensureDeadline and still runs the checks, so a stuck build shows
+// buildDeadline is how long a run waits for the cluster to read present, given what the kit read before its first call.
+func buildDeadline(in inputs, read contract.State) time.Duration {
+	if in.everyLocation || askOperation(true, read) == robotcluster.OperationUpgrade {
+		return longEnsureDeadline
+	}
+	return ensureDeadline
+}
+
+// neverPresent is the failure of a run that waited limit for the cluster to stand at commit.
+func neverPresent(limit time.Duration, commit string) error {
+	return fmt.Errorf("the kit never read the cluster present within %s, so each check reads what still runs, which may be the "+
+		"release before %s, and a pass proves nothing about %s", limit, commit, commit)
+}
+
+// buildCluster stops waiting for the cluster after buildDeadline and still runs the checks, so a stuck build shows
 // which component held it, then fails.
-func buildCluster(ctx context.Context, in inputs) error {
+func buildCluster(ctx context.Context, in inputs) (result error) {
 	dir := stateDir(in.label)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -216,6 +240,11 @@ func buildCluster(ctx context.Context, in inputs) error {
 	ctx = scratchContext(ctx, in)
 	cluster := robotcluster.New(scratchConfig(in, in.toolsImage))
 	hc := hetzner(in)
+	outage := newZoneOutage(in, hc, dir)
+	defer func() { result = outage.end(ctx, result) }()
+	if err := outage.resume(ctx); err != nil {
+		return err
+	}
 	ingress, err := harborIngress(ctx, hc, in)
 	if err != nil {
 		return err
@@ -226,14 +255,26 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	var upgrade engineUpgrade
 	if in.harbor && askOperation(true, before.State) == robotcluster.OperationUpgrade {
-		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
+		upgrade = beforeEngineUpgrade(ctx, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) },
+			manifestsOf(in))
 	}
-	deadline := time.Now().Add(ensureDeadline)
+	// The commit counts as begun and the reads start only once OpenBao is ready, so neither covers the time before the
+	// Update.
+	if err := beginUpdate(ctx, dir, in.commit, outage); err != nil {
+		return err
+	}
+	limit := buildDeadline(in, before.State)
+	deadline := time.Now().Add(limit)
 	var unfinished error
 	unanswered, atOnce, reading, first, harborNamed := 0, 0, "", true, ""
 	readout := newCertificateReadout(say, func(ctx context.Context) (*access, error) { return openAccess(ctx, in) })
 	defer readout.close()
+	following, stopFollowing := context.WithCancel(ctx)
+	defer stopFollowing()
+	news := followReports(following, in, say)
 	for {
+		// The ask about to start reads any report received before it.
+		forgetReport(news)
 		if ingress, err = harborIngress(ctx, hc, in); err != nil {
 			return err
 		}
@@ -242,8 +283,12 @@ func buildCluster(ctx context.Context, in inputs) error {
 			say("Harbor serves at %s, which sslip.io resolves to the ingress load balancer's address", host)
 			harborNamed = host
 		}
-		op := askOperation(first, before.State)
-		if op == robotcluster.OperationUpgrade {
+		if d.Replace, err = outage.replace(ctx); err != nil {
+			return err
+		}
+		// Only an upgrade's call carries the worker a run replaces.
+		op := askOperation(first || len(d.Replace) > 0, before.State)
+		if first && op == robotcluster.OperationUpgrade {
 			say("the kit reads the cluster %s already, so the first call is an upgrade, which replaces any gateway built from an earlier tools image",
 				before.State)
 		}
@@ -267,6 +312,9 @@ func buildCluster(ctx context.Context, in inputs) error {
 			}
 			if obs.State == contract.Present {
 				say("the cluster stands: %s", obs.StatusDetail)
+				if err := standsAt(dir, in.commit); err != nil {
+					return err
+				}
 				break
 			}
 			say("the cluster reads %s: %s", obs.State, obs.StatusDetail)
@@ -284,11 +332,11 @@ func buildCluster(ctx context.Context, in inputs) error {
 			atOnce, reading = 0, ""
 		}
 		if time.Now().After(deadline) {
-			say("the cluster did not read present within %s; the checks run on what stands", ensureDeadline)
-			unfinished = fmt.Errorf("the kit never read the cluster present within %s", ensureDeadline)
+			unfinished = neverPresent(limit, in.commit)
+			say("%v", unfinished)
 			break
 		}
-		if err := askAgain(ctx, askDelay(err, redrive, unanswered, atOnce)); err != nil {
+		if err := askAgainOnReport(ctx, askDelay(err, redrive, unanswered, atOnce), news, say); err != nil {
 			return err
 		}
 		if redrive {
@@ -297,11 +345,15 @@ func buildCluster(ctx context.Context, in inputs) error {
 			unanswered++
 		}
 	}
+	stopFollowing()
+	outage.updated(ctx)
 	access, err := openAccess(ctx, in)
 	if err != nil {
 		return errors.Join(unfinished, err)
 	}
 	defer access.close()
+	stood := unfinished == nil
+	outage.replaced(ctx, access, stood)
 	unfinished = errors.Join(unfinished, refuseMentions(ctx, access))
 	if in.harbor {
 		unfinished = errors.Join(unfinished, checkHarbor(ctx, in, access, upgrade))
@@ -313,7 +365,37 @@ func buildCluster(ctx context.Context, in inputs) error {
 	}
 	unfinished = errors.Join(unfinished, checkGatewayEgress(ctx, in, access))
 	unfinished = errors.Join(unfinished, checkTelemetry(ctx, in, access))
-	return errors.Join(unfinished, checkEgressGuard(ctx, in, access))
+	unfinished = errors.Join(unfinished, checkEgressGuard(ctx, in, access))
+	unfinished = errors.Join(unfinished, checkPodSecurityRules(ctx, in, access))
+	outage.check(ctx, access, stood, kitCalls{
+		observe: func(ctx context.Context) (contract.Observation, error) {
+			return cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+		},
+		repair: func(ctx context.Context) error {
+			kept, err := cluster.EnsureOwning(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
+			if len(kept) > 0 {
+				own = kept
+				return errors.Join(err, writeJSON(ownFile, own))
+			}
+			return err
+		},
+		reported: func(ctx context.Context) (time.Time, error) { return newestReport(ctx, in) },
+	})
+	return unfinished
+}
+
+// newestReport is when the platform's stand-in received the cluster's newest node report, and the zero time while it
+// holds none.
+func newestReport(ctx context.Context, in inputs) (time.Time, error) {
+	reports, err := robotcluster.PlatformReports{}.NodeReports(ctx, contract.Desired{}, in.label.subscription())
+	if err != nil {
+		return time.Time{}, err
+	}
+	newest := operator.NewestReport(reports, time.Time{})
+	if newest == nil {
+		return time.Time{}, nil
+	}
+	return newest.ReceivedAt, nil
 }
 
 // harborIngress is the ingress load balancer a run with Harbor names Harbor by, read before each call since the kit
@@ -352,14 +434,7 @@ func askDelay(err error, redrive bool, unanswered, atOnce int) time.Duration {
 
 // askAgain waits wait, or until ctx ends.
 func askAgain(ctx context.Context, wait time.Duration) error {
-	timer := time.NewTimer(wait)
-	defer timer.Stop()
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case <-timer.C:
-		return nil
-	}
+	return askAgainOnReport(ctx, wait, nil, nil)
 }
 
 // keptSecrets mints the cluster's keys once and keeps them, so the run can sign its own admin kubeconfig.

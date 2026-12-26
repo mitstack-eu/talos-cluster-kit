@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -285,8 +286,13 @@ func oneMemberReport(healthy bool, at time.Time) report.Read {
 const zone = "fsn1"
 
 func rollout(read report.Read) noderollout.Rollout {
-	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Nodes: 3, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard}
+	return noderollout.Rollout{ToolsImage: testutil.ToolsImage, Zone: zone, Nodes: 3, Report: read, StepStart: rolloutBegan, Guard: redundanttest.Guard,
+		APINodes: []netip.Addr{netip.MustParseAddr("10.0.0.97"), netip.MustParseAddr("10.0.0.98")}}
 }
+
+// apiNodesOf are the flags the script renders a node of threeNodes with: where its control-plane nodes answer, then
+// where the plane builds their successors.
+const apiNodesOf = " --api-nodes 10.0.0.4,10.0.0.5,10.0.0.97,10.0.0.98"
 
 func renderJob(t *testing.T) ([]map[string]any, map[string]any) {
 	t.Helper()
@@ -324,7 +330,7 @@ func newCluster(t *testing.T, nodes string, atRelease ...string) cluster {
 	}
 	mounted := filepath.Join(t.TempDir(), "config")
 	require.NoError(t, os.WriteFile(mounted, []byte(mountedTalosconfig), 0o400))
-	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5", "TALOSCONFIG=" + mounted}
+	c.env = []string{"FAKE_NODES=" + nodes, "FAKE_STATE=" + c.state, "NODE_WAIT_SECONDS=5", "DRAIN_WAIT_SECONDS=7", "TALOSCONFIG=" + mounted}
 	return c
 }
 
@@ -360,14 +366,14 @@ func (c cluster) run(t *testing.T, extra ...string) (string, error) {
 }
 
 // runZone runs the script of the rollout of zone with the environment its Job gives it, but the shorter
-// NODE_WAIT_SECONDS of the cluster's.
+// NODE_WAIT_SECONDS and DRAIN_WAIT_SECONDS of the cluster's.
 func (c cluster) runZone(t *testing.T, zone string, extra ...string) (string, error) {
 	t.Helper()
 	_, container := renderZone(t, zone, c.isolatesJobs)
 	jobEnv := testutil.ContainerEnv(t, container)
 	var given []string
-	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS",
-		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE"} {
+	for _, name := range []string{"RELEASE", "ZONE", "TALOS_VERSION", "KUBERNETES_VERSION", "INSTALLERS", "NODE_WAIT_SECONDS", "DRAIN_WAIT_SECONDS", "UPGRADE_WAIT_SECONDS",
+		"VERIFY_KUBELETS", "ISOLATE_JOBS", "HOLD_TAINT", "PROBE_IMAGE", "PROBE_NAMESPACE", "API_NODES"} {
 		require.Contains(t, jobEnv, name, "the Job's environment")
 		given = append(given, name+"="+jobEnv[name])
 	}
@@ -562,9 +568,9 @@ func TestJob_GivesEachNodeTheReleasesConfigurationOneAtATimeTheControlPlaneFirst
 			"kubectl wait --for=condition=Ready --timeout=5s node/" + name}
 	}
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
-		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
-		"talosctl -n 10.0.0.5 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
-		"talosctl -n 10.0.1.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
+		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
+		"talosctl -n 10.0.0.5 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
+		"talosctl -n 10.0.1.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
 	}, change("10.0.0.4", "poc-cp1"), change("10.0.0.5", "poc-cp2"), change("10.0.1.4", "poc-worker1")),
 		c.calls(t), "every node's configuration is rendered before the first one changes, then each changes once Talos's watch reads etcd healthy again and only after the one before it runs the release")
 	left, err := os.ReadDir(tmp)
@@ -585,7 +591,7 @@ func TestJob_ChangesNoNodeWhenItCannotTellWhetherToHaveTheAPIServerVerifyKubelet
 
 func TestJob_HasEachAPIServerVerifyKubeletsOnceToldWaitingForItsPodToRunVerifyingAndTakingThatAwayOnlyFromANodeItGivesTheReleaseAnyway(t *testing.T) {
 	everyNode, control := []string{"poc-cp1", "poc-cp2", "poc-worker1"}, []string{"poc-cp1", "poc-cp2"}
-	render := func(flags string) string { return "machine-config --release " + release + flags }
+	render := func(flags string) string { return "machine-config --release " + release + flags + apiNodesOf }
 	watch := func(name string) string {
 		return `kubectl --kubeconfig <admin> get pods -n kube-system --field-selector=metadata.name=kube-apiserver-` + name + ` --watch -o jsonpath={.spec.containers[?(@.name=="kube-apiserver")].command} {.status.conditions[?(@.type=="Ready")].status}{"\n"}`
 	}
@@ -737,13 +743,17 @@ func TestJob_RendersNoRolloutFromAReportThatReadsNoOpenBaoMemberUnsealedOrNoAppl
 	}
 }
 
+// slowestStop is the longest a pod on a cluster may ask to end the work it holds, plus the pause before it is told to stop.
+const slowestStop = 360 + 10
+
 func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNodeOfEachAttemptAndFailsTheJobPastIt(t *testing.T) {
 	script, err := os.ReadFile("scripts/apply-machine-config.sh")
 	require.NoError(t, err)
 	bounded := func(wait string) int {
 		return len(regexp.MustCompile(`timeout "\$`+wait+`"|--timeout="\$\{`+wait+`\}s"|SECONDS \+ `+wait).FindAll(script, -1))
 	}
-	nodeCalls, upgradeCalls := bounded("node_wait"), bounded("upgrade_wait")
+	nodeCalls, drains, upgradeCalls := bounded("node_wait"), bounded("drain_wait"), bounded("upgrade_wait")
+	assert.Equal(t, 1, drains, "the script's calls bounded by DRAIN_WAIT_SECONDS, the one drain it makes of a node")
 	require.GreaterOrEqual(t, nodeCalls, 12, "the script's calls bounded by NODE_WAIT_SECONDS, at least the twelve it makes at a node")
 	require.GreaterOrEqual(t, upgradeCalls, 3, "the script's calls bounded by UPGRADE_WAIT_SECONDS, at least the three it makes at a node")
 	assert.NotRegexp(t, `(?m)^\s*machine-config `, string(script), "the script renders a configuration only under a timeout")
@@ -762,10 +772,11 @@ func TestJob_EndsByADeadlineThatOutlastsEveryBoundedCallTheScriptMakesAtEachNode
 			require.NoError(t, err)
 			job := testutil.Kind(testutil.Documents(t, rendered), "Job")[0]
 			env := testutil.ContainerEnv(t, testutil.Field(t, job, "spec", "template", "spec", "containers", "0").(map[string]any))
-			node, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+			node, drain, upgrade := seconds(env["NODE_WAIT_SECONDS"]), seconds(env["DRAIN_WAIT_SECONDS"]), seconds(env["UPGRADE_WAIT_SECONDS"])
+			assert.Greater(t, drain, slowestStop+60, "a drain of a node whose pod asks for a long time to stop, with time left to evict it")
 			attempts := seconds(testutil.Field(t, job, "spec", "backoffLimit")) + 1
 			// Kubernetes counts each pod's start and the delay before each retry against the deadline too.
-			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+upgradeCalls*upgrade)),
+			assert.Greater(t, seconds(testutil.Field(t, job, "spec", "activeDeadlineSeconds")), attempts*(node+nodes*(nodeCalls*node+drains*drain+upgradeCalls*upgrade)),
 				"the Job's deadline, past which Kubernetes fails it and the zone's rollout stops, outlasting every bounded call at each node so a call the script gains raises it")
 		})
 	}
@@ -970,7 +981,7 @@ func TestJob_RendersARolloutOfOneZoneThatRecordsWhatServesAsItStartsAndRunsAwayF
 	require.NoError(t, err)
 	assert.Equal(t, "mitstack-machine-config-0123456789ab-nbg1", testutil.Field(t, job, "metadata", "name"))
 	assert.Equal(t, "nbg1", testutil.ContainerEnv(t, container)["ZONE"])
-	assert.Equal(t, noderollout.Baseline{Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0", "openbao-1"},
+	assert.Equal(t, noderollout.Baseline{Zone: "nbg1", Healthy: []string{"component-argocd", "component-cilium"}, Unsealed: []string{"openbao-0", "openbao-1"},
 		Etcd: []string{"poc-cp1", "poc-cp2", "poc-cp3"}}, recorded, "what the gate after the zone reads again")
 	assert.Equal(t, []any{map[string]any{"weight": 100, "preference": map[string]any{"matchExpressions": []any{map[string]any{
 		"key": "topology.kubernetes.io/zone", "operator": "NotIn", "values": []any{"nbg1"}}}}}},
@@ -1048,6 +1059,16 @@ func TestJob_RendersNoRolloutOfAZoneThatIsNoLabelValue(t *testing.T) {
 	}
 }
 
+func TestJob_RendersNoRolloutToldOfNoAddressAControlPlaneNodeIsBuiltAt(t *testing.T) {
+	r := rollout(etcdReport())
+	r.APINodes = nil
+
+	rendered, err := noderollout.Job(r)
+
+	require.ErrorContains(t, err, "control-plane")
+	assert.Empty(t, rendered, "a rollout that would leave each worker the load balancer alone")
+}
+
 func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigurationIsApplied(t *testing.T) {
 	installers, err := tools.Installers()
 	require.NoError(t, err)
@@ -1061,7 +1082,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 	osWait := "kubectl wait --for=jsonpath={.status.nodeInfo.osImage}=Talos (" + talos + ") --timeout=900s node/"
 	drain := func(name string) string {
 		return "kubectl --kubeconfig <admin> drain " + name +
-			" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=mitstack.dev/rollout!=machine-config --timeout=5s"
+			" --ignore-daemonsets --delete-emptydir-data --force --pod-selector=mitstack.dev/rollout!=machine-config --timeout=7s"
 	}
 	mark := func(name string) string {
 		return "kubectl --kubeconfig <admin> annotate --overwrite node/" + name + " mitstack.dev/upgrading-talos=" + talos
@@ -1070,7 +1091,7 @@ func TestJob_UpgradesEachNodeOfItsZoneThroughItsPlatformsInstallerOnceItsConfigu
 		return []string{"kubectl --kubeconfig <admin> uncordon " + name, "kubectl --kubeconfig <admin> annotate node/" + name + " mitstack.dev/upgrading-talos-"}
 	}
 	assert.Equal(t, slices.Concat([]string{"kubectl get nodes -o json", "talosctl config endpoint 10.0.0.4 10.0.0.5",
-		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release,
+		"talosctl -n 10.0.0.4 get machineconfig v1alpha1 -o jsonpath={.spec}", "machine-config --release " + release + apiNodesOf,
 		"talosctl -n 10.0.0.4 get platformmetadata -o jsonpath={.spec.platform}",
 		"talosctl -n 10.0.0.4 get extensions -o jsonpath={.spec.metadata.name}",
 		"talosctl -n 10.0.1.4 get platformmetadata -o jsonpath={.spec.platform}",

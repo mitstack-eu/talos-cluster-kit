@@ -4,6 +4,7 @@ metadata:
   name: acme-http01-solver
 policies:
 - ../../policies/mitstack-disallow-host-path.yaml
+- ../../policies/mitstack-disallow-privileged-pods.yaml
 - ../../policies/mitstack-require-resource-limits.yaml
 - ../../policies/mitstack-restrict-image-registries.yaml
 resources:
@@ -12,6 +13,12 @@ resources:
 - control.yaml
 variables: values.yaml
 results:
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Pod
+  resources:
+  - acme-http01-solver-admitted
+  result: pass
 - isValidatingPolicy: true
   policy: mitstack-disallow-host-path
   kind: Pod

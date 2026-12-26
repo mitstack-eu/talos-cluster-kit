@@ -1,0 +1,10 @@
+# The Redis Harbor keeps its sessions, its job queue and its caches in. Harbor asks the Sentinels which server writes, so
+# it needs no proxy, and like the Redis of Harbor's own chart it takes no password.
+labels:
+  mitstack.dev/app: harbor-redis
+redis:
+  masterGroupName: harbor
+  disableCommands: []
+# Two of three Sentinels must agree on the server that writes, so a drain takes one instance at a time.
+podDisruptionBudget:
+  maxUnavailable: 1

@@ -1,13 +1,15 @@
 // Command machine-config prints the configuration a release of this kit gives a running node.
 //
-// Usage: machine-config --release <tools image digest> [--verify-kubelets] < running.yaml > next.yaml
+// Usage: machine-config --release <tools image digest> [--verify-kubelets] [--api-nodes <address>,...]
+// < running.yaml > next.yaml
 //
 // It reads the node's current machine configuration on stdin and writes the configuration the release renders for
 // that node on stdout, through nodeconfig.Rerender, which --verify-kubelets has a control-plane node's API server verify
-// each kubelet's serving certificate against the cluster's authority. It exits 3, printing nothing, when the release
-// changes a setting the node takes only at reboot or the node's kubelet runs another Kubernetes minor release than the
-// kit pins, so the caller leaves that node as it runs; 2 on a wrong argument; 1 on any other failure. It exists because
-// the cluster's keys live only on its nodes, so the rendering runs inside the cluster.
+// each kubelet's serving certificate against the cluster's authority, and --api-nodes names the control-plane nodes, at
+// which a worker reaches the API beside the load balancer and which each one's certificate names. It exits 3, printing
+// nothing, when the release changes a setting the node takes only at reboot or the node's kubelet runs another Kubernetes
+// minor release than the kit pins, so the caller leaves that node as it runs; 2 on a wrong argument; 1 on any other
+// failure. It exists because the cluster's keys live only on its nodes, so the rendering runs inside the cluster.
 package main
 
 import (
@@ -15,7 +17,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net/netip"
 	"os"
+	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 )
@@ -35,6 +39,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	release := flags.String("release", "", "the digest of the tools image whose release renders the configuration")
 	verifyKubelets := flags.Bool("verify-kubelets", false, "have a control-plane node's API server verify each kubelet's serving certificate")
+	var apiNodes []netip.Addr
+	flags.Func("api-nodes", "the addresses of the control-plane nodes, comma-separated, which a worker reaches the API at beside the load balancer", func(list string) error {
+		var err error
+		apiNodes, err = addresses(list)
+		return err
+	})
 	if err := flags.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -55,6 +65,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *verifyKubelets {
 		opts = append(opts, nodeconfig.VerifyingKubelets())
 	}
+	if len(apiNodes) > 0 {
+		opts = append(opts, nodeconfig.ReachingAPIAt(apiNodes))
+	}
 	next, err := nodeconfig.Rerender(running, *release, opts...)
 	switch {
 	case errors.Is(err, nodeconfig.ErrRebootOnly), errors.Is(err, nodeconfig.ErrKubernetesMinorJump):
@@ -69,4 +82,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return exitFailed
 	}
 	return 0
+}
+
+func addresses(list string) ([]netip.Addr, error) {
+	var addrs []netip.Addr
+	for part := range strings.SplitSeq(list, ",") {
+		addr, err := netip.ParseAddr(part)
+		if err != nil {
+			return nil, err
+		}
+		addrs = append(addrs, addr)
+	}
+	return addrs, nil
 }

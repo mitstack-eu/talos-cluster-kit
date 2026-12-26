@@ -452,7 +452,7 @@ func (st State) clone() State {
 
 // readKey keeps a read that holds the whole project apart from one of the same subscription that holds only its own.
 func (p Plane) readKey() string {
-	if p.Autoscaler != nil {
+	if p.holdsProjectToken() {
 		return p.Selector() + "|project"
 	}
 	return p.Selector()

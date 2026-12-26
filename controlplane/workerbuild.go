@@ -79,7 +79,7 @@ func (b WorkerBuild) userData(cluster nodeconfig.Cluster) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return imagerUserData("worker builder", b.Imager, config, cluster.GatewayCA, nil, b.Extensions...)
+	return imagerUserData("worker builder", b.Imager, config, nil, b.Extensions...)
 }
 
 // WorkerBuild is the build of the plane's Cloud workers.

@@ -7,7 +7,6 @@ import (
 	"context"
 	"crypto/x509"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -74,9 +73,7 @@ func (h *harness) gatewaysByLocation() map[string]controlplane.Server {
 func (h *harness) dropExpiryLabels() {
 	h.t.Helper()
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
-		labels := maps.Clone(gw.Labels)
-		delete(labels, controlplane.KeyGatewayCertExpires)
-		require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
+		h.label(gw, "", controlplane.KeyGatewayCertExpires)
 	}
 }
 
@@ -164,13 +161,7 @@ func TestPlane_RenewsOneLocationsGatewayAtATimeAndDeletesEachOnlyOnceTheGuardRea
 	for i, loc := range controlplane.Locations {
 		reason := fmt.Sprintf("deleted gateway %d in %s, whose certificate lapses at %s", old[loc].ID, loc, lapses[loc].UTC().Format(time.RFC3339))
 		assert.True(t, strings.HasPrefix(deleted[i], reason), "deletion %d is %q, want it to open with %q", i, deleted[i], reason)
-		since := stampsAfter(t, deleted[i], "judged by readings since ")
-		require.Len(t, since, 1, "the deletion %q names when its replacement began", deleted[i])
-		read := stampsAfter(t, deleted[i], " read serving at ")
-		require.Len(t, read, len(controlplane.Locations)-1, "the deletion %q names each other gateway's reading", deleted[i])
-		for _, at := range read {
-			assert.False(t, at.Before(since[0]), "the deletion %q rests on a reading at %s, before its replacement began at %s", deleted[i], at, since[0])
-		}
+		requireReadingsSinceItBegan(t, deleted[i])
 	}
 }
 
@@ -181,10 +172,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileASecondGatewayReadsNotServin
 	h.failing = []string{controlplane.GatewayAddresses["hel1"]}
 	from := len(h.events)
 
-	for range 45 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 45)
 	keptWhileDown := h.gatewayIDs()
 	held := slices.DeleteFunc(slices.Clone(h.events[from:]), func(e string) bool {
 		return !strings.HasPrefix(e, fmt.Sprintf("the renewal keeps gateway %d in fsn1 until the others serve: ", first.ID))
@@ -212,10 +200,7 @@ func TestPlane_AnUpgradePastTheRenewalPointReplacesEachGatewayOnceAndTheRenewalR
 
 	h.upgrade(func() {})
 	replacements := h.gatewayIDs()
-	for range 30 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 30)
 
 	deleted := h.deletedGateways(from)
 	require.Len(t, deleted, len(controlplane.Locations), "gateways deleted by the upgrade and the half hour after it")
@@ -253,10 +238,7 @@ func TestPlane_KeepsAGatewayPastItsRenewalPointWhileItCouldBuildNoReplacementAnd
 			tc.arrange(h)
 			gateways, writes, from := h.gatewayIDs(), h.cloud.Writes(), len(h.events)
 
-			for range 10 {
-				require.NoError(t, h.converge())
-				h.now = h.now.Add(time.Minute)
-			}
+			h.convergeEvery(time.Minute, 10)
 
 			assert.Equal(t, gateways, h.gatewayIDs(), "the gateways")
 			assert.Equal(t, writes, h.cloud.Writes(), "what the plane changed")
@@ -272,9 +254,7 @@ func TestPlane_NamesAnExpiryLabelThatNamesNoTimeAsAProblemAndJudgesThatGatewaysC
 	h := builtHarness(t, withReports)
 	first := h.gatewayIn(controlplane.GatewayLocation)
 	renewal := h.renewalPoint(first)
-	labels := maps.Clone(first.Labels)
-	labels[controlplane.KeyGatewayCertExpires] = "next-year"
-	require.NoError(t, h.cloud.SetServerLabels(context.Background(), first.ID, labels))
+	h.label(first, "next-year", controlplane.KeyGatewayCertExpires)
 
 	problems := h.plane.Problems(context.Background(), h.read())
 	h.now = renewal
@@ -303,9 +283,12 @@ func TestPlane_RenewsTheOtherLocationsGatewaysWhileOneLocationCanOrderNoSuccesso
 
 func TestPlane_LeavesAFailedGatewayPastItsRenewalPointToTheReplacementOfAFailedGatewayAndSettles(t *testing.T) {
 	h := builtHarness(t, withReports)
-	list := h.gatewayIn(controlplane.GatewayLocation).Labels[controlplane.KeyGatewayList]
-	h.reachRenewal()
+	failed := h.gatewayIn(controlplane.GatewayLocation)
+	list := failed.Labels[controlplane.KeyGatewayList]
 	h.failing = []string{controlplane.GatewayAddress, controlplane.GatewayAddresses["hel1"]}
+	h.now = h.renewalPoint(failed).Add(-2 * reportEvery)
+	require.NoError(t, h.converge(), "a reading before the renewal point")
+	h.reachRenewal()
 
 	require.NoError(t, h.converge())
 	settled := h.cloud.Writes()
@@ -319,9 +302,7 @@ func TestPlane_LeavesAFailedGatewayPastItsRenewalPointToTheReplacementOfAFailedG
 func TestPlane_RenewsFirstAGatewayPastItsRenewalPointThatDoesNotServeAndThePlaneLeftInPlace(t *testing.T) {
 	h := builtHarness(t, withReports)
 	left := h.gatewayIn("hel1")
-	labels := maps.Clone(left.Labels)
-	labels[controlplane.KeyGatewayReplaces] = "999"
-	require.NoError(t, h.cloud.SetServerLabels(context.Background(), left.ID, labels))
+	h.label(left, "999", controlplane.KeyGatewayReplaces)
 	h.reachRenewal()
 	h.failing = []string{controlplane.GatewayAddresses["hel1"]}
 	from := len(h.events)
@@ -375,9 +356,6 @@ func TestPlane_RenewsTheOnlyGatewayOfAPlaneInOneLocationNamingTheOutageWithACert
 	assert.NoError(t, err, "the successor's certificate under the cluster's gateway CA")
 	assert.NotEqual(t, serial, leaf.SerialNumber.Text(16), "the serial of the successor's certificate")
 	assert.False(t, leaf.NotBefore.Before(reached), "the successor's certificate is valid from %s, before the renewal point at %s", leaf.NotBefore, reached)
-	deleted := h.deletedGateways(from)
-	require.Len(t, deleted, 1, "gateways deleted")
-	assert.Contains(t, deleted[0], fmt.Sprintf("deleted gateway %d in fsn1, whose certificate lapses at %s, so", old.ID, lapses), "the deletion")
-	assert.Contains(t, deleted[0], outage, "the deletion names the outage and its bound")
+	assert.Contains(t, h.soleDeletion(from, old, "whose certificate lapses at "+lapses+", so"), outage, "the deletion names the outage and its bound")
 	assert.Len(t, h.installed, 1, "installs, each of which mints a gateway CA")
 }

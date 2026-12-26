@@ -14,7 +14,7 @@
   {
     "exitStatus": 1,
     "fixture": "apiVersion: v1\nkind: Pod\nmetadata:\n  name: pod-security-restricted\n",
-    "message": "Error from server (Forbidden): pods \"pod-security-restricted\" is forbidden: violates PodSecurity \"restricted:latest\": privileged\n",
+    "message": "Error from server (Forbidden): pods \"pod-security-restricted\" is forbidden: violates PodSecurity \"restricted:latest\": allowPrivilegeEscalation != false (container \"app\" must set securityContext.allowPrivilegeEscalation=false)\n",
     "rule": "pod-security-restricted"
   }
 ]

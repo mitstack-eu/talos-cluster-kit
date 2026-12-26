@@ -18,9 +18,10 @@ type AppliedJob = Applied
 
 const (
 	// JobCompleted and JobFailed are the health Argo CD reads of a Job that completed and of one that failed.
-	JobCompleted = "Healthy"
+	JobCompleted = healthy
 	JobFailed    = "Degraded"
 	jobKind      = "Job"
+	healthy      = "Healthy"
 )
 
 // AppliedJobs reads Argo CD's health of each Job application applied, and false when r lacks the application or any
@@ -33,6 +34,31 @@ func (r Read) AppliedJobs(application string) (map[string]AppliedJob, bool, erro
 // application or any object's health, failing on one whose name, health or message is not text, which no reading of a
 // failed Job may pass for one with no health.
 func (r Read) AppliedResources(application, kind string) (map[string]Applied, bool, error) {
+	resources, readable, err := r.resources(application, func(res map[string]any) bool { return res["kind"] == kind })
+	if err != nil || !readable {
+		return nil, false, err
+	}
+	applied := map[string]Applied{}
+	for _, res := range resources {
+		applied[res.Name] = res.Applied
+	}
+	return applied, true, nil
+}
+
+// Resource is an object an Application applied, as Argo CD keeps it.
+type Resource struct {
+	Kind, Namespace, Name string
+	Applied
+}
+
+// UnhealthyResources reads each object application applied that has a health other than Healthy, and false when r lacks
+// the application or any object's health; an object of a kind with no health is not one.
+func (r Read) UnhealthyResources(application string) ([]Resource, bool, error) {
+	return r.resources(application, func(res map[string]any) bool { return res["health"] != nil && res["health"] != healthy })
+}
+
+// resources reads each object application applied that wanted accepts, under the rules AppliedResources gives.
+func (r Read) resources(application string, wanted func(map[string]any) bool) ([]Resource, bool, error) {
 	var body struct {
 		ArgoCD struct {
 			Applications []struct {
@@ -48,15 +74,17 @@ func (r Read) AppliedResources(application, kind string) (map[string]Applied, bo
 		if app.Name != application || app.Resources == nil {
 			continue
 		}
-		applied := map[string]Applied{}
+		var applied []Resource
 		for _, res := range *app.Resources {
 			health, kept := res["health"]
 			if !kept {
 				return nil, false, nil
 			}
-			if res["kind"] != kind {
+			if !wanted(res) {
 				continue
 			}
+			kind, _ := res["kind"].(string)
+			namespace, _ := res["namespace"].(string)
 			name, nameIsText := res["name"].(string)
 			status, healthIsText := health.(string)
 			message, messageIsText := res["message"].(string)
@@ -64,7 +92,7 @@ func (r Read) AppliedResources(application, kind string) (map[string]Applied, bo
 				return nil, false, fmt.Errorf("the node report read at %s gives the %s %v the Application %s applied a name, health or message that is not text",
 					stamp(r.At), kind, res["name"], application)
 			}
-			applied[name] = Applied{Health: status, Message: message}
+			applied = append(applied, Resource{Kind: kind, Namespace: namespace, Name: name, Applied: Applied{Health: status, Message: message}})
 		}
 		return applied, true, nil
 	}

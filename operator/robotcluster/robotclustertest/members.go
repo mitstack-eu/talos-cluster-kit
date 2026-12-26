@@ -29,6 +29,8 @@ const drainJobPrefix = "mitstack-drain-"
 type members struct {
 	etcd, objects map[string]bool
 	zones         map[string]string
+	// holders is whose member and Node object stand under each node's name.
+	holders map[string]testutil.NodeHolder
 	// removals holds each etcd removal Job Argo CD holds, which runs once, as Argo CD creates it.
 	removals map[string]bool
 	// removedStanding holds each server that stood while a Job removed its member and Node object.
@@ -54,7 +56,7 @@ func DrainLimits(t *testing.T, content []byte) (int, time.Duration) {
 }
 
 // playMembers registers each running control-plane node's member and Node object, then runs each etcd removal Job
-// Argo CD newly holds, which removes its node's.
+// Argo CD newly holds, which removes its node's unless it spares a successor's.
 func (e *Env) playMembers(files map[string][]byte) {
 	if !e.TrackMembers {
 		return
@@ -62,10 +64,12 @@ func (e *Env) playMembers(files map[string][]byte) {
 	m := &e.members
 	if m.etcd == nil {
 		m.etcd, m.objects, m.zones, m.removals = map[string]bool{}, map[string]bool{}, map[string]string{}, map[string]bool{}
+		m.holders = map[string]testutil.NodeHolder{}
 	}
 	for _, node := range e.ByRole(controlplane.RoleNode) {
 		if node.Status == controlplane.ServerRunning {
 			m.etcd[node.Name], m.objects[node.Name], m.zones[node.Name] = true, true, node.Location
+			m.holders[node.Name] = testutil.NodeHolder{Server: node.ID, Heard: e.Now}
 		}
 	}
 	if files == nil {
@@ -82,6 +86,9 @@ func (e *Env) playMembers(files map[string][]byte) {
 			continue
 		}
 		hostname := strings.TrimPrefix(job, etcd.JobName(""))
+		if e.removalSpares(content, hostname) {
+			continue
+		}
 		delete(m.etcd, hostname)
 		delete(m.objects, hostname)
 		for _, node := range e.ByRole(controlplane.RoleNode) {
@@ -91,6 +98,44 @@ func (e *Env) playMembers(files map[string][]byte) {
 		}
 	}
 	m.removals = held
+}
+
+// removalSpares is whether the removal Job content holds leaves hostname's member and Node object alone, as its script
+// does when another member than the one it names holds the hostname, or a kubelet wrote after the report it names.
+func (e *Env) removalSpares(content []byte, hostname string) bool {
+	job := testutil.Kind(testutil.Documents(e.T, content), "Job")[0]
+	spec, _ := job["spec"].(map[string]any)
+	template, _ := spec["template"].(map[string]any)
+	pod, _ := template["spec"].(map[string]any)
+	return e.members.holders[hostname].SparedBy(containerEnv(pod, "containers"), e.members.etcd[hostname])
+}
+
+// CommitsOf is each write and take-out of a path kept selects, in commit order.
+func (e *Env) CommitsOf(kept func(string) bool) (out []string) {
+	for _, c := range e.GitHub.Commits(e.Repo()) {
+		for _, path := range c.Written {
+			if kept(path) {
+				out = append(out, "write "+path)
+			}
+		}
+		for _, path := range c.TakenOut {
+			if kept(path) {
+				out = append(out, "delete "+path)
+			}
+		}
+	}
+	return out
+}
+
+// NewestMembers reads the newest report through report.Read, as the kit's redundancy guard does.
+func (e *Env) NewestMembers() []report.Member {
+	e.T.Helper()
+	read := report.Read{Body: e.Reports[len(e.Reports)-1].Body}
+	etcdMembers, err := read.EtcdMembers()
+	require.NoError(e.T, err)
+	openBao, _, err := read.OpenBaoMembers()
+	require.NoError(e.T, err)
+	return append(etcdMembers, openBao...)
 }
 
 // trackedNodes is the control-plane nodes and etcd members a report of a cluster TrackMembers plays reads.
@@ -103,7 +148,7 @@ func (e *Env) trackedNodes(add func(name, zone string, ready bool)) (etcdMembers
 		add(name, e.members.zones[name], running[name])
 	}
 	for _, name := range slices.Sorted(maps.Keys(e.members.etcd)) {
-		etcdMembers = append(etcdMembers, map[string]any{"hostname": name, "healthy": running[name] && name != e.EtcdDown})
+		etcdMembers = append(etcdMembers, map[string]any{"id": e.members.holders[name].MemberID(), "hostname": name, "healthy": running[name] && name != e.EtcdDown})
 	}
 	return etcdMembers
 }

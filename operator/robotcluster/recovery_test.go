@@ -22,11 +22,9 @@ func TestObserve_OfAClusterThatHostsThePlatformNamesTheMissingTalosSecretsFileAs
 	e, waiting := waitingOnTheTalosSecretsFile(t)
 
 	e.NoTalosSecrets = false
-	landed, err := e.Settle()
+	landed := e.SettlePresent()
 
 	assert.NotEqual(t, contract.Present, waiting.State, "the cluster read present without the file")
-	require.NoError(t, err, "the subscribe: %s", landed.StatusDetail)
-	assert.Equal(t, contract.Present, landed.State, landed.StatusDetail)
 	assert.Equal(t, robotclustertest.TalosSecretsMessage, landed.Outputs["talosSecrets"], "the output the platform reads the sealed bundle from")
 }
 

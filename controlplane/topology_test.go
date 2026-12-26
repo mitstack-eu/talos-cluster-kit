@@ -151,12 +151,11 @@ func TestRelease_TheLabellerOfAClusterThatAlreadyRunsACloudWorkerNamesItWithItsZ
 
 func TestRelease_TheLabellerNamesEachBurstMemberOfTheCloudPoolAsABurstNode(t *testing.T) {
 	h := builtHarness(t)
-	plane := h.gatewayPlane(t)
 	members := h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
 	burst := slices.IndexFunc(members, pools.IsBurst)
 	require.GreaterOrEqual(t, burst, 0, "the member created past the minimum of 1")
 
-	cronJob := only(t, releasedLabeller(t, h.releaseOf(plane)), "CronJob")
+	cronJob := only(t, releasedLabeller(t, h.release()), "CronJob")
 
 	env := testutil.ContainerEnv(t, testutil.Field(t, cronJob, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
 	assert.Equal(t, members[burst].Name, env["TOPOLOGY_BURST_NODES"], "the burst member, and not the steady one")

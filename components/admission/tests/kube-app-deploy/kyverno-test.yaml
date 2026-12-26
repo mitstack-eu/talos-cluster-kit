@@ -4,6 +4,7 @@ metadata:
   name: kube-app-deploy
 policies:
 - ../../policies/mitstack-disallow-host-path.yaml
+- ../../policies/mitstack-disallow-privileged-pods.yaml
 - ../../policies/mitstack-require-image-digest.yaml
 - ../../policies/mitstack-require-resource-limits.yaml
 - ../../policies/mitstack-restrict-image-registries.yaml
@@ -11,6 +12,21 @@ resources:
 - deployments.yaml
 - secrets-import-jobs.yaml
 results:
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Deployment
+  resources:
+  - control-plane-slice
+  - builder-app-from-docker-hub
+  - builder-app-without-limits
+  - builder-app-with-host-path
+  result: pass
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Job
+  resources:
+  - secrets-import-admitted
+  result: pass
 - isValidatingPolicy: true
   policy: mitstack-disallow-host-path
   kind: Deployment

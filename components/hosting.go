@@ -154,7 +154,7 @@ func Hosting(in HostingInputs) (Set, error) {
 func HostingServed() Set {
 	set := Default()
 	set.Served = append(slices.Clone(set.Served),
-		Manifest{Name: OpenBaoName, Path: "components/openbao/openbao.yaml", Bytes: openBaoManifest},
+		Manifest{Name: OpenBaoName, Path: "components/openbao/openbao.yaml", Bytes: openBaoManifest, Votes: true},
 		Manifest{Name: "cert-manager", Path: "components/cert-manager/cert-manager.yaml", Bytes: certManagerManifest},
 		Manifest{Name: "trust-manager", Path: "components/trust-manager/trust-manager.yaml", Bytes: trustManagerManifest},
 		Manifest{Name: "external-secrets", Path: "components/external-secrets/external-secrets.yaml", Bytes: externalSecretsManifest},
@@ -184,27 +184,28 @@ const (
 	publishedAddressArg = "--providers.kubernetesingress.ingressendpoint.ip="
 )
 
-// IngressLoadBalancerAddress is the private address the ingress load balancer joins the cluster's network at, read from
-// Traefik's render, since the gateway serves that file's bytes and the address is written there once.
-var IngressLoadBalancerAddress = mustTrustedProxySender(traefikManifest)
+// IngressLoadBalancerAddresses are the private addresses the ingress load balancers join the cluster's network at, in
+// the order of its locations, read from Traefik's render, since the gateway serves that file's bytes and a second list
+// could disagree with it.
+var IngressLoadBalancerAddresses = mustTrustedProxySenders(traefikManifest)
 
 var (
 	proxyTrustArg = regexp.MustCompile(`--entryPoints\.(\w+)\.proxyProtocol\.trustedIPs=(\S*)`)
-	// proxyEntryPoints are the entry points the ingress load balancer sends a PROXY header to.
+	// proxyEntryPoints are the entry points the ingress load balancers send a PROXY header to.
 	proxyEntryPoints = []string{"web", "websecure"}
 )
 
-func mustTrustedProxySender(manifest []byte) string {
-	sender, err := trustedProxySender(manifest)
+func mustTrustedProxySenders(manifest []byte) []netip.Addr {
+	senders, err := TrustedProxySenders(manifest)
 	if err != nil {
 		panic(err)
 	}
-	return sender.String()
+	return senders
 }
 
-// trustedProxySender is the one host both entry points believe a PROXY header from, and refuses a render trusting any
-// other, since another host on the network could then pass itself off as a visitor.
-func trustedProxySender(manifest []byte) (netip.Addr, error) {
+// TrustedProxySenders are the hosts both entry points of a Traefik render believe a PROXY header from, in the order it
+// names them, and refuses a render trusting a range, since any host in it could pass itself off as a visitor.
+func TrustedProxySenders(manifest []byte) ([]netip.Addr, error) {
 	byEntryPoint := map[string]string{}
 	matches := proxyTrustArg.FindAllSubmatch(manifest, -1)
 	for _, m := range matches {
@@ -212,16 +213,20 @@ func trustedProxySender(manifest []byte) (netip.Addr, error) {
 	}
 	trusted := byEntryPoint[proxyEntryPoints[0]]
 	if len(matches) != len(proxyEntryPoints) || slices.ContainsFunc(proxyEntryPoints, func(e string) bool { return byEntryPoint[e] != trusted }) {
-		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers as %v, want %v trusting the same one host", byEntryPoint, proxyEntryPoints)
+		return nil, fmt.Errorf("the Traefik render trusts PROXY headers as %v, want %v trusting the same hosts", byEntryPoint, proxyEntryPoints)
 	}
-	prefix, err := netip.ParsePrefix(trusted)
-	if err != nil {
-		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers from %q: %w", trusted, err)
+	var senders []netip.Addr
+	for _, sender := range strings.Split(trusted, ",") {
+		prefix, err := netip.ParsePrefix(sender)
+		if err != nil {
+			return nil, fmt.Errorf("the Traefik render trusts PROXY headers from %q: %w", sender, err)
+		}
+		if !prefix.IsSingleIP() {
+			return nil, fmt.Errorf("the Traefik render trusts PROXY headers from %s, want each ingress load balancer's address alone", prefix)
+		}
+		senders = append(senders, prefix.Addr())
 	}
-	if !prefix.IsSingleIP() {
-		return netip.Addr{}, fmt.Errorf("the Traefik render trusts PROXY headers from %s, want the ingress load balancer's address alone", prefix)
-	}
-	return prefix.Addr(), nil
+	return senders, nil
 }
 
 // PublishingIngress is the set whose Traefik, where it holds one, writes the cluster's ingress address into the status
@@ -263,12 +268,13 @@ func onePublishable(addresses []netip.Addr) (netip.Addr, error) {
 		}
 	}
 	if len(addresses) > 1 {
-		return netip.Addr{}, fmt.Errorf("the ingress controller, Traefik, writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], joinAddrs(addresses[1:]))
+		return netip.Addr{}, fmt.Errorf("the ingress controller, Traefik, writes one address into an Ingress's status, %s, and cannot publish %s", addresses[0], JoinAddresses(addresses[1:]))
 	}
 	return addresses[0], nil
 }
 
-func joinAddrs(addresses []netip.Addr) string {
+// JoinAddresses lists addresses as every message a person reads does.
+func JoinAddresses(addresses []netip.Addr) string {
 	named := make([]string, len(addresses))
 	for i, address := range addresses {
 		named[i] = address.String()

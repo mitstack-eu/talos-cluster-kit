@@ -61,11 +61,24 @@ func TestGatewayOf_AnswersAsGatewayAndGatewayReadAtDoForEveryShapeOfReport(t *te
 		`{"madeAt":"soon","madeAt":"2026-11-08T10:04:30Z","gateways":[{"address":"10.0.0.2","passed":"yes"}],"gateways":[]}`,
 	} {
 		named, passed, reason := report.Gateway([]byte(body), address, since)
-		want := report.GatewayRead{Named: named, Passed: passed, Reason: reason, At: report.GatewayReadAt([]byte(body), address, received)}
+		want := report.GatewayRead{Named: named, Passed: passed, Reason: reason, At: report.GatewayReadAt([]byte(body), address, received),
+			ProbedAt: report.GatewayProbedAt([]byte(body), address)}
 
 		got := report.GatewayOf([]byte(body), address, since, received)
 
 		assert.Equal(t, want, got, "GatewayOf(%s)", body)
+	}
+}
+
+func TestGatewayProbedAt_IsZeroForAReadingTheOutsideProbeDidNotTake(t *testing.T) {
+	probed := `{"gateways":[{"address":"10.0.0.2","probedAt":"2026-11-08T10:04:10Z"}]}`
+	assert.Equal(t, time.Date(2026, 11, 8, 10, 4, 10, 0, time.UTC), report.GatewayProbedAt([]byte(probed), netip.MustParseAddr("10.0.0.2")))
+	for _, body := range []string{
+		`{"madeAt":"2026-11-08T10:05:00Z","gateways":[{"address":"10.0.0.2","passed":false}]}`,
+		`{"gateways":[{"address":"10.0.0.3","probedAt":"2026-11-08T10:04:10Z"},{"address":"10.0.0.2","passed":true}]}`,
+		`not json`,
+	} {
+		assert.Zero(t, report.GatewayProbedAt([]byte(body), netip.MustParseAddr("10.0.0.2")), "of %s", body)
 	}
 }
 
@@ -238,6 +251,17 @@ func TestManifests_LetTheOutsideProbeReachEachStandbyAddressOn443AndNameItBeside
 	cidrs := slices.DeleteFunc(grants, func(g string) bool { return !strings.Contains(g, "CIDR") })
 	assert.Equal(t, []string{"egress to CIDR 10.0.0.2/32 on 443/TCP", "egress to CIDR 10.0.0.240/32 on 443/TCP", "egress to CIDR 10.0.0.241/32 on 443/TCP"},
 		cidrs, "the outside probe reaches no address but the gateway's and the standbys'")
+}
+
+func TestManifests_RunTheOutsideProbeTwoMinutesBeforeEachReportSoItHasEndedAndItsReadingIsRecent(t *testing.T) {
+	rendered := manifests(t, reportURL)
+
+	probe, _, _ := cronJob(t, rendered, "mitstack-mesh-probe")
+	reports, _, _ := cronJob(t, rendered, report.ReportCronJob)
+
+	assert.Equal(t, "*/5 * * * *", testutil.Field(t, reports, "spec", "schedule"))
+	assert.Equal(t, "3-59/5 * * * *", testutil.Field(t, probe, "spec", "schedule"), "minutes 3, 8 and so on until 58")
+	assert.LessOrEqual(t, testutil.Field(t, probe, "spec", "jobTemplate", "spec", "activeDeadlineSeconds"), 120, "the longest a probe runs")
 }
 
 func TestReport_NamesNoGatewayWhenTheClusterHasNone(t *testing.T) {

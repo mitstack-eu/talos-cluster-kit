@@ -1,6 +1,6 @@
 versions v1.14.7 1.37.1
-served cilium components/cilium/cilium.yaml 35d99c1021701716a767990c2a50052a51a60ea90253fb0e3aa61969e614edab
-served cilium-policy-crd components/cilium/policy-crd.yaml a9d376e8522087ecbf4610ef36941c851e6fc199671c069d32f3f5307d5874c4
+served cilium components/cilium/cilium.yaml be1af14e75ce9749dee560b9a95748152d5669a593cfb112823bfc0830617eeb
+served cilium-policy-crd components/cilium/policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3
 served argocd components/argocd/argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d
 served kyverno components/kyverno/kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb
 served cloudnative-pg components/cloudnative-pg/cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd
@@ -8,7 +8,7 @@ served local-path-provisioner components/local-path-provisioner/local-path-provi
 served istio-base components/istio/istio-base.yaml aea73571316ec96a2d7f6be804fb16c1d58c8408a776fcc2c125e47790fc05a0
 served istiod components/istio/istiod.yaml 5be37f4c1c6846db0057a73ec72c6942582355c726cc793f1a09c064b81fed70
 served istio-cni components/istio/istio-cni.yaml cd5aa1e13a5eec112730d8af7e4d5a7c218a9f48e564edd077d11108fc157e5a
-served ztunnel components/istio/ztunnel.yaml adf73138ddb1c71ef538b9f9b4a504f1683603fe7ad2b5aec515341e084f9554
+served ztunnel components/istio/ztunnel.yaml 01bb8f61653429d3a603b641897f28e29bef23bd864194257f71117b4aab0837
 served mitstack-mesh-probe components/mesh/probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7
 served mitstack-ambient-probes components/mesh/probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8
 served mitstack-mesh-argocd components/mesh/argocd.yaml 7c6519d8c89a0eeb26d9384598b0f212752166feb37d88ec306b7f0fa26a0326
@@ -29,12 +29,15 @@ inline mitstack-require-mesh components/admission/policies/mitstack-require-mesh
 inline mitstack-require-strict-mtls components/admission/policies/mitstack-require-strict-mtls.yaml 92b8b0c38ded03392731a82c724a865192949a0d060a8e345aaaefc666447bea
 inline mitstack-disallow-host-path components/admission/policies/mitstack-disallow-host-path.yaml 80b49874ef29e64bdb286e6518585da6dcfc7bf686f5c8c9b494504bc3f7e764
 inline mitstack-require-resource-limits components/admission/policies/mitstack-require-resource-limits.yaml 00038066fb30b329f561fe71a79010c098c9e14ea9f385c9592760cf16ede81e
-inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml e8fbea0782be0d4c8cf5ff4c11fb8d5039dee0ecedc4ae3e2c0f9061cfeb8e1a
+inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml fca0d08bdc459a0b815d6329d551c924e60d6b1cf096b7ac7fc38d74750f0145
 inline mitstack-require-image-digest components/admission/policies/mitstack-require-image-digest.yaml f8475e32f46a01e5d3dda358c0a35d1efeb82b0c5908a839573b67027f6e12e8
+inline mitstack-pod-security-labels components/admission/mitstack-pod-security-labels.yaml 1308fbcb9baa43dcbe302c51f181dbb44fa383fa810d5330cced744ae45e2be1
+inline mitstack-disallow-privileged-pods components/admission/policies/mitstack-disallow-privileged-pods.yaml 976333a440a05e764fd6025cd268273a81fb373325e7574e32420f7437b5a37f
 inline mitstack-node-report report/report.yaml unrecorded
 inline mitstack-node-topology topology/topology.yaml bad4c0641779e1a91f2a9c7e368b912171453ad3af720076f2f75919f54d3593
 inline mitstack-cluster-tokens manifests/cluster-tokens.yaml c4a5401309feac66569c9bb02fdf52bb4b45046c8dec4a5363d5b5a364762d56
 inline mitstack-cluster-application manifests/cluster-application.yaml 92e6347d03420f2609f3238107104fd76828f5957855013641259c78928a2aa6
+mirror docker.io/bitnami/sealed-secrets-controller:0.40.0@sha256:b1ff382e9300dc9e74991f3177b18cafc06ce43b5c21349c86adbdd1d1c177d3
 mirror docker.io/istio/install-cni:1.32.1-distroless@sha256:ffe623c9d4742a4694fa248b03341f533ad9e038debe78e289213d1bcbe9cd3a
 mirror docker.io/istio/pilot:1.32.1-distroless@sha256:15caa91e49ec980a1af89548969ca910463b4741a8877577eb4505e431dd03a5
 mirror docker.io/istio/ztunnel:1.32.1-distroless@sha256:9a372db65e04b6c864673db960f43855c18556aa662f88011dd04a99af63749e
@@ -54,11 +57,12 @@ mirror ghcr.io/kyverno/reports-controller:v1.20.0@sha256:f54e3cc106fadb1a615d0ec
 mirror ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20.0-dbe58322286a@sha256:e2cfb2703a6fe980aebd14df6fb0dbf23e58871753e58a55205567d091a29d3b
 mirror ghcr.io/mitstack-eu/talos-cluster-kit-tools:recorded@sha256:0000000000000000000000000000000000000000000000000000000000000000
 mirror ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
+mirror public.ecr.aws/docker/library/haproxy:3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
 mirror public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
 mirror quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
-mirror quay.io/cilium/cilium-envoy:v1.38.9-1794525428-787f14010d2a4ee23e811891f59b40baf56d04cd@sha256:711f7c0b1653b84dec7dc9fc19333abc93a0283474e40e6cb542bfb0d7a2527b
-mirror quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
-mirror quay.io/cilium/operator-generic:v1.19.11@sha256:1844dfff32907db51b4dd929c2eea6612225f0fb5ce0394b511187f571c7e394
+mirror quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
+mirror quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+mirror quay.io/cilium/operator-generic:v1.19.12@sha256:2f8022870a042862f734ee604242fc57356fac84dfbe3a1f0753f30330460e7a
 mirror registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
 mirror registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3
 mirror registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4
@@ -66,10 +70,10 @@ mirror registry.k8s.io/kube-apiserver:v1.37.1@sha256:e190f914a6cc21cab9268485d1a
 mirror registry.k8s.io/kube-controller-manager:v1.37.1@sha256:d470c1b85aebb466e971c06239cc6a31a4ac337a78600cef80375a79a1be1641
 mirror registry.k8s.io/kube-scheduler:v1.37.1@sha256:b6e2474a6c20309f0df1e7337364281fda95c6a0722259ba7f032a1e177d3f29
 mirror registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
+gateway-label d6ytdvav7ynarrpvdlk7uz2c5nkkjsyjj23ejkwkefvwkbghcw7q.each-lb
 builder-file /root/mitstack-build/config.yaml 0600 gz+b64
 builder-file /usr/local/bin/mitstack-build-image 0755 gz+b64
-builder-file /root/mitstack-build/gateway-ca.crt 0644
-builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/ /root/mitstack-build/gateway-ca.crt
+builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/
 document v1alpha1
 document DiscoveryIdentityConfig
 document FilesystemTrimConfig
@@ -144,6 +148,8 @@ document KubeInlineManifestConfig 20-mitstack-disallow-host-path
 document KubeInlineManifestConfig 35-mitstack-require-resource-limits
 document KubeInlineManifestConfig 37-mitstack-restrict-image-registries
 document KubeInlineManifestConfig 48-mitstack-require-image-digest
+document KubeInlineManifestConfig 67-mitstack-pod-security-labels
+document KubeInlineManifestConfig 68-mitstack-disallow-privileged-pods
 document KubeInlineManifestConfig 06-mitstack-node-report
 document KubeInlineManifestConfig 47-mitstack-node-topology
 document KubeInlineManifestConfig 07-mitstack-cluster-tokens

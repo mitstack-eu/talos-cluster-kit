@@ -39,8 +39,7 @@ func TestSubscribe_ABeginThatFindsRobotApplyingItsChangeAsksForAnotherSubscribe(
 	var waiting *handler.Waiting
 	require.ErrorAs(t, err, &waiting, "the subscribe that first wrote to Robot")
 	assert.True(t, waiting.Redrive, "the subscribe asks the platform to call again: %s", waiting.Detail)
-	_, settled := e.Driven("subscribe")
-	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
+	e.Settled("subscribe")
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 }
 

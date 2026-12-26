@@ -7,8 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -95,9 +93,7 @@ func TestSnapshots_RefusesABackupBucketTheClusterCannotUse(t *testing.T) {
 
 			err := e.Ensure()
 
-			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "the subscribe that binds the bucket")
-			assert.Equal(t, "backup-bucket-binding", refused.Class, "the class of the refusal: %v", err)
+			assertRefused(t, err, "backup-bucket-binding")
 			assert.Contains(t, err.Error(), tc.says, "the refusal says why the cluster cannot use the bucket")
 			assert.Contains(t, err.Error(), backupBucket, "the refusal names the requirement")
 			assert.NotContains(t, err.Error(), bucketSecretKey)
@@ -125,9 +121,8 @@ func TestSnapshots_AHostingClusterWithNoBackupBucketBoundReadsUnhealthyNamingThe
 	t.Parallel()
 	e := hostingCluster(t)
 
-	obs := e.Observe()
+	obs := e.ObservePresent("with no backup bucket bound")
 
-	require.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
 	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the cause the catalogue lists, word for word")
 	assert.Contains(t, obs.Unhealthy.Detail, backupBucket, "the cluster names the requirement to bind")
@@ -179,9 +174,8 @@ func TestSubscribe_AHostingClusterBoundToABackupBucketRendersTheEtcdAndOpenBaoSn
 	t.Parallel()
 	e := onHel1Server(t, hostsPlatform(t), bindBucket)
 
-	obs := presentThroughHooks(t, e)
+	presentThroughHooks(t, e)
 
-	assert.Equal(t, contract.Present, obs.State, "the cluster: %s", obs.StatusDetail)
 	assert.Contains(t, e.GitHub.RepoFiles(e.Repo()), snapshotsFile)
 	for name, of := range snapshotCronJobs {
 		want := maps.Clone(e.Bindings[backupBucket])

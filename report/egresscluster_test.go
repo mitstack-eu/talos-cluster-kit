@@ -84,6 +84,15 @@ func TestKubectlCluster_AppliesServerSideAsThePolicyWriterAndMintsATokenForEachA
 	}, *ran)
 }
 
+func TestRunCommand_NamesTheTimeLimitThatEndedACommand(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+
+	_, err := report.RunCommand(ctx, nil, "sleep", "60")
+
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+}
+
 // A server-side apply of the annotation alone owns that one field and leaves every other field to Argo CD.
 func TestKubectlCluster_RestartsTheGuardByApplyingItsPodTemplatesDenyDigestAloneAsThePolicyWriter(t *testing.T) {
 	run, ran := runner(map[string]string{"kubectl apply": ""})

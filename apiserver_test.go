@@ -199,6 +199,92 @@ func TestAPIServer_OnlyTheLeaseJobMayReadOrPatchThePushTokenSecretUnderTheRender
 	}
 }
 
+// Each part's instances run as its own service account, with a program that prints in place of the part's, since two of
+// them share the API server's network here.
+func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakesOverOnceItDiesUnderTheRenderedRBAC(t *testing.T) {
+	server := startAPIServer(t)
+	three := []string{"fsn1", "hel1", "nbg1"}
+	set, beside := renderAutoscaler(t)
+	inputs := report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n",
+		EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}}
+	nodeReport, err := report.Manifests(inputs)
+	require.NoError(t, err)
+	listener, err := report.PushListenerManifests(inputs)
+	require.NoError(t, err)
+	beside = append(beside, components.Manifest{Name: "mitstack-node-report", Bytes: nodeReport}, components.Manifest{Name: report.PushListener, Bytes: listener})
+	set, beside, err = set.OneActiveAcrossZones(three, three, beside, testutil.ToolsImage)
+	require.NoError(t, err)
+	manifests := slices.Concat(set.Served, set.Inline, beside)
+	var leases []string
+	for _, name := range []string{"local-path-provisioner", "sealed-secrets", "argocd", components.AutoscalerName, "mitstack-node-report", report.PushListener} {
+		rendered := testutil.Manifest(t, name, manifests).Bytes
+		server.admin(t, builtInObjects(t, rendered), "apply", "--server-side", "-f", "-")
+		for _, deployment := range testutil.Kind(testutil.Documents(t, rendered), "Deployment") {
+			pod := testutil.Field(t, deployment, "spec", "template", "spec")
+			for _, container := range testutil.Field(t, pod, "containers").([]any) {
+				words, _ := container.(map[string]any)["command"].([]any)
+				if len(words) == 0 || !strings.HasSuffix(words[0].(string), "/run-with-lease") {
+					continue
+				}
+				line := command(t, container)
+				lease := line[slices.Index(line, "--lease")+1]
+				leases = append(leases, lease)
+				replaced := ""
+				if i := slices.Index(line, "--replaces"); i >= 0 {
+					replaced = line[i+1]
+				}
+				t.Run(lease, func(t *testing.T) {
+					t.Parallel()
+					server.takeTurns(t, testutil.Field(t, pod, "serviceAccountName").(string), lease, replaced)
+				})
+			}
+		}
+	}
+	assert.Len(t, leases, 8, "the Leases the parts hold: %v", leases)
+}
+
+// takeTurns runs two instances under lease as account, the first beside a pod named replaced where it names one, and
+// checks that one at a time runs its program.
+func (s *apiServer) takeTurns(t *testing.T, account, lease, replaced string) {
+	t.Helper()
+	const runs = "the program runs"
+	namespace, name, _ := strings.Cut(lease, "/")
+	start := func(instance string) *followedContainer {
+		container := s.etcd + "-" + name + "-" + instance
+		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
+		line := []string{"run-with-lease", "--lease", lease}
+		if replaced != "" {
+			line = append(line, "--replaces", replaced)
+		}
+		followed := followOutput(t, s.asInCommand(t, namespace, account, []string{"--name", container, "-e", "POD_NAME=" + instance, "-e", "POD_IP=127.0.0.1"},
+			append(line, "--", "bash", "-c", "echo '"+runs+"'; exec sleep infinity")...))
+		followed.name = container
+		return followed
+	}
+	idle := func(instance *followedContainer, why string) {
+		require.Never(t, func() bool { return instance.printedLines([]string{runs}) > 0 }, 10*time.Second, time.Second, why)
+	}
+	if replaced != "" {
+		s.admin(t, []byte(fmt.Sprintf(`{apiVersion: v1, kind: Pod, metadata: {name: %s, namespace: %s},
+ spec: {serviceAccountName: %s, automountServiceAccountToken: false, containers: [{name: app, image: registry.k8s.io/pause:3.10}]}}`,
+			replaced, namespace, account)), "create", "-f", "-")
+	}
+	first := start("first")
+	if replaced != "" {
+		first.await(t, time.Minute, "waiting for the pod "+namespace+"/"+replaced+" to be gone")
+		idle(first, "the program waits for the pod that runs it without the Lease")
+		s.admin(t, nil, "delete", "pod", replaced, "-n", namespace, "--grace-period=0", "--force")
+	}
+	first.await(t, time.Minute, runs)
+
+	second := start("second")
+	idle(second, "a second instance's program waits while the first holds the Lease")
+	testutil.Docker(t, "kill", first.name)
+
+	second.await(t, 90*time.Second, runs)
+}
+
 // talosNodeRequests lets each node create certificate signing requests, as Talos binds the role on every cluster.
 const talosNodeRequests = `{apiVersion: rbac.authorization.k8s.io/v1, kind: ClusterRoleBinding, metadata: {name: system-bootstrap-node-bootstrapper},
   roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: "system:node-bootstrapper"},
@@ -302,6 +388,7 @@ func (s *apiServer) startApprover(t *testing.T, rendered []byte) *followedContai
 
 // followedContainer holds each line a running container prints.
 type followedContainer struct {
+	name    string
 	mu      sync.Mutex
 	output  []string
 	printed chan struct{}
@@ -311,7 +398,9 @@ type followedContainer struct {
 // followLogs follows what the running container name prints until the test ends.
 func followLogs(t *testing.T, name string) *followedContainer {
 	t.Helper()
-	return followOutput(t, exec.Command("docker", "logs", "--follow", name))
+	c := followOutput(t, exec.Command("docker", "logs", "--follow", name))
+	c.name = name
+	return c
 }
 
 // followOutput starts follow and holds each line it prints until the test ends.
@@ -433,6 +522,15 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	return s
 }
 
+// auditedWatches are the flags with which the API server prints a line holding ResponseStarted once a watch is open.
+var auditedWatches = []string{"--audit-policy-file", "/keys/audit.yaml", "--audit-log-path", "-"}
+
+const auditPolicy = `apiVersion: audit.k8s.io/v1
+kind: Policy
+omitStages: [RequestReceived, ResponseComplete]
+rules: [{level: Metadata, verbs: [watch]}, {level: None}]
+`
+
 // run starts image beside the API server, with argsAround's docker arguments before its "--" and the container's after
 // it, and returns the container's name, which ends in name.
 func (s *apiServer) run(t *testing.T, name, image string, argsAround ...string) string {
@@ -464,7 +562,7 @@ contexts: [{name: check, context: {cluster: check, user: admin}}]
 current-context: check
 `, apiServerPort, token)
 	writeFiles(t, s.keys, map[string][]byte{"ca.crt": ca.Cert, "serving.crt": serving.Cert, "serving.key": serving.Key,
-		"tokens.csv": []byte(token + ",admin,admin,system:masters\n"), "admin.kubeconfig": []byte(kubeconfig)})
+		"tokens.csv": []byte(token + ",admin,admin,system:masters\n"), "admin.kubeconfig": []byte(kubeconfig), "audit.yaml": []byte(auditPolicy)})
 }
 
 func (s *apiServer) adminCommand(stdin []byte, args ...string) *exec.Cmd {
@@ -619,8 +717,11 @@ func tmpfsOptions(t *testing.T, pod any) map[any]string {
 	return options
 }
 
+// podNode is the node a container under test reads itself on.
+const podNode = "shop-node-hel1"
+
 // envVariable is one variable of a container's environment as the kubelet sets it, reading a field reference from the
-// pod's namespace, the one field the kit's pods read, and a stand-in for a Secret's value.
+// pod's namespace or node, the two fields the kit's pods read, and a stand-in for a Secret's value.
 func envVariable(t *testing.T, env any, namespace string) string {
 	t.Helper()
 	name := testutil.Field(t, env, "name").(string)
@@ -628,10 +729,58 @@ func envVariable(t *testing.T, env any, namespace string) string {
 		if testutil.Field(t, env, "valueFrom", "secretKeyRef") != nil {
 			return name + "=stand-in-secret"
 		}
-		require.Equal(t, "metadata.namespace", testutil.Field(t, env, "valueFrom", "fieldRef", "fieldPath"), "the field %s reads", name)
-		return name + "=" + namespace
+		field := testutil.Field(t, env, "valueFrom", "fieldRef", "fieldPath").(string)
+		value, known := map[string]string{"metadata.namespace": namespace, "spec.nodeName": podNode}[field]
+		require.True(t, known, "%s reads the field %s", name, field)
+		return name + "=" + value
 	}
 	return name + "=" + fmt.Sprint(testutil.Field(t, env, "value"))
+}
+
+// wrongPatch is a merge patch that an admission policy refuses a service account of mitstack-node.
+type wrongPatch struct {
+	account, namespace string
+	object             string // as kubectl's type/name
+	body               string
+	refusal            string // a part of the refusal that names the policy
+}
+
+// syncWaves applies the named manifest of release in the order of its sync waves, without the CiliumNetworkPolicy, whose
+// type the bare API server lacks, calls applied after each object, and starts the wave after one that binds an admission
+// policy once the API server enforces that policy on wrong.
+func (s *apiServer) syncWaves(t *testing.T, release []components.Manifest, name string, wrong wrongPatch, applied func(doc map[string]any)) {
+	t.Helper()
+	params := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes), "ConfigMap", "argocd-cmd-params-cm")
+	require.NotContains(t, params["data"], "controller.sync.wave.delay.seconds", "the README counts on Argo CD's default wait between waves")
+	docs := slices.DeleteFunc(testutil.Documents(t, testutil.Manifest(t, name, release).Bytes),
+		func(doc map[string]any) bool { return doc["kind"] == "CiliumNetworkPolicy" })
+	slices.SortStableFunc(docs, func(a, b map[string]any) int { return testutil.SyncWave(t, a) - testutil.SyncWave(t, b) })
+
+	bound, enforced := false, false
+	for i, doc := range docs {
+		if bound && testutil.SyncWave(t, docs[i-1]) != testutil.SyncWave(t, doc) {
+			s.awaitRefusal(t, wrong)
+			bound, enforced = false, true
+		}
+		s.admin(t, jsonOf(t, doc), "apply", "-f", "-")
+		bound = bound || doc["kind"] == "ValidatingAdmissionPolicyBinding"
+		applied(doc)
+	}
+	require.True(t, enforced, "a wave after the one that binds the admission policy of %s", name)
+}
+
+// awaitRefusal returns once the policy refuses wrong, tried as a dry run, which changes nothing when it is let through,
+// under the account's name in the group system:masters, so that RBAC allows it and only the policy can refuse it.
+func (s *apiServer) awaitRefusal(t *testing.T, wrong wrongPatch) {
+	t.Helper()
+	started := time.Now()
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		out, err := s.adminCommand(nil, "patch", wrong.object, "-n", wrong.namespace, "--type", "merge", "-p", wrong.body, "--dry-run=server",
+			"--as", "system:serviceaccount:mitstack-node:"+wrong.account, "--as-group", "system:masters").CombinedOutput()
+		waited := time.Since(started).Round(time.Millisecond)
+		assert.Error(c, err, "%s after its policy was bound, the patch %s of %s by %s printed:\n%s", waited, wrong.body, wrong.object, wrong.account, out)
+		assert.Contains(c, string(out), wrong.refusal, "the admission policy's refusal, %s after it was bound", waited)
+	}, 30*time.Second, time.Second)
 }
 
 // builtInObjects are the objects of rendered in a built-in API group, in Talos's order, which leaves out each kind whose

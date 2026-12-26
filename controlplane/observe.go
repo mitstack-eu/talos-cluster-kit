@@ -3,6 +3,7 @@ package controlplane
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strconv"
@@ -71,9 +72,9 @@ func (p Plane) problems(ctx context.Context, st State, replacements func(context
 		return append(missing, "the gateways cannot be judged: "+err.Error())
 	}
 	missing = append(missing, gateways...)
-	missing = append(missing, st.nodeProblems(p.NodeLocations(), network, firewall)...)
+	missing = append(missing, p.nodeProblems(ctx, st, network, firewall)...)
 	missing = append(missing, replacements(ctx, st, network)...)
-	missing = append(missing, p.loadBalancerProblems(st, network)...)
+	missing = append(missing, p.loadBalancerProblems(ctx, st, network)...)
 	return missing
 }
 
@@ -110,7 +111,11 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 			}
 			continue
 		}
-		down, _, err := p.downAfterPowerOn(ctx, gw)
+		on, err := p.lastPowerOn(ctx, gw)
+		if err != nil {
+			return nil, err
+		}
+		down, err := p.offAfterPowerOn(ctx, gw, on)
 		if err != nil {
 			return nil, err
 		}
@@ -151,7 +156,7 @@ func (p Plane) gatewayProblems(ctx context.Context, st State, network Network, f
 }
 
 func (p Plane) routeProblem(ctx context.Context, st State, network Network) (string, error) {
-	route, ok := defaultRouteOf(network)
+	route, ok := DefaultRouteOf(network)
 	if !ok {
 		return fmt.Sprintf("network %d has no default route", network.ID), nil
 	}
@@ -189,9 +194,9 @@ func (p Plane) replacementProblem(ctx context.Context, st State, network Network
 	return fmt.Sprintf("every gateway serves from this release's list, and network %d still carries the upgrade's mark", network.ID), nil
 }
 
-func (st State) nodeProblems(locations []string, network Network, firewall Firewall) []string {
+func (p Plane) nodeProblems(ctx context.Context, st State, network Network, firewall Firewall) []string {
 	var missing []string
-	for _, loc := range locations {
+	for _, loc := range p.NodeLocations() {
 		node, ok := st.NodeIn(loc)
 		if !ok {
 			missing = append(missing, "no node in "+loc+" carries this subscription's labels")
@@ -199,6 +204,9 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 		}
 		if node.PrivateIPs[network.ID] == "" {
 			missing = append(missing, fmt.Sprintf("node %d has no address on network %d", node.ID, network.ID))
+		}
+		if problem := p.firstStartProblem(ctx, node); problem != "" {
+			missing = append(missing, problem)
 		}
 		if node.PublicIPv4 != "" {
 			missing = append(missing, fmt.Sprintf("node %d holds the public address %s, and only the gateway may", node.ID, node.PublicIPv4))
@@ -210,7 +218,22 @@ func (st State) nodeProblems(locations []string, network Network, firewall Firew
 	return missing
 }
 
-func (p Plane) loadBalancerProblems(st State, network Network) []string {
+// firstStartProblem names a node Hetzner has never started, which the plane has yet to power on.
+func (p Plane) firstStartProblem(ctx context.Context, node Server) string {
+	if node.Status != ServerOff {
+		return ""
+	}
+	started, err := p.API.ServerStarted(ctx, node.ID)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("node %d in %s is off, and whether Hetzner ever started it cannot be read: %v", node.ID, node.Location, err)
+	case started:
+		return ""
+	}
+	return fmt.Sprintf("node %d in %s has yet to start for the first time and is %s", node.ID, node.Location, p.stateOf(ctx, node))
+}
+
+func (p Plane) loadBalancerProblems(ctx context.Context, st State, network Network) []string {
 	var missing []string
 	if p.AppsOnWorkers && len(p.WorkerAddresses) == 0 && !p.IngressTargetsCloudPool {
 		missing = append(missing, "apps run on workers, but the plane names no worker address for the ingress load balancer to target")
@@ -222,11 +245,15 @@ func (p Plane) loadBalancerProblems(st State, network Network) []string {
 	if p.IngressTargetsCloudPool && !p.AppsOnWorkers {
 		missing = append(missing, "the ingress load balancer targets the Cloud pool's workers, but apps also run on the control-plane nodes")
 	}
-	for _, want := range []LoadBalancerSpec{p.apiLoadBalancer(network.ID), p.ingressLoadBalancer(network.ID)} {
+	ingress, unread, err := p.ingressLoadBalancers(ctx, st, network)
+	if err = errors.Join(err, unread); err != nil {
+		missing = append(missing, "the ingress load balancers cannot be judged: "+err.Error())
+	}
+	for _, want := range append([]LoadBalancerSpec{p.apiLoadBalancer(network.ID)}, ingress...) {
 		role := want.Labels[KeyRole]
-		found, ok := st.LoadBalancerIn(Role(role), GatewayLocation)
+		found, ok := st.LoadBalancerIn(Role(role), want.Location)
 		if !ok {
-			missing = append(missing, "no "+role+" load balancer in "+GatewayLocation+" carries this subscription's labels")
+			missing = append(missing, "no "+role+" load balancer in "+want.Location+" carries this subscription's labels")
 			continue
 		}
 		missing = append(missing, reachProblems(found, want, network)...)
@@ -234,13 +261,24 @@ func (p Plane) loadBalancerProblems(st State, network Network) []string {
 	return missing
 }
 
+// reachProblems names what keeps lb from serving as want. A public interface a person switched off is no problem here,
+// since the plane never switches it on and an upgrade would wait for ever, and Unhealthy names it. One with no address
+// is, on or off, since no visitor or gateway can be told where it is.
 func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []string {
 	var missing []string
 	if lb.PrivateIPs[network.ID] == "" {
 		missing = append(missing, fmt.Sprintf("load balancer %d is not on network %d", lb.ID, network.ID))
 	}
-	if lb.PublicInterface != want.PublicInterface {
-		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is %s, want %s", lb.ID, onOff(lb.PublicInterface), onOff(want.PublicInterface)))
+	if want.PublicInterface && lb.AssignedPublicIPv4 == "" {
+		missing = append(missing, fmt.Sprintf("load balancer %d in %s has no public address", lb.ID, want.Location))
+	}
+	if lb.PublicInterface && !want.PublicInterface {
+		missing = append(missing, fmt.Sprintf("load balancer %d's public interface is on, want off", lb.ID))
+	}
+	for _, s := range want.Services {
+		if !lb.serves(s.ListenPort) {
+			missing = append(missing, fmt.Sprintf("load balancer %d serves no port %d", lb.ID, s.ListenPort))
+		}
 	}
 	if want.TargetSelector != "" && !slices.Contains(lb.TargetSelectors, want.TargetSelector) {
 		missing = append(missing, fmt.Sprintf("load balancer %d does not target the subscription's nodes by label", lb.ID))
@@ -258,13 +296,6 @@ func reachProblems(lb LoadBalancer, want LoadBalancerSpec, network Network) []st
 	return missing
 }
 
-func onOff(on bool) string {
-	if on {
-		return "on"
-	}
-	return "off"
-}
-
 // EnrolmentDigest is the digest a node's enrolment is judged against, which the network carries as a label from the
 // install on, or a reason it cannot be read; both are empty before the install.
 func (st State) EnrolmentDigest() (digest, gap string) {
@@ -276,13 +307,6 @@ func (st State) EnrolmentDigest() (digest, gap string) {
 		return "", fmt.Sprintf("network %d has no %s label, so the cluster carries no enrolment outputs", network.ID, KeyEnrolmentSHA256)
 	}
 	return network.Labels[KeyEnrolmentSHA256], ""
-}
-
-// IngressAddresses is the one source of the ingress load balancer's public address, under its location and empty while the
-// state holds none, for the plane's publicIpByLocation output and for the address the release's Traefik publishes.
-func (st State) IngressAddresses() map[string]string {
-	ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-	return map[string]string{GatewayLocation: ingress.PublicIPv4}
 }
 
 // EgressGuardOutput names the output under which a cluster that runs the hosting set gives where its copies open their
@@ -317,25 +341,22 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 	for _, g := range st.Servers[RoleGateway] {
 		gateways = append(gateways, fmt.Sprintf("%d in %s", g.ID, g.Location))
 	}
-	route, _ := defaultRouteOf(network)
-	detail := fmt.Sprintf("nodes %s are on network %d behind gateways %s, its default route via %s, and %s",
-		strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach())
+	route, _ := DefaultRouteOf(network)
+	detail := fmt.Sprintf("%snodes %s are on network %d behind gateways %s, its default route via %s, and %s",
+		p.routeCover(st), strings.Join(nodes, ", "), network.ID, strings.Join(gateways, ", "), route.Gateway, p.ingressReach(st))
 	return outputs, detail
 }
 
-// ingressReach says which load balancer reaches the nodes and which servers the ingress load balancer targets.
-func (p Plane) ingressReach() string {
-	var targets []string
-	if p.IngressTargetsCloudPool {
-		targets = append(targets, "the Cloud pool's workers")
+// routeCover opens the detail, which the platform cuts short, with what moves the default route off a lost gateway.
+func (p Plane) routeCover(st State) string {
+	if p.oneLocation() || st.SingleGateway() {
+		return ""
 	}
-	if p.AppsOnWorkers && (len(p.WorkerAddresses) > 0 || !p.IngressTargetsCloudPool) {
-		targets = append(targets, "the workers at "+strings.Join(p.WorkerAddresses, ", "))
+	// A gateway built from an earlier list may lack the port the keeper calls through.
+	if awaits, err := p.GatewaysAwaitRelease(st); p.keepsRoute() && err == nil && !awaits {
+		return "its release carries a route keeper, "
 	}
-	if len(targets) == 0 {
-		return "an API and an ingress load balancer in " + GatewayLocation + " reach them"
-	}
-	return "an API load balancer in " + GatewayLocation + " reaches them, and its ingress load balancer " + strings.Join(targets, " and ")
+	return "health checks guard its way out, "
 }
 
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds

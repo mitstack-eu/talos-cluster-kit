@@ -108,8 +108,7 @@ func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescu
 	require.ErrorContains(t, err, "the location is out of capacity", "the subscribe")
 	assert.Empty(t, e.Network().Labels[robotcluster.KeyWorkerHelper], "the helper the network records")
 	assertNothingLeft(t, e, hel1Server)
-	_, settled := e.Driven("subscribe")
-	require.False(t, settled.Pending, "the cluster did not settle once a helper could start: %s", settled.Detail)
+	e.Settled("subscribe")
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 }
 
@@ -228,8 +227,7 @@ func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndTheNextSubscribeLeave
 	assert.Empty(t, e.Helpers(), "helpers standing after the failed record")
 	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the server runs")
 	e.Robot.Settle()
-	_, err := e.Settle()
-	require.NoError(t, err, "the subscribes after Robot applied the firewall the clean-up wrote")
+	e.SettlePresent()
 
 	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerHelper, "the helper the network records")
 	assertNothingLeft(t, e, hel1Server)
@@ -274,7 +272,8 @@ func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSu
 	}
 	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
 
-	settled(e)
+	e.SettlePresent()
+
 	assert.NotContains(t, e.Cloud.Servers, own, "the helper a lost call of this subscription left")
 	assert.Contains(t, e.Cloud.Servers, other, "another subscription's helper")
 	assert.Len(t, helperFirewalls(e), 1, "helper firewalls, another subscription's alone")
@@ -296,8 +295,7 @@ func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTak
 	require.NoError(t, again.Err(), "the subscribe once the read's mailbox expired")
 	assert.NotContains(t, e.Cloud.Servers, first, "the silent read's helper")
 	assert.Equal(t, "1", e.Network().Labels[robotcluster.KeyWorkerEmpty], "the reads that went unanswered")
-	_, settled := e.Driven("subscribe")
-	require.False(t, settled.Pending, "the cluster did not settle after the read began again: %s", settled.Detail)
+	e.Settled("subscribe")
 	assert.Equal(t, 1, e.Reads(), "the reads answered")
 	assert.NotContains(t, e.Network().Labels, robotcluster.KeyWorkerEmpty, "the unanswered reads, once one was answered")
 }
@@ -333,9 +331,8 @@ func TestSubscribe_AWriteWhoseImageServerGaveNoAnswerReadsAgainAndWritesFromTheS
 	e.PlayHelpers()
 	e.ImageServerSilent = false
 
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.False(t, settled.Pending, "the cluster did not settle after the image server's silence: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Equal(t, 2, e.Installed(), "the writes, the silent one and the one that wrote")
 	assert.Len(t, e.ImageServerRuns(), 1, "the image server Job runs, the first image server serving the second write")
@@ -422,8 +419,7 @@ func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftA
 	require.ErrorContains(t, last.Err(), "refused by the test", "the subscribe whose record failed")
 	require.Len(t, e.Helpers(), 1, "the helper whose delete failed")
 	assertLeftRecorded(t, e, e.Helpers()[0].ID)
-	_, settled := e.Driven("subscribe")
-	require.False(t, settled.Pending, "the cluster did not settle once the helper could be deleted: %s", settled.Detail)
+	e.Settled("subscribe")
 	assertNothingLeft(t, e, hel1Server)
 }
 
@@ -434,10 +430,8 @@ func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndIts
 	reading := e.Helpers()[0].ID
 	e.Restart()
 
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle check after the restart")
-	require.False(t, settled.Pending, "the cluster did not settle after the restart: %s", settled.Detail)
 	assert.Equal(t, 1, e.Reads(), "the reads, the one begun before the restart alone")
 	assert.NotContains(t, e.Cloud.Servers, reading, "the read's helper")
 	assertNothingLeft(t, e, hel1Server)
@@ -457,10 +451,8 @@ func TestSubscribe_EachCallOfTheWorkersInstallWaitsOnOneHetznerActionAtMostAndLe
 	t.Parallel()
 	e := onHel1Server(t)
 
-	settled := e.SettleHooks(nil)
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle")
-	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
 	assertOneWaitEach(t, e.Answers())
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "image servers once the worker is written")
@@ -518,10 +510,8 @@ func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAn
 		Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
 	require.NoError(t, err)
 
-	settled := e.SettleHooks(nil)
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle")
-	require.False(t, settled.Pending, "the cluster did not settle: %s", settled.Detail)
 	assertOneWaitEach(t, e.Answers())
 	assert.NotContains(t, e.Cloud.Servers, servers[0].ID, "the helper a lost call left")
 	assertNothingLeft(t, e, hel1Server)

@@ -133,6 +133,8 @@ spec:
               value: {{ printf "%q" .Installers }}
             - name: NODE_WAIT_SECONDS
               value: {{ printf "%q" .NodeWait }}
+            - name: DRAIN_WAIT_SECONDS
+              value: {{ printf "%q" .DrainWait }}
             - name: UPGRADE_WAIT_SECONDS
               value: {{ printf "%q" .UpgradeWait }}
             - name: VERIFY_KUBELETS
@@ -141,6 +143,8 @@ spec:
               value: {{ printf "%q" .IsolateJobs }}
             - name: HOLD_TAINT
               value: {{ printf "%q" .HoldTaint }}
+            - name: API_NODES
+              value: {{ printf "%q" .APINodes }}
             - name: PROBE_IMAGE
               value: {{ printf "%q" .Image }}
             - name: PROBE_NAMESPACE

@@ -45,15 +45,16 @@ func Gateway(body []byte, address netip.Addr, since time.Time) (named, passed bo
 	return false, false, ""
 }
 
-// GatewayRead is what one report says of the gateway at an address: Gateway's answer, and GatewayReadAt's.
+// GatewayRead is what one report says of the gateway at an address: Gateway's answer, GatewayReadAt's and
+// GatewayProbedAt's.
 type GatewayRead struct {
 	Named, Passed bool
 	Reason        string
-	At            time.Time
+	At, ProbedAt  time.Time
 }
 
-// GatewayOf answers as Gateway and GatewayReadAt do from one decode of the whole body, running both on the body cut to
-// the two members they read, or on the body itself when the cut cannot decode it.
+// GatewayOf answers as Gateway, GatewayReadAt and GatewayProbedAt do from one decode of the whole body, running each on
+// the body cut to the two members they read, or on the body itself when the cut cannot decode it.
 func GatewayOf(body []byte, address netip.Addr, since, received time.Time) GatewayRead {
 	var members gatewayMembers
 	read := body
@@ -61,7 +62,7 @@ func GatewayOf(body []byte, address netip.Addr, since, received time.Time) Gatew
 		read = members.document()
 	}
 	named, passed, reason := Gateway(read, address, since)
-	return GatewayRead{Named: named, Passed: passed, Reason: reason, At: GatewayReadAt(read, address, received)}
+	return GatewayRead{Named: named, Passed: passed, Reason: reason, At: GatewayReadAt(read, address, received), ProbedAt: GatewayProbedAt(read, address)}
 }
 
 // gatewayMembers holds each copy of the two members the gateway readers read, since a decode applies every copy of a

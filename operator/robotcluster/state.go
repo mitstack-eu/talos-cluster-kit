@@ -65,8 +65,10 @@ func createdResources(st controlplane.State, clusterType, subID string, repo clu
 	add(ResourceFirewall, ResourceFirewall, "firewallId", firewall.ID, firewallOK)
 	api, apiOK := st.LoadBalancerIn(controlplane.RoleAPI, gw)
 	add(Located(ResourceAPILoadBalancer, gw), TypeLoadBalancer, "loadBalancerId", api.ID, apiOK)
-	ingress, ingressOK := st.LoadBalancerIn(controlplane.RoleIngress, gw)
-	add(Located(ResourceIngressLoadBalancer, gw), TypeLoadBalancer, "loadBalancerId", ingress.ID, ingressOK)
+	for _, loc := range controlplane.Locations {
+		ingress, ingressOK := st.LoadBalancerIn(controlplane.RoleIngress, loc)
+		add(Located(ResourceIngressLoadBalancer, loc), TypeLoadBalancer, "loadBalancerId", ingress.ID, ingressOK)
+	}
 	repoIdentity := map[string]string{"repo": repo.FullName()}
 	out = append(out,
 		contract.CreatedResource{Name: ResourceRepository, Type: TypeRepository, Identity: repoIdentity},

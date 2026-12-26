@@ -60,6 +60,8 @@ type Fake struct {
 	FailCreate map[controlplane.Role]error
 	// FailLBStep, when set, fails the next load balancer call of that name with it.
 	FailLBStep map[string]error
+	// LoadBalancerLimit, when set, is how many load balancers the project may hold before Hetzner refuses another.
+	LoadBalancerLimit int
 	// FailAttach, when set, fails the next attach of a server of that role with it once the attach has landed.
 	FailAttach map[controlplane.Role]error
 	// FailRoute, when set, fails the next route call of that name, "add" or "delete", with it.
@@ -67,8 +69,11 @@ type Fake struct {
 	// SoldOut holds the server types no location can order, and SoldOutIn the types each location cannot.
 	SoldOut   []string
 	SoldOutIn map[string][]string
-	// powerActions holds each server's power actions Hetzner finished, the newest last.
-	powerActions map[int64][]powerAction
+	// powerActions holds each server's power actions Hetzner finished, the newest last, of which its list no longer holds
+	// the first forgottenActions; FailPowerActions, when set, fails every read of them.
+	powerActions     map[int64][]powerAction
+	forgottenActions map[int64]int
+	FailPowerActions error
 	// HoldNext, when set, keeps the next action of that command sent at a server of that role running past the caller's
 	// wait, as an action Hetzner takes longer over than a call's deadline, until FinishAction or FailAction ends it.
 	HoldNext map[controlplane.Role]string
@@ -83,6 +88,8 @@ type Fake struct {
 	Metrics      map[int64]controlplane.Metrics
 	FailMetrics  error
 	MetricsReads []MetricsRead
+	// Unmeasured names each running gateway Hetzner holds no sample of, as one whose host is gone.
+	Unmeasured map[int64]bool
 }
 
 type powerAction struct {
@@ -119,9 +126,9 @@ func New(now func() time.Time) *Fake {
 		Firewalls: map[int64]*controlplane.Firewall{}, LoadBalancers: map[int64]*controlplane.LoadBalancer{},
 		Snapshots: map[int64]*controlplane.Snapshot{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
-		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{},
+		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{}, forgottenActions: map[int64]int{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
-		EndAfterList: map[int64]bool{},
+		EndAfterList: map[int64]bool{}, Unmeasured: map[int64]bool{},
 	}
 }
 
@@ -610,12 +617,43 @@ func (f *Fake) LastPowerAction(_ context.Context, id int64) (string, time.Time, 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("LastPowerAction")
-	actions := f.powerActions[id]
+	if f.FailPowerActions != nil {
+		return "", time.Time{}, f.FailPowerActions
+	}
+	actions := f.powerActions[id][f.forgottenActions[id]:]
 	if len(actions) == 0 {
 		return "", time.Time{}, nil
 	}
 	last := actions[len(actions)-1]
 	return last.command, last.at, nil
+}
+
+// RanAt reports whether the server ran at a time, by the newest power action Hetzner had finished on it by then.
+func (f *Fake) RanAt(id int64, at time.Time) bool {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	ran := false
+	for _, a := range f.powerActions[id] {
+		if !a.at.After(at) {
+			ran = a.command != controlplane.StopServerCommand
+		}
+	}
+	return ran
+}
+
+// ResetServer stands in for a person's reset of a running server, which boots it again.
+func (f *Fake) ResetServer(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.powerActions[id] = append(f.powerActions[id], powerAction{"reset_server", f.now()})
+}
+
+// ForgetPowerActions stands in for Hetzner's list of a server's actions once it no longer reaches back to the ones the
+// server has had, which RanAt still knows.
+func (f *Fake) ForgetPowerActions(id int64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.forgottenActions[id] = len(f.powerActions[id])
 }
 
 // StopServer stands in for a power-off from Hetzner's side, which Hetzner records as a stop_server action.
@@ -676,7 +714,20 @@ func (f *Fake) ServerMetrics(_ context.Context, id int64, start, end time.Time) 
 	if f.FailMetrics != nil {
 		return controlplane.Metrics{}, f.FailMetrics
 	}
-	return f.Metrics[id], nil
+	if given, ok := f.Metrics[id]; ok {
+		return given, nil
+	}
+	return f.measured(id, end), nil
+}
+
+// measured is the one CPU sample Hetzner would hold a minute before end of a gateway that runs, unless Unmeasured names it.
+func (f *Fake) measured(id int64, end time.Time) controlplane.Metrics {
+	m := controlplane.Metrics{Step: time.Minute}
+	s := f.Servers[id]
+	if s != nil && s.Status == controlplane.ServerRunning && role(s.Labels) == controlplane.RoleGateway && !f.Unmeasured[id] {
+		m.Series = map[string][]controlplane.MetricPoint{"cpu": {{At: end.Add(-time.Minute), Value: 1}}}
+	}
+	return m
 }
 
 func (f *Fake) DeleteServer(_ context.Context, id int64) error {
@@ -820,6 +871,9 @@ func (f *Fake) ListLoadBalancers(_ context.Context, sel string) ([]controlplane.
 func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.LoadBalancerLimit > 0 && len(f.LoadBalancers) >= f.LoadBalancerLimit {
+		return controlplane.LoadBalancer{}, fmt.Errorf("resource_limit_exceeded: load balancer limit of %d", f.LoadBalancerLimit)
+	}
 	f.write(true)
 	lb := &controlplane.LoadBalancer{
 		ID: f.id(), Name: spec.Name, Location: spec.Location, Labels: maps.Clone(spec.Labels), PublicInterface: spec.PublicInterface,
@@ -832,9 +886,6 @@ func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalan
 		lb.TargetSelectors = []string{spec.TargetSelector}
 	}
 	lb.AssignedPublicIPv4 = fmt.Sprintf("198.51.100.%d", lb.ID%250)
-	if spec.PublicInterface {
-		lb.PublicIPv4 = lb.AssignedPublicIPv4
-	}
 	f.LoadBalancers[lb.ID] = lb
 	f.LBSpecs = append(f.LBSpecs, spec)
 	return *lb, nil
@@ -883,7 +934,7 @@ func (f *Fake) DisableLoadBalancerPublicInterface(_ context.Context, id int64) e
 	if len(lb.PrivateIPs) == 0 {
 		return fmt.Errorf("load_balancer_not_attached_to_network: load balancer %d", id)
 	}
-	lb.PublicInterface, lb.PublicIPv4 = false, ""
+	lb.PublicInterface = false
 	return nil
 }
 
@@ -1086,12 +1137,13 @@ func (f *Fake) Selected(t testing.TB, selector string) []controlplane.Server {
 	return servers
 }
 
-// OnlyLoadBalancer returns the one load balancer selector matches, failing unless exactly one does.
-func (f *Fake) OnlyLoadBalancer(t testing.TB, selector string) controlplane.LoadBalancer {
+// LoadBalancerIn returns the one load balancer in loc that selector matches, failing unless exactly one does.
+func (f *Fake) LoadBalancerIn(t testing.TB, selector, loc string) controlplane.LoadBalancer {
 	t.Helper()
-	lbs, err := f.ListLoadBalancers(context.Background(), selector)
+	all, err := f.ListLoadBalancers(context.Background(), selector)
 	require.NoError(t, err)
-	require.Len(t, lbs, 1, "load balancers matching %s", selector)
+	lbs := controlplane.LoadBalancersIn(all, loc)
+	require.Len(t, lbs, 1, "load balancers in %s matching %s", loc, selector)
 	return lbs[0]
 }
 

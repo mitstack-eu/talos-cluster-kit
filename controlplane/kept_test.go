@@ -100,11 +100,7 @@ func TestPlane_CreatesNoGatewayWhileTheNewestNodeReportPredatesTheLocationsLossA
 	newest := h.reportReceived()
 	h.lose("hel1")
 
-	for range 30 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-		h.cloud.Advance(h.buildTakes, h.imageTakes)
-	}
+	h.pass(30, func() {})
 
 	assert.Empty(t, controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "hel1"), "gateways in hel1")
 	assert.Contains(t, strings.Join(h.plane.Problems(context.Background(), h.read()), "; "),
@@ -159,10 +155,7 @@ func TestPlane_CreatesNoGatewayOnceNodesRunWhileTheClusterHasSentNoNodeReport(t 
 	h.plane.ReadReport = func(context.Context, time.Time) (*report.Read, error) { return nil, nil }
 	h.lose("hel1")
 
-	for range 10 {
-		require.NoError(t, h.converge())
-		h.now = h.now.Add(time.Minute)
-	}
+	h.convergeEvery(time.Minute, 10)
 
 	assert.Empty(t, controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "hel1"), "gateways in hel1")
 	assert.Contains(t, strings.Join(h.plane.Problems(context.Background(), h.read()), "; "), "the cluster has sent no node report")
@@ -199,21 +192,18 @@ func TestPlane_LeavesOutAnUnresolvedTagAndAnImageOnARegistryTheNodesReachDirectl
 }
 
 func TestPlane_AnUpgradeReplacesNoGatewayWhileTheNewestNodeReportListsNoImages(t *testing.T) {
-	for _, plane := range planesInOneAndThreeLocations {
-		t.Run(plane.name, func(t *testing.T) {
-			h := builtHarness(t, plane.option)
-			h.relabelGateways("an-earlier-list")
-			h.noImageList = true
-			writes := h.cloud.Writes()
+	inEachPlane(t, "", func(t *testing.T, h *harness, _ controlplane.Server, _ int) {
+		h.relabelGateways("an-earlier-list")
+		h.noImageList = true
+		writes := h.cloud.Writes()
 
-			h.plane.Upgrading = true
-			err := h.ensure()
+		h.plane.Upgrading = true
+		err := h.ensure()
 
-			assert.Equal(t, controlplane.ClassGatewayImagesUnread, refusalClass(t, err))
-			assert.Contains(t, err.Error(), "the report lists no images")
-			assert.Equal(t, writes, h.cloud.Writes(), "writes on a refused upgrade")
-		})
-	}
+		assert.Equal(t, controlplane.ClassGatewayImagesUnread, refusalClass(t, err))
+		assert.Contains(t, err.Error(), "the report lists no images")
+		assert.Equal(t, writes, h.cloud.Writes(), "writes on a refused upgrade")
+	})
 }
 
 // threeHundredImages are 300 distinct images on a mirrored registry, each named by tag and resolved by a pod's status.

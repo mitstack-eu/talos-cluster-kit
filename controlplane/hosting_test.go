@@ -202,10 +202,8 @@ func TestHosting_AnInstallWithNoGuardOnlyLabelStopsBeforeTheDeployKeysAndAnyServ
 }
 
 func TestHosting_EveryReleaseCarriesTheGuardsFlowsForTheBlocksGuardOnlyLabelAndRefusesNoLabel(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
-	plane, err := h.plane.WithGatewayCA()
-	require.NoError(t, err)
+	h := balancedHarness(t, hosting)
+	plane := h.gatewayPlane(t)
 
 	release := h.releaseOf(plane)
 	plane.Hosting.GuardOnlyLabel = ""
@@ -308,11 +306,7 @@ func TestHosting_EveryComponentApplicationReadsTheRepositoryAtTheRootApplication
 			}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
-			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-			require.NoError(t, err)
+			h, plane, built := builtSet(t, tc.opts...)
 
 			files, err := h.releaseOf(plane).Files(tc.repository)
 
@@ -332,11 +326,9 @@ func TestHosting_EveryComponentApplicationReadsTheRepositoryAtTheRootApplication
 // A hosting cluster's component Applications keep the bytes its repository already holds, so a kit upgrade commits
 // none of them anew.
 func TestHosting_AHostingClustersComponentApplicationsAreTheBytesItsRepositoryHolds(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
+	h := balancedHarness(t, hosting)
 
-	files, err := h.releaseOf(plane).Files(testutil.InitRepository)
+	files, err := h.release().Files(testutil.InitRepository)
 
 	require.NoError(t, err)
 	var apps []byte

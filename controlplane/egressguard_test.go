@@ -63,6 +63,18 @@ func TestInstall_RunsTheGuardsPolicyWriterWithThePlatformsOriginAndThePodService
 		h.loadBalancer(controlplane.RoleAPI).PrivateIPs[h.network().ID] + "/32"}, strings.Split(env["EGRESS_DENY_FIXED"], ","))
 }
 
+func TestRelease_RunsAPolicyWriterInEachLocationOfTheControlPlaneOfWhichTheLeaseHolderAloneWrites(t *testing.T) {
+	h := newHarness(t, hosting)
+	require.NoError(t, h.converge())
+
+	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", h.release().Components).Bytes)
+
+	writer := testutil.Named(t, docs, "Deployment", components.EgressPolicyWriter)
+	assert.Equal(t, 3, testutil.Field(t, writer, "spec", "replicas"))
+	assert.Equal(t, []any{"/usr/local/bin/run-with-lease", "--lease", "mitstack-node/mitstack-egress-policy", "--", "egress-report", "follow"},
+		testutil.Field(t, writer, "spec", "template", "spec", "containers", "0", "command"))
+}
+
 func TestInstall_RunsNoGuardPolicyWriterOnAClusterThatHostsNone(t *testing.T) {
 	h := newHarness(t)
 	require.NoError(t, h.converge())

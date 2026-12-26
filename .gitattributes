@@ -1,0 +1,3 @@
+# Each marked file is rendered from the redis-ha chart's pinned release, and the CI step "Check every component against a fresh render" fails where one differs.
+components/argocd/redis-ha.yaml linguist-vendored
+components/harbor/redis.yaml linguist-vendored

@@ -49,6 +49,17 @@ type Manifest struct {
 	Hooks []byte
 	// LiveFields are the fields of Bytes that a writer in the cluster keeps once Argo CD has created their object.
 	LiveFields []LiveField
+	// Votes is whether the component's instances elect the one that writes, so none may stop while another is away.
+	Votes bool
+	// Spread is each Deployment and StatefulSet of Bytes that runs one instance in each zone and that the gate between
+	// zones may find waiting for one.
+	Spread []ZoneSpread
+}
+
+// ZoneSpread is a Deployment, or else a StatefulSet, that runs one instance in each of Zones, which are sorted.
+type ZoneSpread struct {
+	Namespace, Deployment, StatefulSet string
+	Zones                              []string
 }
 
 // LiveField is the field at JSONPointer of the object of Kind, in Group, named Name in Namespace.
@@ -74,7 +85,7 @@ type Set struct {
 	secretReadersOnControlPlane bool
 }
 
-//go:embed admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies
+//go:embed admission/mitstack-pod-security-labels.yaml admission/policies argocd cilium cloudnative-pg finished-jobs istio kubelet-serving-cert-approver kyverno local-path-provisioner mesh metadata network-policies
 var defaultFiles embed.FS
 
 const LocalPathVolume = "local-path-provisioner"
@@ -84,6 +95,11 @@ const ciliumManifestName = "cilium"
 // databasePeersAccessName is served apart from the inline mesh policies, since without it no peer policy is written
 // and a database's own instances stay refused on 8000.
 const databasePeersAccessName = "mitstack-database-peers-access"
+
+const (
+	podSecurityLabelsName = "mitstack-pod-security-labels"
+	privilegedPodsName    = "mitstack-disallow-privileged-pods"
+)
 
 func Default() Set {
 	return Set{
@@ -123,6 +139,8 @@ func Default() Set {
 			defaultManifest("mitstack-require-resource-limits", "admission/policies/mitstack-require-resource-limits.yaml"),
 			defaultManifest("mitstack-restrict-image-registries", "admission/policies/mitstack-restrict-image-registries.yaml"),
 			defaultManifest("mitstack-require-image-digest", "admission/policies/mitstack-require-image-digest.yaml"),
+			defaultManifest(podSecurityLabelsName, "admission/mitstack-pod-security-labels.yaml"),
+			defaultManifest(privilegedPodsName, "admission/policies/mitstack-disallow-privileged-pods.yaml"),
 		},
 		TalosImages: slices.Concat(pinnedTalosImages, talosInstallers()),
 		UserVolumes: []string{LocalPathVolume},
@@ -173,7 +191,8 @@ func (m Manifest) Images() ([]Image, error) {
 
 func (s Set) Images() ([]Image, error) {
 	images := append(slices.Clone(s.TalosImages), collectorImage)
-	for _, m := range slices.Concat(s.Served, s.Inline) {
+	redis := Manifest{Name: argoCDRedis.name, Bytes: argoCDRedisServers}
+	for _, m := range append(slices.Concat(s.Served, s.Inline), redis) {
 		found, err := m.Images()
 		if err != nil {
 			return nil, err

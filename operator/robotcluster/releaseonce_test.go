@@ -82,59 +82,37 @@ func TestReleaseOf_RendersAgainForAnyChangeOfWhatItRendersFromWithinOneRequest(t
 		q.GatewayCA = mintCA()
 		return q
 	}
+	copyServers := func(in *inputs) {
+		copied := map[controlplane.Role][]controlplane.Server{}
+		for role, servers := range in.st.Servers {
+			copied[role] = slices.Clone(servers)
+		}
+		in.st.Servers = copied
+	}
 	for _, tc := range []struct {
 		name    string
 		ctx     func() context.Context
-		second  func(first inputs) inputs
+		change  func(second *inputs)
 		renders int64
 	}{
-		{"the same plane, state, hosting and repository render once", inRequest, func(first inputs) inputs { return first }, 1},
-		{"a copy of the plane and the state, equal to the first, renders once", inRequest, func(first inputs) inputs {
-			again := first
-			again.st.Servers = map[controlplane.Role][]controlplane.Server{}
-			for role, servers := range first.st.Servers {
-				again.st.Servers[role] = append([]controlplane.Server(nil), servers...)
-			}
-			return again
-		}, 1},
-		{"a server's status changed renders again", inRequest, func(first inputs) inputs {
-			changed := first
-			changed.st.Servers = map[controlplane.Role][]controlplane.Server{}
-			for role, servers := range first.st.Servers {
-				changed.st.Servers[role] = append([]controlplane.Server(nil), servers...)
-			}
-			changed.st.Servers[controlplane.RoleGateway][0].Status = controlplane.ServerOff
-			return changed
+		{"the same plane, state, hosting and repository render once", inRequest, func(*inputs) {}, 1},
+		{"a copy of the plane and the state, equal to the first, renders once", inRequest, copyServers, 1},
+		{"a server's status changed renders again", inRequest, func(second *inputs) {
+			copyServers(second)
+			second.st.Servers[controlplane.RoleGateway][0].Status = controlplane.ServerOff
 		}, 2},
-		{"another platform address renders again", inRequest, func(first inputs) inputs {
-			changed := first
-			changed.p.PlatformURL += "/other"
-			return changed
-		}, 2},
-		{"the gateway CA changed in place behind the same pointer renders again", inRequest, func(first inputs) inputs {
-			*first.p.GatewayCA = *mintCA()
-			return first
-		}, 2},
-		{"other functions in the plane render once", inRequest, func(first inputs) inputs {
-			changed := first
-			changed.p.Notify = func(context.Context, string) {}
-			changed.p.Records = append(slices.Clone(first.p.Records), func(context.Context, controlplane.Plane, controlplane.State, map[string]string) (string, error) {
+		{"another platform address renders again", inRequest, func(second *inputs) { second.p.PlatformURL += "/other" }, 2},
+		{"the gateway CA changed in place behind the same pointer renders again", inRequest, func(second *inputs) { *second.p.GatewayCA = *mintCA() }, 2},
+		{"other functions in the plane render once", inRequest, func(second *inputs) {
+			second.p.Notify = func(context.Context, string) {}
+			second.p.Records = append(slices.Clone(second.p.Records), func(context.Context, controlplane.Plane, controlplane.State, map[string]string) (string, error) {
 				return "", nil
 			})
-			changed.p.Now = func() time.Time { return time.Time{} }
-			return changed
+			second.p.Now = func() time.Time { return time.Time{} }
 		}, 1},
-		{"a hosting cluster renders again", inRequest, func(first inputs) inputs {
-			changed := first
-			changed.hosting = true
-			return changed
-		}, 2},
-		{"another repository renders again", inRequest, func(first inputs) inputs {
-			changed := first
-			changed.repo = other
-			return changed
-		}, 2},
-		{"a context outside any request renders each time", context.Background, func(first inputs) inputs { return first }, 2},
+		{"a hosting cluster renders again", inRequest, func(second *inputs) { second.hosting = true }, 2},
+		{"another repository renders again", inRequest, func(second *inputs) { second.repo = other }, 2},
+		{"a context outside any request renders each time", context.Background, func(*inputs) {}, 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := tc.ctx()
@@ -142,7 +120,8 @@ func TestReleaseOf_RendersAgainForAnyChangeOfWhatItRendersFromWithinOneRequest(t
 			releases, _ := rendersOf(e, func() {
 				_, err := robotcluster.ReleaseOf(ctx, e.Cluster, first.p, first.st, first.hosting, first.repo)
 				require.NoError(t, err, "the first release")
-				second := tc.second(first)
+				second := first
+				tc.change(&second)
 				_, err = robotcluster.ReleaseOf(ctx, e.Cluster, second.p, second.st, second.hosting, second.repo)
 				require.NoError(t, err, "the second release")
 			})

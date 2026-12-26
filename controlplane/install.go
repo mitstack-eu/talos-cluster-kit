@@ -47,14 +47,14 @@ type renderedGateway struct {
 
 // install creates every server stopped and off the network, since Hetzner gives a server joining with no address the
 // first free one, which would be the gateway's own.
-func (p Plane) install(ctx context.Context, s site) error {
+func (p Plane) install(ctx context.Context, st State, s site) error {
 	addr, err := netip.ParseAddr(s.apiAddress)
 	if err != nil {
 		return fmt.Errorf("the API load balancer has no address on network %d: %w", s.network.ID, err)
 	}
-	ingress, err := netip.ParseAddr(s.ingressAddress)
+	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {
-		return fmt.Errorf("the ingress load balancer has no public address: %w", err)
+		return err
 	}
 	inst, err := p.render(ctx, addr, ingress, p.now())
 	if err != nil {
@@ -187,7 +187,7 @@ func (p Plane) rollBackInstall(ctx context.Context, network Network, cause error
 }
 
 // render mints the cluster's keys, gateway CA, enrolment token and issuer bucket, and renders every server's user data.
-func (p Plane) render(ctx context.Context, apiAddr, ingressAddr netip.Addr, now time.Time) (installation, error) {
+func (p Plane) render(ctx context.Context, apiAddr netip.Addr, ingress []netip.Addr, now time.Time) (installation, error) {
 	mint := p.MintSecrets
 	if mint == nil {
 		mint = nodeconfig.NewSecrets
@@ -214,7 +214,7 @@ func (p Plane) render(ctx context.Context, apiAddr, ingressAddr netip.Addr, now 
 	if err != nil {
 		return installation{}, err
 	}
-	if err := p.renderGateways(&inst, set, apiAddr, ingressAddr, now, secrets); err != nil {
+	if err := p.renderGateways(&inst, set, apiAddr, ingress, now, secrets); err != nil {
 		return installation{}, err
 	}
 	return inst, nil
@@ -258,7 +258,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 		Components:           set,
 		Secrets:              secrets,
 		Network:              netip.MustParsePrefix(NetworkIPRange),
-		APIAddresses:         []netip.Addr{apiAddr},
+		APIAddresses:         append([]netip.Addr{apiAddr}, p.NodeAddrs()...),
 		Gateways:             p.gatewayAddrs(),
 		GatewayCA:            p.GatewayCA.Cert,
 		ServiceAccountIssuer: issuerURL(bucket, p.Subscription),
@@ -285,7 +285,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 			return installation{}, components.Set{}, err
 		}
 	}
-	if inst.builderUserData, err = builderUserData("builder", config, p.GatewayCA.Cert, fetch); err != nil {
+	if inst.builderUserData, err = builderUserData("builder", config, fetch); err != nil {
 		return installation{}, components.Set{}, err
 	}
 	if inst.workerFingerprint, err = p.WorkerFingerprint(); err != nil {
@@ -300,7 +300,7 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 }
 
 // renderGateways renders each location's gateway from the release's list, the first with the etcd bootstrap.
-func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr, ingressAddr netip.Addr, now time.Time, secrets *nodeconfig.Secrets) error {
+func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr netip.Addr, ingress []netip.Addr, now time.Time, secrets *nodeconfig.Secrets) error {
 	list, err := p.gatewayList()
 	if err != nil {
 		return err
@@ -323,7 +323,7 @@ func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr, i
 		if loc != GatewayLocation {
 			bootstrap = nil
 		}
-		rendered, err := p.renderGateway(loc, ingressAddr, now, *p.GatewayCA, list, bootstrap, netip.Addr{})
+		rendered, err := p.renderGateway(loc, ingress, now, *p.GatewayCA, list, bootstrap, netip.Addr{})
 		if err != nil {
 			return err
 		}
@@ -347,7 +347,7 @@ func sameList(cluster components.Set, gateways gateway.List, extra []components.
 
 // renderGateway issues the location's certificate from ca and renders its user data, with the first-node bootstrap
 // only when bootstrap is set, and for a gateway joining the network at standby when that is valid.
-func (p Plane) renderGateway(loc string, ingressAddr netip.Addr, now time.Time, ca gateway.CA, list gateway.List, bootstrap *firstNodeBootstrap, standby netip.Addr) (renderedGateway, error) {
+func (p Plane) renderGateway(loc string, ingress []netip.Addr, now time.Time, ca gateway.CA, list gateway.List, bootstrap *firstNodeBootstrap, standby netip.Addr) (renderedGateway, error) {
 	address := netip.MustParseAddr(GatewayAddresses[loc])
 	tls, err := ca.Issue(address, now, gatewayCertValidity)
 	if err != nil {
@@ -365,7 +365,7 @@ func (p Plane) renderGateway(loc string, ingressAddr netip.Addr, now time.Time, 
 		Address:     address,
 		Standby:     standby,
 		Network:     netip.MustParsePrefix(NetworkIPRange),
-		Ingress:     ingressAddr,
+		Ingress:     ingress,
 		TLS:         tls,
 		List:        list,
 		Tools:       tools,

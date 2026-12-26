@@ -110,6 +110,22 @@ func placedOnTheControlPlaneOnly(t *testing.T, docs []map[string]any, deployment
 		"%s tolerates the control plane's taint", deployment)
 }
 
+func TestAutoscaler_MayTakeTheLeaseOfItsOwnElectionAlone(t *testing.T) {
+	_, manifests := autoscalerManifests(t, components.Default(), autoscalerInputs())
+	docs := manifestDocs(t, manifests)
+
+	rules := testutil.Field(t, testutil.Named(t, docs, "ClusterRole", components.AutoscalerName), "rules").([]any)
+
+	leases := slices.DeleteFunc(slices.Clone(rules), func(rule any) bool {
+		return !slices.Contains(testutil.Field(t, rule, "resources").([]any), any("leases"))
+	})
+	assert.Empty(t, leases, "no right over the Leases of another namespace")
+	own := testutil.Field(t, testutil.Named(t, docs, "Role", components.AutoscalerName), "rules").([]any)
+	assert.Contains(t, own, map[string]any{"apiGroups": []any{"coordination.k8s.io"}, "resources": []any{"leases"}, "verbs": []any{"create"}})
+	assert.Contains(t, own, map[string]any{"apiGroups": []any{"coordination.k8s.io"}, "resources": []any{"leases"},
+		"resourceNames": []any{components.AutoscalerName}, "verbs": []any{"get", "update"}})
+}
+
 func TestAutoscaler_ASetWithTheSwitchOffRendersNoAutoscalerObject(t *testing.T) {
 	set := components.Default()
 

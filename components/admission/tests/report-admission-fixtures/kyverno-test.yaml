@@ -4,6 +4,7 @@ metadata:
   name: report-admission-fixtures
 policies:
 - ../../policies/mitstack-disallow-host-path.yaml
+- ../../policies/mitstack-disallow-privileged-pods.yaml
 - ../../policies/mitstack-require-app-label.yaml
 - ../../policies/mitstack-require-image-digest.yaml
 - ../../policies/mitstack-require-mesh.yaml
@@ -17,6 +18,22 @@ resources:
 - ../../../../report/admission/mitstack-restrict-image-registries.yaml
 - ../../../../report/admission/pod-security-restricted.yaml
 results:
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Deployment
+  resources:
+  - refused-disallow-host-path
+  - refused-require-app-label
+  - refused-require-image-digest
+  - refused-require-resource-limits
+  - refused-restrict-image-registries
+  result: pass
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Pod
+  resources:
+  - pod-security-restricted
+  result: pass
 - isValidatingPolicy: true
   policy: mitstack-require-app-label
   kind: Deployment

@@ -14,10 +14,14 @@ import (
 // RefusalProjectShared refuses the autoscaler while its project holds a server that does not carry the cluster's labels.
 const RefusalProjectShared = "project-shared"
 
-// GuardProject refuses while listing holds a server that does not carry the cluster's block and subscription labels,
-// and names each such server by its name and labels.
+// Foreign are the servers of listing that do not carry the cluster's block and subscription labels.
+func (p Plane) Foreign(listing []Server) []Server {
+	return slices.DeleteFunc(slices.Clone(listing), p.carries)
+}
+
+// GuardProject refuses while listing holds a server that is Foreign to the cluster, and names each by its name and labels.
 func (p Plane) GuardProject(listing []Server) error {
-	foreign := slices.DeleteFunc(slices.Clone(listing), p.carries)
+	foreign := p.Foreign(listing)
 	if len(foreign) == 0 {
 		return nil
 	}

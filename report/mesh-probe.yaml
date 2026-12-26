@@ -105,7 +105,8 @@ metadata:
   name: mitstack-mesh-probe
   namespace: {{ .Namespace }}
 spec:
-  schedule: "*/5 * * * *"
+  # Two minutes, activeDeadlineSeconds, before each node report, so the report reads the result of a probe that ended.
+  schedule: "3-59/5 * * * *"
   concurrencyPolicy: Replace
   successfulJobsHistoryLimit: 1
   failedJobsHistoryLimit: 3

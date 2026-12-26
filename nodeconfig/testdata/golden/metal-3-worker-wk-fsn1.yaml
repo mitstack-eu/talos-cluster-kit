@@ -32,7 +32,7 @@ workloadIsolation: true
 apiVersion: v1alpha1
 kind: KubeClusterConfig
 clusterName: shop
-endpoint: https://10.0.0.3:6443
+endpoint: https://kubernetes-api.mitstack.internal:6443
 ---
 apiVersion: v1alpha1
 kind: KubeNodeConfig
@@ -255,3 +255,21 @@ apiVersion: v1alpha1
 kind: UserVolumeConfig
 name: local-path-provisioner
 volumeType: directory
+---
+apiVersion: v1alpha1
+kind: StaticHostConfig
+name: 10.0.0.3
+hostnames:
+    - kubernetes-api.mitstack.internal
+---
+apiVersion: v1alpha1
+kind: StaticHostConfig
+name: 10.0.1.3
+hostnames:
+    - kubernetes-api.mitstack.internal
+---
+apiVersion: v1alpha1
+kind: StaticHostConfig
+name: 10.0.2.3
+hostnames:
+    - kubernetes-api.mitstack.internal

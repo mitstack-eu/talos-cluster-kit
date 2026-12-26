@@ -269,6 +269,8 @@ metadata:
   namespace: harbor
 spec:
   instances: 3
+  # At the default, a stopping main instance refuses new connections for up to 180 seconds, and Harbor's core needs one to start.
+  smartShutdownTimeout: 0
   inheritedMetadata:
     labels:
       mitstack.dev/app: harbor-database
@@ -2172,8 +2174,8 @@ data:
   LOG_LEVEL: "info"
   CONFIG_PATH: "/etc/core/app.conf"
   CHART_CACHE_DRIVER: "redis"
-  _REDIS_URL_CORE: "redis://harbor-redis:6379/0?idle_timeout_seconds=30"
-  _REDIS_URL_REG: "redis://harbor-redis:6379/2?idle_timeout_seconds=30"  
+  _REDIS_URL_CORE: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/0?idle_timeout_seconds=30"
+  _REDIS_URL_REG: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/2?idle_timeout_seconds=30"  
   PORTAL_URL: "http://harbor-portal"
   REGISTRY_CONTROLLER_URL: "http://harbor-registry:8080"
   REGISTRY_CREDENTIAL_USERNAME: "harbor_registry_user"
@@ -2241,7 +2243,7 @@ data:
       workers: 10
       backend: "redis"
       redis_pool:
-        redis_url: "redis://harbor-redis:6379/1"
+        redis_url: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/1"
         namespace: "harbor_job_service_namespace"
         idle_timeout_second: 3600
     job_loggers:
@@ -2356,7 +2358,8 @@ data:
       redirect:
         disable: true
     redis:
-      addr: harbor-redis:6379
+      addr: harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379
+      sentinelMasterSet: harbor
       db: 2
       username: ""
       password: ""
@@ -2487,30 +2490,6 @@ spec:
     app: "harbor"
     component: portal
 ---
-# Source: harbor/templates/redis/service.yaml
-apiVersion: v1
-kind: Service
-metadata:
-  name: harbor-redis
-  namespace: "harbor"
-  labels:
-    heritage: Helm
-    release: harbor
-    chart: harbor
-    app: "harbor"
-    app.kubernetes.io/instance: harbor
-    app.kubernetes.io/name: harbor
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/part-of: harbor
-    app.kubernetes.io/version: "2.15.4"
-spec:
-  ports:
-    - port: 6379
-  selector:
-    release: harbor
-    app: "harbor"
-    component: redis
----
 # Source: harbor/templates/registry/registry-svc.yaml
 apiVersion: v1
 kind: Service
@@ -2607,7 +2586,7 @@ spec:
         app.kubernetes.io/component: core
         mitstack.dev/app: harbor-core
       annotations:
-        checksum/configmap: a049f30ebd6905305bd8c7179f9f419a1a8dbdbdf6cd7e9ab9be580aabd38cea
+        checksum/configmap: 3613855ed41b50117438588480ef57565b42ce8084a1e915f1fab61daa1d65b5
         checksum/secret: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
         checksum/secret-jobservice: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
     spec:
@@ -2624,7 +2603,9 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 120
       topologySpreadConstraints:
-      - maxSkew: 1
+      - matchLabelKeys:
+        - pod-template-hash
+        maxSkew: 1
         nodeTaintsPolicy: Honor
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule
@@ -2803,7 +2784,7 @@ spec:
         app.kubernetes.io/component: jobservice
         mitstack.dev/app: harbor-jobservice
       annotations:
-        checksum/configmap: effaa970c7b1a63d0338464956e8fc4265eeefe69bc4105cf0b68d50f4cba8c6
+        checksum/configmap: 7136ec08f3bf255997cbdddda866916f9749e760e18006579017a27ab8d742c2
         checksum/configmap-env: 7fc48ffcea840e3b9f82c986150eb74e3fd2c95f1c31f58712c5e7861c260d4c
         checksum/secret: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
         checksum/secret-core: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
@@ -2821,7 +2802,9 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 120
       topologySpreadConstraints:
-      - maxSkew: 1
+      - matchLabelKeys:
+        - pod-template-hash
+        maxSkew: 1
         nodeTaintsPolicy: Honor
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule
@@ -2963,7 +2946,9 @@ spec:
         fsGroup: 10000
       automountServiceAccountToken: false
       topologySpreadConstraints:
-      - maxSkew: 1
+      - matchLabelKeys:
+        - pod-template-hash
+        maxSkew: 1
         nodeTaintsPolicy: Honor
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule
@@ -3067,7 +3052,7 @@ spec:
         app.kubernetes.io/component: registry
         mitstack.dev/app: harbor-registry
       annotations:
-        checksum/configmap: 857fb288e3f925946a32ef6efbb2edace3520cc66db29b12df2069ec19a912ce
+        checksum/configmap: 574f57359a36493039cd7f98c4527ff526f14ae9f0b2c26bc71ab595cf323c6c
         checksum/secret: 1d75a4d4c56aeb5f0464b55ae4ada9a09cae76cce22aa61bd56acc02ca2c1752
         checksum/secret-jobservice: b458a24b4de57975a180b4e59cd775b5cba4528dfd251c7d911e385b6e7c330e
         checksum/secret-core: 7c8a26615e5ea394c6ebb5d6b975553556dcd3224c5e76351f3c71db82ca1dbc
@@ -3086,7 +3071,9 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 120
       topologySpreadConstraints:
-      - maxSkew: 1
+      - matchLabelKeys:
+        - pod-template-hash
+        maxSkew: 1
         nodeTaintsPolicy: Honor
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule
@@ -3248,104 +3235,6 @@ spec:
       - name: registry-data
         emptyDir: {}
 ---
-# Source: harbor/templates/redis/statefulset.yaml
-apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: harbor-redis
-  namespace: "harbor"
-  labels:
-    heritage: Helm
-    release: harbor
-    chart: harbor
-    app: "harbor"
-    app.kubernetes.io/instance: harbor
-    app.kubernetes.io/name: harbor
-    app.kubernetes.io/managed-by: Helm
-    app.kubernetes.io/part-of: harbor
-    app.kubernetes.io/version: "2.15.4"
-    component: redis
-    app.kubernetes.io/component: redis
-spec:
-  replicas: 1
-  serviceName: harbor-redis
-  selector:
-    matchLabels:
-      release: harbor
-      app: "harbor"
-      component: redis
-  template:
-    metadata:
-      labels:
-        heritage: Helm
-        release: harbor
-        chart: harbor
-        app: "harbor"
-        app.kubernetes.io/instance: harbor
-        app.kubernetes.io/name: harbor
-        app.kubernetes.io/managed-by: Helm
-        app.kubernetes.io/part-of: harbor
-        app.kubernetes.io/version: "2.15.4"
-        component: redis
-        app.kubernetes.io/component: redis
-        mitstack.dev/app: harbor-redis
-    spec:
-      affinity:
-        nodeAffinity:
-          requiredDuringSchedulingIgnoredDuringExecution:
-            nodeSelectorTerms:
-              - matchExpressions:
-                  - key: mitstack.dev/burst
-                    operator: DoesNotExist
-      securityContext:
-        runAsUser: 999
-        fsGroup: 999
-      automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 120
-      containers:
-      - name: redis
-        image: docker.io/goharbor/valkey-photon:v2.15.4@sha256:bb022e8f236f56f53cee7bb1f609595e497da67d829048e0af2284f97e6eb54f
-        imagePullPolicy: IfNotPresent
-        securityContext: 
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop:
-            - ALL
-          privileged: false
-          runAsNonRoot: true
-          seccompProfile:
-            type: RuntimeDefault
-        livenessProbe:
-          tcpSocket:
-            port: 6379
-          initialDelaySeconds: 300
-          periodSeconds: 10
-          timeoutSeconds: 1
-          failureThreshold: 3
-          successThreshold: 1
-        readinessProbe:
-          tcpSocket:
-            port: 6379
-          initialDelaySeconds: 1
-          periodSeconds: 10
-          timeoutSeconds: 1
-          failureThreshold: 3
-          successThreshold: 1
-        resources:
-          limits:
-            cpu: 500m
-            memory: 256Mi
-          requests:
-            cpu: 20m
-            memory: 64Mi
-        volumeMounts:
-        - name: data
-          mountPath: /var/lib/redis
-          subPath: 
-      volumes:
-      - name: data
-        emptyDir: {}
----
 # Source: harbor/templates/trivy/trivy-sts.yaml
 apiVersion: apps/v1
 kind: StatefulSet
@@ -3388,7 +3277,7 @@ spec:
         app.kubernetes.io/component: trivy
         mitstack.dev/app: harbor-trivy
       annotations:
-        checksum/secret: b9f9d28c59c2ce90bb227c87d8b772c2937e8f16dd429ffad4c83406a953fd1d
+        checksum/secret: bfb25e7718033bfc9898f397154e139d586e5cf3a643158fef3cfad34f87ecd4
     spec:
       affinity:
         nodeAffinity:
@@ -3466,11 +3355,11 @@ spec:
             - name: SCANNER_API_SERVER_ADDR
               value: ":8080"
             - name: "SCANNER_REDIS_URL"
-              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+              value: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/5?idle_timeout_seconds=30"
             - name: "SCANNER_STORE_REDIS_URL"
-              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+              value: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/5?idle_timeout_seconds=30"
             - name: "SCANNER_JOB_QUEUE_REDIS_URL"
-              value: "redis://harbor-redis:6379/5?idle_timeout_seconds=30"
+              value: "redis+sentinel://:@harbor-redis-ha-announce-0:26379,harbor-redis-ha-announce-1:26379,harbor-redis-ha-announce-2:26379/harbor/5?idle_timeout_seconds=30"
           ports:
             - name: api-server
               containerPort: 8080

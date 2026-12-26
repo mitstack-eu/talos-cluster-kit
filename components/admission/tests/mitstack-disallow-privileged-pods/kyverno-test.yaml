@@ -1,0 +1,43 @@
+apiVersion: cli.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: mitstack-disallow-privileged-pods
+policies:
+- ../../policies/mitstack-disallow-privileged-pods.yaml
+resources:
+- accepted.yaml
+- refused.yaml
+results:
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Deployment
+  resources:
+  - accepted-with-every-capability-dropped
+  - accepted-with-net-bind-service
+  result: pass
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Deployment
+  resources:
+  - refused-privileged-container
+  - refused-privileged-init-container
+  - refused-host-network
+  result: fail
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: CronJob
+  resources:
+  - refused-host-processes
+  result: fail
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Job
+  resources:
+  - refused-added-capability
+  result: fail
+- isValidatingPolicy: true
+  policy: mitstack-disallow-privileged-pods
+  kind: Pod
+  resources:
+  - refused-host-shared-memory
+  result: fail

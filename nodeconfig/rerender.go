@@ -86,6 +86,20 @@ func VerifyingKubelets() RerenderOption {
 	return func(c *Cluster) { c.VerifiesKubelets = true }
 }
 
+// ReachingAPIAt replaces the node's API addresses past the first, the load balancer's, with the control-plane nodes'
+// own, so a worker reaches the API through any of them while the load balancer does not answer.
+func ReachingAPIAt(nodes []netip.Addr) RerenderOption {
+	return func(c *Cluster) {
+		addrs := c.APIAddresses[:1:1]
+		for _, node := range nodes {
+			if !slices.Contains(addrs, node) {
+				addrs = append(addrs, node)
+			}
+		}
+		c.APIAddresses = addrs
+	}
+}
+
 // incomplete marks a running configuration that lacks a document or CA it is read back from, which no default may
 // stand in for.
 type incomplete struct{ error }
@@ -120,6 +134,9 @@ func readRunning(cfg machineryconfig.Provider) (Cluster, Node, machine.Type, err
 	}
 	c := r.Cluster
 	c.APIAddresses = append(c.APIAddresses, otherAPIAddresses(raw.MachineConfig.MachineCertSANs, c.APIAddresses)...)
+	if len(c.APIAddresses) == 0 {
+		return Cluster{}, Node{}, 0, incomplete{fmt.Errorf("the running configuration names no address %s stands for", APIHost)}
+	}
 	n := r.node
 	if n.Labels, err = c.ownLabels(role, r.labels); err != nil {
 		return Cluster{}, Node{}, 0, err
@@ -168,11 +185,11 @@ func (r *reader) read(doc config.Document) error {
 	case *k8s.KubeClusterConfigV1Alpha1:
 		r.clusterSeen = true
 		c.Name = d.ClusterNameConfig
-		addr, err := endpointAddress(d)
+		addrs, err := endpointAddresses(d)
 		if err != nil {
 			return err
 		}
-		c.APIAddresses = []netip.Addr{addr}
+		c.APIAddresses = addrs
 	case *k8s.KubeNodeConfigV1Alpha1:
 		r.nodeSeen = true
 		c.SubscriptionID = d.LabelsConfig[SubscriptionLabel]
@@ -273,15 +290,20 @@ func otherAPIAddresses(sans []string, endpoint []netip.Addr) []netip.Addr {
 	return addrs
 }
 
-func endpointAddress(d *k8s.KubeClusterConfigV1Alpha1) (netip.Addr, error) {
+// endpointAddresses are the endpoint's own address, or none under APIHost, whose addresses the certificate's names list.
+func endpointAddresses(d *k8s.KubeClusterConfigV1Alpha1) ([]netip.Addr, error) {
 	if d.ClusterEndpointConfig.URL == nil {
-		return netip.Addr{}, errors.New("the cluster names no API endpoint")
+		return nil, errors.New("the cluster names no API endpoint")
 	}
-	addr, err := netip.ParseAddr(d.ClusterEndpointConfig.Hostname())
+	host := d.ClusterEndpointConfig.Hostname()
+	if host == APIHost {
+		return nil, nil
+	}
+	addr, err := netip.ParseAddr(host)
 	if err != nil {
-		return netip.Addr{}, fmt.Errorf("the cluster's API endpoint %s names no address: %w", d.ClusterEndpointConfig.URL, err)
+		return nil, fmt.Errorf("the cluster's API endpoint %s names no address: %w", d.ClusterEndpointConfig.URL, err)
 	}
-	return addr, nil
+	return []netip.Addr{addr}, nil
 }
 
 var linkMAC = regexp.MustCompile(`^mac\(link\.permanent_addr\) == "([0-9a-f:]+)"$`)
@@ -422,11 +444,11 @@ func kindName(kind string) string {
 }
 
 // keepsEveryDocument refuses a rendered configuration missing a document the node runs, which nothing else would
-// name before the node lost it.
+// name before the node lost it, but for an address of the API, which goes when its control-plane node does.
 func keepsEveryDocument(was, is map[documentKey]map[string]any) error {
 	var dropped []string
-	for key := range was {
-		if _, ok := is[key]; !ok {
+	for key, doc := range was {
+		if _, ok := is[key]; !ok && !namesAPIAddress(key, doc) {
 			dropped = append(dropped, strings.TrimSpace(kindName(key.kind)+" "+key.name))
 		}
 	}
@@ -435,6 +457,10 @@ func keepsEveryDocument(was, is map[documentKey]map[string]any) error {
 	}
 	slices.Sort(dropped)
 	return fmt.Errorf("the release renders no %s the node runs", strings.Join(dropped, ", "))
+}
+
+func namesAPIAddress(key documentKey, doc map[string]any) bool {
+	return key.kind == network.StaticHostKind && reflect.DeepEqual(doc["hostnames"], []any{APIHost})
 }
 
 func machineDocument(docs map[documentKey]map[string]any) (map[string]any, error) {

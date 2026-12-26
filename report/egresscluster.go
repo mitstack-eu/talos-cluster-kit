@@ -26,6 +26,9 @@ func RunCommand(ctx context.Context, stdin []byte, name string, args ...string) 
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if limit := ctx.Err(); limit != nil {
+			err = fmt.Errorf("%w: %w", limit, err)
+		}
 		return nil, fmt.Errorf("%s %s: %w: %s", name, args[0], err, firstLine(stderr.String()))
 	}
 	return out, nil
@@ -40,7 +43,7 @@ func firstLine(s string) string {
 	return line
 }
 
-// KubectlCluster is the policy writer's cluster through kubectl and talosctl.
+// KubectlCluster is the policy writer's and the push listener's cluster through kubectl and talosctl.
 type KubectlCluster struct {
 	Run Runner
 }

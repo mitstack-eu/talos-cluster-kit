@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 )
 
 // API is every Hetzner Cloud call the plane makes; each list takes a label selector, and each delete treats a
@@ -171,8 +173,6 @@ type LoadBalancer struct {
 	Name, Location  string
 	Labels          map[string]string
 	PublicInterface bool
-	// PublicIPv4 is the address the load balancer serves from the internet, empty while its public interface is off.
-	PublicIPv4 string
 	// AssignedPublicIPv4 is the IPv4 address Hetzner assigned the load balancer, whether or not its public interface is on.
 	AssignedPublicIPv4 string
 	PrivateIPs         map[int64]string
@@ -232,6 +232,10 @@ const (
 	StopServerCommand     = "stop_server"
 	ShutdownServerCommand = "shutdown_server"
 
+	// rebootServerCommand asks a running server to restart, and resetServerCommand cuts its power and returns it.
+	rebootServerCommand = "reboot_server"
+	resetServerCommand  = "reset_server"
+
 	healthCheckInterval = 15 * time.Second
 	healthCheckTimeout  = 10 * time.Second
 	healthCheckRetries  = 3
@@ -239,8 +243,14 @@ const (
 	MetricsStep = 60 * time.Second
 )
 
+// actionsListed is how far back Hetzner lists a server's actions, as its changelog of 20 July 2023 states.
+const actionsListed = 90 * 24 * time.Hour
+
+// startCommands are the actions after which a server boots.
+var startCommands = []string{startServerCommand, rebootServerCommand, resetServerCommand}
+
 // Endpoint is Hetzner's Cloud API, which a block never takes from a request.
-const Endpoint = "https://api.hetzner.cloud/v1"
+const Endpoint = "https://" + components.CloudAPIHost + "/v1"
 
 // Calls holds the two parts of how the adapter reaches Hetzner, both from its block: HTTP sends every call, and
 // PollBackoff says how long to wait before each ask about an action, given how many asks came before it.
@@ -584,7 +594,7 @@ func (a *hcloudAPI) LastPowerAction(ctx context.Context, id int64) (string, time
 	var command string
 	var at time.Time
 	for _, action := range actions {
-		power := slices.Contains([]string{startServerCommand, StopServerCommand, ShutdownServerCommand}, action.Command)
+		power := slices.Contains(startCommands, action.Command) || slices.Contains([]string{StopServerCommand, ShutdownServerCommand}, action.Command)
 		if power && action.Finished.After(at) {
 			command, at = action.Command, action.Finished
 		}
@@ -962,9 +972,6 @@ func loadBalancerFromHcloud(lb *hcloud.LoadBalancer) LoadBalancer {
 	}
 	if lb.PublicNet.IPv4.IP != nil {
 		out.AssignedPublicIPv4 = lb.PublicNet.IPv4.IP.String()
-	}
-	if lb.PublicNet.Enabled {
-		out.PublicIPv4 = out.AssignedPublicIPv4
 	}
 	for _, pn := range lb.PrivateNet {
 		if pn.Network != nil && pn.IP != nil {

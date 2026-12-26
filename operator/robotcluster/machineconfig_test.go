@@ -17,7 +17,6 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
@@ -59,7 +58,7 @@ var first = controlplane.Locations[0]
 func standingCluster(t *testing.T, opts ...robotclustertest.Option) *robotclustertest.Env {
 	t.Helper()
 	e := newCluster(t, opts...)
-	settled(e)
+	e.SettlePresent()
 	return e
 }
 
@@ -171,8 +170,7 @@ func TestUpdate_GivesEachZoneInTurnTheReleasesConfigurationAndThePinnedTalosThro
 	e.EnsureOrWait("the subscribe that takes the last zone's rollout out")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the release")
 
-	obs := settled(e)
-	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
+	assert.Contains(t, e.SettlePresent().StatusDetail, "every node runs the release's machine configuration")
 }
 
 func TestUpdate_HasTheRolloutGiveWorkersCrunOnlyOnAClusterWhoseRunnersIsolateJobs(t *testing.T) {
@@ -197,6 +195,7 @@ func TestUpdate_HasTheRolloutGiveWorkersCrunOnlyOnAClusterWhoseRunnersIsolateJob
 			require.Len(t, jobs, 1, "the Job of the rollout of %s", first)
 			env := testutil.ContainerEnv(t, testutil.Field(t, jobs[0], "spec", "template", "spec", "containers", "0"))
 			assert.Equal(t, tc.isolates, env["ISOLATE_JOBS"], "whether the Job's script upgrades each worker through its platform's crun installer")
+			assert.Equal(t, "10.0.0.99,10.0.0.97,10.0.0.98", env["API_NODES"], "the control-plane nodes' addresses the Job's script gives each worker")
 		})
 	}
 }
@@ -215,10 +214,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("CommitsNoRolloutToAClusterWhoseNodesAllRunTheReleaseAndThePinnedTalosAndKubernetes", func(t *testing.T) {
 		reads(func() {})
 
-		obs := e.Observe()
+		obs := e.ObservePresent("every node of which runs the release")
 		e.EnsureOrWait("the subscribe on the release every node already runs")
 
-		assert.Equal(t, contract.Present, obs.State, "the observe of a cluster every node of which runs the release: %s", obs.StatusDetail)
 		assert.False(t, obs.Redrive, "no subscribe is asked for")
 		assert.Empty(t, rollouts(e), "no rollout Job is committed, so no node reboots")
 	})
@@ -238,9 +236,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 
 		assert.Equal(t, contract.Unknown, obs.State, "the observe on a minor jump")
 		assert.Contains(t, obs.StatusDetail, robotcluster.ClassKubernetesMinorJump, "the observe names the refusal")
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe on a minor jump")
-		assert.Equal(t, robotcluster.ClassKubernetesMinorJump, refused.Class)
+		refused := refusedAs(t, err, robotcluster.ClassKubernetesMinorJump)
 		assert.Contains(t, refused.Detail, tools.Pin("KUBERNETES_VERSION"), "the refusal names the release the kit pins")
 		assert.Contains(t, refused.Detail, running, "the refusal names the release the nodes run")
 		assert.Empty(t, rollouts(e), "no rollout is written")
@@ -258,9 +254,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 			err := e.Ensure()
 
 			assert.Contains(t, obs.StatusDetail, robotcluster.ClassTalosMinorJump, "the observe names the refusal")
-			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "the subscribe on a node on another Talos minor release, which the zone upgrade does not move")
-			assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
+			refused := refusedAs(t, err, robotcluster.ClassTalosMinorJump)
 			assert.Contains(t, refused.Detail, tools.Pin("TALOS_VERSION"), "the refusal names the release the kit pins")
 			assert.Contains(t, refused.Detail, running, "the refusal names the release the node runs")
 			assert.Contains(t, refused.Detail, nodeNames(e)[0], "the refusal names the node")
@@ -307,10 +301,9 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("JudgesNoNodeTheReportListsInNoZoneThatTheClusterDoesNotName", func(t *testing.T) {
 		strayIn("", true, earlierRelease, talosMinors(t, -1))
 
-		obs := e.Observe()
+		e.ObservePresent("while the only node behind is one no zone's Job changes")
 		e.EnsureOrWait("the subscribe while an unnamed node carries no zone")
 
-		assert.Equal(t, contract.Present, obs.State, "the observe while the only node behind is one no zone's Job changes")
 		assert.Empty(t, rollouts(e), "no zone's Job changes a node in no zone")
 	})
 
@@ -319,10 +312,7 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 
 		err := e.Ensure()
 
-		var refused *handler.Refused
-		require.ErrorAs(t, err, &refused, "the subscribe on a node the cluster does not name on another Talos minor release")
-		assert.Equal(t, robotcluster.ClassTalosMinorJump, refused.Class)
-		assert.Contains(t, refused.Detail, "stray-node", "the refusal names the node")
+		assert.Contains(t, refusedAs(t, err, robotcluster.ClassTalosMinorJump).Detail, "stray-node", "the refusal names the node")
 		assert.Empty(t, rollouts(e), "no rollout is written")
 	})
 
@@ -440,8 +430,7 @@ func TestUpdate_MovesEachZoneInTurnToThePinnedKubernetesPatchReleaseItsKubeletsR
 
 	assert.Empty(t, e.Kubelets, "every kubelet runs the pinned Kubernetes release")
 	assert.Empty(t, rollouts(e), "main holds no rollout once every zone runs the pinned Kubernetes")
-	obs := settled(e)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
+	e.SettlePresent()
 }
 
 func TestUpdate_HoldsTheNextZoneAndNamesTheZoneAndTheDeadlineWhileTheZonesJobFailedPastIt(t *testing.T) {
@@ -524,9 +513,8 @@ func TestUpdate_RunsTheRolloutAgainForAPoolWorkerThatJoinsAfterItRanAndReadsPres
 
 	e.Boots = earlierRelease
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), gone[0].ID), "the delete outside mitstack")
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err, "the subscribe after the delete: %s", obs.StatusDetail)
 	back := e.ByRole(controlplane.RoleCloudWorker)
 	require.Len(t, back, 1, "the pool's workers back at its minimum")
 	assert.NotEqual(t, gone[0].ID, back[0].ID, "the worker is a new server")
@@ -576,9 +564,7 @@ func TestUpdate_TakesOutARolloutWhoseJobCompletedWithANodeBehindAndCommitsItAgai
 	e.EnsureOrWait("the subscribe while Argo CD still holds the Job")
 	assert.False(t, holds(e, path), "the rollout stays out while Argo CD still holds the Job")
 
-	obs, err := e.Settle()
-	require.NoError(t, err, "the subscribes once Argo CD prunes the Job: %s", obs.StatusDetail)
-	assert.Contains(t, obs.StatusDetail, "every node runs the release's machine configuration")
+	assert.Contains(t, e.SettlePresent().StatusDetail, "every node runs the release's machine configuration")
 	assert.NotContains(t, e.Earlier, missed, "a new Job gives the node behind the release's configuration")
 }
 
@@ -728,10 +714,7 @@ func TestUpdate_RefusesTheRolloutNamingTheEtcdMemberTheNewestReportReadsUnhealth
 	assert.Equal(t, contract.Unknown, obs.State, "the observe while an etcd member is unhealthy")
 	assert.Contains(t, obs.StatusDetail, redundant.ClassBelowMinimum, "the observe names the refusal")
 	assert.Contains(t, obs.StatusDetail, nodes[1].Name, "the observe names the unhealthy member")
-	var refused *handler.Refused
-	require.ErrorAs(t, err, &refused, "the subscribe while an etcd member is unhealthy")
-	assert.Equal(t, redundant.ClassBelowMinimum, refused.Class)
-	assert.Contains(t, refused.Detail, nodes[1].Name, "the refusal names the unhealthy member")
+	assert.Contains(t, refusedAs(t, err, redundant.ClassBelowMinimum).Detail, nodes[1].Name, "the refusal names the unhealthy member")
 	assert.Empty(t, rollouts(e), "no rollout Job is written")
 }
 
@@ -784,14 +767,12 @@ func TestUpdate_GivesADedicatedWorkerHeldBackFromCIJobsItsZonesRolloutWhetherOrN
 			held := e.Observe()
 			e.EnsureOrWait("the subscribe that commits the held worker's rollout")
 			committed := rollouts(e)
-			obs, err := e.Settle()
+			e.SettlePresent()
 
 			assert.Equal(t, contract.Unknown, held.State, "the observe while the worker carries the hold")
 			assert.Contains(t, held.StatusDetail, worker+tc.held, "the observe names the held worker and how its hold lifts")
 			assert.True(t, held.Redrive, "a subscribe is asked for, which commits the rollout")
 			assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, committed, "the rollout of the worker's zone alone")
-			require.NoError(t, err, "the subscribes after the rollout: %s", obs.StatusDetail)
-			assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 			assert.False(t, e.HeldBack[worker], "the worker's hold once its zone's rollout ran")
 		})
 	}
@@ -1300,10 +1281,8 @@ func TestUpdate_GivesAClusterWhoseKubeletsAreSelfSignedTheReleaseThenEachAPIServ
 	e := standingCluster(t)
 	verifying := behindReadingKubelets(t, e, nil)
 
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, slices.Concat(controlplane.Locations, controlplane.Locations), e.ZonesRun(),
 		"each zone takes the release, then each zone's control-plane node the kubelet authority once every kubelet reads verified")
 	assert.Len(t, verifying, len(e.ByRole(controlplane.RoleNode)), "the control-plane nodes whose API server verifies kubelets: %v", verifying)
@@ -1318,10 +1297,8 @@ func TestUpdate_GivesNoAPIServerTheKubeletAuthorityWhileANodeStaysUnverifiedNami
 	stuck := map[string]bool{worker: true}
 	verifying := behindReadingKubelets(t, e, stuck)
 
-	obs, err := e.Settle()
+	obs := e.SettlePresent()
 
-	require.NoError(t, err)
-	assert.Equal(t, contract.Present, obs.State, obs.StatusDetail)
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "each zone takes the release once")
 	assert.Empty(t, verifying, "an API server verifying kubelets while one reads unverified")
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")

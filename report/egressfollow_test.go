@@ -14,6 +14,7 @@ import (
 	"net/http/httptest"
 	"net/netip"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -63,6 +64,11 @@ func (c *fakeEgressCluster) RestartGuard(_ context.Context, digest string) error
 }
 
 func (c *fakeEgressCluster) NodeAddresses(context.Context) ([]netip.Addr, error) { return c.nodes, nil }
+
+// guardTokens is each token minted for the guard, oldest first.
+func (c *fakeEgressCluster) guardTokens() []mintedToken {
+	return slices.DeleteFunc(slices.Clone(c.minted), func(m mintedToken) bool { return m.account != components.EgressGuardName })
+}
 
 func (c *fakeEgressCluster) kinds() []string {
 	var kinds []string
@@ -182,22 +188,48 @@ func TestEgressFollow_RenewsTheGuardsTokenOnlyOnceHalfItsLifetimeHasPassed(t *te
 	cluster := &fakeEgressCluster{nodes: nodeAddrs}
 	f := follower(t, cluster, &reachRoute{answers: []func(http.ResponseWriter){answering(t, report.ReachJob{Version: versionA})}}, &now)
 
-	guardTokens := func() int {
-		n := 0
-		for _, m := range cluster.minted {
-			if m.account == components.EgressGuardName {
-				n++
-			}
-		}
-		return n
-	}
 	require.NoError(t, f.Step(context.Background()))
 	now = now.Add(4*time.Minute + 59*time.Second)
 	require.NoError(t, f.Step(context.Background()))
-	assert.Equal(t, 1, guardTokens(), "a token minted under five minutes ago")
+	assert.Len(t, cluster.guardTokens(), 1, "a token minted under five minutes ago")
 	now = now.Add(time.Second)
 	require.NoError(t, f.Step(context.Background()))
-	assert.Equal(t, 2, guardTokens(), "a token minted five minutes ago")
+	assert.Len(t, cluster.guardTokens(), 2, "a token minted five minutes ago")
+}
+
+// The platform refuses a token from the second it expires, and a guard with no other token refuses every call.
+func TestEgressFollow_AnInstanceTakingOverFromALostOneRenewsTheGuardsTokenWithTimeLeftToReachTheGuard(t *testing.T) {
+	const (
+		// longestHold is what cmd/egress-report's tests hold block-kit's own limit to.
+		longestHold = 50 * time.Second
+		// takeover is the minute run-with-lease's own tests hold it to.
+		takeover = time.Minute
+		// delivery is a kubelet's sync period of one minute and its jitter of half of it.
+		delivery = 90 * time.Second
+	)
+	now := time.Date(2026, 12, 25, 9, 0, 0, 0, time.UTC)
+	cluster := &fakeEgressCluster{nodes: nodeAddrs}
+	instance := func() *report.EgressFollow {
+		f := follower(t, cluster, &reachRoute{answers: []func(http.ResponseWriter){answering(t, report.ReachJob{Version: versionA})}}, &now)
+		f.Client.Timeout = report.NewReachClient(longestHold).Timeout
+		return f
+	}
+	active := instance()
+	require.NoError(t, active.Step(context.Background()))
+	require.Len(t, cluster.guardTokens(), 1)
+	expiry := now.Add(cluster.guardTokens()[0].lifetime)
+	for len(cluster.guardTokens()) == 1 && now.Before(expiry) {
+		now = now.Add(time.Second)
+		require.NoError(t, active.Step(context.Background()))
+	}
+	require.Len(t, cluster.guardTokens(), 2, "the active instance renews the token within its life")
+
+	// The active instance is lost at the end of the longest fetch, which it began a second before the token was due.
+	now = now.Add(active.Client.Timeout - time.Second + takeover)
+	require.NoError(t, instance().Step(context.Background()))
+
+	require.Len(t, cluster.guardTokens(), 3, "the instance that takes over mints a token of its own in its first step")
+	assert.GreaterOrEqual(t, expiry.Sub(now), delivery+time.Minute, "what is left of the lost instance's token, against its way to the guard and a minute to spare")
 }
 
 func TestEgressFollow_WritesTheDenyListOfTheFixedRangesAndEveryNodeAddressAndRestartsTheGuardOnlyWhenItChanges(t *testing.T) {

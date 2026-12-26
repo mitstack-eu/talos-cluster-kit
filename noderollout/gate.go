@@ -1,7 +1,5 @@
 package noderollout
 
-// The gate after a zone holds the next zone until what served as the zone started serves again.
-
 import (
 	"bytes"
 	"cmp"
@@ -13,6 +11,7 @@ import (
 
 	"go.yaml.in/yaml/v4"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
@@ -26,9 +25,14 @@ const (
 // that read Healthy, the OpenBao members that read unsealed, and the etcd members that read healthy.
 type Baseline struct {
 	Healthy, Unsealed, Etcd []string
+	// Zone is the zone whose rollout started then, empty on the rollout an earlier release gave every zone at once.
+	Zone string
 	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
 	// of such a cluster may list members it cannot reach.
 	WithoutOpenBao bool
+	// Components is the release the cluster runs, whose spread components may each wait for a location with no worker;
+	// with none given the gate holds for each that waits.
+	Components []components.Manifest
 }
 
 // ReadBaseline records what read finds serving as a zone starts, so the gate after the zone tells what it took down.
@@ -86,6 +90,7 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 		var doc struct {
 			Kind     string `yaml:"kind"`
 			Metadata struct {
+				Name        string            `yaml:"name"`
 				Annotations map[string]string `yaml:"annotations"`
 			} `yaml:"metadata"`
 		}
@@ -100,6 +105,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 			continue
 		}
 		var b Baseline
+		// JobName ends in the zone, after a digest that holds no dash.
+		_, b.Zone, _ = strings.Cut(strings.TrimPrefix(doc.Metadata.Name, jobNamePrefix), "-")
 		for annotation, names := range map[string]*[]string{HealthyAnnotation: &b.Healthy, UnsealedAnnotation: &b.Unsealed, EtcdAnnotation: &b.Etcd} {
 			recorded, ok := doc.Metadata.Annotations[annotation]
 			if !ok {
@@ -114,10 +121,9 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 	}
 }
 
-// Gate names the first check read fails after the zone b was recorded for, and is empty once every etcd member and
-// every OpenBao member read serving, none of those b names gone, every kit component Application reads Healthy and
-// Synced, and every Application b names still reads Healthy; a set read or b lists none of fails it. It judges no
-// OpenBao member of a cluster b records running none.
+// Gate names the first of its etcd, OpenBao and Application checks that read fails after the zone b was recorded for,
+// and is empty once all that served then serves again, but for an instance of a component that does not vote, which may
+// wait for a location with no worker unless this zone's rollout took that worker.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -139,7 +145,15 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return applicationsBack(b.Healthy, apps), nil
+	why, err := b.passWaiting(apps, read)
+	if err != nil {
+		return "", err
+	}
+	failed := applicationsBack(b.Healthy, apps)
+	if failed != "" {
+		failed += why
+	}
+	return failed, nil
 }
 
 // membersBack names each member read lists not serving, or each of was it no longer lists, and fails a set read lists
@@ -177,20 +191,20 @@ func membersBack(set string, was []string, members []report.Member, state string
 // applicationsBack names each kit component Application not Healthy and Synced, or each of healthy no longer Healthy.
 func applicationsBack(healthyAtStart []string, apps []report.Application) string {
 	health := map[string]string{}
-	components := 0
+	kitComponents := 0
 	var off []string
 	for _, app := range apps {
 		health[app.Name] = app.Health
 		if !strings.HasPrefix(app.Name, rollout.ApplicationPrefix) {
 			continue
 		}
-		components++
+		kitComponents++
 		if app.Health != healthy || app.Sync != synced {
 			off = append(off, fmt.Sprintf("%s (%s, %s)", app.Name, app.Health, app.Sync))
 		}
 	}
 	switch {
-	case components == 0:
+	case kitComponents == 0:
 		return "the node report lists no kit component Application"
 	case len(off) > 0:
 		return "the kit component Application " + strings.Join(off, ", ") + " does not read Healthy and Synced"

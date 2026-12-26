@@ -100,10 +100,7 @@ func TestPlane_ReadsTheClusterUnhealthyNamingEachPackageCacheArgoCDReadsOtherTha
 
 func TestPlane_ReadsNoCacheCauseFromAReportThatCannotJudgeTheCachesOrAPlaneWithoutRunners(t *testing.T) {
 	down := []appliedCache{{"go-cache", "Degraded", "ProgressDeadlineExceeded"}}
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a report from before Argo CD applied the caches", []func(*harness){runners, cacheReports(map[string][]appliedCache{"component-other": healthyCaches()})}},
 		{"a plane without runners whose report still lists a cache that is down", []func(*harness){cacheReports(map[string][]appliedCache{cachesApplication: down})}},
 		{"a plane whose block reads no node report", []func(*harness){runners, func(h *harness) { h.plane.ReadReport = nil }}},
@@ -135,11 +132,9 @@ func TestPlane_ReadsNoCacheCauseFromAReportWhoseApplicationsCarryNoHealth(t *tes
 
 func TestRelease_APlaneWithRunnersCarriesThePackageCachesOnTheReleasesToolsImage(t *testing.T) {
 	h := newHarness(t, runners)
-	plane := h.gatewayPlane(t)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	files, err := release.Files(testutil.InitRepository)
 	require.NoError(t, err)
 	var carried []string
@@ -182,9 +177,7 @@ func TestPlane_AnUpgradeThatTurnsTheRunnerServicesOffCarriesThePackageCachesAway
 		require.Equal(t, nodes, controlplane.IDs(h.byRole(controlplane.RoleNode), controlplane.ServerID), "the nodes during the upgrade")
 	})
 
-	plane := h.gatewayPlane(t)
-	release, err := plane.Release(h.read())
-	require.NoError(t, err)
+	release := h.release()
 	assert.NotContains(t, manifestNames(release.Components), components.RunnerCachesName, "the release once the runner services are off")
 	files, err := release.Files(testutil.InitRepository)
 	require.NoError(t, err)

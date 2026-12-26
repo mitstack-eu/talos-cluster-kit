@@ -1,0 +1,93 @@
+# What the Redis of Argo CD and of Harbor share: three servers, each with a Sentinel and a check for two that both write.
+# scripts/render-components.sh sets the images, and components/zones.go the zone rule of the release.
+# An instance starts without waiting for the one before it, since that one may wait for a zone without a worker.
+podManagementPolicy: Parallel
+hardAntiAffinity: false
+persistentVolume:
+  enabled: false
+rbac:
+  create: false
+redis:
+  config:
+    save: '""'
+    # A new writer refuses writes until one server follows it, and by default a follower that needs a full copy waits
+    # five seconds for it.
+    repl-diskless-sync-delay: 0
+  # A server that stops while it takes the writes has its Sentinel make another one write first, since the chart's own step
+  # asks once and ends at a refusal. It listens to its Sentinel before it asks, and asks again at each event, since a
+  # promotion given up comes as one, and so does a server that follows again after its Sentinel counted it as down. It holds
+  # its clients' writes for as long as a promotion can take, since one it still took after the other's promotion would be
+  # lost, and releases them at a refusal. The step fails when its Sentinel is gone or after 40 seconds, which leaves Redis
+  # the time to end within the pod's 60.
+  lifecycle:
+    preStop:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - |
+            conf=/data/conf/sentinel.conf
+            group=$(awk '$2 == "monitor" { print $3 }' "$conf")
+            own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+            [ "$(awk '$2 == "monitor" { print $4 }' "$conf")" = "$own" ] || exit 0
+            sentinel() { timeout 2 redis-cli -p 26379 SENTINEL "$@"; }
+            clients() { timeout 2 redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT "$@"; }
+            sh -c 'echo $$; exec timeout 40 redis-cli -p 26379 PSUBSCRIBE "*"' | {
+              read -r subscriber
+              while read -r line; do
+                case $line in psubscribe|pmessage) ;; *) continue ;; esac
+                writer=$(sentinel get-master-addr-by-name "$group" | head -n 1)
+                [ -n "$writer" ] || continue
+                [ "$writer" = "$own" ] || { kill "$subscriber"; exit 0; }
+                clients PAUSE 20000 WRITE
+                answer=$(sentinel failover "$group")
+                echo "$answer"
+                case $answer in OK|INPROG*) ;; *) clients UNPAUSE ;; esac
+              done
+              exit 1
+            }
+  resources:
+    requests: {cpu: 20m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 256Mi}
+sentinel:
+  config:
+    # A Sentinel starts no second vote before twice this time, so a vote no one won costs 20 seconds and not the chart's
+    # 360. A promotion that takes longer than this is given up, and Redis's own tests of Sentinel run with this value.
+    failover-timeout: 10000
+  # Kubernetes stops both containers at once, so the Sentinel stays until its server closes the connection as it ends, and
+  # then until each other Sentinel it can reach names another writer, since after a handover they learn it from this one. Its
+  # server ends within 50 seconds. A Sentinel tells the others of its writer every two seconds at least, so one that names
+  # no other writer in three has none to name.
+  lifecycle:
+    preStop:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - |
+            conf=/data/conf/sentinel.conf
+            own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+            timeout 50 redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 SUBSCRIBE end
+            awk '$2 == "known-sentinel" { print $3, $4, $5 }' "$conf" | while read -r group ip port; do
+              sh -c 'echo $$; exec timeout 3 redis-cli -h "$0" -p "$1" SUBSCRIBE +switch-master' "$ip" "$port" | {
+                read -r subscriber
+                while read -r line; do
+                  case $line in subscribe|message) ;; *) continue ;; esac
+                  writer=$(timeout 1 redis-cli -h "$ip" -p "$port" SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                  [ -z "$writer" ] || [ "$writer" = "$own" ] || { kill "$subscriber"; break; }
+                done
+              }
+            done
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 250m, memory: 64Mi}
+splitBrainDetection:
+  resources:
+    requests: {cpu: 5m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+init:
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 64Mi}
+containerSecurityContext:
+  readOnlyRootFilesystem: true

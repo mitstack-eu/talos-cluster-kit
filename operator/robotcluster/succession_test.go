@@ -1,13 +1,11 @@
 package robotcluster_test
 
 import (
-	"context"
 	"fmt"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
@@ -16,18 +14,12 @@ import (
 func TestObserve_ReadsAGatewayAndItsSuccessorAsTheOneGatewayThatHoldsTheRoutedAddress(t *testing.T) {
 	t.Parallel()
 	e, old := settledGateway(t)
-	ctx := context.Background()
 	successor := e.BuildSuccessor(old)
-	observer := e.Cluster.Observers()[robotcluster.Located(robotcluster.ResourceGateway, old.Location)]
-	observe := func() contract.Observation {
-		obs, err := observer.ObserveResource(ctx, contract.ResourceRef{Desired: e.Desired()})
-		require.NoError(t, err)
-		return obs
-	}
+	gateway := robotcluster.Located(robotcluster.ResourceGateway, old.Location)
 
-	before := observe()
+	before := robotReading(t, e, gateway)
 	e.MoveGatewayAddress(old, successor)
-	after := observe()
+	after := robotReading(t, e, gateway)
 
 	for name, tc := range map[string]struct {
 		obs contract.Observation

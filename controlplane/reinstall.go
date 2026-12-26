@@ -25,6 +25,8 @@ const (
 	// KeyWorkerReplace on the network, followed by a member key, records the Cloud worker an upgrade asked to replace,
 	// so each later call carries the replacement on and reads another server of that key as its successor.
 	KeyWorkerReplace = "mitstack.dev/worker-replace-"
+	// ReplacedBurst ends the record of a burst member's replacement, so its successor is one before Hetzner lists it.
+	ReplacedBurst = "-burst"
 	// KeyWorkerRemove on the network, followed by a member key, records the Cloud worker a scaling pool removes, which
 	// goes the way a replaced worker goes but leaves no successor.
 	KeyWorkerRemove = "mitstack.dev/worker-remove-"

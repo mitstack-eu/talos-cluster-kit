@@ -22,7 +22,10 @@
 !cmd/package-cache/
 !cmd/process-list/
 !cmd/worker-image/
+!cmd/route-keeper/
+!cmd/push-listener/
 !cmd/egress-report/
+!cmd/run-with-lease/
 !packagecache/
 !components/
 !controlplane/
@@ -38,6 +41,7 @@
 !redundant/
 !report/
 !rollout/
+!routekeeper/
 !serve/
 !talossecrets/
 !topology/

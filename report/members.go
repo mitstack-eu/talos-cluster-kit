@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
+	"strings"
 	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -45,6 +47,26 @@ func GatewayReadAt(body []byte, address netip.Addr, received time.Time) time.Tim
 		return b.MadeAt.UTC()
 	}
 	return received
+}
+
+// GatewayProbedAt is when the outside probe took a report's reading of the gateway at address, zero when the report
+// holds none the probe took.
+func GatewayProbedAt(body []byte, address netip.Addr) time.Time {
+	var b struct {
+		Gateways []struct {
+			Address  string     `json:"address"`
+			ProbedAt *time.Time `json:"probedAt"`
+		} `json:"gateways"`
+	}
+	if json.Unmarshal(body, &b) != nil {
+		return time.Time{}
+	}
+	for _, g := range b.Gateways {
+		if g.Address == address.String() && g.ProbedAt != nil {
+			return g.ProbedAt.UTC()
+		}
+	}
+	return time.Time{}
 }
 
 // openBaoNamespace is where the OpenBao members' pods run, each named for its member.
@@ -99,6 +121,7 @@ type members struct {
 	Nodes []node `json:"nodes"`
 	Etcd  struct {
 		Members []struct {
+			ID       string `json:"id"`
 			Hostname string `json:"hostname"`
 			Healthy  bool   `json:"healthy"`
 		} `json:"members"`
@@ -119,8 +142,12 @@ type reportedPod struct {
 	Node          *string `json:"node"`
 	Phase         string  `json:"phase"`
 	OwnerKind     *string `json:"ownerKind"`
+	Ready         *bool   `json:"ready"`
+	Terminating   bool    `json:"terminating"`
 	Unschedulable bool    `json:"unschedulable"`
-	Containers    []struct {
+	// SchedulingMessage is the scheduler's reason, empty when its condition carried none.
+	SchedulingMessage string `json:"schedulingMessage"`
+	Containers        []struct {
 		Message string `json:"message"`
 	} `json:"containers"`
 	Placement *placement  `json:"placement"`
@@ -136,6 +163,56 @@ func (p reportedPod) clustersOwn() bool {
 }
 
 func (p reportedPod) finished() bool { return p.Phase == "Succeeded" || p.Phase == "Failed" }
+
+var (
+	replicaSuffix = regexp.MustCompile(`^[a-z0-9]+-[a-z0-9]{5}$`)
+	podSuffix     = regexp.MustCompile(`^[a-z0-9]+$`)
+)
+
+// WorkloadPod is a pod of a workload: the zone of its node, or of the one node a DaemonSet's may run on, empty when none
+// is known, whether it reads Ready, and whether it waits for a node, on which none of its containers ever started, with
+// the scheduler's reason, empty when the report gives none.
+type WorkloadPod struct {
+	Zone                string
+	Ready, WaitsForNode bool
+	SchedulingMessage   string
+}
+
+// PodsOf reads each pod of the kind named that has neither finished nor leaves a node that is not Ready, which
+// Kubernetes lists until that node answers or its object goes, and false when r gives any without its readiness.
+func (r Read) PodsOf(kind, namespace, name string) ([]WorkloadPod, bool, error) {
+	m, err := r.members()
+	if err != nil {
+		return nil, false, err
+	}
+	owner, suffixes := kind, podSuffix
+	if kind == "Deployment" {
+		owner, suffixes = "ReplicaSet", replicaSuffix
+	}
+	zones, ready := map[string]string{}, map[string]bool{}
+	for _, n := range m.Nodes {
+		zones[n.Name], ready[n.Name] = n.Zone, n.Ready
+	}
+	var out []WorkloadPod
+	readable := true
+	for _, p := range m.Pods {
+		suffix, ok := strings.CutPrefix(p.Name, name+"-")
+		if !ok || p.finished() || p.Namespace != namespace || p.OwnerKind == nil || *p.OwnerKind != owner || !suffixes.MatchString(suffix) {
+			continue
+		}
+		if p.Terminating && p.Node != nil && !ready[*p.Node] {
+			continue
+		}
+		readable = readable && p.Ready != nil
+		pod := WorkloadPod{Zone: zones[p.Placement.nodeName()], Ready: p.Ready != nil && *p.Ready,
+			WaitsForNode: p.Phase == "Pending" && p.Unschedulable && p.Node == nil && len(p.Containers) == 0, SchedulingMessage: p.SchedulingMessage}
+		if p.Node != nil {
+			pod.Zone = zones[*p.Node]
+		}
+		out = append(out, pod)
+	}
+	return out, readable, nil
+}
 
 // WorkloadPods names, by node, each pod as namespace/name that has not finished and is not the cluster's own.
 func (r Read) WorkloadPods() (map[string][]string, error) {
@@ -218,6 +295,25 @@ func (r Read) EtcdMembers() ([]Member, error) {
 		out = append(out, Member{Name: e.Hostname, Reading: r.reading(e.Healthy)})
 	}
 	return out, nil
+}
+
+// EtcdMemberID is the id of the etcd member hostname holds, empty when the report lists no member of it, and fails on a
+// member listed without one.
+func (r Read) EtcdMemberID(hostname string) (string, error) {
+	m, err := r.members()
+	if err != nil {
+		return "", err
+	}
+	for _, e := range m.Etcd.Members {
+		if e.Hostname != hostname {
+			continue
+		}
+		if e.ID == "" {
+			return "", fmt.Errorf("the node report read at %s lists the etcd member of %s without its id", r.At.UTC().Format(time.RFC3339), hostname)
+		}
+		return e.ID, nil
+	}
+	return "", nil
 }
 
 // Nodes reads each named node, serving when the report reads it Ready and under no disk pressure; a node the report

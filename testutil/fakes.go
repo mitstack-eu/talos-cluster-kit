@@ -222,12 +222,31 @@ func ScrapeJobs(t *testing.T, docs []map[string]any) map[string]any {
 	return jobs
 }
 
+// ScrapedAddress is the address the scrape job dials the pod named pod on, by the rule that rewrites its address, whose
+// $$ the Collector reads as $.
+func ScrapedAddress(t *testing.T, job any, pod string) string {
+	t.Helper()
+	rules := Field(t, job, "relabel_configs").([]any)
+	i := slices.IndexFunc(rules, func(rule any) bool { return rule.(map[string]any)["target_label"] == "__address__" })
+	require.GreaterOrEqual(t, i, 0, "the job rewrites no address: %v", rules)
+	require.Equal(t, []any{"__meta_kubernetes_pod_name"}, Field(t, rules[i], "source_labels"))
+	return strings.ReplaceAll(Field(t, rules[i], "replacement").(string), "$$1", pod)
+}
+
 func Manifest(t *testing.T, name string, lists ...[]components.Manifest) components.Manifest {
 	t.Helper()
 	manifests := slices.Concat(lists...)
 	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == name })
 	require.GreaterOrEqual(t, i, 0, "no manifest %s", name)
 	return manifests[i]
+}
+
+// Pausing is manifests as a release carries them, each part behind a Service serving on for a while once told to stop.
+func Pausing(t *testing.T, manifests []components.Manifest) []components.Manifest {
+	t.Helper()
+	pausing, err := components.ServingWhileStopping(manifests)
+	require.NoError(t, err)
+	return pausing
 }
 
 // PublishedAddressArg is the Traefik argument that names the one address it writes into the status of each Ingress.
@@ -326,6 +345,21 @@ func ContainerEnv(t *testing.T, container any) map[string]string {
 		env[Field(t, e, "name").(string)] = fmt.Sprint(Field(t, e, "value"))
 	}
 	return env
+}
+
+// NodeHolder is the server whose etcd member and Node object stand under a node's name, and when its kubelet last wrote.
+type NodeHolder struct {
+	Server int64
+	Heard  time.Time
+}
+
+// MemberID is the etcd member id a stand-in's node report gives the holder.
+func (h NodeHolder) MemberID() string { return fmt.Sprintf("%016x", h.Server) }
+
+// SparedBy is whether a removal Job run with env leaves the holder's member and Node object alone, as its script does when a holder that joined etcd is another member than the one env names, or its kubelet wrote after the report env names.
+func (h NodeHolder) SparedBy(env map[string]string, joined bool) bool {
+	reported, named := env["REPORTED_AT"]
+	return named && (h.Heard.UTC().Format(time.RFC3339) > reported || joined && env["MEMBER_ID"] != h.MemberID())
 }
 
 // kubeletReference matches each $ the kubelet reads in a container's command, with the (NAME) or the character after it.

@@ -17,6 +17,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
 // The entries an operator's manifest declares, by the names the cluster reads and reports them under.
@@ -43,6 +44,9 @@ const (
 	ParamHostsPlatform          = "hostsPlatform"
 	ParamRobotServer            = "robotServerNumber"
 	ParamSigners                = "signers"
+	// ParamRouteKeeper is "true" for a cluster that moves its outgoing traffic to a working gateway by itself, in about a
+	// minute, which has it hold the token of its whole Hetzner project; "false" or nothing leaves that out.
+	ParamRouteKeeper = "routeKeeper"
 )
 
 const (
@@ -82,6 +86,9 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 	if p.size, err = operator.ControlPlaneSize(d); err != nil {
 		return p, err
 	}
+	if err = refuseRouteKeeper(d, p.size); err != nil {
+		return p, err
+	}
 	if p.serverTypes, err = requestedServerTypes(d); err != nil {
 		return p, err
 	}
@@ -105,6 +112,21 @@ func (k *Cluster) readParams(d contract.Desired) (clusterParams, error) {
 	}
 	p.cloud, err = k.readPool(d)
 	return p, err
+}
+
+// refuseRouteKeeper refuses a routeKeeper it cannot read, and one asked for on a control plane of size servers that has
+// no second gateway to move the outgoing traffic to.
+func refuseRouteKeeper(d contract.Desired, size int) error {
+	switch value := d.Params[ParamRouteKeeper]; {
+	case value == "" || value == "false":
+		return nil
+	case value != "true":
+		return handler.Refuse("invalid-param", `routeKeeper is %q, and it takes "true" or "false"`, value)
+	case size == 1:
+		return handler.Refuse("invalid-param",
+			`routeKeeper is "true" on a cluster in one location, and the route keeper needs a second gateway to move the outgoing traffic to; run a control plane of 3 servers, or set routeKeeper to "false"`)
+	}
+	return nil
 }
 
 // readPool reads the Cloud pool, refusing on a cluster with no dedicated server one that can shrink to no worker,
@@ -206,12 +228,14 @@ type ensureRequest struct {
 	minted *gateway.CA
 	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
 	reports *GatewayReports
+	// awaited are the node reports the call's steps wait on, which the call asks the cluster for as it ends.
+	awaited *report.Ask
 	runners *components.RunnerInputs
 	harbor  *components.HarborInputs
 }
 
 func (k *Cluster) readEnsureRequest(d contract.Desired) (ensureRequest, error) {
-	req := ensureRequest{k: k, secrets: operator.RequestSecrets(d), d: d, minted: &gateway.CA{}, reports: k.reportsOf(d)}
+	req := ensureRequest{k: k, secrets: operator.RequestSecrets(d), d: d, minted: &gateway.CA{}, reports: k.reportsOf(d), awaited: &report.Ask{}}
 	var err error
 	if req.token, err = operator.HetznerToken(d); err != nil {
 		return req, err
@@ -250,6 +274,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 	p = withTelemetry(req.k.withReports(ctx, p, req.d, req.reports), req.d)
 	p.Size, p.ServerTypes, p.RepoURL, p.Removals = req.params.size, req.params.serverTypes, req.gh.Repo.URL(), req.gh.removals()
 	p.Runners, p.Harbor, p.Signers = req.runners, req.harbor, req.params.signers
+	p.AwaitReport = req.awaitReport
 	if req.params.hosting {
 		p.Hosting = req.hosting()
 	}
@@ -320,6 +345,7 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	if c.plane.WorkerImageApplied, err = c.workerImageApplied(ctx); err != nil {
 		return nil, err
 	}
+	c.plane.IngressTrust = c.ingressTrust
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err
@@ -332,9 +358,14 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 		if err != nil {
 			return nil, err
 		}
-		return nil, refusal(c.buildWorkerImage(ctx, due, rolled))
+		if err := refusal(c.buildWorkerImage(ctx, due, rolled)); err != nil {
+			return nil, err
+		}
+		_, err = c.plane.IngressWait(ctx, c.state)
+		return nil, err
 	}
 	err = refusal(s.Take(ctx, k.cfg.Block, req.subID))
+	req.askForReports(ctx)
 	return req.ownSecrets(), err
 }
 
@@ -376,13 +407,15 @@ func (c convergence) refusal(ctx context.Context) error {
 	return c.poolRefusal(ctx)
 }
 
-// nextStep is the control plane's next step, then the dedicated server's, then a Cloud worker's next replacement stage,
-// then the one that creates the Cloud pool's missing workers, which under the autoscaler the cluster orders itself.
 func (c convergence) nextStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+	c.plane.WorkerStep = func(ctx context.Context) (controlplane.Step, bool, error) { return c.workersStep(ctx, network) }
 	s, ok, err := c.plane.NextStep(ctx, c.state, network)
-	if err != nil || ok {
-		return s, ok, refusal(err)
-	}
+	return s, ok, refusal(err)
+}
+
+// workersStep is the dedicated server's next step, then a Cloud worker's next replacement stage, then the one that
+// creates the Cloud pool's missing workers, which under the autoscaler the cluster orders itself.
+func (c convergence) workersStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	if leftHelper(network.Labels) {
 		return c.leftHelperStep(network)
 	}
@@ -394,7 +427,7 @@ func (c convergence) nextStep(ctx context.Context, network controlplane.Network)
 	}
 	if pools.ChangeUnderWay(c.state) {
 		if replace, replaces, err := pools.ReplaceStep(ctx, c.plane, c.req.params.cloud); err != nil || replaces {
-			return replace, replaces, refusal(err)
+			return replace, replaces, err
 		}
 	}
 	if c.plane.Autoscaler != nil {

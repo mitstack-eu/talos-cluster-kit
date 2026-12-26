@@ -76,7 +76,7 @@ func (diskImage) String() string        { return "cloud" }
 func (diskImage) RequiresInstall() bool { return false }
 func (diskImage) InContainer() bool     { return false }
 
-func TestRenderWorker_IsAWorkerTalosAcceptsThatJoinsThroughThePrivateAPIEndpointAndAppliesNoManifest(t *testing.T) {
+func TestRenderWorker_IsAWorkerTalosAcceptsThatJoinsThroughANameForEveryAPIAddressAndAppliesNoManifest(t *testing.T) {
 	cluster, node := robotWorker(t)
 
 	got, err := nodeconfig.RenderWorker(cluster, node)
@@ -87,12 +87,37 @@ func TestRenderWorker_IsAWorkerTalosAcceptsThatJoinsThroughThePrivateAPIEndpoint
 	_, err = cfg.ValidateAsClient(diskImage{})
 	require.NoError(t, err, "Talos's schema refuses the worker configuration")
 	assert.Equal(t, machine.TypeWorker, cfg.Machine().Type())
-	assert.Equal(t, "https://10.0.0.3:6443", cfg.K8sClusterConfig().ClusterEndpoint().String(), "the first location's private API load balancer")
+	assert.Equal(t, "https://"+nodeconfig.APIHost+":6443", cfg.K8sClusterConfig().ClusterEndpoint().String(), "the endpoint, whose one name stands for several addresses")
 	docs := testutil.Documents(t, got)
+	assert.Equal(t, []string{"10.0.0.3", "10.0.1.3", "10.0.2.3"}, apiHosts(t, got), "the addresses the worker tries for the API")
 	for _, kind := range []string{"KubeInlineManifestConfig", "KubeExternalManifestConfig", "KubeTalosAPIAccessConfig"} {
 		assert.Empty(t, testutil.Kind(docs, kind), "only a control-plane node applies a %s", kind)
 	}
 	testutil.Golden(t, filepath.Join("testdata", "golden", "metal-3-worker-wk-fsn1.yaml"), got)
+}
+
+// apiHosts are the addresses a node's static hosts give the API's name, in document order.
+func apiHosts(t *testing.T, config []byte) []string {
+	t.Helper()
+	var addresses []string
+	for _, doc := range testutil.Kind(testutil.Documents(t, config), "StaticHostConfig") {
+		require.Equal(t, []any{nodeconfig.APIHost}, testutil.Field(t, doc, "hostnames"), "the names of the host %s", doc["name"])
+		addresses = append(addresses, doc["name"].(string))
+	}
+	return addresses
+}
+
+func TestRender_AControlPlaneNodeKeepsTheLoadBalancerAsItsEndpointAndNamesEveryAPIAddressInItsCertificates(t *testing.T) {
+	got, err := nodeconfig.Render(testutil.NewCluster(t, testutil.WithLocations(3)), nodeconfig.Node{})
+
+	require.NoError(t, err)
+	cfg, err := configloader.NewFromBytes(got)
+	require.NoError(t, err)
+	assert.Equal(t, "https://10.0.0.3:6443", cfg.K8sClusterConfig().ClusterEndpoint().String())
+	assert.Empty(t, apiHosts(t, got), "a control-plane node reaches the API on itself first")
+	for _, addr := range []string{"10.0.0.3", "10.0.1.3", "10.0.2.3"} {
+		assert.Contains(t, cfg.K8sAPIServerConfig().CertSANs(), addr, "the names the API server's certificate carries")
+	}
 }
 
 func TestRenderWorker_HoldsTheGoldenListOfSecretsWithNeitherTheEtcdNorTheServiceAccountSigningKey(t *testing.T) {
@@ -992,6 +1017,60 @@ func TestRerender_TakesTheLogDestinationAnEarlierReleaseGaveARunningNodeAwayWith
 	}
 }
 
+// beforeTheAPIName is a worker's configuration as a release that named one address as its endpoint rendered it.
+func beforeTheAPIName(t *testing.T, config []byte) []byte {
+	t.Helper()
+	return editDocuments(t, config, func(doc map[string]any) {
+		switch doc["kind"] {
+		case "StaticHostConfig":
+			clear(doc)
+		case "KubeClusterConfig":
+			doc["endpoint"] = "https://10.0.0.3:6443"
+		}
+	})
+}
+
+func TestRerender_ReachingTheAPIAtItsNodesGivesARunningNodeTheirAddressesInPlaceOfThoseItHadWithoutAReboot(t *testing.T) {
+	first, moved := netip.MustParseAddr("10.0.0.97"), netip.MustParseAddr("10.0.0.98")
+	at := func(addrs ...netip.Addr) nodeconfig.Cluster {
+		c := testutil.NewCluster(t)
+		c.APIAddresses = append(c.APIAddresses, addrs...)
+		return c
+	}
+	rendered := func(c nodeconfig.Cluster, render func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)) []byte {
+		config, err := render(c, nodeconfig.Node{})
+		require.NoError(t, err)
+		return config
+	}
+	cases := []struct {
+		name    string
+		running []byte
+		render  func(nodeconfig.Cluster, nodeconfig.Node) ([]byte, error)
+		nodes   []netip.Addr
+		want    []netip.Addr
+	}{
+		{"a worker whose endpoint is the load balancer's address", beforeTheAPIName(t, rendered(at(), nodeconfig.RenderWorker)), nodeconfig.RenderWorker,
+			[]netip.Addr{first, moved}, []netip.Addr{first, moved}},
+		{"a worker that names a node since replaced at another address", rendered(at(first), nodeconfig.RenderWorker), nodeconfig.RenderWorker,
+			[]netip.Addr{moved}, []netip.Addr{moved}},
+		{"a control-plane node whose certificates name the load balancer alone", rendered(at(), nodeconfig.Render), nodeconfig.Render,
+			[]netip.Addr{first, moved}, []netip.Addr{first, moved}},
+		{"addresses given twice, the load balancer's among them", rendered(at(), nodeconfig.RenderWorker), nodeconfig.RenderWorker,
+			[]netip.Addr{first, netip.MustParseAddr("10.0.0.3"), first}, []netip.Addr{first}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := at(tc.want...)
+			cluster.Release = release
+
+			got, err := nodeconfig.Rerender(tc.running, release, nodeconfig.ReachingAPIAt(tc.nodes))
+
+			require.NoError(t, err, "an address of the API is a setting Talos takes while the node runs")
+			assert.Equal(t, testutil.Documents(t, rendered(cluster, tc.render)), testutil.Documents(t, got))
+		})
+	}
+}
+
 func TestRerender_GivesANodeAnEarlierReleaseConfiguredThisReleasesSettingsAndKeepsTheManifestsItApplied(t *testing.T) {
 	cluster := testutil.NewCluster(t)
 	current, err := nodeconfig.Render(cluster, nodeconfig.Node{})
@@ -1643,7 +1722,7 @@ func TestWorkerTemplate_NamesNoFingerprintAndHoldsWhatAWorkerRendersForEachOfSev
 	assert.Equal(t, map[string]any{nodeconfig.MachineConfigAnnotation: "worker-config:"}, testutil.Field(t, nodeConfigs[0], "annotations"),
 		"the annotation, whose fingerprint a template cannot hold since it is the template's own digest")
 	assert.Greater(t, len(testutil.Kind(docs, "RegistryTLSConfig")), 1, "the gateways the template names, so a change to how a worker reaches a second one changes it")
-	assert.Greater(t, len(testutil.Field(t, docs[0], "machine", "certSANs").([]any)), 1, "the API addresses the template names")
+	assert.Greater(t, len(apiHosts(t, template)), 1, "the API addresses the template names")
 }
 
 func TestRerender_OfAWorkerBootedFromTheReleasesImageChangesItsAnnotationAloneAndKeepsItsKeysAndIdentity(t *testing.T) {

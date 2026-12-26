@@ -26,14 +26,14 @@ exceptions:
     reason: cert-manager creates Pods for HTTP-01 challenges and deploys them with a Service in each Challenge's namespace, as https://cert-manager.io/docs/installation/best-practice/ sets out.
     proof: https://cert-manager.io/docs/devops-tips/threat-modelling/
     expires: "2027-06-01"
-  - rule: trivy:KSV-0017
-    object: report/admission/pod-security-restricted.yaml
-    reason: Privileged on purpose, so the node report proves Pod Security refuses it in a server-side dry run, and it never runs; Kubernetes tests its own Pod Security admission with the same privileged pod as a fixture it must refuse.
-    proof: https://github.com/kubernetes/kubernetes/blob/b63bb470f728d1215ebf2aa9c11c91ca3cdcd210/staging/src/k8s.io/pod-security-admission/test/testdata/baseline/v1.0/fail/privileged0.yaml
-    expires: "2027-06-01"
   - rule: gitleaks:generic-api-key
     object: components/harbor/harbor.yaml
-    reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and the Secrets they hash render with no data.
+    reason: The lines found are the Harbor chart's checksum/secret, checksum/secret-core and checksum/secret-jobservice pod annotations, each the sha256 of a chart template so a changed setting restarts the pods, and of the Secrets they hash only harbor-trivy renders with data, the address of its Redis without a password and an empty GitHub token.
+    proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
+    expires: "2027-06-01"
+  - rule: gitleaks:generic-api-key
+    object: components/testdata/golden/harbor-with-a-bucket.yaml
+    reason: A test's recorded copy of the rendered Harbor manifest, and the line found is the chart's checksum/secret pod annotation, the sha256 of a chart template so a changed setting restarts Harbor's scanner, whose Secret holds the address of its Redis without a password and an empty GitHub token.
     proof: https://helm.sh/docs/howto/charts_tips_and_tricks/#automatically-roll-deployments
     expires: "2027-06-01"
   - rule: semgrep:kit.security.semgrep.go.go-weak-hash

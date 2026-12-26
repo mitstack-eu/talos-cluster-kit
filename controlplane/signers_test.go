@@ -132,11 +132,9 @@ func TestSigners_EveryReleaseCarriesThePolicyOfThePlanesListAndNoneWithoutAList(
 		{"a cluster that hosts no platform under no list", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
+			h := balancedHarness(t, tc.opts...)
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
 			if !tc.signed {
 				assert.NotContains(t, manifestNames(release.Components), components.SignaturePolicyName, "a cluster with no list refuses no image for its signature")

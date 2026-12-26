@@ -14,9 +14,9 @@ import (
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/safe"
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
@@ -105,6 +105,8 @@ func (c carriage) left(landing map[string]bool, repo string) string {
 // the control plane's release or an earlier one.
 const istiod = "istiod"
 
+const istiodSettle = "istiod runs ready"
+
 var istioNodeAgents = []string{"istio-cni", "ztunnel"}
 
 // istioMove is the Istio images a release pins, istiod's among them, and whether its carriage changes any main holds.
@@ -121,7 +123,7 @@ func (c convergence) releaseDue(ctx context.Context) (carriage, error) {
 	}
 	held, err := c.req.gh.k.releaseOf(ctx, withSnapshots(c.plane, c.req.params.bucket), c.state, c.req.params.hosting, c.req.gh.Repo)
 	if errors.Is(err, controlplane.ErrNoIngressAddress) {
-		// The plane's next step builds a missing load balancer, and one that stands without an address fails the observe.
+		// The plane's next step builds a missing load balancer, and Problems names one that stands without an address.
 		return carriage{}, nil
 	}
 	if err != nil {
@@ -212,8 +214,29 @@ func (c convergence) holdNodeAgents(ctx context.Context, due carriage, read repo
 	if err != nil || reason == "" {
 		return nil, "", err
 	}
-	return held, fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
+	waiting, err := noderollout.NamesWaiting(due.release.Components, read)
+	if err != nil {
+		return nil, "", err
+	}
+	if waiting != "" {
+		reason += "; " + waiting
+	}
+	unplaced, err := leadsWithUnplaced(due.release, read)
+	if err != nil {
+		return nil, "", err
+	}
+	return held, unplaced + fmt.Sprintf("Istio's node agents %s stay on the Istio the cluster runs until istiod runs the release's image ready, since Istio supports no data plane ahead of its control plane: %s",
 		strings.Join(names, " and "), reason), nil
+}
+
+// leadsWithUnplaced starts a detail with the parts of release no node takes an instance of, since the engine keeps only
+// the first few bytes of a detail, and is empty while a node takes each.
+func leadsWithUnplaced(release rollout.Release, read report.Read) (string, error) {
+	unplaced, err := noderollout.NamesUnplaced(release.Components, read)
+	if err != nil || unplaced == "" {
+		return "", err
+	}
+	return unplaced + "; ", nil
 }
 
 // istiodReadiness names why istiod does not run due's release ready yet, judging read only once main holds the
@@ -276,16 +299,21 @@ func istiodImages(running []report.ImageRef, images []components.Image) string {
 	return ""
 }
 
-// istiodApp is istiod's Application as read reports it, or why it cannot be read.
 func istiodApp(read report.Read) (report.Application, string) {
+	return reportedApplication(read, istiod, istiodSettle)
+}
+
+// reportedApplication is component's Application as read reports it, whose settling shows what settled says, or why it
+// cannot be read.
+func reportedApplication(read report.Read, component, settled string) (report.Application, string) {
 	apps, err := read.Applications()
 	if err != nil {
-		return report.Application{}, err.Error() + ", so whether istiod runs ready is unknown"
+		return report.Application{}, err.Error() + ", so whether " + settled + " is unknown"
 	}
-	name := rollout.ApplicationPrefix + istiod
+	name := rollout.ApplicationPrefix + component
 	i := slices.IndexFunc(apps, func(a report.Application) bool { return a.Name == name })
 	if i < 0 {
-		return report.Application{}, "the newest node report lists no Application " + name + ", so whether istiod runs ready is unknown"
+		return report.Application{}, "the newest node report lists no Application " + name + ", so whether " + settled + " is unknown"
 	}
 	return apps[i], ""
 }
@@ -304,12 +332,18 @@ func istiodRevision(read report.Read, head string) string {
 		app.Name, app.Revision, head)
 }
 
-// istiodApplication names why istiod's Application does not read Synced and Healthy with its last sync Succeeded.
+// istiodApplication names why istiod's Application has not settled.
 func istiodApplication(read report.Read) string {
 	app, unknown := istiodApp(read)
 	if unknown != "" {
 		return unknown
 	}
+	return unsettledApplication(app, istiodSettle)
+}
+
+// unsettledApplication names why app, whose settling shows what settled says, does not read Synced and Healthy with its
+// last sync Succeeded.
+func unsettledApplication(app report.Application, settled string) string {
 	if app.Sync == "Synced" && app.Health == "Healthy" && app.LastSync == "Succeeded" {
 		return ""
 	}
@@ -317,8 +351,8 @@ func istiodApplication(read report.Read) string {
 	if app.LastSync != "" {
 		lastSync = "its last sync " + app.LastSync
 	}
-	return fmt.Sprintf("the Application %s reads %s and %s with %s, and istiod runs ready once it reads Synced and Healthy with its last sync Succeeded",
-		app.Name, app.Sync, app.Health, lastSync)
+	return fmt.Sprintf("the Application %s reads %s and %s with %s, and %s once it reads Synced and Healthy with its last sync Succeeded",
+		app.Name, app.Sync, app.Health, lastSync, settled)
 }
 
 // heldImages are the images of component name's manifest as main holds it at the carriage's head, none while main holds
@@ -389,8 +423,7 @@ func (g *githubAccess) rollOut(ctx context.Context, c carriage) error {
 			changes[path] = nil
 		}
 	}
-	message := "Carry this release's component set to the cluster\n\n" + observe.GitHubSubscriptionTrailer(g.SubscriptionID())
-	if _, err := g.Client.CommitChanges(ctx, g.Repo.FullName(), c.head, message, changes); err != nil {
+	if err := g.commit(ctx, c.head, "Carry this release's component set to the cluster", changes); err != nil {
 		return fmt.Errorf("committing the release's component set to %s: %w", g.Repo.FullName(), err)
 	}
 	return nil
@@ -501,7 +534,18 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 		return "", "", err
 	}
 	if reading.Problem != "" {
-		return "", reading.Problem, nil
+		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
+		if err != nil {
+			return "", "", err
+		}
+		if waiting != "" {
+			waiting += "; "
+		}
+		unplaced, err := leadsWithUnplaced(held.release, readOf(*newest))
+		if err != nil {
+			return "", "", err
+		}
+		return "", unplaced + waiting + reading.Problem, nil
 	}
 	return fmt.Sprintf("Argo CD's component Applications hold each of the release's %d objects", len(reading.Applied)), "", nil
 }

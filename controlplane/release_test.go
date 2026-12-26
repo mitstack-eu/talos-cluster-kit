@@ -5,7 +5,6 @@ package controlplane_test
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/netip"
@@ -43,16 +42,17 @@ func manifestNames(manifests []components.Manifest) []string {
 	return out
 }
 
-// withLoadBalancers takes the plane as far as its two load balancers, which hold their addresses from their creation.
+// withLoadBalancers takes the plane as far as its load balancers, the last of them serving.
 func (h *harness) withLoadBalancers() {
 	h.t.Helper()
-	for range 20 {
-		if len(h.cloud.LBSpecs) == 2 {
+	last := controlplane.Locations[len(controlplane.Locations)-1]
+	for range 40 {
+		if lb, ok := h.read().LoadBalancerIn(controlplane.RoleIngress, last); ok && len(lb.Services) == 2 {
 			return
 		}
 		require.NoError(h.t, h.ensure())
 	}
-	require.Len(h.t, h.cloud.LBSpecs, 2, "the load balancers the plane created")
+	h.t.Fatalf("the plane finished no ingress load balancer in %s", last)
 }
 
 func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
@@ -60,6 +60,12 @@ func (h *harness) releaseOf(plane controlplane.Plane) rollout.Release {
 	release, err := plane.Release(h.read())
 	require.NoError(h.t, err)
 	return release
+}
+
+// release is the release of the harness's plane under a gateway CA of its own.
+func (h *harness) release() rollout.Release {
+	h.t.Helper()
+	return h.releaseOf(h.gatewayPlane(h.t))
 }
 
 func traefikArgs(t *testing.T, release rollout.Release) []string {
@@ -73,61 +79,48 @@ func traefikArgs(t *testing.T, release rollout.Release) []string {
 	return args
 }
 
-func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressTheIngressLoadBalancerJoinedTheNetworkAt(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
-	for range 20 {
-		if h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID] != "" {
-			break
-		}
-		require.NoError(t, h.ensure())
+func TestRelease_TraefikTrustsAProxyHeaderOnlyFromTheAddressesTheIngressLoadBalancersJoinedTheNetworkAt(t *testing.T) {
+	h := balancedHarness(t, hosting)
+	var joined []string
+	for _, loc := range controlplane.Locations {
+		address := h.ingressIn(loc).PrivateIPs[h.network().ID]
+		require.NotEmpty(t, address, "the address on the cluster's network of the ingress load balancer in %s", loc)
+		joined = append(joined, address+"/32")
 	}
-	joined := h.loadBalancer(controlplane.RoleIngress).PrivateIPs[h.network().ID]
-	require.NotEmpty(t, joined, "the ingress load balancer's address on the cluster's network")
-	plane := h.gatewayPlane(t)
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
-	var proxyArgs []string
-	for _, arg := range traefikArgs(t, release) {
-		if strings.Contains(arg, "proxyProtocol") {
-			proxyArgs = append(proxyArgs, arg)
-		}
-	}
 	assert.ElementsMatch(t, []string{
-		"--entryPoints.web.proxyProtocol.trustedIPs=" + joined + "/32",
-		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + joined + "/32",
-	}, proxyArgs, "the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancer at %s", joined)
+		"--entryPoints.web.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+		"--entryPoints.websecure.proxyProtocol.trustedIPs=" + strings.Join(joined, ","),
+	}, testutil.TraefikArgs(t, testutil.Manifest(t, "traefik", release.Components), "proxyProtocol"),
+		"the PROXY protocol arguments of the Traefik a block commits, with the ingress load balancers at %v", joined)
 }
 
 // A fresh cluster's first release and a replaced load balancer's next one name the address for an Ingress in any namespace.
 func TestRelease_TraefikPublishesTheAddressThePlaneOutputsOnEveryIngressAndTheNewOneOnceTheLoadBalancerIsReplaced(t *testing.T) {
 	const replacement = "192.0.2.77"
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
+	h := balancedHarness(t, hosting)
 	plane := h.gatewayPlane(t)
 	built := h.loadBalancer(controlplane.RoleIngress)
 	outputAddress := func() string {
 		outputs, _ := plane.Outputs(h.read())
-		var byLocation map[string]string
-		require.NoError(t, json.Unmarshal([]byte(outputs["publicIpByLocation"]), &byLocation))
-		require.Len(t, byLocation, 1, "the locations the plane outputs an address for")
-		return byLocation[controlplane.GatewayLocation]
+		return publicByLocation(t, outputs)[controlplane.GatewayLocation]
 	}
 
 	first, firstOutput := h.releaseOf(plane), outputAddress()
-	h.cloud.LoadBalancers[built.ID].PublicIPv4 = replacement
+	h.cloud.LoadBalancers[built.ID].AssignedPublicIPv4 = replacement
 	second, secondOutput := h.releaseOf(plane), outputAddress()
 
-	require.NotEqual(t, replacement, built.PublicIPv4, "the address the load balancer was built with")
-	assert.Equal(t, built.PublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
+	require.NotEqual(t, replacement, built.AssignedPublicIPv4, "the address the load balancer was built with")
+	assert.Equal(t, built.AssignedPublicIPv4, firstOutput, "the address the plane outputs for the load balancer it built")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + firstOutput}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", first.Components)),
 		"what Traefik writes into an Ingress's status on the cluster's first release")
 	assert.Equal(t, replacement, secondOutput, "the address the plane outputs once the load balancer is replaced")
 	assert.Equal(t, []string{testutil.PublishedAddressArg + replacement}, testutil.IngressEndpointArgs(t, testutil.Manifest(t, "traefik", second.Components)),
 		"what Traefik writes into an Ingress's status once the load balancer is replaced")
 	for _, m := range second.Components {
-		assert.NotContains(t, string(m.Bytes), built.PublicIPv4, "the replaced load balancer's address in %s", m.Name)
+		assert.NotContains(t, string(m.Bytes), built.AssignedPublicIPv4, "the replaced load balancer's address in %s", m.Name)
 	}
 	for _, arg := range traefikArgs(t, second) {
 		assert.False(t, strings.HasPrefix(arg, "--providers.kubernetesingress.namespaces"), "Traefik serves the Ingresses of some namespaces alone: %s", arg)
@@ -142,7 +135,7 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 		{"a plane whose state holds no ingress load balancer yet", func(h *harness) controlplane.State { return h.read() }},
 		{"an ingress load balancer that holds no public address", func(h *harness) controlplane.State {
 			h.withLoadBalancers()
-			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].PublicIPv4 = ""
+			h.cloud.LoadBalancers[h.loadBalancer(controlplane.RoleIngress).ID].AssignedPublicIPv4 = ""
 			return h.read()
 		}},
 	} {
@@ -161,11 +154,9 @@ func TestRelease_CarriesNoTraefikWithoutAnAddressAndNamesTheIngressLoadBalancerT
 
 func TestRelease_AClusterThatHostsNoPlatformCarriesNoTraefikAndNeedsNoIngressAddress(t *testing.T) {
 	h := newHarness(t)
-	plane := h.gatewayPlane(t)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.NotContains(t, manifestNames(release.Components), "traefik")
 }
 
@@ -183,11 +174,9 @@ func TestRelease_TheTelemetryLeaseJobAsksForTracesOnlyWhenTheCollectorExportsThe
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, telemetry)
 			h.plane.Telemetry.TracesEndpoint = tc.tracesEndpoint
-			plane := h.gatewayPlane(t)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			tokens := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes)
 			lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
 			env := testutil.ContainerEnv(t, testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
@@ -207,33 +196,20 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		// releaseOnly is what the build cannot apply, so the release alone carries it.
 		releaseOnly []string
 	}{
-		{"a cluster that hosts no platform", nil, []string{"coredns"}},
+		{"a cluster that hosts no platform", nil, []string{"coredns", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform", []func(*harness){hosting},
-			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe"}},
+			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe"}},
+			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.opts...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
-			built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
+			h, plane, built := builtSet(t, tc.opts...)
+			built, err := built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).AssignedPublicIPv4)})
 			require.NoError(t, err)
-			built, err = built.PublishingIngress([]netip.Addr{netip.MustParseAddr(h.loadBalancer(controlplane.RoleIngress).PublicIPv4)})
+			carriedAtBuild := slices.DeleteFunc(slices.Concat(built.Served, built.Inline), func(m components.Manifest) bool { return slices.Contains(buildOnly, m.Name) })
+			offControlPlane, err := components.Set{Served: carriedAtBuild}.KeepOffControlPlane()
 			require.NoError(t, err)
-			var carriedAtBuild []components.Manifest
-			for _, m := range slices.Concat(built.Served, built.Inline) {
-				if !slices.Contains(buildOnly, m.Name) {
-					carriedAtBuild = append(carriedAtBuild, m)
-				}
-			}
-			spreadAtBuild, err := components.Set{Served: carriedAtBuild}.ControllersAcrossZones(controlplane.Locations, controlplane.Locations)
-			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.KeepOffControlPlane()
-			require.NoError(t, err)
-			spreadAtBuild, err = spreadAtBuild.IstiodAcrossNodes(len(controlplane.Locations))
-			require.NoError(t, err)
-			carriedAtBuild = spreadAtBuild.Served
+			carriedAtBuild = spreadOver(t, offControlPlane, controlplane.Locations...)
 
 			release, err := plane.Release(h.read())
 
@@ -322,11 +298,7 @@ func labelsOf(object map[string]any) map[string]any {
 }
 
 func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachContainerWithFallbackToLogsOnError(t *testing.T) {
-	h := newHarness(t, hosting, telemetry)
-	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
-	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-	require.NoError(t, err)
+	h, plane, built := builtSet(t, hosting, telemetry)
 	builder := plane
 	builder.Hosting = nil
 	unhosted, err := builder.ClusterComponents("enrolment-token")
@@ -334,7 +306,7 @@ func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachCo
 	files, err := h.releaseOf(plane).Files(testutil.InitRepository)
 	require.NoError(t, err)
 	removal, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: tools.Image, StepStart: testStart, Guard: redundanttest.Guard,
-		Report: report.Read{At: testStart, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}})
+		Report: report.Read{At: testStart, Body: []byte(`{"etcd":{"members":[{"id":"a48f107742a8605c","hostname":"shop-node-fsn1","healthy":true},{"id":"25afe91c7e8956f1","hostname":"shop-node-nbg1","healthy":false},{"id":"9341865dff9e2b03","hostname":"shop-node-hel1","healthy":true}]}}`)}})
 	require.NoError(t, err)
 	rendered := [][]byte{removal}
 	for _, m := range slices.Concat(built.Served, built.Inline, unhosted.Inline) {
@@ -376,11 +348,9 @@ func TestPlane_EveryJobAndCronJobTheKitWritesLabelsItsJobsAsTheKitsAndRunsEachCo
 
 func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLeaseJobAndItsEmptyTokenSecret(t *testing.T) {
 	h := newHarness(t, telemetry)
-	plane := h.gatewayPlane(t)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.Contains(t, manifestNames(release.Components), "mitstack-telemetry")
 	tokens := testutil.Documents(t, testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes)
 	lease := testutil.Named(t, tokens, "CronJob", "mitstack-telemetry-lease")
@@ -426,7 +396,7 @@ func TestRelease_AClusterRequiringAnOTLPBackendCarriesTheTelemetryCollectorItsLe
 		}
 	}
 	assert.Subset(t, carried, []string{"Secret mitstack-telemetry-token", "CronJob mitstack-telemetry-lease", "DaemonSet mitstack-telemetry-node",
-		"Deployment mitstack-telemetry-cluster"}, "what Argo CD applies from the cluster repository")
+		"DaemonSet mitstack-telemetry-cluster"}, "what Argo CD applies from the cluster repository")
 }
 
 func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenBaoMemberAndGuardReplicaWhileEveryClustersScrapesArgoCDAndTheDatabases(t *testing.T) {
@@ -439,13 +409,10 @@ func TestRelease_TheCollectorOfAClusterThatHostsThePlatformAloneScrapesEachOpenB
 		{"a cluster that hosts none", []func(*harness){telemetry}, []string{"argocd", "cloudnative-pg"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
+			h := balancedHarness(t, tc.options...)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			jobs := testutil.ScrapeJobs(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-telemetry", release.Components).Bytes))
 			assert.Equal(t, tc.jobs, slices.Sorted(maps.Keys(jobs)), "the cluster copy's scrape jobs")
 		})
@@ -463,13 +430,10 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 		{"a cluster that hosts none", nil, false, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, tc.options...)
-			h.withLoadBalancers()
-			plane := h.gatewayPlane(t)
+			h := balancedHarness(t, tc.options...)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			assert.Equal(t, tc.runsOpenBao, release.RunsOpenBao(), "whether the release runs OpenBao")
 			cron := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-node-report", release.Components).Bytes), "CronJob", "mitstack-node-report")
 			env := testutil.ContainerEnv(t, testutil.Field(t, cron, "spec", "jobTemplate", "spec", "template", "spec", "containers", "0"))
@@ -480,11 +444,7 @@ func TestRelease_RunsOpenBaoOnlyOnAClusterThatHostsThePlatformWhoseReportAloneRe
 }
 
 func TestRelease_AClusterRequiringNoOTLPBackendCarriesNoTelemetryCollectorAndNoExportEndpoint(t *testing.T) {
-	h := newHarness(t, hosting)
-	h.withLoadBalancers()
-	plane := h.gatewayPlane(t)
-	built, err := plane.BuildSet(context.Background(), testStart, "enrolment-token")
-	require.NoError(t, err)
+	h, plane, built := builtSet(t, hosting)
 
 	release, err := plane.Release(h.read())
 
@@ -531,7 +491,7 @@ func TestPlane_DaemonSetPodsAreThePodsOfEachDaemonSetTheClusterRunsWithWhatEachA
 		want    []string
 	}{
 		{"a cluster requiring no OTLP backend", nil, everyCluster},
-		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node"})},
+		{"a cluster requiring one", []func(*harness){telemetry}, slices.Concat(everyCluster, []string{"kube-system/mitstack-telemetry-node", "mitstack-telemetry/mitstack-telemetry-cluster"})},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.options...)
@@ -578,9 +538,8 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 func TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation(t *testing.T) {
 	require.Equal(t, []string{"fsn1", "nbg1", "hel1"}, controlplane.Locations, "the locations a node of the cluster runs in")
 	h := newHarness(t)
-	plane := h.gatewayPlane(t)
 
-	release := h.releaseOf(plane)
+	release := h.release()
 
 	want, err := components.CoreDNS(controlplane.Locations)
 	require.NoError(t, err)
@@ -592,12 +551,21 @@ func steadyAndBurst(h *harness) []controlplane.Server {
 	return h.grow(pools.CloudPool{ServerTypes: []string{controlplane.DefaultServerType}, Locations: []string{"fsn1", "nbg1"}, Min: 1, Max: 2})
 }
 
-// spreadOver is the manifest of set named name once its controllers are spread over zones, the approver's over the control plane's.
-func spreadOver(t *testing.T, set components.Set, name string, zones ...string) components.Manifest {
+// spreadOver is every manifest of set once its parts run over zones, and those on the control plane over its locations.
+func spreadOver(t *testing.T, set components.Set, zones ...string) []components.Manifest {
 	t.Helper()
-	spread, err := set.ControllersAcrossZones(zones, controlplane.Locations)
+	set, err := set.ControllersAcrossZones(zones, controlplane.Locations)
 	require.NoError(t, err)
-	return testutil.Manifest(t, name, spread.Served)
+	set, err = set.IstiodAcrossNodes(controlplane.Locations)
+	require.NoError(t, err)
+	set, beside, err := set.OneActiveAcrossZones(zones, controlplane.Locations, nil, tools.Image)
+	require.NoError(t, err)
+	return testutil.Pausing(t, slices.Concat(set.Served, set.Inline, beside))
+}
+
+// workerIn places the plane's worker outside Hetzner Cloud in location.
+func workerIn(location string) func(*harness) {
+	return func(h *harness) { h.plane.WorkerLocations = map[string]string{workerAddress: location} }
 }
 
 func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *testing.T) {
@@ -616,9 +584,15 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			components.Default(), nil},
 		{"a plane whose apps run on workers counts no zone that holds only a burst member of its Cloud pool",
 			[]func(*harness){appsOnWorkers}, steadyAndBurst, components.Default(), nil},
-		{"a plane whose apps run on two workers outside Hetzner Cloud and one Cloud pool worker in fsn1 keeps one replica, since a worker outside Hetzner Cloud names no zone",
+		{"a plane whose apps run on two workers outside Hetzner Cloud that name no location and one Cloud pool worker in fsn1 keeps one replica",
 			[]func(*harness){appsOnWorkers, func(h *harness) { h.plane.WorkerAddresses = []string{workerAddress, "10.0.1.3"} }},
 			func(h *harness) []controlplane.Server { return h.poolWorkers(1, "fsn1") }, components.Default(), nil},
+		{"a hosting plane whose Cloud pool sits in fsn1 and nbg1 and whose worker outside Hetzner Cloud runs in hel1 runs three instances, one per zone",
+			[]func(*harness){hosting, appsOnWorkers, workerIn("hel1")}, func(h *harness) []controlplane.Server { return h.poolWorkers(2, "fsn1", "nbg1") },
+			components.HostingServed(), controlplane.Locations},
+		{"a plane whose worker outside Hetzner Cloud runs in the location of its one Cloud pool worker keeps one replica",
+			[]func(*harness){appsOnWorkers, workerIn("fsn1")}, func(h *harness) []controlplane.Server { return h.poolWorkers(1, "fsn1") },
+			components.Default(), nil},
 		{"a plane whose apps run on its control-plane nodes spreads over their three locations",
 			nil, func(*harness) []controlplane.Server { return nil }, components.Default(), controlplane.Locations},
 	} {
@@ -638,8 +612,8 @@ func TestRelease_SpreadsEachControllerOverTheZonesOfTheNodesItsPodsRunOn(t *test
 			release := h.releaseOf(plane)
 
 			for _, m := range set.Served {
-				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud"}, m.Name) {
-					assert.Equal(t, spreadOver(t, set, m.Name, tc.zones...), testutil.Manifest(t, m.Name, release.Components),
+				if slices.Contains([]string{"cilium", "argocd", "kyverno", "cloudnative-pg", "kubelet-serving-cert-approver", "cert-manager", "trust-manager", "external-secrets", "plugin-barman-cloud", "mitstack-egress-guard", "mitstack-mesh-probe", "local-path-provisioner", "sealed-secrets"}, m.Name) {
+					assert.Equal(t, testutil.Manifest(t, m.Name, spreadOver(t, set, tc.zones...)), testutil.Manifest(t, m.Name, release.Components),
 						"the %s manifest of a cluster whose pods may run in %v", m.Name, tc.zones)
 				}
 			}
@@ -652,7 +626,9 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	plane := h.gatewayPlane(t)
 	kept, err := components.Default().KeepOffControlPlane()
 	require.NoError(t, err)
-	_, controller, err := components.Default().SealedSecretsOnControlPlane()
+	set, controller, err := components.Default().SealedSecretsOnControlPlane()
+	require.NoError(t, err)
+	_, controller, err = set.OneActiveAcrossZones(nil, controlplane.Locations, controller, tools.Image)
 	require.NoError(t, err)
 
 	plane.AwaitsWorker = true
@@ -660,10 +636,10 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	plane.AwaitsWorker = false
 	running := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "argocd", components.Default().Served), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
-	assert.Equal(t, testutil.Manifest(t, "argocd", kept.Served), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
+	assert.Equal(t, testutil.Manifest(t, "argocd", spreadOver(t, components.Default())), testutil.Manifest(t, "argocd", awaited.Components), "Argo CD keeps the control-plane toleration while the only worker is awaited")
+	assert.Equal(t, testutil.Manifest(t, "argocd", spreadOver(t, kept)), testutil.Manifest(t, "argocd", running.Components), "Argo CD once the worker runs")
 	assert.False(t, plane.SealsCloudToken(), "a plane with no autoscaler and its worker installed seals no token")
-	assert.Equal(t, controller, []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
+	assert.Equal(t, testutil.Pausing(t, controller), []components.Manifest{testutil.Manifest(t, "sealed-secrets", awaited.Components)}, "the controller on the control plane while the worker is awaited")
 	assert.NotContains(t, manifestNames(running.Components), "sealed-secrets", "the controller once the worker is installed")
 	nodeReport := func(r rollout.Release) string {
 		return string(testutil.Manifest(t, "mitstack-node-report", r.Components).Bytes)
@@ -672,32 +648,17 @@ func TestRelease_KeepsArgoCDOnTheControlPlaneAndCarriesTheSealedSecretsControlle
 	assert.NotContains(t, nodeReport(running), "READ_SEALING_CERTIFICATE", "the node report reads no certificate once the worker is installed")
 }
 
-func TestRelease_SpreadsTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
-	h := builtHarness(t, appsOnWorkers)
-	plane := h.gatewayPlane(t)
-	h.poolWorkers(1, "fsn1")
-	inOne := h.releaseOf(plane)
-
-	h.poolWorkers(2, "fsn1", "nbg1")
-	inTwo := h.releaseOf(plane)
-
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", inOne.Components),
-		"the operator of a cluster whose workers sit in fsn1")
-	assert.Equal(t, spreadOver(t, components.Default(), "cloudnative-pg", "fsn1", "nbg1"), testutil.Manifest(t, "cloudnative-pg", inTwo.Components),
-		"the operator of the cluster once a worker in nbg1 joins")
-}
-
-// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them.
-func istiodOver(t *testing.T, set components.Set, nodes int) components.Manifest {
+// istiodOver is the istiod manifest of set, kept off the control plane, once its copies follow nodes that may take them, each named by its location.
+func istiodOver(t *testing.T, set components.Set, nodes ...string) components.Manifest {
 	t.Helper()
 	set, err := set.KeepOffControlPlane()
 	require.NoError(t, err)
 	spread, err := set.IstiodAcrossNodes(nodes)
 	require.NoError(t, err)
-	return testutil.Manifest(t, "istiod", spread.Served)
+	return testutil.Manifest(t, "istiod", testutil.Pausing(t, spread.Served))
 }
 
-func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOneCopyWithNoBudgetWhereOneMay(t *testing.T) {
+func TestRelease_RunsIstiodOverTheLocationsOfTheNodesThatMayTakeIt(t *testing.T) {
 	poolOf := func(size int, locations ...string) func(h *harness) []controlplane.Server {
 		return func(h *harness) []controlplane.Server { return h.poolWorkers(size, locations...) }
 	}
@@ -706,15 +667,16 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 		name  string
 		opts  []func(*harness)
 		pool  func(h *harness) []controlplane.Server
-		nodes int
+		nodes []string
 	}{
-		{"apps on one Robot worker alone, the shape of a Robot cluster with no Cloud pool", []func(*harness){appsOnWorkers}, noPool, 1},
-		{"apps on a Robot worker and one steady Cloud pool worker", []func(*harness){appsOnWorkers}, poolOf(1, "fsn1"), 2},
-		{"apps on a Robot worker and two steady Cloud pool workers, the shape of mitstack's own cluster", []func(*harness){hosting, appsOnWorkers}, poolOf(2, "fsn1", "nbg1"), 3},
-		{"apps on a Robot worker, whose Cloud pool holds a steady member and a burst member that istiod may not take", []func(*harness){appsOnWorkers}, steadyAndBurst, 2},
-		{"apps on the Cloud pool alone, which holds one worker", []func(*harness){appsOnCloudPool}, poolOf(1, "fsn1"), 1},
-		{"apps on the Cloud pool alone, which holds two workers", []func(*harness){appsOnCloudPool}, poolOf(2, "fsn1", "nbg1"), 2},
-		{"apps on the three control-plane nodes", nil, noPool, 3},
+		{"apps on one Robot worker alone, the shape of a Robot cluster with no Cloud pool", []func(*harness){appsOnWorkers}, noPool, []string{""}},
+		{"apps on a Robot worker and one steady Cloud pool worker", []func(*harness){appsOnWorkers}, poolOf(1, "fsn1"), []string{"", "fsn1"}},
+		{"apps on a Robot worker and two steady Cloud pool workers, the worker of unknown location", []func(*harness){hosting, appsOnWorkers}, poolOf(2, "fsn1", "nbg1"), []string{"", "fsn1", "nbg1"}},
+		{"apps on a Robot worker in hel1 and two steady Cloud pool workers", []func(*harness){hosting, appsOnWorkers, workerIn("hel1")}, poolOf(2, "fsn1", "nbg1"), controlplane.Locations},
+		{"apps on a Robot worker, whose Cloud pool holds a steady member and a burst member that istiod may not take", []func(*harness){appsOnWorkers}, steadyAndBurst, []string{"", "fsn1"}},
+		{"apps on the Cloud pool alone, which holds one worker", []func(*harness){appsOnCloudPool}, poolOf(1, "fsn1"), []string{"fsn1"}},
+		{"apps on the Cloud pool alone, which holds two workers", []func(*harness){appsOnCloudPool}, poolOf(2, "fsn1", "nbg1"), []string{"fsn1", "nbg1"}},
+		{"apps on the three control-plane nodes", nil, noPool, controlplane.Locations},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, tc.opts...)
@@ -732,13 +694,13 @@ func TestRelease_RunsIstiodAsTwoCopiesUnderABudgetWhereTwoNodesMayTakeItAndAsOne
 
 			release := h.releaseOf(plane)
 
-			assert.Equal(t, istiodOver(t, set, tc.nodes), testutil.Manifest(t, "istiod", release.Components),
-				"the istiod manifest of a cluster where %d nodes may take it", tc.nodes)
+			assert.Equal(t, istiodOver(t, set, tc.nodes...), testutil.Manifest(t, "istiod", release.Components),
+				"the istiod manifest of a cluster where nodes in %q may take it", tc.nodes)
 		})
 	}
 }
 
-func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayTake(t *testing.T) {
+func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAWorkerInASecondZone(t *testing.T) {
 	h := newHarness(t, appsOnCloudPool)
 	h.builtOnCloudPool()
 	plane := h.gatewayPlane(t)
@@ -747,36 +709,52 @@ func TestRelease_RunsASecondIstiodCopyOnceTheCloudPoolGainsASecondNodeIstiodMayT
 	h.poolWorkers(2, "fsn1", "nbg1")
 	withTwo := h.releaseOf(plane)
 
-	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", withOne.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), "fsn1"), testutil.Manifest(t, "istiod", withOne.Components),
 		"istiod on a cluster whose one Cloud pool worker alone may take it")
-	assert.Equal(t, istiodOver(t, components.Default(), 2), testutil.Manifest(t, "istiod", withTwo.Components),
+	assert.Equal(t, istiodOver(t, components.Default(), "fsn1", "nbg1"), testutil.Manifest(t, "istiod", withTwo.Components),
 		"istiod once a second Cloud pool worker joins")
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "cloudnative-pg", withOne.Components),
+		"the CloudNativePG operator of a cluster whose one worker sits in fsn1")
+	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", spreadOver(t, components.Default(), "fsn1", "nbg1")), testutil.Manifest(t, "cloudnative-pg", withTwo.Components),
+		"the CloudNativePG operator once a worker in nbg1 joins")
 }
 
-func TestRelease_CountsNoNodeIstiodMayTakeForACloudWorkerThatIsOff(t *testing.T) {
-	h := builtHarness(t, appsOnWorkers)
+func TestRelease_CountsACloudWorkerThatIsOffAsItCountedItRunningAndCountsItNoMoreOnceItsServerIsGone(t *testing.T) {
+	h := builtHarness(t, hosting, withHarbor, appsOnWorkers, workerIn("hel1"))
 	plane := h.gatewayPlane(t)
-	workers := h.poolWorkers(1, "fsn1")
-	h.cloud.Servers[workers[0].ID].Status = controlplane.ServerOff
-
-	release := h.releaseOf(plane)
-
-	assert.Equal(t, istiodOver(t, components.Default(), 1), testutil.Manifest(t, "istiod", release.Components),
-		"istiod on a cluster whose only Cloud pool worker is off, which leaves its Robot worker alone")
-}
-
-func TestRelease_CountsNoZoneForACloudWorkerThatIsOff(t *testing.T) {
-	h := builtHarness(t, appsOnWorkers)
-	plane := h.gatewayPlane(t)
+	h.poolWorkers(1, "fsn1")
+	alone := h.releaseOf(plane)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
+	running := h.releaseOf(plane)
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
 	require.GreaterOrEqual(t, i, 0, "the Cloud pool's workers %v hold one in nbg1", workers)
-	h.cloud.Servers[workers[i].ID].Status = controlplane.ServerOff
+	lost := workers[i]
 
-	release := h.releaseOf(plane)
+	h.cloud.Servers[lost.ID].Status = controlplane.ServerOff
+	off := h.releaseOf(plane)
+	require.NoError(t, h.cloud.DeleteServer(t.Context(), lost.ID))
+	gone := h.releaseOf(plane)
+	network, _ := h.read().Network()
+	h.cloud.Networks[network.ID].Labels[pools.KeyWorkerRemove+lost.Labels[pools.KeyMember]] = "1-1"
+	removed := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", components.Default().Served), testutil.Manifest(t, "cloudnative-pg", release.Components),
-		"the operator of a cluster whose only worker outside fsn1 is off")
+	assert.Subset(t, changedParts(alone, running), []string{"cert-manager", components.HarborName, "istiod"}, "the parts a worker in a third zone changes")
+	assert.Empty(t, changedParts(running, off), "the parts the release changes while the worker in nbg1 is off")
+	assert.Empty(t, changedParts(alone, gone), "the parts that differ from a pool of the worker in fsn1 alone once the other's server is gone")
+	assert.Empty(t, changedParts(alone, removed), "the same parts while the network still records the other's removal")
+}
+
+// changedParts names each part that one release carries and the other does not carry with the same bytes.
+func changedParts(one, other rollout.Release) []string {
+	var changed []string
+	for _, m := range slices.Concat(one.Components, other.Components) {
+		same := func(n components.Manifest) bool { return assert.ObjectsAreEqual(m, n) }
+		if !slices.ContainsFunc(one.Components, same) || !slices.ContainsFunc(other.Components, same) {
+			changed = append(changed, m.Name)
+		}
+	}
+	slices.Sort(changed)
+	return slices.Compact(changed)
 }
 
 const (
@@ -799,11 +777,9 @@ func runners(h *harness) { h.plane.Runners = runnerInputs() }
 
 func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffBurstMembersAndTheScaleSet(t *testing.T) {
 	h := newHarness(t, runners)
-	plane := h.gatewayPlane(t)
 
-	release, err := plane.Release(h.read())
+	release := h.release()
 
-	require.NoError(t, err)
 	assert.Contains(t, manifestNames(release.Components), "mitstack-runner-scale-set", "the scale set")
 	assert.Contains(t, manifestNames(release.Components), "gha-runner-scale-set-controller", "ARC's controller")
 	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-token", release.Components).Bytes)
@@ -964,19 +940,72 @@ func TestPlane_AnUpgradeKeepsEachGatewayBuiltWithTheSameEgressPorts(t *testing.T
 	assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with the same ports")
 }
 
-func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGatewayLabelledWithTheListsDigest(t *testing.T) {
-	for name, ports := range map[string][]int{"unset": nil, "empty": {}, "443 alone": {443}} {
+func TestPlane_AnUpgradeWithNoEgressPortBeyondHTTPSKeepsEachGateway(t *testing.T) {
+	for name, ports := range map[string][]int{"empty": {}, "443 alone": {443}} {
 		t.Run(name, func(t *testing.T) {
 			h := builtHarness(t, withReports)
-			digest, err := h.plane.GatewayListDigest()
-			require.NoError(t, err)
-			h.relabelGateways(digest)
 			old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
 			h.plane.GatewayEgressPorts = ports
 
 			h.upgrade(func() {})
 
 			assert.ElementsMatch(t, old, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after an upgrade with %v", ports)
+		})
+	}
+}
+
+func TestPlane_AnUpgradeReplacesOnceEachGatewayBuiltBeforeItPassedCallsOnToHetznersCloudAPI(t *testing.T) {
+	h := builtHarness(t, withReports)
+	digest, err := h.plane.GatewayListDigest()
+	require.NoError(t, err)
+	h.relabelGateways(digest)
+	old := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+
+	h.upgrade(func() {})
+	replaced := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h.upgrade(func() {})
+
+	for _, id := range replaced {
+		assert.NotContains(t, old, id, "a gateway that passes no call on")
+	}
+	assert.Equal(t, replaced, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways after a second upgrade")
+}
+
+// routeKeeping asks for the route keeper by its own setting.
+func routeKeeping(h *harness) { h.plane.RouteKeeper = true }
+
+func TestPlane_RunsARouteKeeperAndSaysSoOnlyWhereTheSettingOrTheAutoscalerAndASecondGatewayStand(t *testing.T) {
+	autoscaled := func(h *harness) { h.plane.Autoscaler = autoscaledPool() }
+	for _, tc := range []struct {
+		name string
+		opts []func(*harness)
+		want bool
+		says string
+	}{
+		{"three locations with the autoscaler", []func(*harness){autoscaled}, true, "its release carries a route keeper, nodes "},
+		{"three locations with the setting alone", []func(*harness){routeKeeping}, true, "its release carries a route keeper, nodes "},
+		{"three locations with both", []func(*harness){routeKeeping, autoscaled}, true, "its release carries a route keeper, nodes "},
+		{"three locations with neither", nil, false, "health checks guard its way out, nodes "},
+		{"three locations hosting the platform with neither", []func(*harness){hosting}, false, "health checks guard its way out, nodes "},
+		{"three locations awaiting a worker, which hold the token for a while alone", []func(*harness){func(h *harness) { h.plane.AwaitsWorker = true }},
+			false, "health checks guard its way out, nodes "},
+		{"one location with the autoscaler", []func(*harness){oneLocation, autoscaled}, false, "nodes "},
+		{"one location with the setting", []func(*harness){oneLocation, routeKeeping}, false, "nodes "},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := builtHarness(t, append([]func(*harness){withReports}, tc.opts...)...)
+
+			release := h.releaseOf(h.plane)
+			_, detail := h.plane.Outputs(h.read())
+
+			assert.Equal(t, tc.want, slices.Contains(manifestNames(release.Components), components.RouteKeeperName), "the release holds the keeper")
+			assert.True(t, strings.HasPrefix(detail, tc.says), "the detail, which the platform cuts short, opens with %q: %s", tc.says, detail)
+			h.relabelGateways("an-earlier-list")
+			_, stale := h.plane.Outputs(h.read())
+			assert.NotContains(t, stale, "route keeper", "the detail while the gateways lack the port a keeper calls through")
+			h.relabelGateways("")
+			_, single := h.plane.Outputs(h.read())
+			assert.NotContains(t, single, "its way out", "the detail of a cluster built with one gateway, which no other stands in for")
 		})
 	}
 }
@@ -1004,8 +1033,7 @@ func TestPlane_AnInstallRendersTheNodesForCIJobsOnlyForAPlaneWithRunners(t *test
 // Every gateway mirrors Harbor's images, since a node pulls from the mirrors alone, and switching Harbor off drops its
 // component from the release.
 func TestPlane_SwitchingHarborOnCommitsItAndMirrorsItsImagesAndSwitchingItOffDropsIt(t *testing.T) {
-	h := newHarness(t, withReports, hosting, withHarbor)
-	h.withLoadBalancers()
+	h := balancedHarness(t, withReports, hosting, withHarbor)
 
 	h.upgrade(func() {})
 	plane := h.gatewayPlane(t)
@@ -1024,8 +1052,7 @@ func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarbor
 	everyClusters := testutil.Manifest(t, "mitstack-restrict-image-registries", components.Default().Inline)
 	for harbor, opts := range map[bool][]func(*harness){true: {withReports, hosting, withHarbor}, false: {withReports, hosting}} {
 		t.Run(fmt.Sprint("Harbor on ", harbor), func(t *testing.T) {
-			h := newHarness(t, opts...)
-			h.withLoadBalancers()
+			h := balancedHarness(t, opts...)
 			plane := h.gatewayPlane(t)
 
 			built, buildErr := plane.BuildSet(context.Background(), testStart, "enrolment-token")
@@ -1051,11 +1078,9 @@ func withHarbor(h *harness) {
 // by their path.
 func carriedRelease(t *testing.T, opts ...func(*harness)) (rollout.Release, map[string][]byte) {
 	t.Helper()
-	h := newHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
-	h.withLoadBalancers()
+	h := balancedHarness(t, append([]func(*harness){withReports, hosting}, opts...)...)
 	h.upgrade(func() {})
-	plane := h.gatewayPlane(t)
-	release := h.releaseOf(plane)
+	release := h.release()
 	files, err := release.Files(testutil.InitRepository)
 	require.NoError(t, err)
 	byPath := map[string][]byte{}
@@ -1123,12 +1148,31 @@ func leftWithBuild(t *testing.T, release rollout.Release, files map[string][]byt
 	return left
 }
 
+var everyComponent = []func(*harness){telemetry, runners, withHarbor, func(h *harness) {
+	h.plane.Autoscaler, h.plane.Snapshots = autoscaledPool(), components.SnapshotTarget{Bucket: "cluster-snapshots", Region: "nl-ams",
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.snapshot-bucket"}
+}}
+
+func TestRelease_ARolloutOfAnyPartThatRunsThreeInstancesLeavesNoTwoInOneZone(t *testing.T) {
+	release, _ := carriedRelease(t, everyComponent...)
+
+	testutil.AssertRollsOutApart(t, release.Components)
+}
+
+func TestRelease_TheThirdInstanceOfAnyPartWaitsForItsZoneWhileThatZoneIsLost(t *testing.T) {
+	release, _ := carriedRelease(t, everyComponent...)
+
+	testutil.AssertWaitsForALostZone(t, release.Components)
+}
+
+func TestRelease_EachPartBehindAServiceKeepsServingForTenSecondsOnceItIsToldToStop(t *testing.T) {
+	release, _ := carriedRelease(t, everyComponent...)
+
+	testutil.AssertPausesBehindAService(t, "..", release.Components)
+}
+
 func TestPlane_AReleaseOfEveryComponentLeavesWithTheBuildOnlyArgoCDsHelmHooksAndTheEnrolmentSecretAndJob(t *testing.T) {
-	release, files := carriedRelease(t, telemetry, runners, withHarbor, func(h *harness) {
-		h.plane.Autoscaler = autoscaledPool()
-		h.plane.Snapshots = components.SnapshotTarget{Bucket: "cluster-snapshots", Region: "nl-ams", Endpoint: "https://s3.storage.example.com",
-			LeaseResource: "storage.snapshot-bucket"}
-	})
+	release, files := carriedRelease(t, everyComponent...)
 
 	left := leftWithBuild(t, release, files)
 
@@ -1163,21 +1207,18 @@ func TestRelease_RunsEveryPodThatMayReadEachNamespacesSecretsOnTheControlPlaneOf
 		{"a three-node plane runs each reader's copies on its nodes, no more copies than nodes", 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
-			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			h := builtHarness(t, oneNodeRunnersPlane, isolatingJobs, func(h *harness) { h.plane.Size = tc.size })
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
-			var docs []map[string]any
-			for _, m := range release.Components {
-				docs = append(docs, testutil.Documents(t, m.Bytes)...)
-			}
+			docs := releaseDocs(t, release)
 			readers := testutil.SecretReaders(t, docs, "app-shop", "shop-database")
 			require.Subset(t, readers, []string{"argocd/argocd-application-controller", "cnpg-system/cloudnative-pg", "istio-system/istiod"},
 				"readers the cluster needs, which show the search finds them")
 			workloads := testutil.Workloads(t, docs)
+			for _, name := range []string{components.AutoscalerName, "sealed-secrets-controller"} {
+				assert.Equal(t, tc.size, testutil.Field(t, testutil.Named(t, docs, "Deployment", name), "spec", "replicas"), "the instances of %s", name)
+			}
 			for _, reader := range readers {
 				running := slices.DeleteFunc(slices.Clone(workloads), func(w testutil.Workload) bool { return w.Account != reader })
 				require.NotEmpty(t, running, "the workloads that run as %s, which may read every namespace's Secrets", reader)
@@ -1219,12 +1260,9 @@ func TestRelease_APlaneThatDoesNotIsolateJobsCommitsTheRecordedFiles(t *testing.
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			controlplane.SwapToolsImage(t, recordedToolsImage)
-			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
-			h.built()
-			plane, err := h.plane.WithGatewayCA()
-			require.NoError(t, err)
+			h := builtHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
 
-			release := h.releaseOf(plane)
+			release := h.release()
 
 			testutil.Golden(t, tc.golden, releaseRecord(t, release))
 		})

@@ -22,6 +22,19 @@ type placement struct {
 	NodeSelectorTerms []selectorTerm    `json:"nodeSelectorTerms"`
 }
 
+// nodeName is the one node the pod is tied to by name, as a DaemonSet's pods are, and is empty for any other.
+func (p *placement) nodeName() string {
+	if p == nil || len(p.NodeSelectorTerms) != 1 {
+		return ""
+	}
+	for _, field := range p.NodeSelectorTerms[0].MatchFields {
+		if field.Key == "metadata.name" && field.Operator == "In" && len(field.Values) == 1 {
+			return field.Values[0]
+		}
+	}
+	return ""
+}
+
 type selectorTerm struct {
 	MatchExpressions []requirement `json:"matchExpressions"`
 	MatchFields      []requirement `json:"matchFields"`

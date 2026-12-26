@@ -42,7 +42,7 @@ func assertDedicatedServerGolden(t *testing.T, opts ...robotclustertest.Option) 
 	})}, opts...)...)
 	e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-	obs := settled(e)
+	obs := e.SettlePresent()
 	var golden strings.Builder
 	section(&golden, "steps to present", steps.Steps())
 	section(&golden, "created", createdLines(e.Created))
@@ -119,34 +119,35 @@ func TestDedicatedServerClusterWithACloudPool_TargetsTheRobotWorkerAndThePoolsWo
 			}))
 			e.Robot.AddServer(robottest.Server{Number: productionServer, IP: "203.0.113.50", DC: "FSN1-DC14"})
 
-			settled(e)
+			e.SettlePresent()
+
 			require.Len(t, e.ByRole(controlplane.RoleCloudWorker), tc.wantMembers, "the Cloud pool's members")
-			ingress := e.Cloud.OnlyLoadBalancer(t, e.Plane().RoleSelector(controlplane.RoleIngress))
+			ingress := ingressLoadBalancer(e)
 			assert.Equal(t, []string{e.Plane().RoleSelector(controlplane.RoleCloudWorker)}, ingress.TargetSelectors,
 				"the ingress load balancer's label targets")
 			assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
-			health := e.Observe()
-			assert.Equal(t, contract.Present, health.State, "the cluster's health: %s", health.StatusDetail)
+			e.ObservePresent("once it settled")
 		})
 	}
 }
 
-func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallAndListLabelItsGoldenRecords(t *testing.T) {
+// controlplane's golden of the default cluster records the whole label, under a tools image no release replaces.
+func TestCloudOnlyCluster_WithNoGatewayEgressPortsBuildsTheGatewayFirewallItsGoldenRecordsUnderALabelThatNamesItsListAlone(t *testing.T) {
 	t.Parallel()
 	e, gw := settledGateway(t)
 	cloudConfig := robotclustertest.GatewayCloudConfig(t, e.Cloud.UserData[gw.ID])
 
 	var golden strings.Builder
-	section(&golden, "gateway list label", []string{gw.Labels[controlplane.KeyGatewayList]})
 	section(&golden, "gateway /etc/nftables.conf", []string{writtenFile(t, cloudConfig, "/etc/nftables.conf")})
 
 	testutil.Golden(t, "testdata/cloud-only-gateway.golden", []byte(golden.String()))
+	assert.Regexp(t, "^[a-z2-7]{52}$", gw.Labels[controlplane.KeyGatewayList], "a digest without the mark of a gateway that knows several load balancers")
 }
 
 func settledGateway(t *testing.T, opts ...robotclustertest.Option) (*robotclustertest.Env, controlplane.Server) {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, append([]robotclustertest.Option{cloudOnly}, opts...)...)
-	settled(e)
+	e.SettlePresent()
 	gateways := e.ByRole(controlplane.RoleGateway)
 	require.Len(t, gateways, 1, "the gateways of a cluster in one location")
 	return e, gateways[0]

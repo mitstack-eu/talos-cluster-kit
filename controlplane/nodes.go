@@ -34,7 +34,8 @@ const (
 type Removals struct {
 	// Held lists each removal file main holds, by its path, the plane's and those of each other part that writes one.
 	Held func(ctx context.Context) ([]string, error)
-	// Commit writes content at path on main, and takes the file out when content is nil.
+	// Commit writes content at path on main, or takes the file out when content is nil, and fails when anyone else
+	// committed to main after Held read it.
 	Commit func(ctx context.Context, path string, content []byte) error
 }
 
@@ -553,6 +554,10 @@ func (p Plane) removeMember(ctx context.Context, st State, network Network, r no
 	case holds:
 		return waitsOn("its removal Job %s has not finished in the node report read at %s", name, at)
 	case !applied:
+		// A node report newer than the server listing may read the member of a successor that listing does not show.
+		if read.At.After(st.ListedAt) {
+			return waitsOn("the node report read at %s was made after the servers were listed at %s, so the next call writes the removal of %s", at, st.ListedAt.UTC().Format(time.RFC3339), node.Name)
+		}
 		g, err := p.writeRemoval(node, off, read, path)
 		var refusal *Refusal
 		if errors.As(err, &refusal) && left.member {

@@ -36,9 +36,7 @@ func burstMembers(e *robotclustertest.Env) []string {
 func settleWith(e *robotclustertest.Env, min, max string) {
 	e.T.Helper()
 	e.Params["cloudPoolMin"], e.Params["cloudPoolMax"] = min, max
-	obs, err := e.Settle()
-	require.NoError(e.T, err, "the subscribe with a pool of %s to %s: %s", min, max, obs.StatusDetail)
-	e.EnsureOrWait("the subscribe that carries the release")
+	settleWithRelease(e)
 }
 
 func TestPool_UpgradedFromASetSizeToScaleMarksTheNewestMembersBurstAndBackToASetSizeMarksEveryMemberSteady(t *testing.T) {
@@ -104,10 +102,7 @@ func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Obs
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
 	e.WaitingPods = []map[string]any{pod}
-	for range 5 {
-		passAMinute(e)
-		e.EnsureOrWait("a subscribe while the pod waits")
-	}
+	subscribeAMinute(e, 5, "a subscribe while the pod waits")
 	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
 	return e.Observe()
 }

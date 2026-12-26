@@ -17,6 +17,7 @@ import (
 	"net/netip"
 	"net/url"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -159,14 +160,20 @@ func TestHetznerAdapter_AnAttachWhoseActionEndsInAnErrorFails(t *testing.T) {
 	assert.Contains(t, err.Error(), "ip_not_available")
 }
 
-func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testing.T) {
+// hetznerRefusing answers every call with Hetzner's error of status, code and message.
+func hetznerRefusing(t *testing.T, status int, code, message string) controlplane.API {
+	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusPreconditionFailed)
-		_, _ = w.Write([]byte(`{"error": {"code": "resource_unavailable", "message": "server type cx33 unavailable in nbg1"}}`))
+		w.WriteHeader(status)
+		_, _ = fmt.Fprintf(w, `{"error": {"code": %q, "message": %q}}`, code, message)
 	}))
 	t.Cleanup(srv.Close)
-	api := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv))
+	return controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv))
+}
+
+func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testing.T) {
+	api := hetznerRefusing(t, http.StatusPreconditionFailed, "resource_unavailable", "server type cx33 unavailable in nbg1")
 
 	_, err := api.CreateServers(context.Background(), controlplane.ServerSpec{Name: "node", ServerType: "cx33", Location: "nbg1", ImageID: 42})
 
@@ -177,13 +184,7 @@ func TestHetznerAdapter_RefusesAServerHetznerCannotPlaceNamingItsReason(t *testi
 }
 
 func TestHetznerAdapter_RefusesAServerPastTheProjectsLimitNamingTheLimit(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusForbidden)
-		_, _ = w.Write([]byte(`{"error": {"code": "resource_limit_exceeded", "message": "server limit exceeded"}}`))
-	}))
-	t.Cleanup(srv.Close)
-	api := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv))
+	api := hetznerRefusing(t, http.StatusForbidden, "resource_limit_exceeded", "server limit exceeded")
 
 	_, err := api.CreateServers(context.Background(), controlplane.ServerSpec{Name: "helper", ServerType: "cx23", Location: "fsn1", ImageID: 42})
 
@@ -208,18 +209,11 @@ func TestRefusedByHetzner_IsARefusalTheSameCallMeetsAgainAndNoPassingFailure(t *
 		{"Hetzner unavailable", http.StatusServiceUnavailable, "unavailable", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				_, _ = fmt.Fprintf(w, `{"error": {"code": %q, "message": "refused"}}`, tc.code)
-			}))
-			t.Cleanup(srv.Close)
 			// hcloud-go retries a rate limit until the call's deadline.
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
 
-			_, err := controlplane.NewAPIAt(srv.URL, "token", "mitstack-test", callsTo(srv)).
-				CreateServers(ctx, controlplane.ServerSpec{Name: "worker-builder", ServerType: "cx23", Location: "fsn1", Image: "docker-ce"})
+			_, err := hetznerRefusing(t, tc.status, tc.code, "refused").CreateServers(ctx, controlplane.ServerSpec{Name: "worker-builder", ServerType: "cx23", Location: "fsn1", Image: "docker-ce"})
 
 			require.Error(t, err)
 			assert.Equal(t, tc.want, controlplane.RefusedByHetzner(err), "%v", err)
@@ -268,6 +262,37 @@ func TestHetznerAdapter_AServerHasStartedOnceItsStartActionSucceeded(t *testing.
 
 		require.NoError(t, err)
 		assert.Equal(t, want, started, "a server whose finished action is %s", command)
+	}
+}
+
+func TestHetznerAdapter_NamesTheNewestFinishedActionThatStartedStoppedOrRestartedAServer(t *testing.T) {
+	action := func(id int, command, finished string) string {
+		return fmt.Sprintf(`{"id": %d, "command": %q, "status": "success", "progress": 100, "resources": [], "finished": "2026-12-01T%s:00Z"}`, id, command, finished)
+	}
+	for name, tc := range map[string]struct {
+		actions []string
+		want    string
+		at      int
+	}{
+		"a start after a stop":         {[]string{action(3, "stop_server", "10:00"), action(4, "start_server", "11:00")}, "start_server", 11},
+		"a stop":                       {[]string{action(3, "start_server", "10:00"), action(4, "stop_server", "11:00")}, "stop_server", 11},
+		"a shutdown":                   {[]string{action(3, "start_server", "10:00"), action(4, "shutdown_server", "11:00")}, "shutdown_server", 11},
+		"a reset":                      {[]string{action(3, "start_server", "10:00"), action(4, "reset_server", "11:00")}, "reset_server", 11},
+		"a reboot":                     {[]string{action(3, "start_server", "10:00"), action(4, "reboot_server", "11:00")}, "reboot_server", 11},
+		"an action that keeps it on":   {[]string{action(3, "start_server", "10:00"), action(4, "attach_to_network", "11:00")}, "start_server", 10},
+		"none that starts or stops it": {[]string{action(4, "attach_to_network", "11:00")}, "", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			api, _ := recordHetzner(t, map[string]string{"GET /servers/7/actions": `{"actions": [` + strings.Join(tc.actions, ",") + `]}`})
+
+			command, at, err := api.LastPowerAction(context.Background(), 7)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, command, "the command")
+			if tc.want != "" {
+				assert.Equal(t, time.Date(2026, 12, 1, tc.at, 0, 0, 0, time.UTC), at.UTC(), "when it finished")
+			}
+		})
 	}
 }
 
@@ -488,15 +513,13 @@ func TestHetznerAdapter_TargetsAWorkerByItsAddressRemovesALabelTargetAndReadsBot
 
 func TestHetznerAdapter_ReadsTheAddressHetznerAssignedALoadBalancerWhetherOrNotItsPublicInterfaceIsOn(t *testing.T) {
 	for _, tc := range []struct {
-		name, publicNet          string
-		wantPublic, wantAssigned string
+		name, publicNet string
+		wantInterface   bool
+		wantAssigned    string
 	}{
-		{"a load balancer whose public interface is on serves its assigned address",
-			`{"enabled": true, "ipv4": {"ip": "203.0.113.9"}}`, "203.0.113.9", "203.0.113.9"},
-		{"a load balancer whose public interface is off keeps its assigned address but serves none",
-			`{"enabled": false, "ipv4": {"ip": "203.0.113.9"}}`, "", "203.0.113.9"},
-		{"a load balancer Hetzner gave no address holds none",
-			`{"enabled": false, "ipv4": {"ip": null}}`, "", ""},
+		{"a load balancer whose public interface is on", `{"enabled": true, "ipv4": {"ip": "203.0.113.9"}}`, true, "203.0.113.9"},
+		{"a load balancer whose public interface is off keeps its assigned address", `{"enabled": false, "ipv4": {"ip": "203.0.113.9"}}`, false, "203.0.113.9"},
+		{"a load balancer Hetzner gave no address holds none", `{"enabled": false, "ipv4": {"ip": null}}`, false, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			api, _ := recordHetzner(t, map[string]string{
@@ -508,7 +531,7 @@ func TestHetznerAdapter_ReadsTheAddressHetznerAssignedALoadBalancerWhetherOrNotI
 
 			require.NoError(t, err)
 			require.Len(t, lbs, 1)
-			assert.Equal(t, tc.wantPublic, lbs[0].PublicIPv4, "the address read from public_net %s", tc.publicNet)
+			assert.Equal(t, tc.wantInterface, lbs[0].PublicInterface, "the public interface read from public_net %s", tc.publicNet)
 			assert.Equal(t, tc.wantAssigned, lbs[0].AssignedPublicIPv4, "the assigned address read from public_net %s", tc.publicNet)
 		})
 	}
@@ -645,17 +668,14 @@ func TestNewAPIAt_ReturnsTheContextsErrorForAnActionThatOutlastsIt(t *testing.T)
 }
 
 func TestNewAPIAt_RefusesCallsWithoutAClientOrASchedule(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		calls controlplane.Calls
-	}{
-		{"calls with no client", controlplane.Calls{PollBackoff: func(int) time.Duration { return 0 }}},
-		{"calls with no schedule", controlplane.Calls{HTTP: &http.Client{}}},
+	for name, calls := range map[string]controlplane.Calls{
+		"calls with no client":   {PollBackoff: func(int) time.Duration { return 0 }},
+		"calls with no schedule": {HTTP: &http.Client{}},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			build := func() { controlplane.NewAPIAt(controlplane.Endpoint, "token", "mitstack-test", tc.calls) }
+		t.Run(name, func(t *testing.T) {
+			build := func() { controlplane.NewAPIAt(controlplane.Endpoint, "token", "mitstack-test", calls) }
 
-			assert.Panics(t, build, "NewAPIAt with %s", tc.name)
+			assert.Panics(t, build, "NewAPIAt with %s", name)
 		})
 	}
 }

@@ -113,7 +113,7 @@ func builtBefore(e *robotclustertest.Env) *robotclustertest.Env {
 		e.GitHub.RemoveFile(e.Repo(), path)
 	}
 	e.SyncArgo()
-	relabelGateways(e, "an-earlier-list")
+	e.RelabelGateways("an-earlier-list")
 	e.Progress()
 	return e
 }
@@ -231,6 +231,10 @@ func TestValidate_NamesThePlanesStepThatDeletesAGatewayPastItsDeadlineOnceTheOth
 	e.Now = failed.Created.Add(gateway.Deadline)
 	e.Failing = []string{controlplane.GatewayAddresses["hel1"]}
 	e.ReportNodes()
+	require.NoError(t, e.Converge(), "a subscribe on the first reading not serving")
+	assert.Contains(t, e.Observe().StatusDetail, fmt.Sprintf("gateway %d in hel1 is not read serving", failed.ID), "the status after the first reading not serving")
+	e.Now = e.Now.Add(report.Interval)
+	e.ReportNodes()
 	require.NoError(t, e.Converge(), "the subscribe that begins the replacement")
 	e.Now = e.Now.Add(report.Interval)
 	e.ReportNodes()
@@ -260,6 +264,89 @@ func TestGatewayReports_ReadNoMirrorServingThatTheOutsideProbeReadBeforeTheGatew
 	require.NoError(t, err)
 	assert.False(t, reading.Serving, "the old gateway's reading counted for its replacement")
 	assert.Contains(t, reading.Detail, "the outside probe last read the gateway at 10.0.0.2 at 2026-11-08T09:59:00Z, not after 2026-11-08T10:00:00Z")
+}
+
+func TestGatewayReports_NameTheProbesEarlierReadingNotServingOnlyWhenTwoInARowAtDifferentTimesFoundTheGatewayNotServing(t *testing.T) {
+	t.Parallel()
+	created := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+	const (
+		down      = `"passed":false,"connection":"refused","probedAt":"2026-11-08T%s:00Z","reason":"refused"`
+		serving   = `"passed":true,"connection":"served","probedAt":"2026-11-08T%s:00Z"`
+		noReading = `"passed":false,"reason":"the outside probe last wrote at %s, over 15 minutes before this report"`
+	)
+	// reports holds a report every five minutes from 10:05, each with its reading of the gateway probed at the time it names.
+	reports := func(readings ...string) []observe.NodeReport {
+		var sent []observe.NodeReport
+		for i, reading := range readings {
+			body := `{"gateways":[{"address":"10.0.0.3","passed":true,"probedAt":"2026-11-08T10:01:00Z"},{"address":"10.0.0.2",` + reading + `}]}`
+			sent = append(sent, observe.NodeReport{ReceivedAt: created.Add(time.Duration(i+1) * 5 * time.Minute), Body: []byte(body)})
+		}
+		return sent
+	}
+	probed := func(reading, at string) string { return fmt.Sprintf(reading, at) }
+	at := func(minute int) time.Time { return created.Add(time.Duration(minute) * time.Minute) }
+
+	for name, tc := range map[string]struct {
+		reports []observe.NodeReport
+		want    time.Time
+	}{
+		"two readings in a row":                        {reports(probed(down, "10:03"), probed(down, "10:08")), at(3)},
+		"three, of which the nearest counts":           {reports(probed(down, "10:03"), probed(down, "10:08"), probed(down, "10:13")), at(8)},
+		"one reading":                                  {reports(probed(down, "10:03")), time.Time{}},
+		"one reading three reports repeat":             {reports(probed(down, "10:03"), probed(down, "10:03"), probed(down, "10:03")), time.Time{}},
+		"a second reading after a repeated one":        {reports(probed(down, "10:03"), probed(down, "10:03"), probed(down, "10:13")), at(3)},
+		"a reading serving in between":                 {reports(probed(down, "10:03"), probed(serving, "10:08"), probed(down, "10:13")), time.Time{}},
+		"the newest serving":                           {reports(probed(down, "10:03"), probed(down, "10:08"), probed(serving, "10:13")), time.Time{}},
+		"a probe that stopped and left no reading":     {reports(probed(down, "10:03"), probed(down, "10:08"), probed(noReading, "10:08")), time.Time{}},
+		"a report without a reading in between":        {reports(probed(down, "10:03"), probed(noReading, "10:03"), probed(down, "10:13")), at(3)},
+		"an earlier reading from before the time read": {reports(probed(down, "09:58"), probed(down, "10:08")), time.Time{}},
+		"two readings a minute apart":                  {reports(probed(down, "10:03"), probed(down, "10:04")), time.Time{}},
+		"two readings three minutes apart":             {reports(probed(down, "10:03"), probed(down, "10:06")), time.Time{}},
+		"a scheduled reading a minute early":           {reports(probed(down, "10:03"), probed(down, "10:07")), at(3)},
+		"an older reading behind one too close":        {reports(probed(down, "10:03"), probed(down, "10:07"), probed(down, "10:08")), at(3)},
+		"a reading serving a minute before":            {reports(probed(down, "10:03"), probed(serving, "10:07"), probed(down, "10:08")), time.Time{}},
+		"a reading serving behind one too close":       {reports(probed(down, "10:03"), probed(serving, "10:08"), probed(down, "10:12"), probed(down, "10:13")), time.Time{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			sent := slices.Clone(tc.reports)
+			slices.Reverse(sent)
+			for order, held := range map[string][]observe.NodeReport{"oldest first": tc.reports, "newest first": sent} {
+				reading, err := heldReports(nil, held...).ReadGateway(context.Background(), "10.0.0.2", created)
+
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, reading.FailedBefore, "the reading before, from reports held %s", order)
+			}
+		})
+	}
+}
+
+func TestGatewayReports_SayWhetherAGatewayServedSinceATimeAndThatItMayHaveOnceNoKeptReportReachesBackToIt(t *testing.T) {
+	t.Parallel()
+	since := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
+	reading := func(minute int, passed bool) observe.NodeReport {
+		at := since.Add(time.Duration(minute) * time.Minute)
+		return observe.NodeReport{ReceivedAt: at, Body: fmt.Appendf(nil,
+			`{"gateways":[{"address":"10.0.0.3","passed":true,"probedAt":%[1]q},{"address":"10.0.0.2","passed":%[2]t,"reason":"refused","probedAt":%[1]q}]}`,
+			at.Add(-2*time.Minute).Format(time.RFC3339), passed)}
+	}
+	for name, tc := range map[string]struct {
+		reports []observe.NodeReport
+		want    bool
+	}{
+		"the newest reads it serving":                  {[]observe.NodeReport{reading(-5, true), reading(5, true)}, true},
+		"one before the newest reads it serving":       {[]observe.NodeReport{reading(-5, true), reading(5, true), reading(10, false)}, true},
+		"it served before then alone":                  {[]observe.NodeReport{reading(-5, true), reading(5, false), reading(10, false)}, false},
+		"one since then repeats a reading from before": {[]observe.NodeReport{reading(-5, true), reading(1, true), reading(5, false)}, false},
+		"every kept report was received since then":    {[]observe.NodeReport{reading(5, false), reading(10, false)}, true},
+		"no report was received since then":            {[]observe.NodeReport{reading(-5, true)}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			got, err := heldReports(nil, tc.reports...).ReadGateway(context.Background(), "10.0.0.2", since)
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got.ServedSince)
+		})
+	}
 }
 
 func TestGatewayReports_ReadReportGivesTheNewestReportSinceATimeAtItsMadeAtAndFailsWhenTheReportsCannotBeRead(t *testing.T) {
@@ -375,9 +462,8 @@ func TestObserve_AClusterBuiltWithOneGatewayReadsPresentAndUnhealthyWithItsRemed
 	t.Parallel()
 	e := builtWithOneGateway(t)
 
-	obs := e.Observe()
+	obs := e.ObservePresent("built with one gateway")
 
-	require.Equal(t, contract.Present, obs.State, "detail: %s", obs.StatusDetail)
 	require.NotNil(t, obs.Unhealthy, "the cluster's health")
 	assert.Equal(t, controlplane.CauseSingleGateway, obs.Unhealthy.Cause)
 	assert.Contains(t, obs.Unhealthy.Detail, "carries no "+controlplane.KeyGatewayList+" label")

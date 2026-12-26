@@ -11,7 +11,8 @@
 # set to the configuration in the tmpfs, so the hosting keys never reach the disk.
 # It writes the disk only once the gateway's mirror answers under the gateway's
 # CA, so the snapshot, and every node booted from it, follows a complete mirror.
-# Usage: build-image.sh <imager image by digest> <machine configuration> <network router> <mirror URL> <gateway CA> [<hosting set URL> <key pin>] [--system-extension-image <image by digest>]...
+# It reads that CA from the configuration, since a second copy would cost the builder's user data about 800 bytes.
+# Usage: build-image.sh <imager image by digest> <machine configuration> <network router> <mirror URL> [<hosting set URL> <key pin>] [--system-extension-image <image by digest>]...
 # Each --system-extension-image adds that Talos system extension to the image.
 #   BUILD_WORK_DIR, BUILD_OUT_DIR, BUILD_DISK, BUILD_PULL_ATTEMPTS,
 #   BUILD_RESOLV_CONF, BUILD_PROC, BUILD_NET_CLASS, BUILD_ADDRESS_WAIT,
@@ -40,6 +41,7 @@ readonly fetch_delay=${BUILD_FETCH_DELAY:-5}
 readonly mirror_attempts=${BUILD_MIRROR_ATTEMPTS:-240}
 readonly mirror_delay=${BUILD_MIRROR_DELAY:-10}
 readonly staged="$work/bin"
+readonly gateway_ca="$work/gateway-ca.crt"
 readonly resolvers=("185.12.64.1" "185.12.64.2")
 
 fail() {
@@ -101,10 +103,19 @@ fetch_hosting() {
   rm -f "$work/in/hosting.yaml"
 }
 
+# take_gateway_ca copies out the certificate the configuration trusts as mitstack-gateway, and no other root it names.
+take_gateway_ca() {
+  sed -n '/^name: mitstack-gateway$/,/^---$/s/^    //p' "$work/in/config.yaml" > "$gateway_ca"
+  if [ ! -s "$gateway_ca" ]; then
+    rm -f "$work/in/config.yaml"
+    fail "the configuration names no gateway CA"
+  fi
+}
+
 # await_mirror waits for the gateway's mirror, which answers only once it is complete.
 await_mirror() {
-  local url=$1 ca=$2
-  if ! curl -sSf --proto '=https' --cacert "$ca" --connect-timeout 5 --max-time 30 \
+  local url=$1
+  if ! curl -sSf --proto '=https' --cacert "$gateway_ca" --connect-timeout 5 --max-time 30 \
     --retry "$mirror_attempts" --retry-delay "$mirror_delay" --retry-all-errors -o /dev/null "$url"; then
     fail "the gateway's mirror at $url did not answer after $mirror_attempts retries"
   fi
@@ -119,6 +130,7 @@ build() {
   mkdir -p "$work/in" "$out"
   install -m 0600 "$config" "$work/in/config.yaml"
   rm -f "$config"
+  take_gateway_ca
   if [ "$#" -eq 4 ]; then
     fetch_hosting "$3" "$4"
   fi
@@ -183,13 +195,13 @@ main() {
     set -- "${@:1:$#-2}"
   done
   [ "${*: -1}" != --system-extension-image ] || fail "${*: -1} names no image"
-  [ "$#" -eq 5 ] || [ "$#" -eq 7 ] ||
-    fail "usage: build-image.sh <imager image> <machine configuration> <network router> <mirror URL> <gateway CA> [<hosting set URL> <key pin>]"
+  [ "$#" -eq 4 ] || [ "$#" -eq 6 ] ||
+    fail "usage: build-image.sh <imager image> <machine configuration> <network router> <mirror URL> [<hosting set URL> <key pin>]"
   await_lease "$3"
   route_through_gateway "$3"
   pull_imager "$1"
-  build "$1" "$2" "${@:6}"
-  await_mirror "$4" "$5"
+  build "$1" "$2" "${@:5}"
+  await_mirror "$4"
   write_disk
 }
 

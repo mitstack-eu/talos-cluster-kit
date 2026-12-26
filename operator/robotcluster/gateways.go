@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log"
 	"net/netip"
+	"slices"
 	"sync"
 	"time"
 
@@ -185,14 +186,51 @@ func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since 
 	if err != nil {
 		return controlplane.GatewayReading{}, fmt.Errorf("the gateway's address %q: %w", address, err)
 	}
+	served := g.servedSince(addr, since)
 	switch read := report.GatewayOf(newest.Body, addr, since, newest.ReceivedAt); {
 	case !read.Named && read.Reason != "":
-		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s: %s", at, read.Reason)}, nil
+		return controlplane.GatewayReading{ServedSince: served, Detail: fmt.Sprintf("the node report received at %s: %s", at, read.Reason)}, nil
 	case !read.Named:
-		return controlplane.GatewayReading{Detail: fmt.Sprintf("the node report received at %s names no gateway at %s", at, address)}, nil
+		return controlplane.GatewayReading{ServedSince: served, Detail: fmt.Sprintf("the node report received at %s names no gateway at %s", at, address)}, nil
 	case read.Passed:
-		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
+		return controlplane.GatewayReading{Read: true, Serving: true, At: read.At, ServedSince: served, Detail: "the node report received at " + at + " reads its mirror answering"}, nil
 	default:
-		return controlplane.GatewayReading{Read: true, At: read.At, Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
+		return controlplane.GatewayReading{Read: true, At: read.At, FailedBefore: g.failedBefore(addr, since, read.ProbedAt), ServedSince: served,
+			Detail: fmt.Sprintf("the node report received at %s reads its mirror not answering: %s", at, read.Reason)}, nil
 	}
+}
+
+// servedSince is GatewayReading's ServedSince, which the kept reports reach back to only when one is from before since.
+func (g *GatewayReports) servedSince(address netip.Addr, since time.Time) bool {
+	reachesBack := false
+	for _, r := range g.reports {
+		if !r.ReceivedAt.After(since) {
+			reachesBack = true
+		} else if read := report.GatewayOf(r.Body, address, since, r.ReceivedAt); read.Named && read.Passed {
+			return true
+		}
+	}
+	return !reachesBack
+}
+
+// failedBefore is when the outside probe took its newest reading of the gateway at address at least ReadingsApart before
+// probed, when that one is after since and it and each one the probe took up to probed did not serve, else zero.
+func (g *GatewayReports) failedBefore(address netip.Addr, since, probed time.Time) time.Time {
+	newestFirst := slices.SortedFunc(slices.Values(g.reports), func(a, b observe.NodeReport) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
+	for _, r := range newestFirst {
+		if !r.ReceivedAt.After(since) {
+			break
+		}
+		read := report.GatewayOf(r.Body, address, since, r.ReceivedAt)
+		if !read.Named || read.ProbedAt.IsZero() || !read.ProbedAt.Before(probed) {
+			continue
+		}
+		if read.Passed {
+			return time.Time{}
+		}
+		if probed.Sub(read.ProbedAt) >= controlplane.ReadingsApart {
+			return read.ProbedAt
+		}
+	}
+	return time.Time{}
 }

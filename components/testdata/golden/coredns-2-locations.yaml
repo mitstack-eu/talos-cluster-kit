@@ -120,6 +120,8 @@ spec:
       - labelSelector:
           matchLabels:
             k8s-app: kube-dns
+        matchLabelKeys:
+        - pod-template-hash
         maxSkew: 1
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule

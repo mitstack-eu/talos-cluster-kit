@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
-	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/reqcache"
 	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/stretchr/testify/assert"
@@ -200,9 +199,7 @@ func TestHarbor_RefusesAHarborTheClusterCannotRun(t *testing.T) {
 
 			err := e.Ensure()
 
-			var refused *handler.Refused
-			require.ErrorAs(t, err, &refused, "the subscribe that switches Harbor on")
-			assert.Equal(t, tc.class, refused.Class, "the class of the refusal: %v", err)
+			assertRefused(t, err, tc.class)
 			assert.Contains(t, err.Error(), tc.says, "the refusal says why the cluster cannot run Harbor")
 			assert.Contains(t, err.Error(), harborBucket, "the refusal names Harbor's requirement")
 			assert.Zero(t, e.Cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
@@ -283,10 +280,9 @@ func TestHarbor_TheRegistryReadsPresentOnlyWhileHarborsObjectsStandReadingTheNod
 	ctx := context.Background()
 	e := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket, offerRegistry, countNodeReports(&reads))
 	unbuilt := observeRegistry(t, ctx, e)
-	settled, err := e.Settle()
-	require.NoError(t, err, "the subscribe: %s", settled.StatusDetail)
+	e.SettlePresent()
 	validate := reqcache.Snapshot(ctx)
-	_, err = e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(validate,
+	_, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(validate,
 		contract.ResourceRef{Name: robotcluster.ResourceCluster, Type: robotcluster.ResourceCluster, Desired: e.Desired()})
 	require.NoError(t, err, "the cluster's observe")
 	afterCluster := reads.Load()

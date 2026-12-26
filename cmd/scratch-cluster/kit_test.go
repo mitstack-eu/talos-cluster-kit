@@ -33,13 +33,14 @@ const ScriptDir = "/usr/local/lib/mitstack"
 }
 
 func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree(t *testing.T) {
-	base := []string{"run", ".", "-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
+	base := []string{"-label", "mit7286", "-commit", "bb5dd48190a03ab21ee8e357951686313f2761e7",
 		"-tools-image", testToolsImage, "-in-commit-tree"}
 	for name, c := range map[string]struct {
-		harbor, harborOnDisk, autoscaler, everyLocation, telemetry bool
-		egressPorts                                                []int
-		want                                                       []string
+		harbor, harborOnDisk, autoscaler, routeKeeper, everyLocation, telemetry, podSecurityRules bool
+		egressPorts                                                                               []int
+		want                                                                                      []string
 	}{
+		"the route keeper on":          {routeKeeper: true, want: append(append([]string{}, base...), "-route-keeper")},
 		"telemetry on":                 {telemetry: true, want: append(append([]string{}, base...), "-telemetry")},
 		"neither switched on":          {want: base},
 		"Harbor on":                    {harbor: true, want: append(append([]string{}, base...), "-harbor")},
@@ -47,12 +48,13 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 		"the autoscaler on":            {autoscaler: true, want: append(append([]string{}, base...), "-autoscaler")},
 		"Harbor and the autoscaler on": {harbor: true, autoscaler: true, want: append(append([]string{}, base...), "-harbor", "-autoscaler")},
 		"a worker in every location":   {everyLocation: true, want: append(append([]string{}, base...), "-every-location")},
+		"the pod-security rules":       {podSecurityRules: true, want: append(append([]string{}, base...), "-pod-security-rules")},
 		"two gateway egress ports":     {egressPorts: []int{80, 8080}, want: append(append([]string{}, base...), "-gateway-egress-ports", "80,8080")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
 				harbor: c.harbor, harborOnDisk: c.harborOnDisk, autoscaler: c.autoscaler, everyLocation: c.everyLocation, gatewayEgressPorts: c.egressPorts,
-				telemetry: c.telemetry}
+				telemetry: c.telemetry, podSecurityRules: c.podSecurityRules, routeKeeper: c.routeKeeper}
 
 			got := commitRunArgs(in)
 
@@ -84,26 +86,26 @@ func TestPinToolsImage_RefusesAnImageWithNoDigest(t *testing.T) {
 
 const toolsDigest = "@sha256:a2337af9d3fc2a76595681ab6f3dfef2cbaa8fab681dc751ab52f27f60199897"
 
-func TestCheckToolsImage_TakesOnlyTheRunsTagForTheCommitInTheOwnersPackage(t *testing.T) {
+func TestCheckToolsImage_TakesOnlyTheRunsTagForTheCommitInTheKitsOwnPackage(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		image string
 		taken bool
 	}{
-		{"the run's tag for the commit, pinned by digest under the owner's name in lower case as ghcr.io names it, is taken",
+		{"the run's tag for the commit, pinned by digest in the kit's package, is taken whichever organisation holds the repository",
 			testToolsImage, true},
-		{"another run's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7287.bb5dd48190a0" + toolsDigest, false},
-		{"another commit's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.0123456789ab" + toolsDigest, false},
-		{"a release's tag is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:v0.213.0" + toolsDigest, false},
-		{"the run's tag with no digest is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0", false},
-		{"a digest that is no sha256 is refused", "ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9", false},
-		{"another owner's package, which teardown never reads, is refused",
-			"ghcr.io/someone-else/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
-		{"another package of the owner is refused", "ghcr.io/scratch-owner/other-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
-		{"another registry is refused", "docker.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+		{"another run's tag is refused", "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7287.bb5dd48190a0" + toolsDigest, false},
+		{"another commit's tag is refused", "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.0123456789ab" + toolsDigest, false},
+		{"a release's tag is refused", "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.213.0" + toolsDigest, false},
+		{"the run's tag with no digest is refused", "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0", false},
+		{"a digest that is no sha256 is refused", "ghcr.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0@sha256:a2337af9", false},
+		{"a package of the repository's organisation, which teardown never reads, is refused",
+			"ghcr.io/scratch-owner/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+		{"another package of the kit's organisation is refused", "ghcr.io/mitstack-eu/other-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
+		{"another registry is refused", "docker.io/mitstack-eu/talos-cluster-kit-tools:mit7286.bb5dd48190a0" + toolsDigest, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", githubOwner: "Scratch-Owner",
+			in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", githubOwner: "scratch-owner",
 				toolsImage: tc.image}
 
 			err := in.checkToolsImage()

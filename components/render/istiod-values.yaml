@@ -12,8 +12,8 @@ tolerations:
   - key: node-role.kubernetes.io/control-plane
     operator: Exists
     effect: NoSchedule
-# The release runs a second copy where a second node may take one, and spreads the copies one to a node. A node the
-# copy cannot run on, such as a lost node, counts as no place.
+# The release runs a second copy where a second node of one zone may take one, and spreads the copies one to a node. A
+# node the copy cannot run on, such as a lost node, counts as no place. Over several zones the release adds a zone rule.
 topologySpreadConstraints:
   - maxSkew: 1
     topologyKey: kubernetes.io/hostname

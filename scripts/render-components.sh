@@ -7,8 +7,10 @@
 # cert-manager, trust-manager, External Secrets, Sealed Secrets, Traefik and
 # CloudNativePG's Barman Cloud plugin. It renders Harbor, which a cluster runs
 # once its configuration switches it on. It renders the runner services' ARC
-# controller from its chart, and the runner variant of each pod policy that
-# skips local-path-storage, which skips mitstack-runners beside it.
+# controller from its chart, and the runner variant of each policy in
+# runner_policies, which skips mitstack-runners too.
+# It renders the redis-ha chart, which Argo CD's chart ships, twice: for
+# Argo CD's Redis over three zones, and for Harbor's.
 # It ends each document whose last value is a block scalar with a comment line,
 # since Talos trims every document before it decodes it and would otherwise cut
 # that value's final line break. It drops an empty labels or annotations map
@@ -27,15 +29,21 @@
 # from one pinned chart or file, each checked against a published sha256.
 set -euo pipefail
 
-readonly cilium_version=1.19.11
-readonly cilium_chart_sha256=2c716515157815c04e398f7c1bcc73140af014c2f7d028085aecc675b6ef95a9
+readonly cilium_version=1.19.12
+readonly cilium_chart_sha256=f4abec6d3f21587cac849fba2c74f055306fd2c936ec7b5639778a3d862cacc2
 readonly cilium_chart_url="https://helm.cilium.io/cilium-${cilium_version}.tgz"
-readonly cilium_crd_sha256=ae742b7ad66ddb4af752b6ae9787f2d3bc4597e3f29df80417967767f9bf2a79
+readonly cilium_crd_sha256=4bf19efd96e3ef35b31cbed9faa12e5fb7504790778df9500144f7b88210422e
 readonly cilium_crd_url="https://raw.githubusercontent.com/cilium/cilium/v${cilium_version}/pkg/k8s/apis/cilium.io/client/crds/v2/ciliumclusterwidenetworkpolicies.yaml"
 
 readonly argocd_chart_version=10.10.5
 readonly argocd_chart_sha256=ba6447eeed42bc41d1f0527721047b236304e97669a7b6286d02be4a1644ba7a
 readonly argocd_chart_url="https://github.com/argoproj/argo-helm/releases/download/argo-cd-${argocd_chart_version}/argo-cd-${argocd_chart_version}.tgz"
+
+# Argo CD's single Redis, and the servers and proxies of Argo CD's and Harbor's three, run these images.
+readonly redis_repository=public.ecr.aws/docker/library/redis
+readonly redis_tag=8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
+readonly haproxy_repository=public.ecr.aws/docker/library/haproxy
+readonly haproxy_tag=3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
 
 readonly kyverno_chart_version=3.10.0
 readonly kyverno_chart_sha256=55961392dc0821eb367323f0e9585c061dd4407ef7ada921bd56ea1642c2a301
@@ -63,7 +71,7 @@ readonly istio_charts=(
 # the render creates that namespace.
 readonly hosting_charts=(
   "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
-  "cert-manager v1.21.3 9ec67938b2981d8b333af61b3fcf53e26b4f6f5deb7ccda3de4ea116bb373a17 https://charts.jetstack.io/charts/cert-manager-v1.21.3.tgz cert-manager create"
+  "cert-manager v1.21.4 5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2 https://charts.jetstack.io/charts/cert-manager-v1.21.4.tgz cert-manager create"
   "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
   "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"
   "sealed-secrets 2.20.0 6092d219c697f3c9ae3a386ba24bfdd86877c5e2fc8892e2af8a810145b990ef https://github.com/bitnami/sealed-secrets/releases/download/helm-v2.20.0/sealed-secrets-2.20.0.tgz kube-system -"
@@ -76,8 +84,8 @@ readonly arc_chart_version=0.15.1
 readonly arc_chart_sha256=248807b8ff55fd1a5cc7bb5250558092a162637cfb875ba041eddeeaa51cd747
 readonly arc_chart=oci://ghcr.io/actions/actions-runner-controller-charts/gha-runner-scale-set-controller
 readonly runners_namespace=mitstack-runners
-# The pod policies that skip local-path-storage, whose runner variants skip the runners' namespace too.
-readonly runner_policies=(mitstack-disallow-host-path mitstack-require-resource-limits mitstack-restrict-image-registries)
+# The pod policies whose runner variants skip the runners' namespace too.
+readonly runner_policies=(mitstack-disallow-host-path mitstack-disallow-privileged-pods mitstack-require-resource-limits mitstack-restrict-image-registries)
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 readonly root
@@ -138,8 +146,28 @@ render_argocd() {
     "$helm" template argocd "$work/argocd.tgz" \
       --namespace argocd \
       --kube-version "$kube_version" \
+      --set "redis.image.repository=$redis_repository,redis.image.tag=$redis_tag" \
       --values "$root/components/render/argocd-values.yaml"
   } > "$work/argocd.yaml"
+}
+
+# render_redis <release> renders the three Redis servers of argocd or harbor, by the redis-ha chart in the archive of
+# Argo CD's chart, which render_argocd fetches.
+render_redis() {
+  local chart="argo-cd/charts/redis-ha" version
+  tar -xzf "$work/argocd.tgz" -C "$work" "$chart"
+  version=$("$helm" show chart "$work/$chart" | awk '$1 == "version:" { print $2 }')
+  {
+    header "the redis-ha ${version} chart of the argo-cd ${argocd_chart_version} chart"
+    "$helm" template "$1" "$work/$chart" \
+      --namespace "$1" \
+      --kube-version "$kube_version" \
+      --skip-tests \
+      --values "$root/components/render/redis-ha-values.yaml" \
+      --values "$root/components/render/$1-redis-values.yaml" \
+      --set "image.repository=$redis_repository,image.tag=$redis_tag" \
+      --set "haproxy.image.repository=$haproxy_repository,haproxy.image.tag=$haproxy_tag"
+  } > "$work/$1-redis.yaml"
 }
 
 # render_kyverno prepends the namespace, since the chart creates none, and
@@ -235,19 +263,19 @@ render_arc_controller() {
   } > "$work/gha-runner-scale-set-controller.yaml"
 }
 
-# render_runner_policy <policy> writes the policy with the runners' namespace after local-path-storage in each list of
-# namespaces it skips, and fails when the policy holds no such list, so the base policy stays the one source.
+# render_runner_policy <policy> writes the policy with the runners' namespace at the end of each list of namespaces it
+# skips, and fails when the policy holds no such list, so the base policy stays the one source.
 render_runner_policy() {
   local base="$root/components/admission/policies/$1.yaml" lists
-  lists=$(grep -c -E '^ *values: \[.*, local-path-storage\]$' "$base" || true)
+  lists=$(grep -c -E '^ *values: \[kube-system, .*\]$' "$base" || true)
   if [ "$lists" -eq 0 ]; then
-    echo "render-components: $base skips no local-path-storage, so its runner variant has no list to add $runners_namespace to" >&2
+    echo "render-components: $base skips no kube-system, so its runner variant has no list to add $runners_namespace to" >&2
     return 1
   fi
   {
     printf '# Generated by scripts/render-components.sh from components/admission/policies/%s.yaml, skipping %s too.\n' "$1" "$runners_namespace"
     printf '# Edit that policy or the script and render again, never this file.\n'
-    sed -E "s/^( *values: \[.*, local-path-storage)\]$/\1, $runners_namespace]/" "$base"
+    sed -E "s/^( *values: \[kube-system, .*)\]$/\1, $runners_namespace]/" "$base"
   } > "$work/runner-$1.yaml"
 }
 
@@ -290,16 +318,20 @@ main() {
   render_cilium
   render_cilium_crd
   render_argocd
+  render_redis argocd
+  render_redis harbor
   render_kyverno
   render_local_path
   render_arc_controller
   refuse_undigested "$work/cilium.yaml" render-components
   refuse_undigested "$work/argocd.yaml" render-components
+  refuse_undigested "$work/argocd-redis.yaml" render-components
+  refuse_undigested "$work/harbor-redis.yaml" render-components
   refuse_undigested "$work/kyverno.yaml" render-components
   refuse_undigested "$work/local-path-provisioner.yaml" render-components
   refuse_undigested "$work/gha-runner-scale-set-controller.yaml" render-components
 
-  local pairs=("cilium.yaml:components/cilium/cilium.yaml" "policy-crd.yaml:components/cilium/policy-crd.yaml" "argocd.yaml:components/argocd/argocd.yaml" "kyverno.yaml:components/kyverno/kyverno.yaml" "local-path-provisioner.yaml:components/local-path-provisioner/local-path-provisioner.yaml" "gha-runner-scale-set-controller.yaml:components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml")
+  local pairs=("cilium.yaml:components/cilium/cilium.yaml" "policy-crd.yaml:components/cilium/policy-crd.yaml" "argocd.yaml:components/argocd/argocd.yaml" "argocd-redis.yaml:components/argocd/redis-ha.yaml" "harbor-redis.yaml:components/harbor/redis.yaml" "kyverno.yaml:components/kyverno/kyverno.yaml" "local-path-provisioner.yaml:components/local-path-provisioner/local-path-provisioner.yaml" "gha-runner-scale-set-controller.yaml:components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml")
   local chart name file version sha256 url namespace create
   for chart in "${istio_charts[@]}"; do
     read -r name file sha256 <<< "$chart"
@@ -319,7 +351,7 @@ main() {
     drop_empty_metadata_maps "$work/${pair%%:*}"
     end_block_scalars "$work/${pair%%:*}"
     case "${pair%%:*}" in
-      argocd.yaml | istiod.yaml) keep_off_burst_nodes_preferring_workers "$work/${pair%%:*}" ;;
+      argocd.yaml | argocd-redis.yaml | istiod.yaml) keep_off_burst_nodes_preferring_workers "$work/${pair%%:*}" ;;
       *) keep_off_burst_nodes "$work/${pair%%:*}" ;;
     esac
   done

@@ -107,15 +107,17 @@ func TestSubscribe_TheImageServerWaitsForTheGatewayToHoldItsAddress(t *testing.T
 	assert.NotEqual(t, controlplane.GatewayAddress, installs[0].ImageServer, "the image server's address")
 }
 
-func TestSubscribe_TheIngressLoadBalancerTargetsTheRobotWorkerAndNoControlPlaneNode(t *testing.T) {
+func TestSubscribe_EachIngressLoadBalancerTargetsTheRobotWorkerAndNoControlPlaneNode(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	plane := e.Plane()
 
-	ingress := e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleIngress))
-	assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the ingress load balancer's address targets")
-	assert.Empty(t, ingress.TargetSelectors, "the ingress load balancer's label targets")
-	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.OnlyLoadBalancer(t, plane.RoleSelector(controlplane.RoleAPI)).TargetSelectors,
+	for _, loc := range controlplane.Locations {
+		ingress := ingressIn(e, loc)
+		assert.Equal(t, []string{"10.0.1.2"}, ingress.TargetIPs, "the address targets of the ingress load balancer in %s", loc)
+		assert.Empty(t, ingress.TargetSelectors, "the label targets of the ingress load balancer in %s", loc)
+	}
+	assert.Equal(t, []string{plane.RoleSelector(controlplane.RoleNode)}, e.Cloud.LoadBalancerIn(t, plane.RoleSelector(controlplane.RoleAPI), controlplane.GatewayLocation).TargetSelectors,
 		"the API load balancer's label targets")
 }
 
@@ -305,10 +307,8 @@ func TestSubscribe_AWriteOutlivesARestartOfTheOperatorSinceItsHelperRunsIt(t *te
 	untilWrite(t, e)
 	e.Restart()
 
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle check after the restart")
-	require.False(t, settled.Pending, "the cluster did not settle after the restart: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Equal(t, 1, e.Installed(), "the writes, the one begun before the restart alone")
 	assert.Empty(t, e.Helpers(), "helpers standing once the write was taken")
@@ -330,10 +330,8 @@ func TestSubscribe_AWriteWhoseHelperNeverAnsweredIsRecordedLostAndWrittenFromThe
 	require.Equal(t, robotcluster.WorkerLost, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress once its mailbox expired empty")
 	assert.Empty(t, e.Helpers(), "helpers standing once the write was recorded lost")
 	assert.NotEmpty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a lost write keeps for the next")
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
-	require.NoError(t, settled.Err(), "the settle check after the lost write")
-	require.False(t, settled.Pending, "the cluster did not settle after the lost write: %s", settled.Detail)
 	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Equal(t, 1, e.Installed(), "the writes, the silent one having deposited nothing")
 	assert.Equal(t, 1, e.Reads(), "the hardware reads, which a lost write takes no second of")
@@ -476,7 +474,7 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	require.NoError(t, e.Ensure(), "the subscribe that carries the release once every gateway serves")
 	require.NoError(t, e.Ensure(), "the subscribe that deletes the written worker's image server")
 	e.SyncArgo()
-	ready := e.Observe()
+	e.ObservePresent("once each node reads Ready")
 
 	assert.Equal(t, contract.Unknown, silent.State)
 	assert.Contains(t, silent.StatusDetail, "no node report since the last node's creation")
@@ -486,7 +484,6 @@ func TestSubscribe_IsUnknownUntilTheNewestNodeReportReadsEveryNodeAndTheWorkerRe
 	assert.Contains(t, threeNodes.StatusDetail, "names 3 nodes, and the cluster has 4 with its Robot worker")
 	assert.Equal(t, contract.Unknown, stranger.State)
 	assert.Contains(t, stranger.StatusDetail, "does not name the Robot worker "+worker)
-	assert.Equal(t, contract.Present, ready.State, "detail: %s", ready.StatusDetail)
 }
 
 func TestSubscribe_TheClusterCarriesTheEnrolmentDigestAndTheClusterRepositoryWhileItWaitsOnItsNodeReport(t *testing.T) {

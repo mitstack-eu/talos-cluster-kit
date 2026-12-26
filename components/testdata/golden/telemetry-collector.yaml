@@ -1,10 +1,12 @@
-# The cluster's telemetry Collector. The node copy reads each node's container
-# logs, the files Talos keeps each of its services' and the kernel's lines in,
-# and its kubelet's metrics, and the one cluster copy reads the API
-# server's events and the cluster's metrics, and scrapes Argo CD's application
-# controller, each CloudNativePG instance and, on a cluster that runs OpenBao
-# or the egress guard, each of their members or replicas on its own, so a
-# sample names the pod it came from. The node copy also receives the OTLP each
+# The cluster's telemetry Collector, in two copies on every node. The node
+# copy reads its node's container logs, the files Talos keeps each of its
+# services' and the kernel's lines in, and its kubelet's metrics. The cluster
+# copy scrapes the pods of its own node: Argo CD's application controller,
+# each CloudNativePG instance and, on a cluster that runs OpenBao or the egress
+# guard, each of their members or replicas, so a sample names the pod it came
+# from and no pod is read twice. One cluster copy at a time, the holder of a
+# Lease, also reads the API server's events and the cluster's metrics, and
+# another takes over once it is lost. The node copy also receives the OTLP each
 # pod on its node pushes, and tags it by the pod its connection comes from, so
 # no sender can write as another app. Each copy tags a record with the
 # subscription and its namespace's app, and a Talos line with its node and
@@ -78,6 +80,34 @@ metadata:
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: mitstack-telemetry-cluster
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-telemetry-cluster
+    namespace: mitstack-telemetry
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: mitstack-telemetry
+rules:
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    verbs: [create]
+  - apiGroups: [coordination.k8s.io]
+    resources: [leases]
+    resourceNames: [mitstack-telemetry-cluster]
+    verbs: [get, update]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-telemetry-cluster
+  namespace: mitstack-telemetry
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: mitstack-telemetry-cluster
 subjects:
   - kind: ServiceAccount
@@ -271,7 +301,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -425,26 +455,34 @@ metadata:
 data:
   config.yaml: |
     receivers:
+      # Every copy would read the same events and cluster state, so only the Lease's holder runs these two.
       k8s_objects:
         auth_type: serviceAccount
+        k8s_leader_elector: k8s_leader_elector
         objects:
           - {name: events, group: events.k8s.io, mode: watch}
       k8s_cluster:
         auth_type: serviceAccount
+        k8s_leader_elector: k8s_leader_elector
         collection_interval: 60s
       prometheus:
         config:
           scrape_configs:
             - job_name: argocd
-              static_configs:
-                - targets: [argocd-application-controller-metrics.argocd.svc:8082]
+              kubernetes_sd_configs:
+                - role: pod
+                  namespaces: {names: [argocd]}
+                  selectors:
+                    - {role: pod, label: app.kubernetes.io/name=argocd-application-controller, field: "spec.nodeName=${env:K8S_NODE_NAME}"}
+              relabel_configs:
+                - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
               metric_relabel_configs:
                 - {source_labels: [__name__], regex: argocd_app_info, action: keep}
             - job_name: cloudnative-pg
               kubernetes_sd_configs:
                 - role: pod
                   selectors:
-                    - {role: pod, label: cnpg.io/podRole=instance}
+                    - {role: pod, label: cnpg.io/podRole=instance, field: "spec.nodeName=${env:K8S_NODE_NAME}"}
               relabel_configs:
                 - {source_labels: [__meta_kubernetes_pod_container_port_name], regex: metrics, action: keep}
                 # A failover can move the archive's times to another pod, so a rule follows a database by this name.
@@ -455,7 +493,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -512,6 +550,10 @@ data:
         header: "X-TOKEN"
         scheme: ""
         filename: /var/run/mitstack-telemetry/token
+      k8s_leader_elector:
+        auth_type: serviceAccount
+        lease_name: mitstack-telemetry-cluster
+        lease_namespace: mitstack-telemetry
     exporters:
       otlp_http/metrics:
         metrics_endpoint: "https://0f1e2d3c.metrics.cockpit.fr-par.scw.cloud/otlp/v1/metrics"
@@ -520,7 +562,7 @@ data:
         logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
         auth: {authenticator: bearertokenauth}
     service:
-      extensions: [bearertokenauth]
+      extensions: [bearertokenauth, k8s_leader_elector]
       pipelines:
         logs:
           receivers: [k8s_objects]
@@ -547,7 +589,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "181035d92fef0d9d6e8d58d2e9c018f6891a86c70ca180a4ba9a25117bf08638"
+        mitstack.dev/config-sha256: "25e094ce523243a1770dd4ad87855249914e0698eceb7684983ae316c34e4db4"
     spec:
       # The node's own resolver, so the lines still leave while the cluster's DNS is down.
       dnsPolicy: Default
@@ -626,17 +668,20 @@ spec:
       targetPort: 4318
       protocol: TCP
 ---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: mitstack-telemetry-cluster
+description: Takes free room before an app's pod does, and deletes no pod to make room.
+value: 1000000000
+preemptionPolicy: Never
+---
 apiVersion: apps/v1
-kind: Deployment
+kind: DaemonSet
 metadata:
   name: mitstack-telemetry-cluster
   namespace: mitstack-telemetry
 spec:
-  replicas: 1
-  # The pod starts once the lease job's next run writes its token, up to 15 minutes on, past the default of 600 seconds.
-  progressDeadlineSeconds: 1200
-  strategy:
-    type: Recreate
   selector:
     matchLabels:
       app.kubernetes.io/name: mitstack-telemetry-cluster
@@ -646,15 +691,11 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "c933715c9f61a783c3ad1b6efdb6d7dbdd5ffdfe5410ee99b6d72379330b4688"
+        mitstack.dev/config-sha256: "86643cdd9fde9af5571ded66410404064fc2a7c663cfe395ac93f175cf10c4a6"
     spec:
-      priorityClassName: system-cluster-critical
-      nodeSelector:
-        node-role.kubernetes.io/control-plane: ""
+      priorityClassName: mitstack-telemetry-cluster
       tolerations:
-        - key: node-role.kubernetes.io/control-plane
-          operator: Exists
-          effect: NoSchedule
+        - operator: Exists
       securityContext:
         seccompProfile:
           type: RuntimeDefault
@@ -693,7 +734,7 @@ spec:
               readOnly: true
           # The admission policies ask a CPU limit of every pod outside the system namespaces.
           resources:
-            requests: {cpu: 50m, memory: 128Mi}
+            requests: {cpu: 25m, memory: 128Mi}
             limits: {cpu: "1", memory: 512Mi}
       volumes:
         - name: config

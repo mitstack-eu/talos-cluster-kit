@@ -290,12 +290,15 @@ func (s Set) SealedSecretsOnControlPlane() (Set, []Manifest, error) {
 }
 
 // AutoscalerImages are the images the autoscaler and the Sealed Secrets controller beside it start.
-func AutoscalerImages() []string {
+func AutoscalerImages() []string { return []string{AutoscalerImage, SealedSecretsImage()} }
+
+// SealedSecretsImage is the image of the Sealed Secrets controller.
+func SealedSecretsImage() string {
 	images, err := Manifest{Name: "sealed-secrets", Bytes: sealedSecretsManifest}.Images()
 	if err != nil || len(images) != 1 {
 		panic(fmt.Sprintf("the Sealed Secrets manifest names no single image the kit reads: %v", err))
 	}
-	return []string{AutoscalerImage, images[0].Ref()}
+	return images[0].Ref()
 }
 
 // sealedSecretsBurstAffinity is how the controller's chart keeps it off a burst member, which the control plane's
@@ -461,20 +464,20 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 		autoscalerAccount(AutoscalerName),
 		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "ClusterRole", "metadata": autoscalerMeta(AutoscalerName, ""), "rules": autoscalerClusterRules},
 		autoscalerBinding("ClusterRoleBinding", AutoscalerName, ""),
-		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerName, AutoscalerNamespace), "rules": []map[string]any{
+		{"apiVersion": "rbac.authorization.k8s.io/v1", "kind": "Role", "metadata": autoscalerMeta(AutoscalerName, AutoscalerNamespace), "rules": append([]map[string]any{
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "verbs": []string{"create", "list", "watch"}},
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{AutoscalerName + "-status", autoscalerPriorities},
 				"verbs": []string{"delete", "get", "update", "watch"}},
 			{"apiGroups": []string{""}, "resources": []string{"configmaps"}, "resourceNames": []string{autoscalerPriorities}, "verbs": []string{"patch"}},
 			{"apiGroups": []string{""}, "resources": []string{"secrets"}, "resourceNames": []string{AutoscalerSecret}, "verbs": []string{"get"}},
-		}},
+		}, leaseRules(AutoscalerName)...)},
 		autoscalerBinding("RoleBinding", AutoscalerName, AutoscalerNamespace),
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerConfig, AutoscalerNamespace),
 			"data": map[string]string{autoscalerConfigFile: string(configJSON)}},
 		{"apiVersion": "v1", "kind": "ConfigMap", "metadata": autoscalerMeta(autoscalerPriorities, AutoscalerNamespace),
 			"data": map[string]string{"priorities": string(prioritiesYAML)}},
 		// The labeller, the retirer and the ranker share the autoscaler's pod and service account, since they read and
-		// delete its servers and read Hetzner's stock with the same token, which no second account may hold.
+		// delete its servers and read Hetzner's stock with the same token, so none of them widens who may read it.
 		onControlPlane(AutoscalerName, []map[string]any{{
 			"name": AutoscalerName, "image": AutoscalerImage, "command": []string{"/cluster-autoscaler"}, "args": args, "env": env,
 			"volumeMounts": []map[string]any{{"name": "config", "mountPath": autoscalerConfigDir, "readOnly": true}},
@@ -518,15 +521,23 @@ func (in AutoscalerInputs) documents(toolsImage, ciliumTaint string) ([]byte, er
 	}
 	docs = append(docs, tokenWait(toolsImage)...)
 	docs = append(docs, steadyAnchors(in.Pool.Min, toolsImage)...)
+	out, err := encodeDocuments(docs)
+	if err != nil {
+		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+	}
+	return out, nil
+}
+
+func encodeDocuments(docs []map[string]any) ([]byte, error) {
 	var out bytes.Buffer
 	enc := yaml.NewEncoder(&out)
 	for _, doc := range docs {
 		if err := enc.Encode(doc); err != nil {
-			return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+			return nil, err
 		}
 	}
 	if err := enc.Close(); err != nil {
-		return nil, fmt.Errorf("encoding the autoscaler's manifest: %w", err)
+		return nil, err
 	}
 	return out.Bytes(), nil
 }
@@ -546,8 +557,6 @@ var autoscalerClusterRules = []map[string]any{
 	{"apiGroups": []string{"storage.k8s.io"}, "resources": []string{"storageclasses", "csinodes", "csidrivers", "csistoragecapacities", "volumeattachments"},
 		"verbs": []string{"watch", "list", "get"}},
 	{"apiGroups": []string{"batch"}, "resources": []string{"jobs", "cronjobs"}, "verbs": []string{"watch", "list", "get"}},
-	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "verbs": []string{"create"}},
-	{"apiGroups": []string{"coordination.k8s.io"}, "resources": []string{"leases"}, "resourceNames": []string{AutoscalerName}, "verbs": []string{"get", "update"}},
 	{"apiGroups": []string{"resource.k8s.io"}, "resources": []string{"resourceclaims", "resourceslices", "deviceclasses"}, "verbs": []string{"watch", "list", "get"}},
 }
 

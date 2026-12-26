@@ -43,7 +43,7 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 		IPRange: NetworkIPRange,
 		Labels:  labels,
 		Subnet:  Subnet{NetworkZone: NetworkZone, IPRange: subnetIPRange},
-		Routes:  []Route{{Destination: defaultRoute, Gateway: GatewayAddress}},
+		Routes:  []Route{{Destination: DefaultRoute, Gateway: GatewayAddress}},
 	})
 	if err != nil {
 		return Network{}, fmt.Errorf("creating the cluster network: %w", err)
@@ -52,8 +52,9 @@ func (p Plane) EnsureNetwork(ctx context.Context, st State) (Network, error) {
 }
 
 // NextStep is the first step the plane lacks: on an upgrade's own call what the upgrade records, then the copy of a
-// cluster's identity labels onto its network, then each step in the order it depends on the one before, and none while
-// only Hetzner or the nodes can finish the work in flight.
+// cluster's identity labels onto its network, then each step in the order it depends on the one before, with a running
+// cluster's ingress load balancers outside GatewayLocation that are missing or not open yet after WorkerStep, and none
+// while only Hetzner or the nodes can finish the work in flight.
 func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, bool, error) {
 	// A cluster built again replaces every server an upgrade would, and the upgrade refuses a cluster that never reported.
 	if step, ok, err := p.reinstallStep(ctx, st, network); err != nil || ok {
@@ -69,18 +70,28 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	if !ok {
 		return Step{"create the firewall", func(ctx context.Context) error { return p.createFirewall(ctx) }}, true, nil
 	}
-	for _, lb := range []struct {
-		want    LoadBalancerSpec
-		address string
-	}{
-		{p.apiLoadBalancer(network.ID), apiAddress},
-		{p.ingressLoadBalancer(network.ID), ingressAddress},
-	} {
-		if s, ok := p.loadBalancerStep(st, network, lb.want, lb.address); ok {
-			return s, true, nil
+	if s, ok := p.loadBalancerStep(st, network, p.apiLoadBalancer(network.ID), apiAddress); ok {
+		return s, true, nil
+	}
+	// A trust that cannot be read holds no step but the opening, and IngressWait names it once a block has none left.
+	ingress, _, err := p.ingressLoadBalancers(ctx, st, network)
+	if err != nil {
+		return Step{}, false, err
+	}
+	ahead := slices.DeleteFunc(slices.Clone(ingress), func(want LoadBalancerSpec) bool { return p.ingressAfterWorkers(st, want.Location) })
+	if step, ok := p.ingressStep(st, network, ahead); ok {
+		return step, true, nil
+	}
+	if step, ok, err := p.nodeStep(ctx, st, site{network: network, firewall: firewall}); err != nil || ok {
+		return step, ok, err
+	}
+	if p.WorkerStep != nil {
+		if step, ok, err := p.WorkerStep(ctx); err != nil || ok {
+			return step, ok, err
 		}
 	}
-	return p.nodeStep(ctx, st, site{network: network, firewall: firewall})
+	step, ok := p.ingressStep(st, network, ingress)
+	return step, ok, nil
 }
 
 // upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.
@@ -126,8 +137,6 @@ type site struct {
 	network    Network
 	firewall   Firewall
 	apiAddress string
-	// ingressAddress is the ingress load balancer's public address, which the gateway forwards port 80 to.
-	ingressAddress string
 }
 
 // nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
@@ -183,7 +192,7 @@ func (p Plane) controlPlaneStep(ctx context.Context, st State, s site) (Step, bo
 		if step, ok, err := p.builtGatewayStep(ctx, st, s); err != nil || ok {
 			return step, ok, err
 		}
-		return p.missingNodeStep(st, s, snap)
+		return p.missingNodeStep(ctx, st, s, snap)
 	case !hasGateway:
 		return p.installStep(st, s), true, nil
 	}
@@ -211,7 +220,7 @@ func (p Plane) controlPlaneStep(ctx context.Context, st State, s site) (Step, bo
 	case gw.Status == ServerOff:
 		return p.onceIdle(ctx, gw, p.powerOnGateway(gw))
 	case imaged:
-		return p.missingNodeStep(st, s, snap)
+		return p.missingNodeStep(ctx, st, s, snap)
 	case hasSnapshot:
 		return Step{}, false, nil
 	case hasServing && serving.Status == ServerOff:
@@ -362,9 +371,7 @@ func (p Plane) installStep(st State, s site) Step {
 	if len(servers) == 0 && len(snapshots) == 0 {
 		api, _ := st.LoadBalancerIn(RoleAPI, GatewayLocation)
 		s.apiAddress = api.PrivateIPs[s.network.ID]
-		ingress, _ := st.LoadBalancerIn(RoleIngress, GatewayLocation)
-		s.ingressAddress = ingress.PublicIPv4
-		return Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, s) }}
+		return Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, st, s) }}
 	}
 	return Step{"delete the builders and snapshots of a cluster with no gateway", func(ctx context.Context) error {
 		for _, server := range servers {
@@ -492,8 +499,17 @@ func (p Plane) builderStep(ctx context.Context, builder Server, img imageBuild) 
 	}
 }
 
-// missingNodeStep creates the node of the first location that has none, one node a call, once the snapshot is available.
-func (p Plane) missingNodeStep(st State, s site, snap Snapshot) (Step, bool, error) {
+// missingNodeStep finishes each existing node's first boot before it creates another, one step a call.
+func (p Plane) missingNodeStep(ctx context.Context, st State, s site, snap Snapshot) (Step, bool, error) {
+	for _, loc := range p.NodeLocations() {
+		node, ok := st.NodeIn(loc)
+		if !ok {
+			continue
+		}
+		if step, ok, err := p.firstBootStep(ctx, s.network, node); err != nil || ok {
+			return step, ok, err
+		}
+	}
 	if snap.Status != SnapshotAvailable {
 		return Step{}, false, nil
 	}
@@ -507,8 +523,68 @@ func (p Plane) missingNodeStep(st State, s site, snap Snapshot) (Step, bool, err
 	return Step{}, false, nil
 }
 
-// createNode boots a node from the cluster's own snapshot, with no user data and no public address, named for its
-// location, of the first of ServerTypes Hetzner can order there now whose disk holds the snapshot.
+// firstBootStep keeps a node unstarted until it is on the network, so it first boots with its address.
+func (p Plane) firstBootStep(ctx context.Context, network Network, node Server) (Step, bool, error) {
+	if node.PrivateIPs[network.ID] == "" {
+		return p.onceIdle(ctx, node, Step{"attach the node in " + node.Location + " to the network before its first boot", func(ctx context.Context) error {
+			return p.attachNode(ctx, network, node)
+		}})
+	}
+	if node.Status != ServerOff {
+		return Step{}, false, nil
+	}
+	started, err := p.API.ServerStarted(ctx, node.ID)
+	if err != nil || started {
+		return Step{}, false, err
+	}
+	return p.onceIdle(ctx, node, Step{"power on the node in " + node.Location, func(ctx context.Context) error {
+		return p.API.PowerOnServer(ctx, node.ID)
+	}})
+}
+
+// attachNode lets Hetzner pick the address when a server or load balancer already holds the node's fixed one, as one
+// joined without naming an address may.
+func (p Plane) attachNode(ctx context.Context, network Network, node Server) error {
+	address := NodeAddresses[node.Location]
+	holder, err := p.addressHolder(ctx, network.ID, address)
+	if err != nil {
+		return fmt.Errorf("looking for what holds the address of the node in %s: %w", node.Location, err)
+	}
+	if holder == "" {
+		return p.API.AttachServerToNetwork(ctx, node.ID, network.ID, address)
+	}
+	if err := p.API.AttachServerToNetwork(ctx, node.ID, network.ID, ""); err != nil {
+		return err
+	}
+	p.notify(ctx, "the node in %s joins at an address Hetzner picks, since %s, holds %s", node.Location, holder, address)
+	return nil
+}
+
+// addressHolder names the server or load balancer of the whole project that holds address on the network, and is empty
+// when none does.
+func (p Plane) addressHolder(ctx context.Context, networkID int64, address string) (string, error) {
+	servers, err := p.API.ListServers(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, s := range servers {
+		if s.Holds(networkID, address) {
+			return fmt.Sprintf("server %d, %s", s.ID, s.Name), nil
+		}
+	}
+	lbs, err := p.API.ListLoadBalancers(ctx, "")
+	if err != nil {
+		return "", err
+	}
+	for _, lb := range lbs {
+		if lb.PrivateIPs[networkID] == address {
+			return fmt.Sprintf("load balancer %d, %s", lb.ID, lb.Name), nil
+		}
+	}
+	return "", nil
+}
+
+// createNode creates the node stopped and off the network, since it may boot only once it holds its address.
 func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string) error {
 	serverType, err := (&OrderableTypes{API: p.API}).FirstHolding(ctx, nodeWhat, p.ServerTypes, loc, snap)
 	if err != nil {
@@ -524,8 +600,8 @@ func (p Plane) createNode(ctx context.Context, s site, snap Snapshot, loc string
 		Location:    loc,
 		ImageID:     snap.ID,
 		Labels:      labels,
-		NetworkIDs:  []int64{s.network.ID},
 		FirewallIDs: []int64{s.firewall.ID},
+		Stopped:     true,
 	})
 	if err != nil {
 		return fmt.Errorf("creating the cluster node in %s from snapshot %d: %w", loc, snap.ID, err)
@@ -557,31 +633,6 @@ func (p Plane) apiLoadBalancer(networkID int64) LoadBalancerSpec {
 	}
 }
 
-// ingressLoadBalancer serves ports 80 and 443 on its public address to the edge NodePorts, with PROXY protocol, of
-// every node, or of every worker when apps run on workers, since the edge runs only where apps do.
-func (p Plane) ingressLoadBalancer(networkID int64) LoadBalancerSpec {
-	spec := LoadBalancerSpec{
-		Name:            p.LocatedName(RoleIngress, GatewayLocation),
-		Type:            loadBalancerType,
-		Location:        GatewayLocation,
-		Labels:          p.Labels(RoleIngress),
-		NetworkID:       networkID,
-		PublicInterface: true,
-		Services: []Service{
-			{ListenPort: httpPort, DestinationPort: httpNodePort, ProxyProtocol: true},
-			{ListenPort: httpsPort, DestinationPort: httpsNodePort, ProxyProtocol: true},
-		},
-		TargetSelector: p.RoleSelector(RoleNode),
-	}
-	if p.AppsOnWorkers {
-		spec.TargetSelector, spec.TargetIPs = "", slices.Clone(p.WorkerAddresses)
-	}
-	if p.IngressTargetsCloudPool {
-		spec.TargetSelector = p.RoleSelector(RoleCloudWorker)
-	}
-	return spec
-}
-
 // loadBalancerStep is the next step the load balancer lacks. It is attached before its public interface is disabled or
 // its private target added, since Hetzner refuses either on a load balancer not yet attached to a network. A label
 // target it should not hold goes only once it holds every address target, and on the Cloud pool once the pool has a
@@ -605,7 +656,7 @@ func (p Plane) loadBalancerStep(st State, network Network, want LoadBalancerSpec
 		}}, true
 	}
 	for _, s := range want.Services {
-		if !slices.ContainsFunc(lb.Services, func(have Service) bool { return have.ListenPort == s.ListenPort }) {
+		if !lb.serves(s.ListenPort) {
 			return Step{fmt.Sprintf("add port %d to the %s", s.ListenPort, what), func(ctx context.Context) error {
 				return p.API.AddLoadBalancerService(ctx, lb.ID, s)
 			}}, true
@@ -640,6 +691,10 @@ func (p Plane) loadBalancerStep(st State, network Network, want LoadBalancerSpec
 func (p Plane) awaitsCloudPool(st State, want LoadBalancerSpec) bool {
 	return p.IngressTargetsCloudPool && want.TargetSelector == p.RoleSelector(RoleCloudWorker) &&
 		len(st.Servers[RoleCloudWorker]) == 0
+}
+
+func (lb LoadBalancer) serves(port int) bool {
+	return slices.ContainsFunc(lb.Services, func(s Service) bool { return s.ListenPort == port })
 }
 
 func targetsEvery(have, want []string) bool {

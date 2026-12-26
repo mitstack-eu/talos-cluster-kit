@@ -1,6 +1,3 @@
-## gateway list label
-stkckd62cj3zduhpbxg2q32rvpqs3t6vl7kmzqtocahid6n7lcra
-
 ## gateway /etc/nftables.conf
 #!/usr/sbin/nft -f
 flush ruleset
@@ -10,6 +7,7 @@ table inet mitstack-gateway {
     iif lo accept
     ct state established,related accept
     ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 443 accept
+    ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 8443 accept
     ip saddr 10.0.0.0/16 icmp type echo-request accept
   }
   chain forward {
@@ -19,7 +17,7 @@ table inet mitstack-gateway {
     ip saddr 10.0.0.0/16 ip daddr { 185.12.64.1, 185.12.64.2 } meta l4proto { tcp, udp } th dport 53 accept
     ip saddr 10.0.0.0/16 udp dport 123 accept
     ip saddr 10.0.0.0/16 tcp dport { 443 } accept
-    ip saddr 10.0.0.0/16 ip daddr 198.51.100.4 tcp dport 80 accept
+    ip saddr 10.0.0.0/16 ip daddr { 198.51.100.4 } tcp dport 80 accept
   }
 }
 table ip mitstack-gateway-nat {

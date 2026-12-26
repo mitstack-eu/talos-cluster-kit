@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/check"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
@@ -44,6 +46,9 @@ const (
 	backoffLimit       = 3
 	nodeWaitSeconds    = 300
 	upgradeWaitSeconds = 900
+	// drainWaitSeconds outlasts a pod that asks for a long time to stop, since a drain that runs out frees the node and
+	// starts anew.
+	drainWaitSeconds = 600
 	// attemptStartSeconds covers a pod's scheduling and image pull and the delay before a retry, which Kubernetes
 	// counts against the deadline too.
 	attemptStartSeconds = 600
@@ -52,9 +57,9 @@ const (
 // maxNameLength is the longest name Kubernetes takes as a label value, which the Job's job-name label is.
 const maxNameLength = 63
 
-// nodeCalls and upgradeCalls are how many of the script's calls each wait bounds, read from the script itself so a call
-// it gains raises the deadline.
-var nodeCalls, upgradeCalls = boundedCalls("node_wait"), boundedCalls("upgrade_wait")
+// nodeCalls, drainCalls and upgradeCalls are how many of the script's calls each wait bounds, read from the script itself
+// so a call it gains raises the deadline.
+var nodeCalls, drainCalls, upgradeCalls = boundedCalls("node_wait"), boundedCalls("drain_wait"), boundedCalls("upgrade_wait")
 
 // boundedCalls counts the script's calls wait bounds: each timeout, kubectl wait and the etcd watch's own deadline.
 func boundedCalls(wait string) int {
@@ -68,7 +73,7 @@ func boundedCalls(wait string) int {
 // deadline is the seconds past which Kubernetes fails a Job changing nodes nodes, longer than every attempt making each
 // of the script's bounded calls at each node.
 func deadline(nodes int) int {
-	return (backoffLimit + 1) * (attemptStartSeconds + nodes*(nodeCalls*nodeWaitSeconds+upgradeCalls*upgradeWaitSeconds))
+	return (backoffLimit + 1) * (attemptStartSeconds + nodes*(nodeCalls*nodeWaitSeconds+drainCalls*drainWaitSeconds+upgradeCalls*upgradeWaitSeconds))
 }
 
 // The annotations on a rollout's Job that name, comma-separated, what read serving as its zone started.
@@ -135,12 +140,17 @@ type Rollout struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, so the Job records no OpenBao member and its gate judges
 	// none; the zero value judges OpenBao.
 	WithoutOpenBao bool
+	// Components is the release the cluster runs, by which the gate judges a component one of whose instances waits.
+	Components []components.Manifest
 	// IsolatesJobs is whether the cluster's runners isolate each CI job, so every worker upgrades through its platform's
 	// crun installer, the one that keeps the runtime its job pods name.
 	IsolatesJobs bool
 	// WorkerConfig is what a worker booted from the release's worker image names its configuration by, which the Job
 	// reads as the release's since the release renders the same one; empty has it read only the release's own name so.
 	WorkerConfig string
+	// APINodes are the addresses the plane builds its control-plane nodes at, which each worker reaches the API at beside
+	// those running now, so it still finds a node replaced after the rollout.
+	APINodes []netip.Addr
 }
 
 // Job renders the objects that give each node of r.Zone r's release and the kit's Talos release, in the namespace the
@@ -184,6 +194,7 @@ func Job(r Rollout) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	start.Components = r.Components
 	if r.WithoutOpenBao {
 		start.Unsealed, start.WithoutOpenBao = []string{}, true
 	}
@@ -199,6 +210,13 @@ func Job(r Rollout) ([]byte, error) {
 	}
 	if r.Nodes < 1 {
 		return nil, fmt.Errorf("the rollout of zone %s names no node behind, so no deadline bounds its Job", r.Zone)
+	}
+	if len(r.APINodes) == 0 {
+		return nil, fmt.Errorf("the rollout of zone %s names no control-plane node's address, so its workers would reach the API through the load balancer alone", r.Zone)
+	}
+	apiNodes := make([]string, len(r.APINodes))
+	for i, addr := range r.APINodes {
+		apiNodes[i] = addr.String()
 	}
 	return tmpl.Execute(job, map[string]string{
 		"Name":           JobName(release, r.Zone),
@@ -216,11 +234,13 @@ func Job(r Rollout) ([]byte, error) {
 		"BackoffLimit":   strconv.Itoa(backoffLimit),
 		"Deadline":       strconv.Itoa(deadline(r.Nodes)),
 		"NodeWait":       strconv.Itoa(nodeWaitSeconds),
+		"DrainWait":      strconv.Itoa(drainWaitSeconds),
 		"UpgradeWait":    strconv.Itoa(upgradeWaitSeconds),
 		"VerifyKubelets": strconv.FormatBool(verifyKubelets),
 		"IsolateJobs":    strconv.FormatBool(r.IsolatesJobs),
 		"HoldTaint":      nodeconfig.JobIsolationHold,
 		"WorkerConfig":   r.WorkerConfig,
+		"APINodes":       strings.Join(apiNodes, ","),
 	})
 }
 

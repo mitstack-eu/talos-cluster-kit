@@ -5,9 +5,11 @@ package robotcluster_test
 
 import (
 	"bytes"
+	"fmt"
 	"log"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -21,7 +23,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
-	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -46,35 +47,7 @@ func nodeIn(e *robotclustertest.Env, loc string) controlplane.Server {
 }
 
 // removalCommits is each write and take-out of an etcd member's removal, in commit order.
-func removalCommits(e *robotclustertest.Env) []string { return commitsOf(e, etcd.IsRemovalPath) }
-
-// commitsOf is each write and take-out of a path kept selects, in commit order.
-func commitsOf(e *robotclustertest.Env, kept func(string) bool) (out []string) {
-	for _, c := range e.GitHub.Commits(e.Repo()) {
-		for _, path := range c.Written {
-			if kept(path) {
-				out = append(out, "write "+path)
-			}
-		}
-		for _, path := range c.TakenOut {
-			if kept(path) {
-				out = append(out, "delete "+path)
-			}
-		}
-	}
-	return out
-}
-
-// newestMembers reads the newest report through report.Read, as the kit's redundancy guard does.
-func newestMembers(e *robotclustertest.Env) []report.Member {
-	e.T.Helper()
-	read := report.Read{Body: e.Reports[len(e.Reports)-1].Body}
-	etcdMembers, err := read.EtcdMembers()
-	require.NoError(e.T, err)
-	openBao, _, err := read.OpenBaoMembers()
-	require.NoError(e.T, err)
-	return append(etcdMembers, openBao...)
-}
+func removalCommits(e *robotclustertest.Env) []string { return e.CommitsOf(etcd.IsRemovalPath) }
 
 func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNetworkTheRepositoryAndTheOtherNodes(t *testing.T) {
 	t.Parallel()
@@ -82,11 +55,8 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	old, network, nbg1, hel1 := nodeIn(e, "fsn1"), e.Network(), nodeIn(e, "nbg1"), nodeIn(e, "hel1")
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
 
-	upgrade, settled := e.Driven("upgrade")
+	e.SettledUpgrade()
 
-	require.NoError(t, upgrade.Err(), "the upgrade")
-	require.Equal(t, http.StatusOK, settled.Status, "the last answer: %s", settled.Detail)
-	require.False(t, settled.Pending, "the upgrade did not settle: %s", settled.Detail)
 	successor := nodeIn(e, "fsn1")
 	assert.NotEqual(t, old.ID, successor.ID, "the node in fsn1 after its replacement")
 	assert.Equal(t, old.Name, successor.Name, "the successor's name")
@@ -109,14 +79,20 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
 }
 
-func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(t *testing.T) {
-	t.Parallel()
-	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
+// replacesEveryNode has the next upgrade name each control-plane node, and answers the server each location runs.
+func replacesEveryNode(e *robotclustertest.Env) map[string]int64 {
 	old := map[string]int64{}
 	for _, loc := range controlplane.Locations {
 		old[loc] = nodeIn(e, loc).ID
 		e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
 	}
+	return old
+}
+
+func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
+	old := replacesEveryNode(e)
 	e.Params["serverType"] = "cpx32"
 
 	e.SettledUpgrade()
@@ -137,9 +113,7 @@ func TestUpgrade_ReplacesEveryControlPlaneNodeOneAtATimeWhenItsRequestNamesEach(
 func TestUpgrade_EachReplacedControlPlaneNodesSuccessorBootedOnAnEarlierMachineConfigurationRunsTheReleasesBeforeItsReplacementEnds(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t, withParam("serverType", "cx23"), trackMembers)
-	for _, loc := range controlplane.Locations {
-		e.Replace = append(e.Replace, robotcluster.Located(robotcluster.ResourceNode, loc))
-	}
+	replacesEveryNode(e)
 	e.Params["serverType"], e.Boots = "cpx32", earlierRelease
 
 	upgrade, settled, behind := endedBehind(e, "upgrade", controlplane.KeyNodeReplace)
@@ -167,15 +141,13 @@ func TestUpgrade_AConfirmedReplacementOfAHostingClustersNodeTakesNoHetznerSnapsh
 			require.Contains(t, files, robotcluster.SealedSecretsKeyFile, "the cluster repository before the replacement")
 			e.Replace = []string{robotcluster.Located(robotcluster.ResourceNode, "fsn1")}
 
-			reinstall, settled := e.Driven("upgrade")
+			e.SettledUpgrade()
 			if restart {
 				e.Restart()
 			}
 			e.ReportNodes()
 			observed := e.Post("validate")
 
-			require.NoError(t, reinstall.Err(), "the reinstall's upgrade")
-			require.False(t, settled.Pending, "the reinstall did not settle: %s", settled.Detail)
 			require.NoError(t, observed.Err(), "the observe stage's validate")
 			assert.False(t, observed.Pending || observed.Redrive, "the observe stage's validate: %s", observed.Detail)
 			fsn1 := robotcluster.Located(robotcluster.ResourceNode, "fsn1")
@@ -188,7 +160,7 @@ func TestUpgrade_AConfirmedReplacementOfAHostingClustersNodeTakesNoHetznerSnapsh
 			assert.Empty(t, e.Cloud.ServerSpecs[creates].UserData, "the successor's user data")
 			assert.Equal(t, snapshots, slices.Sorted(maps.Keys(e.Cloud.Snapshots)), "the Hetzner snapshots after the replacement")
 			assert.Equal(t, files, e.GitHub.RepoFiles(e.Repo()), "the cluster repository, the Sealed Secrets certificate and key among its files")
-			members := newestMembers(e)
+			members := e.NewestMembers()
 			assert.Len(t, members, 2*len(controlplane.Locations), "the etcd and OpenBao members the newest report reads")
 			for _, m := range members {
 				assert.True(t, m.Reading != nil && m.Reading.Serving, "member %s after the replacement", m.Name)
@@ -232,11 +204,10 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 
 	e.Restart()
 	midway := e.Observe()
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	assert.Equal(t, contract.Unknown, midway.State, "the cluster while fsn1 has no node")
 	assert.Contains(t, midway.StatusDetail, "the node in fsn1 is deleted for the replacement the upgrade asked for", "the stage the observe names after the restart")
-	require.False(t, settled.Pending, "the replacement did not finish after the restart: %s", settled.Detail)
 	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 after the replacement")
 	assert.Len(t, e.EventsWith("began replacing node"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off node"), 1, "the events of a power-off: %v", e.EventsSoFar())
@@ -244,6 +215,77 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
 	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
 	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+}
+
+// removalDue is a replacement of the node in fsn1 whose next step writes the removal of its etcd member.
+func removalDue(t *testing.T) (*robotclustertest.Env, controlplane.Server) {
+	t.Helper()
+	e := builtWithFsn1OnCpx22(t)
+	old := nodeIn(e, "fsn1")
+	upgrade, _ := e.DrivenUntil("upgrade", func() bool { return nodeIn(e, "fsn1").Status == controlplane.ServerOff })
+	require.NoError(t, upgrade.Err(), "the upgrade")
+	due := func() bool {
+		e.Now = e.Now.Add(6 * time.Minute)
+		e.ReportNodes()
+		return strings.Contains(e.Observe().StatusDetail, "its next step is to write the removal of "+old.Name)
+	}
+	for sent := 0; !due(); sent++ {
+		require.Less(t, sent, 20, "the subscribes sent before the removal is due: %s", e.Observe().StatusDetail)
+		require.NoError(t, e.Post("subscribe").Err(), "a subscribe while the replacement runs")
+	}
+	require.Empty(t, removalCommits(e), "precondition: the removals committed so far")
+	return e, old
+}
+
+// requireSentAgain requires the answer the platform sends the call again for, never one that ends the replacement.
+func requireSentAgain(t *testing.T, answer robotclustertest.Answer) {
+	t.Helper()
+	require.Equal(t, http.StatusInternalServerError, answer.Status, "the answer's status: %s", answer.Detail)
+	require.NotContains(t, answer.Detail, "refused:", "the answer")
+}
+
+func TestSubscribe_ARemovalWhoseCommitComesAfterANewInstanceEndedTheReplacementIsRefusedByGitHubAndAnsweredToBeSentAgain(t *testing.T) {
+	t.Parallel()
+	e, old := removalDue(t)
+	var ended robotclustertest.Answer
+	e.AfterReadOf(old.ID, func() {
+		e.Restart()
+		_, ended = e.DrivenUntil("subscribe", nil)
+	})
+
+	late := e.Post("subscribe")
+	head := e.GitHub.Head(e.Repo())
+	e.Settled("subscribe")
+
+	require.True(t, ended.Status == http.StatusOK && ended.Err() == nil && !ended.Pending, "precondition: the new instance ended the replacement between the old one's read and its commit: %+v", ended)
+	requireSentAgain(t, late)
+	assert.Equal(t, head, e.GitHub.Head(e.Repo()), "main after the call that follows the late one")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits, all the new instance's: %v", removalCommits(e))
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 after its replacement")
+	assert.Equal(t, []int64{old.ID}, e.RemovedStanding(), "the servers that stood while a Job removed their etcd member and Node object")
+}
+
+func TestSubscribe_ARepositoryThatOtherCommitsReachBeforeEachRemovalCommitHoldsTheRemovalBackOnlyWhileTheyDo(t *testing.T) {
+	t.Parallel()
+	const landings = 3
+	e, old := removalDue(t)
+	landed := 0
+	e.AfterReadOf(old.ID, func() {
+		if landed < landings {
+			landed++
+			e.GitHub.Plant(e.Repo(), "apps/another.yaml", fmt.Sprintf("commit: %d\n", landed))
+		}
+	})
+
+	for range landings {
+		requireSentAgain(t, e.Post("subscribe"))
+	}
+	require.Empty(t, removalCommits(e), "the removals committed while other commits landed first")
+	e.Settled("subscribe")
+
+	assert.NotEqual(t, old.ID, nodeIn(e, "fsn1").ID, "the node in fsn1 once no other commit lands first")
+	assert.Len(t, removalCommits(e), 2, "the removal's commits: %v", removalCommits(e))
+	assert.Equal(t, fmt.Sprintf("commit: %d\n", landings), e.GitHub.RepoFiles(e.Repo())["apps/another.yaml"], "the file the other commits wrote")
 }
 
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.
@@ -284,12 +326,11 @@ func TestValidate_NamesTheNodesItsRequestNamesThatTheClusterRunsAndASubscribeRep
 
 	named := e.PostWith("validate", map[string]any{"replace": []string{fsn1, robotcluster.Located(robotcluster.ResourceNode, "ash")}})
 	unnamed := e.Post("validate")
-	_, settled := e.Driven("subscribe")
+	e.Settled("subscribe")
 
 	require.NoError(t, named.Err(), "the validate")
 	assert.Equal(t, []string{fsn1}, named.Replaces, "the resources an upgrade naming the nodes in fsn1 and ash would replace")
 	assert.Empty(t, unnamed.Replaces, "the resources an upgrade naming none would replace, though the list cx23,cpx32 no longer names the fsn1 node's type")
-	assert.False(t, settled.Pending, "the subscribe did not settle: %s", settled.Detail)
 	assert.True(t, maps.Equal(resources, e.Cloud.Resources()), "the Cloud resources the subscribe left")
 	assert.Equal(t, labels, e.Network().Labels, "the network's labels, which record a replacement")
 }
@@ -325,4 +366,98 @@ func TestObserve_JudgesAReplacementUnderWayWithTheListTheRequestCarriesAndNamesA
 	assert.Contains(t, obs.StatusDetail, "its next step is to power off the node in fsn1", "the replacement's stage while Hetzner sells cpx32 and not the default type")
 	assert.Equal(t, contract.Unknown, unread.State, "the cluster judged with a list it cannot read")
 	assert.Contains(t, unread.StatusDetail, `params["serverType"] is "cx23,cx11"`, "the observe names the list it cannot read")
+}
+
+const waitsInNbg1 = "location nbg1 has no Ready worker, so one of the three instances of kyverno waits for it; the instances in the other locations serve"
+
+// lacksWorkerInNbg1 is a cluster whose pool scales itself over three locations and whose autoscaler got no server in
+// nbg1, where kyverno waits to run an instance.
+func lacksWorkerInNbg1(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	e := settleWithRelease(robotclustertest.New(t, cloudOnlySub, autoscaled, trackMembers, func(e *robotclustertest.Env) {
+		e.Config.DeclaredSize = len(controlplane.Locations)
+		e.Params["serverType"], e.Params["controlPlaneSize"], e.Params["cloudPoolMin"] = "cx23", "3", "3"
+		e.Params["cloudPoolLocations"] = "fsn1,hel1,nbg1"
+	}))
+	e.OrderAsTheAutoscaler("steady-fsn1", e.WorkerImage())
+	e.OrderAsTheAutoscaler("steady-hel1", e.WorkerImage())
+	e.Instances = []string{"kyverno"}
+	return e
+}
+
+func TestUpgrade_ReplacesEachNodeItNamesWhileAnInstanceWaitsForALocationWithNoWorkerAndSettlesOnceItHasOne(t *testing.T) {
+	t.Parallel()
+	for name, pastDeadline := range map[string]bool{"while the wait is short": false, "once the wait passed the rollout's deadline": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := lacksWorkerInNbg1(t)
+			old := replacesEveryNode(e)
+			e.Params["serverType"], e.Boots, e.PastDeadline = "cpx32", earlierRelease, pastDeadline
+
+			_, waits := e.Driven("upgrade")
+
+			require.NoError(t, waits.Err(), "the upgrade")
+			for _, loc := range controlplane.Locations {
+				assert.NotEqual(t, old[loc], nodeIn(e, loc).ID, "the node in %s after the upgrade: %s", loc, waits.Detail)
+			}
+			assert.Empty(t, e.Earlier, "the nodes on an earlier machine configuration")
+			waiting := waits.Observed(robotcluster.ResourceCluster)
+			require.NotNil(t, waiting, "the last answer's observe of the cluster")
+			assert.Equal(t, contract.Unknown, waiting.State, "the cluster while an instance waits: %s", waiting.StatusDetail)
+			assert.Contains(t, waiting.StatusDetail, waitsInNbg1, "what the cluster says it waits for")
+
+			e.Boots, e.Replace = "", nil
+			e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage())
+			e.SettlePresent()
+		})
+	}
+}
+
+func TestUpgrade_NamesThePartAFullWorkerHasNoRoomForLeavesEveryServerAloneAndGoesOnOnceTheLocationGetsAnotherWorker(t *testing.T) {
+	t.Parallel()
+	e := lacksWorkerInNbg1(t)
+	e.Full = e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage()).Name
+	behindNodes(e)
+	nodes, workers := len(e.Earlier), e.ByRole(controlplane.RoleCloudWorker)
+
+	_, waits := e.Driven("upgrade")
+
+	require.NoError(t, waits.Err(), "the upgrade")
+	waiting := waits.Observed(robotcluster.ResourceCluster)
+	require.NotNil(t, waiting, "the last answer's observe of the cluster")
+	assert.Equal(t, contract.Unknown, waiting.State, "the cluster while an instance waits: %s", waiting.StatusDetail)
+	assert.Regexp(t, `^location nbg1 has no node for [^:]*kyverno/kyverno-background-controller\b[^:]*: the scheduler says "`+regexp.QuoteMeta(robotclustertest.NoFit)+`"; `,
+		waiting.StatusDetail, "the part, its location and the reason, before anything else")
+	assert.Len(t, e.Earlier, nodes, "the nodes on the earlier machine configuration, none of which changes while an instance waits")
+	assert.Equal(t, workers, e.ByRole(controlplane.RoleCloudWorker), "the workers, two of which run the instances that serve")
+
+	e.OrderAsTheAutoscaler("steady-nbg1", e.WorkerImage())
+	e.SettlePresent()
+	assert.Empty(t, e.Earlier, "the nodes on the earlier machine configuration once the location has room")
+}
+
+func TestUpgrade_ReplacesALostGatewayOrControlPlaneNodeOrTheEntranceWhileAnInstanceWaitsForALocationWithNoWorker(t *testing.T) {
+	t.Parallel()
+	const entrance controlplane.Role = ""
+	for name, role := range map[string]controlplane.Role{"a gateway": controlplane.RoleGateway, "a control-plane node": controlplane.RoleNode, "the entrance": entrance} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := lacksWorkerInNbg1(t)
+			if role == entrance {
+				require.NoError(t, e.Cloud.DeleteLoadBalancer(t.Context(), ingressLoadBalancer(e).ID))
+			} else {
+				require.NoError(t, e.Cloud.DeleteServer(t.Context(), controlplane.ServersIn(e.ByRole(role), "nbg1")[0].ID))
+			}
+
+			_, last := e.Driven("upgrade")
+
+			if role == entrance {
+				assert.NotEmpty(t, ingressLoadBalancer(e).AssignedPublicIPv4, "the entrance's address after the upgrade: %s", last.Detail)
+			} else {
+				assert.True(t, slices.ContainsFunc(controlplane.ServersIn(e.ByRole(role), "nbg1"), func(s controlplane.Server) bool { return s.Status == controlplane.ServerRunning }),
+					"%s runs again after the upgrade: %s", name, last.Detail)
+			}
+			assert.Contains(t, e.Observe().StatusDetail, waitsInNbg1, "the instance waits still")
+		})
+	}
 }

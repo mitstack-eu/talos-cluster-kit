@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"net/http"
 	"net/netip"
 	"reflect"
 	"slices"
@@ -63,6 +64,12 @@ func (h *harness) seed() seeded {
 	return s
 }
 
+// seededInRequest is a seeded plane that reads once per request, and a request's context.
+func seededInRequest(t *testing.T) (*harness, seeded, context.Context) {
+	h := newHarness(t, readingOncePerRequest)
+	return h, h.seed(), inRequest()
+}
+
 func (h *harness) readIn(ctx context.Context) controlplane.State {
 	h.t.Helper()
 	st, err := h.plane.Read(ctx)
@@ -83,7 +90,7 @@ var everyWrite = []struct {
 	write func(ctx context.Context, api controlplane.API, s seeded) error
 }{
 	{"CreateServers", func(ctx context.Context, api controlplane.API, _ seeded) error {
-		_, err := api.CreateServers(ctx, controlplane.ServerSpec{Name: "extra", Location: "fsn1"})
+		_, err := api.CreateServers(ctx, controlplane.ServerSpec{Name: "extra", ServerType: "cx23", Location: "fsn1", ImageID: 42})
 		return err
 	}},
 	{"AttachServerToNetwork", func(ctx context.Context, api controlplane.API, s seeded) error {
@@ -105,7 +112,8 @@ var everyWrite = []struct {
 		return api.DeleteServer(ctx, s.server)
 	}},
 	{"CreateNetwork", func(ctx context.Context, api controlplane.API, _ seeded) error {
-		_, err := api.CreateNetwork(ctx, controlplane.NetworkSpec{Name: "extra", IPRange: controlplane.NetworkIPRange})
+		subnet := controlplane.Subnet{NetworkZone: controlplane.NetworkZone, IPRange: "10.0.1.0/24"}
+		_, err := api.CreateNetwork(ctx, controlplane.NetworkSpec{Name: "extra", IPRange: controlplane.NetworkIPRange, Subnet: subnet})
 		return err
 	}},
 	{"SetNetworkLabels", func(ctx context.Context, api controlplane.API, s seeded) error {
@@ -175,14 +183,11 @@ var everyWrite = []struct {
 
 func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 	t.Run("a server a step creates shows in the request's next read", func(t *testing.T) {
-		h := newHarness(t, readingOncePerRequest)
-		h.seed()
-		ctx := inRequest()
+		h, _, ctx := seededInRequest(t)
 		before := h.cloud.Reads()
 
 		h.readIn(ctx)
-		created, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec())
-		require.NoError(t, err)
+		created := h.create(ctx)
 		st := h.readIn(ctx)
 
 		assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
@@ -190,9 +195,7 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 		assert.Equal(t, lists(2), h.cloud.Reads().Since(before), "the reads of two plane reads with a create between them")
 	})
 	t.Run("a create Hetzner refuses still has the next read list again", func(t *testing.T) {
-		h := newHarness(t, readingOncePerRequest)
-		h.seed()
-		ctx := inRequest()
+		h, _, ctx := seededInRequest(t)
 		h.readIn(ctx)
 		h.cloud.FailCreate[controlplane.RoleCloudWorker] = errors.New("server limit reached (resource_limit_exceeded)")
 		before := h.cloud.Reads()
@@ -204,13 +207,10 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 		assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of a plane read after a refused create")
 	})
 	t.Run("a write from work outside the request still has the request's next read list again", func(t *testing.T) {
-		h := newHarness(t, readingOncePerRequest)
-		h.seed()
-		ctx := inRequest()
+		h, _, ctx := seededInRequest(t)
 		h.readIn(ctx)
 
-		created, err := h.plane.API.CreateServers(controlplane.WithoutRequestReads(ctx), h.cloudWorkerSpec())
-		require.NoError(t, err)
+		created := h.create(controlplane.WithoutRequestReads(ctx))
 		st := h.readIn(ctx)
 
 		assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
@@ -218,9 +218,7 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 	})
 	for _, tc := range everyWrite {
 		t.Run(tc.name+" has the request's next read list again", func(t *testing.T) {
-			h := newHarness(t, readingOncePerRequest)
-			s := h.seed()
-			ctx := inRequest()
+			h, s, ctx := seededInRequest(t)
 			h.readIn(ctx)
 			before := h.cloud.Reads()
 
@@ -230,100 +228,22 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 			assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of a plane read after %s", tc.name)
 		})
 		t.Run(tc.name+" that Hetzner refuses has the request's next read list again", func(t *testing.T) {
-			h := newHarness(t)
-			s := h.seed()
-			h.plane.API = controlplane.ReadOncePerRequest(refusesEveryWrite{h.cloud}, requestReadsOf)
-			ctx := inRequest()
+			h, s, ctx := seededInRequest(t)
 			h.readIn(ctx)
 			before := h.cloud.Reads()
+			refusing := controlplane.ReadOncePerRequest(hetznerRefusing(t, http.StatusForbidden, "forbidden", "the request is not allowed"), requestReadsOf)
 
-			err := tc.write(ctx, h.plane.API, s)
+			err := tc.write(ctx, refusing, s)
 			h.readIn(ctx)
 
-			require.ErrorIs(t, err, errRefused, "the error of %s", tc.name)
+			require.ErrorContains(t, err, "the request is not allowed", "the error of %s", tc.name)
 			assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of a plane read after a refused %s", tc.name)
 		})
 	}
 }
 
-var errRefused = errors.New("the request is not allowed (forbidden)")
-
-// refusesEveryWrite answers each read from the fake and refuses each write before the fake sees it.
-type refusesEveryWrite struct{ *cloudtest.Fake }
-
-func (refusesEveryWrite) CreateServers(context.Context, ...controlplane.ServerSpec) ([]controlplane.Server, error) {
-	return nil, errRefused
-}
-func (refusesEveryWrite) AttachServerToNetwork(context.Context, int64, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) DetachServerFromNetwork(context.Context, int64, int64) error {
-	return errRefused
-}
-func (refusesEveryWrite) SetAliasIPs(context.Context, int64, int64, []string) error {
-	return errRefused
-}
-func (refusesEveryWrite) PowerOnServer(context.Context, int64) error  { return errRefused }
-func (refusesEveryWrite) PowerOffServer(context.Context, int64) error { return errRefused }
-func (refusesEveryWrite) DeleteServer(context.Context, int64) error   { return errRefused }
-func (refusesEveryWrite) CreateNetwork(context.Context, controlplane.NetworkSpec) (controlplane.Network, error) {
-	return controlplane.Network{}, errRefused
-}
-func (refusesEveryWrite) SetNetworkLabels(context.Context, int64, map[string]string) error {
-	return errRefused
-}
-func (refusesEveryWrite) AddRoute(context.Context, int64, controlplane.Route) error {
-	return errRefused
-}
-func (refusesEveryWrite) DeleteRoute(context.Context, int64, controlplane.Route) error {
-	return errRefused
-}
-func (refusesEveryWrite) SetServerLabels(context.Context, int64, map[string]string) error {
-	return errRefused
-}
-func (refusesEveryWrite) AddVSwitchSubnet(context.Context, int64, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) DeleteSubnet(context.Context, int64, string) error { return errRefused }
-func (refusesEveryWrite) RemoveLoadBalancerIPTarget(context.Context, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) DeleteNetwork(context.Context, int64) error { return errRefused }
-func (refusesEveryWrite) CreateFirewall(context.Context, controlplane.FirewallSpec) (controlplane.Firewall, error) {
-	return controlplane.Firewall{}, errRefused
-}
-func (refusesEveryWrite) DeleteFirewall(context.Context, int64) error { return errRefused }
-func (refusesEveryWrite) CreateLoadBalancer(context.Context, controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
-	return controlplane.LoadBalancer{}, errRefused
-}
-func (refusesEveryWrite) AttachLoadBalancerToNetwork(context.Context, int64, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) DisableLoadBalancerPublicInterface(context.Context, int64) error {
-	return errRefused
-}
-func (refusesEveryWrite) AddLoadBalancerService(context.Context, int64, controlplane.Service) error {
-	return errRefused
-}
-func (refusesEveryWrite) AddLoadBalancerTarget(context.Context, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) AddLoadBalancerIPTarget(context.Context, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) RemoveLoadBalancerTarget(context.Context, int64, string) error {
-	return errRefused
-}
-func (refusesEveryWrite) DeleteLoadBalancer(context.Context, int64) error { return errRefused }
-func (refusesEveryWrite) StartSnapshot(context.Context, int64, controlplane.SnapshotSpec) (controlplane.Snapshot, error) {
-	return controlplane.Snapshot{}, errRefused
-}
-func (refusesEveryWrite) DeleteSnapshot(context.Context, int64) error { return errRefused }
-
 func TestPlaneRead_KeepsNoListAcrossRequests(t *testing.T) {
-	h := newHarness(t, readingOncePerRequest)
-	s := h.seed()
-	first := inRequest()
+	h, s, first := seededInRequest(t)
 	start := h.cloud.Reads()
 	h.readIn(first)
 	h.readIn(first)
@@ -356,22 +276,17 @@ func (f *snapshotsFailOnce) ListSnapshots(ctx context.Context, sel string) ([]co
 }
 
 func TestPlaneRead_KeepsNothingFromAFailedRead(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		fail func(h *harness)
-	}{
-		{"the first list, of the servers, fails", func(h *harness) {
+	for name, fail := range map[string]func(h *harness){
+		"the first list, of the servers, fails": func(h *harness) {
 			h.cloud.FailNext = errors.New("listing servers: rate limit exceeded (rate_limit_exceeded)")
-		}},
-		{"the last list, of the snapshots, fails after the other four answered", func(h *harness) {
+		},
+		"the last list, of the snapshots, fails after the other four answered": func(h *harness) {
 			h.plane.API = controlplane.ReadOncePerRequest(&snapshotsFailOnce{Fake: h.cloud}, requestReadsOf)
-		}},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := newHarness(t, readingOncePerRequest)
-			h.seed()
-			tc.fail(h)
-			ctx := inRequest()
+		t.Run(name, func(t *testing.T) {
+			h, _, ctx := seededInRequest(t)
+			fail(h)
 
 			_, failed := h.plane.Read(ctx)
 			before := h.cloud.Reads()
@@ -387,9 +302,7 @@ func TestPlaneRead_KeepsNothingFromAFailedRead(t *testing.T) {
 }
 
 func TestPlaneRead_ListsTheCloudAsItIsOutsideTheRequest(t *testing.T) {
-	h := newHarness(t, readingOncePerRequest)
-	h.seed()
-	ctx := inRequest()
+	h, _, ctx := seededInRequest(t)
 	h.readIn(ctx)
 	created, err := h.cloud.CreateServers(context.Background(), h.cloudWorkerSpec())
 	require.NoError(t, err)
@@ -440,6 +353,13 @@ func (f *serversHeldOnce) ListServers(ctx context.Context, sel string) ([]contro
 	return servers, err
 }
 
+// begun runs call beside the test, which receives its error once it ends.
+func begun(call func() error) <-chan error {
+	ended := make(chan error, 1)
+	go func() { ended <- call() }()
+	return ended
+}
+
 func relabelled(h *harness) map[string]string {
 	labels := maps.Clone(h.plane.Labels(controlplane.RoleGateway))
 	labels["relabelled"] = "true"
@@ -454,11 +374,7 @@ func TestPlaneRead_KeepsNothingFromAListAWriteOverlapped(t *testing.T) {
 	ctx := inRequest()
 	labels := relabelled(h)
 
-	overlapped := make(chan error, 1)
-	go func() {
-		_, err := h.plane.Read(ctx)
-		overlapped <- err
-	}()
+	overlapped := begun(func() error { _, err := h.plane.Read(ctx); return err })
 	<-held.listed
 	wrote := h.plane.API.SetServerLabels(ctx, s.server, labels)
 	close(held.release)
@@ -501,11 +417,7 @@ func TestPlaneRead_ListsWhileAWriteRuns(t *testing.T) {
 	ctx := inRequest()
 	h.readIn(ctx)
 
-	creating := make(chan error, 1)
-	go func() {
-		_, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec())
-		creating <- err
-	}()
+	creating := begun(func() error { _, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec()); return err })
 	<-held.entered
 	before := h.cloud.Reads()
 	during := h.readIn(ctx)
@@ -526,17 +438,9 @@ func TestPlaneRead_KeepsNothingFromAListThatBeganWhileAWriteRan(t *testing.T) {
 	h.plane.API = controlplane.ReadOncePerRequest(held, requestReadsOf)
 	ctx := inRequest()
 
-	creating := make(chan error, 1)
-	go func() {
-		_, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec())
-		creating <- err
-	}()
+	creating := begun(func() error { _, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec()); return err })
 	<-held.entered
-	reading := make(chan error, 1)
-	go func() {
-		_, err := h.plane.Read(ctx)
-		reading <- err
-	}()
+	reading := begun(func() error { _, err := h.plane.Read(ctx); return err })
 	<-listing.listed
 	close(held.release)
 	require.NoError(t, <-creating, "the create that ended while the read listed")
@@ -563,9 +467,7 @@ func TestPlaneRead_KeepsReadsInAZeroRequestReads(t *testing.T) {
 
 func TestPlaneRead_ServesReadsAndWritesRunningTogether(t *testing.T) {
 	const readsTogether = 8
-	h := newHarness(t, readingOncePerRequest)
-	s := h.seed()
-	ctx := inRequest()
+	h, s, ctx := seededInRequest(t)
 	labels := relabelled(h)
 
 	var wg sync.WaitGroup
@@ -588,9 +490,7 @@ func TestPlaneRead_ServesReadsAndWritesRunningTogether(t *testing.T) {
 
 func TestPlaneRead_ServesManyWritesBesideTheReadsAndKeepsAgainOnceTheyEnd(t *testing.T) {
 	const together = 16
-	h := newHarness(t, readingOncePerRequest)
-	s := h.seed()
-	ctx := inRequest()
+	h, s, ctx := seededInRequest(t)
 	labels := relabelled(h)
 
 	start := make(chan struct{})
@@ -739,11 +639,9 @@ func TestPlaneRead_HandsEachReadItsOwnState(t *testing.T) {
 }
 
 func TestPlaneRead_KeepsEachPlaneApart(t *testing.T) {
-	h := newHarness(t, readingOncePerRequest)
-	h.seed()
+	h, _, ctx := seededInRequest(t)
 	other := h.plane
 	other.Subscription = "other-subscription"
-	ctx := inRequest()
 	h.readIn(ctx)
 	before := h.cloud.Reads()
 
@@ -758,9 +656,7 @@ func TestPlaneRead_KeepsEachPlaneApart(t *testing.T) {
 
 // What Hetzner sells does not follow the project's own writes, so a write leaves the request's listings kept.
 func TestReadOncePerRequest_ListsEachLocationsServerTypesOnceARequest(t *testing.T) {
-	h := newHarness(t, readingOncePerRequest)
-	h.seed()
-	ctx := inRequest()
+	h, _, ctx := seededInRequest(t)
 	before := h.cloud.Reads()
 	listed := func() int { return h.cloud.Reads().Since(before)["AvailableServerTypes"] }
 	list := func(ctx context.Context, loc string) []controlplane.ServerType {
@@ -773,8 +669,7 @@ func TestReadOncePerRequest_ListsEachLocationsServerTypesOnceARequest(t *testing
 	first[0].Name = "changed by its caller"
 	assert.Equal(t, list(inRequest(), "fsn1"), list(ctx, "fsn1"), "a listing kept for the request, as another request lists it")
 	list(ctx, "nbg1")
-	_, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec())
-	require.NoError(t, err)
+	h.create(ctx)
 	list(ctx, "fsn1")
 	assert.Equal(t, 3, listed(), "the listings of fsn1 in two requests and of nbg1, with a create between")
 	list(controlplane.WithoutRequestReads(ctx), "fsn1")
@@ -839,26 +734,23 @@ func TestCheckReads_KeepsEachSubscriptionsCheckApart(t *testing.T) {
 }
 
 func TestCheckReads_ARequestOfTheCheckListsWhatAWriteCreated(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		write func(h *harness, checks *controlplane.CheckReads) []controlplane.Server
-	}{
-		{"an Update's write, with no check id, after the check's first request", func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
+	for name, write := range map[string]func(h *harness, checks *controlplane.CheckReads) []controlplane.Server{
+		"an Update's write, with no check id, after the check's first request": func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
 			h.readIn(inCheck(checks, testSub, firstCheck))
 			return h.create(inCheck(checks, testSub, ""))
-		}},
-		{"a write of an Update that began before the check, made after the check's first request", func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
+		},
+		"a write of an Update that began before the check, made after the check's first request": func(h *harness, checks *controlplane.CheckReads) []controlplane.Server {
 			update := inCheck(checks, testSub, "")
 			h.readIn(inCheck(checks, testSub, firstCheck))
 			return h.create(update)
-		}},
+		},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, readingOncePerRequest)
 			h.seed()
 			var checks controlplane.CheckReads
 
-			created := tc.write(h, &checks)
+			created := write(h, &checks)
 			st := h.readIn(inCheck(&checks, testSub, firstCheck))
 
 			assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),

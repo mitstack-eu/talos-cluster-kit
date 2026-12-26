@@ -29,7 +29,7 @@ var (
 		runnersName, runnerControllerName, RunnerScaleSetName, RunnerTokenName, RunnerCachesName, talossecrets.Name,
 		"mitstack-generate-database-peers", reportFinishedJobsName, leaseFinishedJobsName, databasePeersAccessName,
 		kubeletServingCertApproverName, HarborName, AutoscalerName, AutoscalerTokenComponent, egressGuardManifestName,
-		EgressGuardFlowsName}
+		EgressGuardFlowsName, podSecurityLabelsName, privilegedPodsName}
 )
 
 const kubeletServingCertApproverName = "kubelet-serving-cert-approver"

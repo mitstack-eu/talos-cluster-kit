@@ -1208,10 +1208,12 @@ body() {
     def requests: def asks: {resources: {requests: ((.resources.requests // {}) | with_entries(select(.key == "cpu" or .key == "memory")))}};
       {initContainers: [.spec.initContainers[]? | {restartPolicy: (.restartPolicy // null)} + asks], containers: [.spec.containers[]? | asks]};
     def pod($carried): $carried[qualified_name] as $carries | restarts_watched as $restarts | placement as $placement
-      | requests as $requests | runs_a_job as $runner | unscheduled as $unscheduled
+      | requests as $requests | runs_a_job as $runner | unscheduled as $unscheduled | ready as $ready
       | def entry: container + (if $carries then failed_message else {} end) + if $restarts then restarts else {} end; {
       namespace: .metadata.namespace, name: .metadata.name, node: (.spec.nodeName // null), phase: (.status.phase // null),
-      ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0]),
+      ownerKind: ([.metadata.ownerReferences[]? | select(.controller == true) | .kind] | .[0])}
+      + (if any(.metadata.ownerReferences[]?; .controller == true and (.kind == "ReplicaSet" or .kind == "StatefulSet")) then {ready: $ready}
+        + (if .metadata.deletionTimestamp then {terminating: true} else {} end) else {} end) + {
       unschedulable: ($unscheduled != null),
       startedAt: (.status.startTime // null),
       meshRedirection: (.metadata.annotations["ambient.istio.io/redirection"] // null),

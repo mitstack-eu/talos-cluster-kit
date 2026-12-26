@@ -38,7 +38,7 @@ const (
 	location     = "fsn1"
 	digest       = "@sha256:" + fingerprint + fingerprint
 	// healthyReport is a node report whose members all serve, which the one-shot Jobs render from.
-	healthyReport = `{"etcd":{"members":[{"hostname":"` + hostname + `","healthy":true}]},` +
+	healthyReport = `{"etcd":{"members":[{"id":"0123456789abcdef","hostname":"` + hostname + `","healthy":true}]},` +
 		`"openbao":{"members":[{"name":"openbao-0","initialized":true,"sealed":false}]},` +
 		`"argocd":{"applications":[{"name":"component-argocd","health":"Healthy","sync":"Synced"}]}}`
 )
@@ -146,7 +146,7 @@ func examplePlanes() ([]controlplane.Plane, controlplane.State, error) {
 	return []controlplane.Plane{hosting, onDisk, tenant}, controlplane.State{
 		Networks: []controlplane.Network{{ID: 1}}, Firewalls: []controlplane.Firewall{{ID: 1}},
 		LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-			controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}},
+			controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: "203.0.113.10"}}},
 	}, nil
 }
 
@@ -171,7 +171,8 @@ func oneShotJobs() (map[string][]byte, error) {
 			return etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: hostname, ToolsImage: tools.Image, Report: read, StepStart: now, Guard: allowed})
 		},
 		"noderollout/job.yaml": func() ([]byte, error) {
-			return noderollout.Job(noderollout.Rollout{ToolsImage: tools.Image, Zone: location, Nodes: 1, Report: read, StepStart: now, Guard: allowed})
+			return noderollout.Job(noderollout.Rollout{ToolsImage: tools.Image, Zone: location, Nodes: 1, Report: read, StepStart: now, Guard: allowed,
+				APINodes: []netip.Addr{netip.MustParseAddr(controlplane.NodeAddresses[location])}})
 		},
 		"workerimage/job.yaml": func() ([]byte, error) {
 			return workerimage.Job(workerimage.Build{ToolsImage: tools.Image, Fingerprint: fingerprint, Profile: profile, Order: order})

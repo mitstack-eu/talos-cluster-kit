@@ -1,6 +1,6 @@
 package components_test
 
-// The telemetry Collector a cluster requiring an OTLP backend runs, in a copy on every node and one for the cluster.
+// The telemetry Collector a cluster requiring an OTLP backend runs, in two copies on every node.
 
 import (
 	"fmt"
@@ -60,8 +60,17 @@ func podTemplate(t *testing.T, docs []map[string]any, which string) map[string]a
 
 func workloadOf(t *testing.T, docs []map[string]any, which string) map[string]any {
 	t.Helper()
-	kind := map[string]string{"node": "DaemonSet", "cluster": "Deployment"}[which]
-	return testutil.Named(t, docs, kind, "mitstack-telemetry-"+which)
+	return testutil.Named(t, docs, "DaemonSet", "mitstack-telemetry-"+which)
+}
+
+// podsOnThisNode is the service discovery of the pods label selects on the scraping copy's own node, in namespaces, or
+// in every namespace for none.
+func podsOnThisNode(label string, namespaces ...any) []any {
+	discovery := map[string]any{"role": "pod", "selectors": []any{map[string]any{"role": "pod", "label": label, "field": "spec.nodeName=${env:K8S_NODE_NAME}"}}}
+	if len(namespaces) > 0 {
+		discovery["namespaces"] = map[string]any{"names": namespaces}
+	}
+	return []any{discovery}
 }
 
 // collectorPods adds each Collector copy to pods, as Cilium labels it.
@@ -92,17 +101,48 @@ func TestTelemetryCollector_TheNodeCopyReadsNoLogOfAnyCollectorCopySinceItWouldF
 		testutil.Field(t, collectorConfig(t, docs, "node"), "receivers", "file_log", "exclude"))
 }
 
-func TestTelemetryCollector_TheClusterCopyScrapesArgoCDsApplicationControllerThroughItsMetricsServiceAndNoOpenBaoWhereNoneRuns(t *testing.T) {
+func TestTelemetryCollector_TheClusterCopyRunsOnEveryNodeSoALostLocationTakesNoOtherNodesScrapesAway(t *testing.T) {
+	pod := podOf(t, telemetryDocs(t, testutil.TelemetryExport()), "cluster")
+
+	assert.NotContains(t, pod, "nodeSelector", "a scrape target may run on any node")
+	assert.NotContains(t, pod, "affinity")
+	assert.Equal(t, []any{map[string]any{"operator": "Exists"}}, pod["tolerations"], "a node no copy runs on has its targets read by none")
+}
+
+// The events and the cluster's own metrics are the same from every node, so each copy sending them would send them once more.
+func TestTelemetryCollector_OneClusterCopyAtATimeReadsTheEventsAndTheClustersMetricsUnderALeaseOfItsOwn(t *testing.T) {
+	docs := telemetryDocs(t, testutil.TelemetryExport())
+	config := collectorConfig(t, docs, "cluster")
+
+	for _, receiver := range []string{"k8s_objects", "k8s_cluster"} {
+		assert.Equal(t, "k8s_leader_elector", testutil.Field(t, config, "receivers", receiver).(map[string]any)["k8s_leader_elector"], "the %s receiver", receiver)
+	}
+	assert.Equal(t, map[string]any{"auth_type": "serviceAccount", "lease_name": "mitstack-telemetry-cluster", "lease_namespace": "mitstack-telemetry"},
+		testutil.Field(t, config, "extensions").(map[string]any)["k8s_leader_elector"])
+	assert.Contains(t, testutil.Field(t, config, "service", "extensions"), "k8s_leader_elector")
+	role := testutil.Named(t, docs, "Role", "mitstack-telemetry-cluster")
+	binding := testutil.Named(t, docs, "RoleBinding", "mitstack-telemetry-cluster")
+	assert.Equal(t, []any{
+		map[string]any{"apiGroups": []any{"coordination.k8s.io"}, "resources": []any{"leases"}, "verbs": []any{"create"}},
+		map[string]any{"apiGroups": []any{"coordination.k8s.io"}, "resources": []any{"leases"}, "resourceNames": []any{"mitstack-telemetry-cluster"}, "verbs": []any{"get", "update"}},
+	}, role["rules"], "its own Lease alone, though Kubernetes can bind no create to a name")
+	assert.Equal(t, []any{"mitstack-telemetry", "mitstack-telemetry"}, []any{testutil.Field(t, role, "metadata", "namespace"), testutil.Field(t, binding, "metadata", "namespace")})
+	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-telemetry-cluster", "namespace": "mitstack-telemetry"}}, binding["subjects"])
+	assert.Equal(t, map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-telemetry-cluster"}, binding["roleRef"])
+}
+
+func TestTelemetryCollector_TheClusterCopyScrapesArgoCDsApplicationControllerOnItsOwnNodeAndNoOpenBaoWhereNoneRuns(t *testing.T) {
 	docs := telemetryDocs(t, testutil.TelemetryExport())
 	service := namedDocument(t, testutil.Manifest(t, "argocd", components.Default().Served), "Service", "argocd-application-controller-metrics")
 
 	jobs := testutil.ScrapeJobs(t, docs)
 
 	assert.Equal(t, map[string]any{"app.kubernetes.io/name": "argocd-application-controller", "app.kubernetes.io/instance": "argocd"},
-		testutil.Field(t, service, "spec", "selector"), "the Service the cluster copy scrapes selects the application controller")
+		testutil.Field(t, service, "spec", "selector"), "the labels Argo CD's own metrics Service finds the application controller by")
 	assert.Equal(t, "metrics", testutil.Field(t, service, "spec", "ports", "0", "targetPort"))
-	target := fmt.Sprintf("argocd-application-controller-metrics.argocd.svc:%v", testutil.Field(t, service, "spec", "ports", "0", "port"))
-	assert.Equal(t, []any{map[string]any{"targets": []any{target}}}, testutil.Field(t, jobs["argocd"], "static_configs"))
+	assert.Equal(t, podsOnThisNode("app.kubernetes.io/name=argocd-application-controller", "argocd"), testutil.Field(t, jobs["argocd"], "kubernetes_sd_configs"))
+	assert.Equal(t, []any{map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "metrics", "action": "keep"}},
+		testutil.Field(t, jobs["argocd"], "relabel_configs"), "the metrics port alone")
 	assert.Equal(t, keepOnly("argocd_app_info"), testutil.Field(t, jobs["argocd"], "metric_relabel_configs"), "the one series an alert rule reads")
 	assert.NotContains(t, jobs, "openbao", "a cluster that runs no OpenBao scrapes none")
 	assert.NotContains(t, fmt.Sprint(podOf(t, docs, "cluster")["volumes"]), "openbao-ca")
@@ -114,13 +154,23 @@ func TestTelemetryCollector_OnAClusterThatHostsThePlatformTheClusterCopyScrapesE
 
 	openbao := testutil.ScrapeJobs(t, docs)["openbao"]
 
-	var targets []any
+	members := testutil.Named(t, testutil.Documents(t, testutil.Manifest(t, "openbao", set.Served).Bytes), "StatefulSet", "openbao")
+	assert.Subset(t, testutil.Labels(t, members, "spec", "template", "metadata", "labels"), map[string]string{"app.kubernetes.io/name": "openbao", "component": "server"})
+	var oncePerMember int
+	for _, port := range testutil.Field(t, members, "spec", "template", "spec", "containers", "0", "ports").([]any) {
+		if testutil.Field(t, port, "name") == "https" {
+			oncePerMember++
+		}
+	}
+	assert.Equal(t, 1, oncePerMember, "the discovery lists a member once for each of its ports, and the job keeps this one")
+	assert.Equal(t, podsOnThisNode("app.kubernetes.io/name=openbao,component=server", "openbao"), testutil.Field(t, openbao, "kubernetes_sd_configs"))
+	assert.Equal(t, map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "https", "action": "keep"},
+		testutil.Field(t, openbao, "relabel_configs", "0"))
 	for i := range components.OpenBaoMembers {
 		member := fmt.Sprintf("openbao-%d", i)
-		targets = append(targets, map[string]any{"targets": []any{fmt.Sprintf("%s.openbao-internal.openbao.svc:%d", member, openBaoMetricsPort(t, set))},
-			"labels": map[string]any{"k8s_pod_name": member}})
+		assert.Equal(t, fmt.Sprintf("%s.openbao-internal.openbao.svc:%d", member, openBaoMetricsPort(t, set)), testutil.ScrapedAddress(t, openbao, member),
+			"the name the member's certificate holds, which its pod address is not")
 	}
-	assert.Equal(t, targets, testutil.Field(t, openbao, "static_configs"), "one target for each member, so each sample names the member it came from")
 	assert.Equal(t, []any{"https", "/v1/sys/metrics", []any{"prometheus"}},
 		[]any{testutil.Field(t, openbao, "scheme"), testutil.Field(t, openbao, "metrics_path"), testutil.Field(t, openbao, "params", "format")})
 	pod := podOf(t, docs, "cluster")
@@ -137,9 +187,7 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 
 	guard := testutil.ScrapeJobs(t, docs)["egress-guard"]
 
-	assert.Equal(t, []any{map[string]any{"role": "pod", "namespaces": map[string]any{"names": []any{components.EgressGuardNamespace}},
-		"selectors": []any{map[string]any{"role": "pod", "label": "app.kubernetes.io/name=" + components.EgressGuardName}}}},
-		testutil.Field(t, guard, "kubernetes_sd_configs"))
+	assert.Equal(t, podsOnThisNode("app.kubernetes.io/name="+components.EgressGuardName, components.EgressGuardNamespace), testutil.Field(t, guard, "kubernetes_sd_configs"))
 	assert.Equal(t, []any{
 		map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "metrics", "action": "keep"},
 		map[string]any{"source_labels": []any{"__meta_kubernetes_pod_name"}, "target_label": "k8s_pod_name"},
@@ -155,7 +203,7 @@ func TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstanc
 
 	docs := telemetryDocs(t, testutil.TelemetryExport())
 	assert.Equal(t, map[string]any{"job_name": "cloudnative-pg",
-		"kubernetes_sd_configs": []any{map[string]any{"role": "pod", "selectors": []any{map[string]any{"role": "pod", "label": "cnpg.io/podRole=instance"}}}},
+		"kubernetes_sd_configs": podsOnThisNode("cnpg.io/podRole=instance"),
 		"relabel_configs": []any{
 			map[string]any{"source_labels": []any{"__meta_kubernetes_pod_container_port_name"}, "regex": "metrics", "action": "keep"},
 			map[string]any{"source_labels": []any{"__meta_kubernetes_pod_label_cnpg_io_cluster"}, "target_label": "cnpg_cluster"}},

@@ -3,6 +3,7 @@ package report
 
 import (
 	"bytes"
+	"cmp"
 	"embed"
 	"encoding/json"
 	"encoding/pem"
@@ -36,6 +37,8 @@ var (
 	admissionProbeTemplate string
 	//go:embed security-scan.yaml
 	securityScanTemplate string
+	//go:embed push-listener.yaml
+	pushListenerTemplate string
 	//go:embed admission/*.yaml
 	admissionFixtures embed.FS
 )
@@ -45,6 +48,7 @@ var (
 	meshProbeManifests      = tmpl.Must("the mesh probe", meshProbeTemplate)
 	admissionProbeManifests = tmpl.Must("the admission probe", admissionProbeTemplate)
 	securityScanManifests   = tmpl.Must("the security scan", securityScanTemplate)
+	pushListenerManifests   = tmpl.Must("the push listener", pushListenerTemplate)
 )
 
 // The report dry-runs each fixture of one ConfigMap in the probe namespace, and reads what the scan last kept from another.
@@ -302,6 +306,35 @@ func Manifests(in Inputs) ([]byte, error) {
 		return nil, err
 	}
 	return withoutComments(bytes.Join([][]byte{report, probe, admission, scan}, []byte("---\n"))), nil
+}
+
+// PushListenerManifests renders the push listener against the origin of URL, whose host the network policy names as a
+// range when it is an address, since Cilium matches only a looked-up name otherwise.
+func PushListenerManifests(in Inputs) ([]byte, error) {
+	if err := in.validate(); err != nil {
+		return nil, err
+	}
+	platform, err := url.Parse(in.URL)
+	if err != nil {
+		return nil, err
+	}
+	var originRange string
+	if addr, err := netip.ParseAddr(platform.Hostname()); err == nil {
+		originRange = netip.PrefixFrom(addr, addr.BitLen()).String()
+	}
+	return tmpl.Execute(pushListenerManifests, map[string]any{
+		"Name":              PushListener,
+		"Namespace":         nodeconfig.TalosAPINamespace,
+		"ArgoCD":            rollout.ArgoCDNamespace,
+		"Refresh":           refreshAnnotation,
+		"Origin":            platform.Scheme + "://" + platform.Host,
+		"OriginHost":        platform.Hostname(),
+		"OriginRange":       originRange,
+		"OriginPort":        cmp.Or(platform.Port(), "443"),
+		"SubscriptionID":    in.SubscriptionID,
+		"Image":             in.ToolsImage,
+		"ControlPlaneLabel": components.ControlPlaneLabel,
+	})
 }
 
 // withoutComments drops each line starting with #, which YAML reads as a comment at column 0, because a machine config

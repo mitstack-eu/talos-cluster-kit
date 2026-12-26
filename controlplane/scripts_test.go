@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -187,8 +188,25 @@ func (m *gatewayMirror) requests() []mirrorRequest {
 	return slices.Clone(m.seen)
 }
 
-// runBuildAgainst runs the build against mirror, trusting the CA the mirror's certificate is issued under.
+// rootDocument is the document by which a machine configuration trusts ca under name, as Talos writes it.
+func rootDocument(name, ca string) string {
+	return "---\napiVersion: v1alpha1\nkind: TrustedRootsConfig\nname: " + name + "\ncertificates: |\n    " +
+		strings.ReplaceAll(strings.TrimSuffix(ca, "\n"), "\n", "\n    ") + "\n"
+}
+
+// gatewayRoot is the document by which a machine configuration trusts the gateway's CA.
+var gatewayRoot = regexp.MustCompile(`---\napiVersion: v1alpha1\nkind: TrustedRootsConfig\nname: mitstack-gateway\ncertificates: \|\n(?:    .*\n)+`)
+
+// runBuildAgainst runs the build against mirror on config, which trusts the CA the mirror's certificate is issued under
+// in place of the gateway's.
 func runBuildAgainst(t *testing.T, mirror *gatewayMirror, imagerExit int, config string, fetch []string, extraEnv ...string) scriptRun {
+	t.Helper()
+	config = gatewayRoot.ReplaceAllLiteralString(config, "") + "\n" + rootDocument("mitstack-gateway", mirror.ca)
+	return runBuildOn(t, mirror, imagerExit, config, fetch, extraEnv...)
+}
+
+// runBuildOn runs the build against mirror on config as it is.
+func runBuildOn(t *testing.T, mirror *gatewayMirror, imagerExit int, config string, fetch []string, extraEnv ...string) scriptRun {
 	t.Helper()
 	dir := t.TempDir()
 	tools := testutil.NewTools(t, buildFakes(imagerExit))
@@ -202,14 +220,12 @@ func runBuildAgainst(t *testing.T, mirror *gatewayMirror, imagerExit int, config
 	require.NoError(t, os.MkdirAll(filepath.Join(dir, "net", "docker0"), 0o755))
 	configPath := filepath.Join(dir, "config.yaml")
 	require.NoError(t, os.WriteFile(configPath, []byte(config), 0o600))
-	caPath := filepath.Join(dir, "gateway-ca.crt")
-	require.NoError(t, os.WriteFile(caPath, []byte(mirror.ca), 0o644))
 	mirror.watch(tools.Dir, filepath.Join(dir, "disk"))
 	env := tools.Env(append([]string{"BUILD_WORK_DIR=" + filepath.Join(dir, "work"), "BUILD_OUT_DIR=" + filepath.Join(dir, "out"),
 		"BUILD_DISK=" + filepath.Join(dir, "disk"), "BUILD_RESOLV_CONF=" + filepath.Join(dir, "resolv.conf"),
 		"BUILD_PROC=" + filepath.Join(dir, "proc"), "BUILD_PULL_ATTEMPTS=1", "BUILD_NET_CLASS=" + filepath.Join(dir, "net"),
 		"BUILD_ADDRESS_WAIT=5", "BUILD_MIRROR_DELAY=1"}, extraEnv...)...)
-	args := append([]string{testImager, configPath, controlplane.RouterAddress, mirror.server.URL + "/v2/", caPath}, fetch...)
+	args := append([]string{testImager, configPath, controlplane.RouterAddress, mirror.server.URL + "/v2/"}, fetch...)
 	out, err := testutil.RunBash(t, shippedBuildImageScript(t), env, args...)
 	return scriptRun{out: out, err: err, tools: tools, dir: dir}
 }
@@ -341,17 +357,30 @@ func TestBuildImage_AMirrorThatNeverAnswersLeavesTheDiskUnwrittenAndTheBuilderRu
 	assert.NoFileExists(t, filepath.Join(run.dir, "proc", "sysrq-trigger"), "the builder powered off before the mirror answered")
 }
 
-func TestBuildImage_TrustsTheMirrorOnlyUnderTheGatewaysCA(t *testing.T) {
+func TestBuildImage_TrustsTheMirrorUnderTheGatewaysCAAndNoOtherRootItsConfigurationNames(t *testing.T) {
 	mirror := newGatewayMirror(t, 0)
-	other, err := gateway.NewCA(time.Now(), time.Hour, controlplane.GatewayAddrs())
+	ca, err := gateway.NewCA(time.Now(), time.Hour, controlplane.GatewayAddrs())
 	require.NoError(t, err)
-	mirror.ca = string(other.Cert)
+	config := "machine: {token: secret}\n" + rootDocument("before", mirror.ca) + rootDocument("mitstack-gateway", string(ca.Cert)) + rootDocument("after", mirror.ca)
 
-	run := runBuildAgainst(t, mirror, 0, "machine: {token: secret}", nil, "BUILD_MIRROR_ATTEMPTS=0")
+	run := runBuildOn(t, mirror, 0, config, nil, "BUILD_MIRROR_ATTEMPTS=0")
 
 	require.Error(t, run.err)
+	assert.Contains(t, run.out, "curl: (60)", "curl's exit status for a certificate it cannot verify")
 	assert.Empty(t, mirror.requests(), "the build sent a request to a mirror whose certificate the gateway's CA did not issue")
 	assert.NoFileExists(t, filepath.Join(run.dir, "disk"), "the disk was written on an untrusted mirror's answer")
+}
+
+func TestBuildImage_AConfigurationThatNamesNoGatewayCAGetsNoBuildAndIsRemoved(t *testing.T) {
+	mirror := newGatewayMirror(t, 0)
+
+	run := runBuildOn(t, mirror, 0, "machine: {token: secret}\n"+rootDocument("other", mirror.ca), nil)
+
+	require.Error(t, run.err)
+	assert.Contains(t, run.out, "the configuration names no gateway CA")
+	assert.Empty(t, run.recorded("imager-config"), "imager ran without a CA to trust the mirror under")
+	assert.NoFileExists(t, filepath.Join(run.dir, "config.yaml"), "the configuration outlives the build on the disk")
+	assert.NoFileExists(t, filepath.Join(run.dir, "work", "in", "config.yaml"), "the configuration outlives the build in the tmpfs")
 }
 
 func TestBuildImage_WaitsForThePrivateInterfacesLeaseBeforeRoutingThroughTheGateway(t *testing.T) {
@@ -535,7 +564,7 @@ func servingRun(t *testing.T) (config string, fetch []string, served string) {
 		}
 		return err == nil
 	}, 10*time.Second, 50*time.Millisecond, "the serving server never listened")
-	fetch = slices.Clone(builder.RunCmd[0][6:])
+	fetch = slices.Clone(builder.RunCmd[0][5:])
 	fetch[0] = strings.Replace(fetch[0], controlplane.ServingAddress+":"+strconv.Itoa(serve.DefaultPort), "127.0.0.1:"+strconv.Itoa(port), 1)
 	return builder.file(t, controlplane.BuilderConfigPath).Content, fetch, local[controlplane.ServingFile]
 }
@@ -1028,16 +1057,20 @@ type leaseStandIn struct {
 	denied       map[string]bool
 }
 
+func bodyDecoder(t *testing.T) func(*http.Request) map[string]any {
+	return func(r *http.Request) map[string]any {
+		var body map[string]any
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		return body
+	}
+}
+
 // leasePlatform answers a lease with answer under status and holds secret, or no Secret when it is nil.
 func leasePlatform(t *testing.T, status int, answer, secret map[string]any) *leaseStandIn {
 	t.Helper()
 	s := &leaseStandIn{unanswered: map[string]int{}, jobs: []map[string]any{}, jobsStatus: http.StatusOK,
 		jobPatchStatus: http.StatusOK, reviewStatus: http.StatusCreated, denied: map[string]bool{}}
-	decode := func(r *http.Request) map[string]any {
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		return body
-	}
+	decode := bodyDecoder(t)
 	patched := func(patches *[]map[string]any) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
 			assert.Equal(t, "application/merge-patch+json", r.Header.Get("Content-Type"))
@@ -1341,24 +1374,33 @@ func TestClusterTokens_LeaseStopsAskingOnceItsRetryWindowEndsAndFailsNamingWhatT
 	}
 }
 
-func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBeforeWritingTheSecret(t *testing.T) {
-	noToken := leaseAnswer("", leaseClock(23*time.Hour))
+type unusableAnswer struct {
+	name   string
+	answer map[string]any
+	named  string
+}
+
+// unusableAnswers are the leases a job writes none of, each with the field its refusal names: valid is an expiry it
+// takes, and refused are the ones ahead of now it does not.
+func unusableAnswers(valid time.Duration, refused map[string]time.Duration) []unusableAnswer {
+	noToken, noExpiry := leaseAnswer("", leaseClock(valid)), leaseAnswer("leased-token", "")
 	delete(noToken["credential"].(map[string]any), "token")
-	noExpiry := leaseAnswer("push-token", "")
 	delete(noExpiry, "expiresAt")
-	for _, tc := range []struct {
-		name   string
-		answer map[string]any
-		named  string
-	}{
+	answers := []unusableAnswer{
 		{"no token", noToken, "token"},
-		{"an empty token", leaseAnswer("", leaseClock(23*time.Hour)), "token"},
-		{"an expiry a day ahead", leaseAnswer("push-token", leaseClock(24*time.Hour)), "expiresAt"},
-		{"an expiry 25 hours ahead", leaseAnswer("push-token", leaseClock(25*time.Hour)), "expiresAt"},
-		{"an expiry already past", leaseAnswer("push-token", leaseClock(-time.Minute)), "expiresAt"},
-		{"an expiry that is no time", leaseAnswer("push-token", "tomorrow"), "expiresAt"},
+		{"an empty token", leaseAnswer("", leaseClock(valid)), "token"},
+		{"an expiry already past", leaseAnswer("leased-token", leaseClock(-time.Minute)), "expiresAt"},
+		{"an expiry that is no time", leaseAnswer("leased-token", "tomorrow"), "expiresAt"},
 		{"no expiry", noExpiry, "expiresAt"},
-	} {
+	}
+	for name, ahead := range refused {
+		answers = append(answers, unusableAnswer{name, leaseAnswer("leased-token", leaseClock(ahead)), "expiresAt"})
+	}
+	return answers
+}
+
+func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBeforeWritingTheSecret(t *testing.T) {
+	for _, tc := range unusableAnswers(23*time.Hour, map[string]time.Duration{"an expiry a day ahead": 24 * time.Hour, "an expiry 25 hours ahead": 25 * time.Hour}) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := leasePlatform(t, http.StatusOK, tc.answer, pushTokenSecret("", ""))
 
@@ -1373,15 +1415,9 @@ func TestClusterTokens_LeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryPastADayBe
 
 func TestClusterTokens_LeaseNeverPrintsThePushTokenOrPutsItOnACommandLine(t *testing.T) {
 	const pushToken = "scw-push-7f3a9c2e5b1d4086"
-	for _, tc := range []struct {
-		name      string
-		expiresAt string
-	}{
-		{"a lease written", leaseClock(23 * time.Hour)},
-		{"a lease refused for its expiry", leaseClock(25 * time.Hour)},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			s := leasePlatform(t, http.StatusOK, leaseAnswer(pushToken, tc.expiresAt), pushTokenSecret("", ""))
+	for name, ahead := range map[string]time.Duration{"a lease written": 23 * time.Hour, "a lease refused for its expiry": 25 * time.Hour} {
+		t.Run(name, func(t *testing.T) {
+			s := leasePlatform(t, http.StatusOK, leaseAnswer(pushToken, leaseClock(ahead)), pushTokenSecret("", ""))
 
 			run := runLease(t, s)
 
@@ -1679,11 +1715,7 @@ type runnerLeaseStandIn struct {
 func runnerLeasePlatform(t *testing.T, status int, answer map[string]any) *runnerLeaseStandIn {
 	t.Helper()
 	s := &runnerLeaseStandIn{patchStatus: http.StatusOK, sweepStatus: http.StatusOK}
-	decode := func(r *http.Request) map[string]any {
-		var body map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
-		return body
-	}
+	decode := bodyDecoder(t)
 	s.srv, s.seen = platformServing(t, http.StatusOK, enrolmentAnswer, map[string]http.HandlerFunc{
 		"POST /v1/cluster-leases": func(w http.ResponseWriter, r *http.Request) {
 			s.asks = append(s.asks, decode(r))
@@ -1785,24 +1817,8 @@ func TestClusterTokens_RunnerLeaseFailsNamingTheSweepsSecretWhenItRefusesThePatc
 }
 
 func TestClusterTokens_RunnerLeaseRefusesAnAnswerWithoutATokenOrWithAnExpiryNotWithinSixtyFiveMinutesBeforeWriting(t *testing.T) {
-	noToken := leaseAnswer("", leaseClock(time.Hour))
-	delete(noToken["credential"].(map[string]any), "token")
-	noExpiry := leaseAnswer("runner-token-value", "")
-	delete(noExpiry, "expiresAt")
-	for _, tc := range []struct {
-		name   string
-		answer map[string]any
-		named  string
-	}{
-		{"no token", noToken, "token"},
-		{"an empty token", leaseAnswer("", leaseClock(time.Hour)), "token"},
-		{"an expiry 66 minutes ahead", leaseAnswer("runner-token-value", leaseClock(66*time.Minute)), "expiresAt"},
-		{"an expiry a day ahead", leaseAnswer("runner-token-value", leaseClock(24*time.Hour)), "expiresAt"},
-		{"an expiry exactly now", leaseAnswer("runner-token-value", leaseClock(0)), "expiresAt"},
-		{"an expiry already past", leaseAnswer("runner-token-value", leaseClock(-time.Minute)), "expiresAt"},
-		{"an expiry that is no time", leaseAnswer("runner-token-value", "tomorrow"), "expiresAt"},
-		{"no expiry", noExpiry, "expiresAt"},
-	} {
+	for _, tc := range unusableAnswers(time.Hour, map[string]time.Duration{"an expiry 66 minutes ahead": 66 * time.Minute, "an expiry a day ahead": 24 * time.Hour,
+		"an expiry exactly now": 0}) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := runnerLeasePlatform(t, http.StatusOK, tc.answer)
 

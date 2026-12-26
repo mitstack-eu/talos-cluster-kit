@@ -175,7 +175,7 @@ func (c convergence) deleteImageServerStep() (controlplane.Step, bool) {
 	}}, true
 }
 
-// uncoupleStep takes the worker's address out of the ingress load balancer, then the vSwitch's subnet off the network.
+// uncoupleStep takes the worker's address out of each ingress load balancer, then the vSwitch's subnet off the network.
 func (c convergence) uncoupleStep(network controlplane.Network) (controlplane.Step, bool) {
 	address := workerAddress.Addr().String()
 	for _, lb := range c.state.LoadBalancers[controlplane.RoleIngress] {

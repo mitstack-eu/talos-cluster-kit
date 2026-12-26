@@ -120,7 +120,12 @@ spec:
       - labelSelector:
           matchLabels:
             k8s-app: kube-dns
+        matchLabelKeys:
+        - pod-template-hash
         maxSkew: 1
+{{- if gt .Replicas 2 }}
+        minDomains: {{ .Replicas }}
+{{- end }}
         topologyKey: topology.kubernetes.io/zone
         whenUnsatisfiable: DoNotSchedule
       volumes:

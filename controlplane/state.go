@@ -6,10 +6,13 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // State is every Hetzner resource that carries a subscription's labels, sorted by role.
 type State struct {
+	// ListedAt is when the listing began, so a server that runs unlisted came up after it.
+	ListedAt      time.Time
 	Networks      []Network
 	Firewalls     []Firewall
 	Servers       map[Role][]Server
@@ -50,10 +53,10 @@ func (p Plane) listNetworks(ctx context.Context) ([]Network, error) {
 	return p.API.ListNetworks(ctx, p.Selector())
 }
 
-// listServers lists the subscription's servers, picked under the autoscaler from one listing of the whole project that
-// it keeps in st for the project guard.
+// listServers lists the subscription's servers, picked on a cluster that holds its project's token from one listing of
+// the whole project, which it keeps in st.
 func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
-	if p.Autoscaler == nil {
+	if !p.holdsProjectToken() {
 		servers, err := p.API.ListServers(ctx, p.Selector())
 		if err != nil {
 			return nil, fmt.Errorf("listing the subscription's servers: %w", err)
@@ -70,7 +73,7 @@ func (p Plane) listServers(ctx context.Context, st *State) ([]Server, error) {
 
 func (p Plane) list(ctx context.Context) (State, error) {
 	sel := p.Selector()
-	st := State{Servers: map[Role][]Server{}, LoadBalancers: map[Role][]LoadBalancer{}}
+	st := State{ListedAt: p.now(), Servers: map[Role][]Server{}, LoadBalancers: map[Role][]LoadBalancer{}}
 	servers, err := p.listServers(ctx, &st)
 	if err != nil {
 		return st, err
@@ -261,8 +264,9 @@ func (st State) Duplicates() []string {
 		}
 		add(loc+" node server", IDs(ServersIn(st.Servers[RoleNode], loc), ServerID))
 	}
-	for _, r := range []Role{RoleAPI, RoleIngress} {
-		add(string(r)+" load balancer", IDs(st.LoadBalancers[r], LoadBalancerID))
+	add(string(RoleAPI)+" load balancer", IDs(st.LoadBalancers[RoleAPI], LoadBalancerID))
+	for _, loc := range Locations {
+		add(loc+" "+string(RoleIngress)+" load balancer", IDs(LoadBalancersIn(st.LoadBalancers[RoleIngress], loc), LoadBalancerID))
 	}
 	return out
 }

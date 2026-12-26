@@ -1004,7 +1004,9 @@ func TestFetch(t *testing.T) {
 	}
 }
 
-var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries"}
+const privilegedPodPolicy = "mitstack-disallow-privileged-pods"
+
+var podRefusingPolicies = []string{"mitstack-disallow-host-path", "mitstack-require-resource-limits", "mitstack-restrict-image-registries", privilegedPodPolicy}
 
 // renderedPod is a pod spec the kit renders in a document, or in a pod template a ConfigMap of the kit holds, with the
 // manifest and the object that hold it and the namespace it starts in.
@@ -1084,21 +1086,53 @@ func refusals(t *testing.T, pod renderedPod) []string {
 	return refused
 }
 
-func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsOrRegistryPolicies(t *testing.T) {
-	skipped := policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0]))
+func TestManifests_NoPodOutsideTheSkippedNamespacesIsRefusedByTheHostPathLimitsRegistryOrPrivilegedPodPolicies(t *testing.T) {
+	skipped := map[string][]string{}
+	for _, policy := range podRefusingPolicies {
+		skipped[policy] = policySkips(t, runnerPodPolicy(t, policy))
+	}
 	var refused []string
 
 	for _, pod := range renderedPods(t) {
-		if slices.Contains(skipped, pod.namespace) {
-			continue
-		}
 		for _, policy := range refusals(t, pod) {
-			refused = append(refused, fmt.Sprintf("%s in %q is refused by %s", pod.where, pod.namespace, policy))
+			if !slices.Contains(skipped[policy], pod.namespace) {
+				refused = append(refused, fmt.Sprintf("%s in %q is refused by %s", pod.where, pod.namespace, policy))
+			}
 		}
 	}
 
 	slices.Sort(refused)
 	assert.Empty(t, refused, "a pod the kit renders would stop at its next restart")
+}
+
+// The pod policies skip these jobs' namespace, so no refusal would show a right one of them gained.
+func TestManifests_TheSnapshotJobsMeetTheRestrictedLevelThoughThePodPoliciesSkipTheirNamespace(t *testing.T) {
+	jobs := map[string]renderedPod{}
+	for _, pod := range renderedPods(t) {
+		if pod.kind == "CronJob" && (pod.workload == components.EtcdSnapshotJob || pod.workload == components.OpenBaoSnapshotJob) {
+			jobs[pod.workload] = pod
+		}
+	}
+	require.ElementsMatch(t, []string{components.EtcdSnapshotJob, components.OpenBaoSnapshotJob}, slices.Collect(maps.Keys(jobs)), "the snapshot jobs the kit renders")
+
+	for name, job := range jobs {
+		t.Run(name, func(t *testing.T) {
+			require.Contains(t, policySkips(t, podPolicy(t, privilegedPodPolicy)), job.namespace)
+
+			for _, shared := range []string{"hostNetwork", "hostPID", "hostIPC"} {
+				assert.NotContains(t, job.spec, shared, "what it shares with its server")
+			}
+			ofPod := testutil.Field(t, job.spec, "securityContext").(map[string]any)
+			assert.Equal(t, []any{true, 65532, map[string]any{"type": "RuntimeDefault"}}, []any{ofPod["runAsNonRoot"], ofPod["runAsUser"], ofPod["seccompProfile"]})
+			assert.NotContains(t, fmt.Sprint(job.spec["volumes"]), "hostPath", "a volume the restricted level refuses")
+			lease := testutil.Field(t, job.spec, "initContainers").([]any)
+			require.NotEmpty(t, lease, "the step that leases the bucket's key")
+			for _, container := range slices.Concat(lease, testutil.Field(t, job.spec, "containers").([]any)) {
+				assert.Equal(t, map[string]any{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": map[string]any{"drop": []any{"ALL"}}},
+					testutil.Field(t, container, "securityContext"), "the rights of its container %v", testutil.Field(t, container, "name"))
+			}
+		})
+	}
 }
 
 const digestPolicy = "mitstack-require-image-digest"
@@ -1124,18 +1158,30 @@ func TestManifests_NoPodOutsideTheNamespacesTheLabelPolicySkipsNamesAnImageWitho
 
 func TestManifests_EveryNamespaceTheNewPolicySkipsBeyondTheLabelPolicysHoldsAPodTheyWouldRefuse(t *testing.T) {
 	label := policySkips(t, podPolicy(t, "mitstack-require-app-label"))
-	refusedIn := map[string][]string{}
+	refusedIn, withRights := map[string][]string{}, map[string][]string{}
 	for _, pod := range renderedPods(t) {
-		if refused := refusals(t, pod); len(refused) > 0 {
+		refused := refusals(t, pod)
+		if len(refused) > 0 {
 			refusedIn[pod.namespace] = append(refusedIn[pod.namespace], pod.where)
+		}
+		if slices.Contains(refused, privilegedPodPolicy) {
+			withRights[pod.namespace] = append(withRights[pod.namespace], pod.where)
 		}
 	}
 
-	for _, namespace := range policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0])) {
-		if slices.Contains(label, namespace) {
-			continue
+	for _, tc := range []struct {
+		policy    string
+		refusedIn map[string][]string
+	}{
+		{podRefusingPolicies[0], refusedIn},
+		{privilegedPodPolicy, withRights},
+	} {
+		for _, namespace := range policySkips(t, runnerPodPolicy(t, tc.policy)) {
+			if slices.Contains(label, namespace) {
+				continue
+			}
+			assert.NotEmpty(t, tc.refusedIn[namespace], "%s skips %s, but no pod the kit renders there would be refused", tc.policy, namespace)
 		}
-		assert.NotEmpty(t, refusedIn[namespace], "the policies skip %s, but no pod the kit renders there would be refused", namespace)
 	}
 }
 
@@ -1171,24 +1217,25 @@ func quoted(t *testing.T, policy map[string]any, variable string) []string {
 	return nil
 }
 
-func TestManifests_ThePodPoliciesSkipTheSameNamespacesAndNoneThatHoldsAnApp(t *testing.T) {
+func TestManifests_ThePodPoliciesSkipTheSameNamespacesButThePrivilegedPodRuleOnlyTheSystemsAndTheRunnersAndNoneSkipsAnApp(t *testing.T) {
 	for _, tc := range []struct {
-		name   string
-		policy func(*testing.T, string) map[string]any
+		name    string
+		policy  func(*testing.T, string) map[string]any
+		runners []string
 	}{
-		{"a cluster that runs no runners", podPolicy},
-		{"a cluster that runs runners", runnerPodPolicy},
+		{"a cluster that runs no runners", podPolicy, nil},
+		{"a cluster that runs runners", runnerPodPolicy, []string{components.RunnersNamespace}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			label := policySkips(t, tc.policy(t, "mitstack-require-app-label"))
-			var first []string
+			first := policySkips(t, tc.policy(t, podRefusingPolicies[0]))
 			for _, name := range podRefusingPolicies {
-				skipped := policySkips(t, tc.policy(t, name))
-				if first == nil {
-					first = skipped
+				skipped, want := policySkips(t, tc.policy(t, name)), first
+				if name == privilegedPodPolicy {
+					want = slices.Concat(label, tc.runners)
 				}
 
-				assert.Equal(t, first, skipped, "%s skips other namespaces than %s", name, podRefusingPolicies[0])
+				assert.Equal(t, want, skipped, "the namespaces %s skips", name)
 				assert.Subset(t, skipped, label, "%s must leave alone every namespace the label policy does", name)
 				for _, namespace := range skipped {
 					assert.False(t, strings.HasPrefix(namespace, "app-"), "%s skips %s, which holds an app", name, namespace)
@@ -1220,18 +1267,24 @@ func readmeTable(t *testing.T, header string) [][]string {
 
 func TestManifests_TheReadmeNamesEachSkippedNamespaceWithWhatRunsThereAndWhy(t *testing.T) {
 	rows := map[string][]string{}
-	for _, cells := range readmeTable(t, "| Namespace | What runs there | Why the pod policies skip it |") {
+	for _, cells := range readmeTable(t, "| Namespace | What runs there | Why the pod policies skip it | Whether the privileged pod rule skips it |") {
 		rows[strings.Trim(cells[0], "`")] = cells[1:]
 	}
 
 	skipped := policySkips(t, runnerPodPolicy(t, podRefusingPolicies[0]))
+	skippedByThePrivilegedPodRule := policySkips(t, runnerPodPolicy(t, privilegedPodPolicy))
 
 	var documented []string
 	for namespace, cells := range rows {
 		documented = append(documented, namespace)
-		require.Len(t, cells, 2, "the row for %s", namespace)
+		require.Len(t, cells, 3, "the row for %s", namespace)
 		assert.NotEmpty(t, strings.TrimSpace(cells[0]), "%s: what runs there", namespace)
 		assert.NotEmpty(t, strings.TrimSpace(cells[1]), "%s: why the policies skip it", namespace)
+		want := "No"
+		if slices.Contains(skippedByThePrivilegedPodRule, namespace) {
+			want = "Yes"
+		}
+		assert.Equal(t, want, strings.TrimSpace(cells[2]), "%s: whether the privileged pod rule skips it", namespace)
 	}
 	assert.ElementsMatch(t, skipped, documented, "the README's table of skipped namespaces differs from the policies' list")
 }
@@ -1369,7 +1422,7 @@ func TestManifests_APodPolicyThatReadsEphemeralContainersJudgesTheUpdateKubectlD
 		})
 	}
 
-	assert.ElementsMatch(t, []string{digestPolicy, "mitstack-restrict-image-registries"}, judged, "the pod policies that read ephemeral containers")
+	assert.ElementsMatch(t, []string{digestPolicy, "mitstack-restrict-image-registries", "mitstack-disallow-privileged-pods"}, judged, "the pod policies that read ephemeral containers")
 }
 
 // pinnedBusybox is the one busybox reference the local path provisioner and the mesh probe both pin.
@@ -1408,7 +1461,7 @@ func TestManifests_RestrictImageRegistriesNamesExactlyTheImagesTheKitPinsForPods
 	require.NotNil(t, sidecar, "the Barman Cloud plugin sets no sidecar image")
 	telemetry, err := components.Default().TelemetryCollector(testutil.TelemetryExport(), "sub_0123456789ab")
 	require.NoError(t, err)
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "Deployment", "mitstack-telemetry-cluster")
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "DaemonSet", "mitstack-telemetry-cluster")
 	collector := testutil.Field(t, copyOfCluster, "spec", "template", "spec", "containers", "0", "image").(string)
 	want = append(want, solver[1], sidecar[1], pinnedBusybox(t), collector)
 
@@ -1466,6 +1519,15 @@ func TestManifests_PodPoliciesJudgeWhatAPodMountsSetsAndPulls(t *testing.T) {
 		p["spec"].(map[string]any)[field] = value
 		return p
 	}
+	secured := func(context map[string]any) map[string]any {
+		c := container(mitstack, limits)
+		c["securityContext"] = context
+		return c
+	}
+	adds := func(capabilities ...any) map[string]any {
+		return secured(map[string]any{"capabilities": map[string]any{"drop": []any{"ALL"}, "add": capabilities}})
+	}
+	const privilegedPods = "mitstack-disallow-privileged-pods"
 	namespace := map[string]any{"metadata": map[string]any{"name": "app-shop"}}
 
 	for _, tc := range []struct {
@@ -1511,6 +1573,18 @@ func TestManifests_PodPoliciesJudgeWhatAPodMountsSetsAndPulls(t *testing.T) {
 		{"an image whose tag only reads like a digest is refused", digestPolicy, pod(container("ghcr.io/mitstack-eu/app:sha256-0000000000000000000000000000000000000000000000000000000000000000", limits)), false},
 		{"an init container named by its tag is refused by the digest rule", digestPolicy, with(pod(container(mitstack, limits)), "initContainers", []any{container(busyboxTag, limits)}), false},
 		{"an ephemeral container named by its tag is refused by the digest rule", digestPolicy, with(pod(container(mitstack, limits)), "ephemeralContainers", []any{container(busyboxTag, limits)}), false},
+		{"a pod that states no security context is admitted by the privileged pod rule", privilegedPods, pod(container(mitstack, limits)), true},
+		{"a pod that states false for each host namespace and for privileged is admitted", privilegedPods, with(with(with(pod(secured(map[string]any{"privileged": false})), "hostPID", false), "hostIPC", false), "hostNetwork", false), true},
+		{"a container that adds NET_BIND_SERVICE, the one the restricted level admits, is admitted", privilegedPods, pod(adds("NET_BIND_SERVICE")), true},
+		{"a privileged container is refused", privilegedPods, pod(secured(map[string]any{"privileged": true})), false},
+		{"a privileged init container is refused", privilegedPods, with(pod(container(mitstack, limits)), "initContainers", []any{secured(map[string]any{"privileged": true})}), false},
+		{"a privileged ephemeral container is refused", privilegedPods, with(pod(container(mitstack, limits)), "ephemeralContainers", []any{secured(map[string]any{"privileged": true})}), false},
+		{"a pod on its server's process IDs is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostPID", true), false},
+		{"a pod on its server's shared memory is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostIPC", true), false},
+		{"a pod on its server's network is refused", privilegedPods, with(pod(container(mitstack, limits)), "hostNetwork", true), false},
+		{"a container that adds SYS_ADMIN beside NET_BIND_SERVICE is refused", privilegedPods, pod(adds("NET_BIND_SERVICE", "SYS_ADMIN")), false},
+		{"a second container that adds every capability is refused", privilegedPods, pod(container(mitstack, limits), adds("ALL")), false},
+		{"an init container that adds SYS_PTRACE is refused", privilegedPods, with(pod(container(mitstack, limits)), "initContainers", []any{adds("SYS_PTRACE")}), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, testutil.Admits(t, podPolicy(t, tc.policy), tc.pod, namespace))
@@ -1597,7 +1671,7 @@ func TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse(t 
 
 // Kubernetes refuses a pod its namespace's Pod Security level does not admit, and Kyverno one outside the mesh or without the app label.
 func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testing.T) {
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "Deployment", clusterCopy)
+	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "DaemonSet", clusterCopy)
 	pod := testutil.Field(t, copyOfCluster, "spec", "template", "spec").(map[string]any)
 	security := testutil.Field(t, pod, "containers", "0", "securityContext").(map[string]any)
 	namespace := testutil.Field(t, copyOfCluster, "metadata", "namespace")
@@ -1611,18 +1685,33 @@ func TestManifests_TheClusterCopysPodMeetsEveryRuleItsNamespaceIsHeldTo(t *testi
 	assert.NotContains(t, fmt.Sprint(pod["volumes"]), "hostPath", "a volume the restricted level refuses")
 }
 
-// Kubernetes calls a Deployment without progress for progressDeadlineSeconds failed, which Argo CD reads as Degraded.
-func TestManifests_TheClusterCopyMayWaitForItsTokenPastTheLeaseJobsNextRunBeforeItsDeploymentReadsAsFailed(t *testing.T) {
-	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes), "Deployment", clusterCopy)
-	lease := testutil.Named(t, testutil.Documents(t, renderedManifests(t)[tokenAndLeaseCredentials]), "CronJob", "mitstack-telemetry-lease")
-	var minutes int
-	_, err := fmt.Sscanf(testutil.Field(t, lease, "spec", "schedule").(string), "*/%d * * * *", &minutes)
-	require.NoError(t, err, "the lease job runs every so many minutes")
+func TestTelemetryCollector_TheClusterCopyGetsFreeRoomBeforeAnAppAndPushesNoPodOffAFullNode(t *testing.T) {
+	docs := testutil.Documents(t, telemetryOf(t, components.Default(), testutil.TelemetryExport()).Bytes)
+	named := testutil.Field(t, testutil.Named(t, docs, "DaemonSet", clusterCopy), "spec", "template", "spec", "priorityClassName").(string)
 
-	deadline := copyOfCluster["spec"].(map[string]any)["progressDeadlineSeconds"]
+	class := testutil.Named(t, docs, "PriorityClass", named)
 
-	require.NotNil(t, deadline, "Kubernetes' default is 600 seconds")
-	assert.GreaterOrEqual(t, deadline, (minutes+5)*60, "the longest wait for the next run, and five minutes for the run and the pod's start")
+	assert.Equal(t, "Never", class["preemptionPolicy"], "whether the scheduler deletes another pod to make room")
+	assert.Equal(t, 1000000000, class["value"], "the highest priority Kubernetes leaves to others than itself")
+	assert.NotEqual(t, true, class["globalDefault"], "it would give every app's pod this priority")
+	assert.Equal(t, "system-node-critical", testutil.Field(t, testutil.Named(t, docs, "DaemonSet", "mitstack-telemetry-node"), "spec", "template", "spec", "priorityClassName"),
+		"the node copy runs on a full node too, since it alone reads that node's logs")
+}
+
+// Kubernetes' own two priorities let the scheduler delete an app's pod to make room for a part of the cluster.
+func TestManifests_OnlyThePartsNoWorkerServesWithoutMayPushAnAppsPodOffAWorker(t *testing.T) {
+	pushes := map[string]bool{}
+	for _, pod := range renderedPods(t) {
+		class, _ := pod.spec["priorityClassName"].(string)
+		selector, _ := pod.spec["nodeSelector"].(map[string]any)
+		if _, onControlPlane := selector[components.ControlPlaneLabel]; !onControlPlane && strings.HasPrefix(class, "system-") {
+			pushes[pod.workload] = true
+		}
+	}
+
+	assert.ElementsMatch(t, []string{"cilium", "cilium-envoy", "cilium-operator", "istio-cni-node", "ztunnel", "coredns", "mitstack-telemetry-node",
+		"default/local-path-provisioner helperPod.yaml", "hosting/local-path-provisioner helperPod.yaml"}, slices.Collect(maps.Keys(pushes)),
+		"the network, the names, the node's logs and the pod that makes a volume's directory")
 }
 
 func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone(t *testing.T) {
@@ -1667,7 +1756,7 @@ func TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAnd
 			export := testutil.TelemetryExport()
 			export.MetricsEndpoint, export.LogsEndpoint = tc.metrics+"/v1/metrics", tc.logs+"/v1/logs"
 			docs := testutil.Documents(t, telemetryOf(t, tc.set, export).Bytes)
-			copyOfCluster := testutil.Named(t, docs, "Deployment", clusterCopy)
+			copyOfCluster := testutil.Named(t, docs, "DaemonSet", clusterCopy)
 			pods["the cluster copy"] = testutil.Endpoint(testutil.Field(t, copyOfCluster, "metadata", "namespace").(string), nil,
 				testutil.Labels(t, copyOfCluster, "spec", "template", "metadata", "labels"))
 			flows := testutil.Named(t, docs, "CiliumClusterwideNetworkPolicy", "mitstack-telemetry-flows")
@@ -1708,14 +1797,19 @@ kind: Deployment
 metadata: {name: mitstack-telemetry-cluster, namespace: kube-system}
 `
 
-func TestRelease_AnUpgradeFromV0257LeavesNoClusterCopyOfTheCollectorInKubeSystemNorTheRightsOnlyItUsed(t *testing.T) {
+// collectorOfV0269 is the workload of v0.269.0's cluster copy, by name alone.
+const collectorOfV0269 = `
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: mitstack-telemetry-cluster, namespace: mitstack-telemetry}
+`
+
+func TestRelease_AnUpgradeFromAnEarlierCollectorLeavesNoneOfItsClusterCopiesNorTheRightsOnlyTheyUsed(t *testing.T) {
 	collector := telemetryOf(t, components.Default(), testutil.TelemetryExport())
-	old := collector
-	old.Bytes = []byte(collectorOfV0257)
 	c := testutil.BuildCluster(t)
 	copies := func() (found []string) {
 		for _, namespace := range []string{"kube-system", "mitstack-telemetry"} {
-			for _, ref := range []testutil.ObjectRef{{Group: "apps", Kind: "Deployment"}, {Kind: "ConfigMap"}} {
+			for _, ref := range []testutil.ObjectRef{{Group: "apps", Kind: "Deployment"}, {Group: "apps", Kind: "DaemonSet"}, {Kind: "ConfigMap"}} {
 				ref.Namespace, ref.Name = namespace, clusterCopy
 				if c.Object(ref) != nil {
 					found = append(found, namespace+" "+ref.Kind)
@@ -1733,11 +1827,21 @@ func TestRelease_AnUpgradeFromV0257LeavesNoClusterCopyOfTheCollectorInKubeSystem
 		c.Sync()
 	}
 
-	release(old)
-	require.Equal(t, []string{"kube-system Deployment", "kube-system ConfigMap"}, copies(), "what ran before the upgrade")
-	release(collector)
+	for _, earlier := range []struct {
+		manifest string
+		ran      []string
+	}{
+		{collectorOfV0257, []string{"kube-system Deployment", "kube-system ConfigMap"}},
+		{collectorOfV0269, []string{"mitstack-telemetry Deployment"}},
+	} {
+		old := collector
+		old.Bytes = []byte(earlier.manifest)
+		release(old)
+		require.Equal(t, earlier.ran, copies(), "what ran before the upgrade")
+		release(collector)
 
-	assert.Equal(t, []string{"mitstack-telemetry Deployment", "mitstack-telemetry ConfigMap"}, copies(), "a second copy would send each series twice")
+		assert.Equal(t, []string{"mitstack-telemetry DaemonSet", "mitstack-telemetry ConfigMap"}, copies(), "an earlier copy would send each series once more")
+	}
 	role := c.Object(testutil.ObjectRef{Group: "rbac.authorization.k8s.io", Kind: "ClusterRole", Name: "mitstack-telemetry"})
 	assert.False(t, strings.Contains(fmt.Sprint(role["rules"]), "replicationcontrollers"), "a right only the cluster copy used stays with the node copy")
 }

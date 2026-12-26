@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
@@ -65,7 +64,7 @@ func (c convergence) rollNodes(ctx context.Context, due carriage, network contro
 		}
 	}
 	gh := c.req.gh
-	if _, err := gh.Client.CommitChanges(ctx, gh.Repo.FullName(), r.head, message+"\n\n"+observe.GitHubSubscriptionTrailer(gh.SubscriptionID()), r.changes); err != nil {
+	if err := gh.commit(ctx, r.head, message, r.changes); err != nil {
 		return false, fmt.Errorf("committing the machine configuration rollout to %s: %w", gh.Repo.FullName(), err)
 	}
 	return false, nil
@@ -202,8 +201,8 @@ func readRollout(ctx context.Context, p controlplane.Plane, st controlplane.Stat
 		return nodeRollout{}, err
 	}
 	job, err := noderollout.Job(noderollout.Rollout{ToolsImage: carried.ToolsImage, Zone: zone, Nodes: len(zones.behind[zone]), Report: *read,
-		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(),
-		IsolatesJobs: p.WorkerBuild().Profile.IsolatesJobs, WorkerConfig: workerConfig})
+		StepStart: since, Guard: p.Guard, WithoutOpenBao: !carried.RunsOpenBao(), Components: carried.Components,
+		IsolatesJobs: p.WorkerBuild().Profile.IsolatesJobs, WorkerConfig: workerConfig, APINodes: p.NodeAddrs()})
 	if errors.Is(err, noderollout.ErrGateCannotPass) {
 		r.problem += ", and " + err.Error()
 		return r, nil

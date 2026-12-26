@@ -31,10 +31,7 @@ func patchesJobs(t *testing.T, doc map[string]any) bool {
 }
 
 func TestBuilder_CarriesNoRoleGrantingAPatchOnJobsInlineUnderEachOptionOfThePlane(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		opts []func(*harness)
-	}{
+	for _, tc := range []optionCase{
 		{"a cluster", nil},
 		{"a cluster that ships its telemetry", []func(*harness){telemetry}},
 		{"a cluster whose apps run on workers and that ships its telemetry", []func(*harness){appsOnWorkers, telemetry}},
@@ -69,11 +66,9 @@ func TestRelease_EachManifestGrantingAPatchOnJobsAppliesThePolicyLimitingItsAcco
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t, append([]func(*harness){sequential}, tc.opts...)...)
 			require.NoError(t, h.converge())
-			plane := h.gatewayPlane(t)
 
-			release, err := plane.Release(h.read())
+			release := h.release()
 
-			require.NoError(t, err)
 			var found []string
 			for _, m := range release.Components {
 				docs := testutil.Documents(t, m.Bytes)

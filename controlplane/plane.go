@@ -1,6 +1,6 @@
 // Package controlplane builds and deletes a Talos cluster's control plane on Hetzner Cloud: one or three nodes booted
-// from the cluster's own snapshot, a gateway in each node's location, two load balancers, a firewall and a network, all
-// found by their labels.
+// from the cluster's own snapshot, a gateway and an ingress load balancer in each node's location, an API load balancer,
+// a firewall and a network, all found by their labels.
 package controlplane
 
 import (
@@ -54,22 +54,28 @@ type Plane struct {
 	ReadReport func(ctx context.Context, since time.Time) (*report.Read, error)
 	// ReadEnrolment reads whether the cluster ever spent its enrolment token with the platform; a nil one reads none.
 	ReadEnrolment func(ctx context.Context) (bool, error)
+	// AwaitReport asks the cluster for a node report made after since, without waiting for the next scheduled one: at
+	// once, or once the gateway at the address gateway serves when it names one; a nil one leaves each step to the schedule.
+	AwaitReport func(since time.Time, gateway string)
 	// Guard is block-kit's redundancy guard, which judges each replacement or drain of a running cluster's gateway, node
 	// or Cloud worker, never a reinstall's deletes, whose cluster sends no node report to judge by; nil removes none.
 	Guard redundant.Guard
 	// Notify receives each event a step records: a certificate issued, a route moved, a gateway deleted or powered on.
 	Notify func(ctx context.Context, detail string)
-	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancer's
-	// traffic with them, so it targets each of WorkerAddresses and no control-plane node.
+	// AppsOnWorkers keeps every pod without a toleration off the control-plane nodes, and the ingress load balancers'
+	// traffic with them, so each targets every one of WorkerAddresses and no control-plane node.
 	AppsOnWorkers bool
 	// WorkerAddresses are the private addresses of the workers outside Hetzner Cloud, each inside a vSwitch subnet of
 	// the network.
 	WorkerAddresses []string
+	// WorkerLocations is the location each running worker of WorkerAddresses carries as its node's zone, by address; a
+	// worker it leaves out counts toward no zone the release spreads over.
+	WorkerLocations map[string]string
 	// AwaitsWorker tells the plane that a worker outside Hetzner Cloud waits on its install, so the cluster seals the
 	// Hetzner token its image server is ordered with, and on a plane whose apps run on workers Argo CD and istiod stay
 	// able to run on the control-plane nodes.
 	AwaitsWorker bool
-	// IngressTargetsCloudPool makes the ingress load balancer of a plane whose apps run on workers target the Cloud
+	// IngressTargetsCloudPool makes each ingress load balancer of a plane whose apps run on workers target the Cloud
 	// pool's workers by label, so the plane needs no worker outside Hetzner Cloud.
 	IngressTargetsCloudPool bool
 	// Hosting makes the cluster host the platform; nil builds one that hosts none.
@@ -96,10 +102,20 @@ type Plane struct {
 	// Autoscaler gives the cluster the cluster autoscaler, which orders and deletes every Cloud worker of this pool by
 	// itself; nil leaves it off.
 	Autoscaler *components.AutoscalerPool
+	// RouteKeeper runs the keeper that moves the network's default route off a gateway that stopped answering, and seals
+	// the token of the cluster's whole Hetzner project into the cluster for it. A plane with an Autoscaler runs it
+	// anyway, and one in a single location never does.
+	RouteKeeper bool
 	// WorkerImageApplied tells the plane that the cluster's autoscaler and retirer run on the worker image the pool
 	// boots, so an earlier worker image no server boots can be deleted; false keeps each earlier one, which the
 	// autoscaler may still order.
 	WorkerImageApplied bool
+	// IngressTrust reads why Traefik is not yet proven to trust every ingress load balancer, empty once it is, so one
+	// beside the first of a running hosting cluster takes visitors only then; nil keeps such a one empty.
+	IngressTrust func(ctx context.Context) (gap string, err error)
+	// WorkerStep is the next step of the workers the block runs beside the plane, which NextStep takes before it adds or
+	// opens an ingress load balancer beside the first of a running cluster; nil has none.
+	WorkerStep func(ctx context.Context) (Step, bool, error)
 	// GatewayEgressPorts are the TCP ports each gateway forwards to every outside address beside 443, as
 	// gateway.Inputs.EgressPorts; a change of the ports beyond 443 replaces each gateway at the next upgrade.
 	GatewayEgressPorts []int
@@ -159,12 +175,12 @@ const (
 	routerAddress = "10.0.0.1"
 	// GatewayAddress is the first location's gateway, which the builder's mirror and the etcd bootstrap name.
 	GatewayAddress = "10.0.0.2"
-	defaultRoute   = "0.0.0.0/0"
+	DefaultRoute   = "0.0.0.0/0"
 
 	APIServerPort = 6443
 	httpPort      = 80
 	httpsPort     = 443
-	// The public load balancer forwards to the NodePorts the edge listens on, which ADR 0076 fixes.
+	// The public load balancers forward to the NodePorts the edge listens on, which ADR 0076 fixes.
 	httpNodePort  = 30080
 	httpsNodePort = 30081
 
@@ -175,11 +191,11 @@ const (
 // GatewayServerTypes are the gateway's types by preference, so one sold-out type does not stop a cluster.
 var GatewayServerTypes = []string{"cx23", "cpx22"}
 
-// Locations are where a plane's nodes run, a node and a gateway in each of the first Size; the first also holds the
-// builder and both load balancers.
+// Locations are where a plane's nodes run, a node, a gateway and an ingress load balancer in each of the first Size; the
+// first also holds the builder and the API load balancer.
 var Locations = []string{"fsn1", "nbg1", "hel1"}
 
-// GatewayLocation is where the first gateway, the builder and both load balancers run.
+// GatewayLocation is where the first gateway and ingress load balancer, the builder and the API load balancer run.
 var GatewayLocation = Locations[0]
 
 // GatewayAddresses fix each location's gateway, since a replacement takes the address every node names, with the others
@@ -190,16 +206,18 @@ var GatewayAddresses = map[string]string{"fsn1": GatewayAddress, "nbg1": "10.0.0
 // gateway's own address is not, so it serves there before it takes the gateway address as an alias.
 var GatewayStandbys = [2]string{"10.0.0.240", "10.0.0.241"}
 
+// NodeAddresses fix each location's node, since every worker names them beside the API load balancer and tries them in
+// an order set by their text, which the load balancer's must come first in.
+var NodeAddresses = map[string]string{"nbg1": "10.0.0.97", "hel1": "10.0.0.98", "fsn1": "10.0.0.99"}
+
 func (p Plane) notify(ctx context.Context, format string, args ...any) {
 	if p.Notify != nil {
 		p.Notify(ctx, fmt.Sprintf(format, args...))
 	}
 }
 
-// The load balancers join the network at fixed addresses before the gateway, so neither takes the gateway's.
+// Each load balancer joins the network at a fixed address, so none takes a gateway's.
 const apiAddress = "10.0.0.3"
-
-var ingressAddress = components.IngressLoadBalancerAddress
 
 // The builders and the serving server join at fixed addresses high in the subnet, so the serving server knows the
 // one client it serves, and none takes another's address or a node's, whatever order they attach in.

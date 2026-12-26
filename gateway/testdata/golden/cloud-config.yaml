@@ -1,11 +1,7 @@
 #cloud-config
 # A cluster's gateway, an Ubuntu 24.04 Cloud server with the only public
 # address of the cluster. It forwards the nodes' DNS, NTP and HTTPS, and HTTP
-# to the ingress load balancer alone, and drops every other flow. It records
-# each DNS and NTP packet and each new flow, serves the image mirror and the
-# served manifests over TLS on the private network, and holds the etcd
-# bootstrap script. nftables.conf is its whole firewall:
-# Docker writes no rule and runs every container on the host network.
+# to the ingress load balancers alone, and drops every other flow.
 package_update: true
 packages: [docker.io, nftables, tcpdump, conntrack, curl]
 write_files:
@@ -25,6 +21,7 @@ write_files:
           iif lo accept
           ct state established,related accept
           ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 443 accept
+          ip saddr 10.0.0.0/16 ip daddr 10.0.0.2 tcp dport 8443 accept
           ip saddr 10.0.0.0/16 icmp type echo-request accept
         }
         chain forward {
@@ -34,7 +31,7 @@ write_files:
           ip saddr 10.0.0.0/16 ip daddr { 185.12.64.1, 185.12.64.2 } meta l4proto { tcp, udp } th dport 53 accept
           ip saddr 10.0.0.0/16 udp dport 123 accept
           ip saddr 10.0.0.0/16 tcp dport { 443 } accept
-          ip saddr 10.0.0.0/16 ip daddr 198.51.100.7 tcp dport 80 accept
+          ip saddr 10.0.0.0/16 ip daddr { 198.51.100.7, 203.0.113.8 } tcp dport 80 accept
         }
       }
       table ip mitstack-gateway-nat {
@@ -133,11 +130,12 @@ write_files:
       ghcr.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:v1.20.0-dbe58322286a@sha256:e2cfb2703a6fe980aebd14df6fb0dbf23e58871753e58a55205567d091a29d3b
       ghcr.io/mitstack-eu/talos-tools:v0.1.0@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
       ghcr.io/siderolabs/kubelet:v1.37.1@sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8
+      public.ecr.aws/docker/library/haproxy:3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
       public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
       quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f039e8896c8897518
-      quay.io/cilium/cilium-envoy:v1.38.9-1794525428-787f14010d2a4ee23e811891f59b40baf56d04cd@sha256:711f7c0b1653b84dec7dc9fc19333abc93a0283474e40e6cb542bfb0d7a2527b
-      quay.io/cilium/cilium:v1.19.11@sha256:645cc6f3bca651f48255c08aa235581ff39129c158c4d12af5f656e19995ca63
-      quay.io/cilium/operator-generic:v1.19.11@sha256:1844dfff32907db51b4dd929c2eea6612225f0fb5ce0394b511187f571c7e394
+      quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f22896ce20ebaae8@sha256:1e8c95f83ea8b4837790e8277d0cacf585e8dfca29bcb0807967bc1a2c6e8411
+      quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
+      quay.io/cilium/operator-generic:v1.19.12@sha256:2f8022870a042862f734ee604242fc57356fac84dfbe3a1f0753f30330460e7a
       registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
       registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3
       registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4
@@ -147,8 +145,8 @@ write_files:
       registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
   - path: /etc/mitstack-gateway/manifests.txt
     content: |
-      00-cilium.yaml 35d99c1021701716a767990c2a50052a51a60ea90253fb0e3aa61969e614edab /usr/local/lib/mitstack/components/cilium/cilium.yaml
-      01-cilium-policy-crd.yaml a9d376e8522087ecbf4610ef36941c851e6fc199671c069d32f3f5307d5874c4 /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
+      00-cilium.yaml be1af14e75ce9749dee560b9a95748152d5669a593cfb112823bfc0830617eeb /usr/local/lib/mitstack/components/cilium/cilium.yaml
+      01-cilium-policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3 /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
       09-argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 6ae6cb0d4474a694d72eec2c63a22043ce76b81bf05be6051210d9c9eab8feeb /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
       11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
@@ -156,7 +154,7 @@ write_files:
       02-istio-base.yaml aea73571316ec96a2d7f6be804fb16c1d58c8408a776fcc2c125e47790fc05a0 /usr/local/lib/mitstack/components/istio/istio-base.yaml
       03-istiod.yaml 5be37f4c1c6846db0057a73ec72c6942582355c726cc793f1a09c064b81fed70 /usr/local/lib/mitstack/components/istio/istiod.yaml
       04-istio-cni.yaml cd5aa1e13a5eec112730d8af7e4d5a7c218a9f48e564edd077d11108fc157e5a /usr/local/lib/mitstack/components/istio/istio-cni.yaml
-      05-ztunnel.yaml adf73138ddb1c71ef538b9f9b4a504f1683603fe7ad2b5aec515341e084f9554 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
+      05-ztunnel.yaml 01bb8f61653429d3a603b641897f28e29bef23bd864194257f71117b4aab0837 /usr/local/lib/mitstack/components/istio/ztunnel.yaml
       27-mitstack-mesh-probe.yaml 9197acf654b2d7360ff143ad38a70a63e66dc7e298195d26a7465007c376c3d7 /usr/local/lib/mitstack/components/mesh/probe.yaml
       16-mitstack-ambient-probes.yaml 66cad5a1d1d427ad2502179044dfe53275843e9a578063a288c01fd25a7d88e8 /usr/local/lib/mitstack/components/mesh/probes.yaml
       25-mitstack-mesh-argocd.yaml 7c6519d8c89a0eeb26d9384598b0f212752166feb37d88ec306b7f0fa26a0326 /usr/local/lib/mitstack/components/mesh/argocd.yaml
@@ -430,6 +428,18 @@ write_files:
       ExecStopPost=/bin/sh -c '[ "$$SERVICE_RESULT" = success ] || { { echo "mitstack gateway: the build failed at the TLS server start: https://10.0.0.2/v2/ did not answer within 120s ($$SERVICE_RESULT), so the gateway powers itself off."; tail -n 3 /run/mitstack-gateway-serve.err; } | fold -w 80 | head -n 20 | tee -a /etc/issue.d/mitstack-gateway.issue > /dev/tty1; }'
       [Install]
       WantedBy=multi-user.target
+  - path: /etc/systemd/system/mitstack-cloud-api.socket
+    content: |
+      [Socket]
+      ListenStream=10.0.0.2:8443
+      FreeBind=true
+      [Install]
+      WantedBy=sockets.target
+  - path: /etc/systemd/system/mitstack-cloud-api.service
+    content: |
+      [Service]
+      ExecStart=/usr/lib/systemd/systemd-socket-proxyd api.hetzner.cloud:443
+      DynamicUser=yes
   - path: /etc/systemd/system/mitstack-record-dns-ntp.service
     content: |
       [Unit]
@@ -453,7 +463,7 @@ runcmd:
   - [sysctl, --system]
   - [systemctl, enable, --now, nftables]
   - [systemctl, daemon-reload]
-  - [systemctl, enable, --now, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
+  - [systemctl, enable, --now, mitstack-cloud-api.socket, mitstack-record-dns-ntp, mitstack-record-flows, mitstack-registry, mitstack-caddy, mitstack-gateway-serve]
   - [systemctl, start, mitstack-gateway-prepare]
   - [systemctl, start, mitstack-caddy]
   - [systemctl, start, mitstack-gateway-serve]

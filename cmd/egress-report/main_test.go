@@ -40,6 +40,7 @@ func TestFollower_WaitsPastBlockKitsReachHoldAndRefusesAReachSetHoldingAPatternA
 		"EGRESS_DENY_FIXED": "10.244.0.0/16"}), answering(nil), io.Discard)
 	require.NoError(t, err)
 	assert.Equal(t, egressnames.ReachHoldLimit+20*time.Second, f.Client.Timeout, "the reach client waits twenty seconds past block-kit's hold")
+	assert.LessOrEqual(t, egressnames.ReachHoldLimit, 50*time.Second, "the longest hold report's tests give an instance that takes over")
 	job := func(hosts ...report.ReachHost) report.ReachJob {
 		return report.ReachJob{Version: "v1", Blocks: []report.ReachBlock{{Block: "example-block", Hosts: hosts}}}
 	}

@@ -29,7 +29,7 @@ type hetznerKind struct {
 }
 
 // teardown deletes what the run made beside the kit before the kit deletes its cluster, then sweeps what still carries
-// the label, and fails unless each provider reads zero.
+// the label, and fails unless each provider reads zero, or each but a GitHub it was asked to keep.
 func teardown(ctx context.Context, in inputs) error {
 	hc := hetzner(in)
 	kinds := hetznerKinds(hc)
@@ -45,20 +45,52 @@ func teardown(ctx context.Context, in inputs) error {
 		}
 	}
 	gh := newGitHub(in)
-	if err := sweepGitHub(ctx, in, gh); err != nil {
-		return err
+	if !in.keepGitHub {
+		if err := sweepGitHub(ctx, in, gh); err != nil {
+			return err
+		}
 	}
 	if err := deleteBucket(ctx, in); err != nil {
 		return err
 	}
-	left, err := readLabelled(ctx, in, kinds, gh)
+	left, atGitHub, err := readLabelled(ctx, in, kinds, gh)
 	if err != nil {
 		return err
+	}
+	if in.keepGitHub {
+		sayKept(in, atGitHub)
+	} else {
+		left += atGitHub.count()
 	}
 	if left > 0 {
 		return fmt.Errorf("%d resources still carry the label %s", left, in.label)
 	}
 	return removeState(ctx, in)
+}
+
+// gitHubLeft is what GitHub still holds of the run.
+type gitHubLeft struct {
+	repositories []string
+	versions     []packageVersion
+}
+
+func (l gitHubLeft) count() int { return len(l.repositories) + len(l.versions) }
+
+func sayKept(in inputs, left gitHubLeft) {
+	for _, name := range left.repositories {
+		say("left at GitHub: a person has to delete the repository %s/%s", in.githubOwner, name)
+		say("a new build with the label %s may not finish while that repository holds an earlier cluster's %s, so delete it first or "+
+			"take another -label", in.label, robotcluster.OpenBaoInitFile)
+	}
+	for _, v := range left.versions {
+		say("left at GitHub: a person has to delete the image version %s:%s", toolsRepository, strings.Join(v.Metadata.Container.Tags, ", "))
+	}
+}
+
+// leftRepositoryAlone is whether err is the kit's refusal once it has deleted everything of a cluster but its repository.
+func leftRepositoryAlone(err error) bool {
+	var refused *handler.Refused
+	return errors.As(err, &refused) && refused.Class == "repository-left-in-place"
 }
 
 func deleteCluster(ctx context.Context, in inputs) error {
@@ -67,9 +99,17 @@ func deleteCluster(ctx context.Context, in inputs) error {
 		return err
 	}
 	cluster := robotcluster.New(scratchConfig(in, ""))
+	request := scratchRequest(in, recipient, nil, ingressBalancer{})
+	if in.keepGitHub {
+		// The kit deletes the repository itself unless the request carries no GitHub connection.
+		delete(request.Secrets, "github")
+	}
 	deadline := time.Now().Add(ensureDeadline)
 	for asked := 0; time.Now().Before(deadline); asked++ {
-		_, err := cluster.Delete(ctx, scratchRequest(in, recipient, nil, ingressBalancer{}))
+		_, err := cluster.Delete(ctx, request)
+		if in.keepGitHub && leftRepositoryAlone(err) {
+			return nil
+		}
 		var waiting *handler.Waiting
 		if !errors.As(err, &waiting) {
 			return err
@@ -118,26 +158,14 @@ func sweepGitHub(ctx context.Context, in inputs, gh gitHub) error {
 	if err != nil {
 		return err
 	}
-	wholePackage, owned, shared := toolsCleanup(in.label, versions)
+	owned, shared := ownedVersions(in.label, versions)
 	sayShared(shared)
-	if wholePackage {
-		say("deleting the package %s, whose every version is the run's", toolsPackage)
-		_, err := gh.call(ctx, http.MethodDelete, gh.toolsPackagePath(), nil)
-		return err
-	}
 	for _, v := range owned {
 		if _, err := gh.call(ctx, http.MethodDelete, fmt.Sprintf("%s/versions/%d", gh.toolsPackagePath(), v.ID), nil); err != nil {
 			return err
 		}
 	}
 	return nil
-}
-
-// toolsCleanup names the whole package for deletion when every version is the run's, since GitHub refuses to delete a
-// package's last version.
-func toolsCleanup(label runLabel, versions []packageVersion) (wholePackage bool, owned, shared []packageVersion) {
-	owned, shared = ownedVersions(label, versions)
-	return len(owned) > 0 && len(owned) == len(versions), owned, shared
 }
 
 // ownedVersions gives the run a version only when every tag on it is the run's, so a version that also carries a
@@ -169,13 +197,15 @@ func sayShared(shared []packageVersion) {
 	}
 }
 
-func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub) (int, error) {
+// readLabelled counts what Hetzner and Scaleway still hold of the run, and lists what GitHub does.
+func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub) (int, gitHubLeft, error) {
 	total := 0
+	var atGitHub gitHubLeft
 	for _, selector := range runSelectors(in) {
 		for _, kind := range kinds {
 			found, err := kind.list(ctx, selector)
 			if err != nil {
-				return 0, err
+				return 0, atGitHub, err
 			}
 			say("Hetzner %s with %s: %d", kind.name, selector, len(found))
 			total += len(found)
@@ -183,25 +213,25 @@ func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub
 	}
 	repos, err := gh.repositories(ctx)
 	if err != nil {
-		return 0, err
+		return 0, atGitHub, err
 	}
-	marked := 0
 	for _, r := range repos {
 		if in.label.ownsRepository(r.Topics) {
-			marked++
+			atGitHub.repositories = append(atGitHub.repositories, r.Name)
 		}
 	}
 	versions, err := gh.toolsVersions(ctx)
 	if err != nil {
-		return 0, err
+		return 0, atGitHub, err
 	}
 	owned, shared := ownedVersions(in.label, versions)
+	atGitHub.versions = owned
 	sayShared(shared)
-	say("GitHub repositories marked %s: %d; %s versions tagged %s.*: %d", in.label.subscription(), marked, toolsPackage, in.label,
-		len(owned))
+	say("GitHub repositories marked %s: %d; %s versions tagged %s.*: %d", in.label.subscription(), len(atGitHub.repositories),
+		toolsPackage, in.label, len(owned))
 	status, body, err := scaleway(ctx, in, http.MethodGet, "https://s3."+scalewayRegion+".scw.cloud/")
 	if err != nil {
-		return 0, err
+		return 0, atGitHub, err
 	}
 	var listed struct {
 		Buckets []struct {
@@ -209,7 +239,7 @@ func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub
 		} `xml:"Buckets>Bucket"`
 	}
 	if status != http.StatusOK || xml.Unmarshal(body, &listed) != nil {
-		return 0, fmt.Errorf("listing the Scaleway buckets answered HTTP %d: %s", status, body)
+		return 0, atGitHub, fmt.Errorf("listing the Scaleway buckets answered HTTP %d: %s", status, body)
 	}
 	buckets := 0
 	for _, b := range listed.Buckets {
@@ -218,7 +248,7 @@ func readLabelled(ctx context.Context, in inputs, kinds []hetznerKind, gh gitHub
 		}
 	}
 	say("Scaleway buckets named %s: %d", in.label.harborBucket(), buckets)
-	return total + marked + len(owned) + buckets, nil
+	return total + buckets, atGitHub, nil
 }
 
 func removeState(ctx context.Context, in inputs) error {

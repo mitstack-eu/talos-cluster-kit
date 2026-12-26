@@ -30,6 +30,8 @@ case "$*" in
   "get pv "*) cat testdata/volumes.json ;;
   "get pvc data-db-0"*) printf uid-of-data-db-0 ;;
   "get pvc cache-0"*) printf uid-of-cache-0 ;;
+  "get node "*) printf '%s' "${FAKE_NODE:-}" ;;
+  "delete --raw"*) cat ;;
 esac
 `
 
@@ -145,16 +147,36 @@ func withoutReads(calls []string) []string {
 	return slices.DeleteFunc(calls, func(call string) bool { return strings.HasPrefix(call, "kubectl get ") })
 }
 
-func TestWorkerJob_RemoveNodeReleasesEachClaimOnALocalVolumeOfTheNodeAndThenDeletesItsNodeObject(t *testing.T) {
-	out, calls, err := runWorkerJob(t, pools.RemoveNodeStep, "shop-node-hel1")
+func TestWorkerJob_RemoveNodeReleasesEachClaimOnALocalVolumeOfTheListedWorkerAndDeletesItsNodeObjectAloneByItsUID(t *testing.T) {
+	released := []string{"kubectl delete pvc data-db-0 -n shop --wait=false", "kubectl delete pod db-0 -n shop --wait=false"}
+	deleted := append(slices.Clone(released), "kubectl delete --raw /api/v1/nodes/"+worker+" -f -")
+	leftAlone := []string{}
+	// Each node is its uid, its creation and its kubelet's last heartbeat, as the Job reads them.
+	for name, tc := range map[string]struct {
+		node  string
+		calls []string
+	}{
+		"a worker whose kubelet last reported before it was listed off":                        {"uid-1 2026-11-01T08:00:00Z 2026-11-05T11:59:00Z", deleted},
+		"a worker whose kubelet last reported in the second it was listed off":                 {"uid-1 2026-11-01T08:00:00Z 2026-11-05T12:00:00Z", deleted},
+		"a worker its kubelet registered again before it was listed off":                       {"uid-1 2026-11-05T11:58:00Z 2026-11-05T11:58:00Z", deleted},
+		"a worker whose Node object holds no heartbeat":                                        {"uid-1 2026-11-01T08:00:00Z ", deleted},
+		"a worker whose Node object is gone":                                                   {"", released},
+		"a successor that registered since":                                                    {"uid-2 2026-11-05T12:01:00Z 2026-11-05T12:09:00Z", leftAlone},
+		"a successor that registered since and holds no heartbeat":                             {"uid-2 2026-11-05T12:01:00Z ", leftAlone},
+		"a successor whose kubelet took the Node object of the worker before it over":          {"uid-1 2026-11-01T08:00:00Z 2026-11-05T12:01:00Z", leftAlone},
+		"a successor whose kubelet reported one second after the worker before was listed off": {"uid-1 2026-11-01T08:00:00Z 2026-11-05T12:00:01Z", leftAlone},
+	} {
+		t.Run(name, func(t *testing.T) {
+			out, calls, err := runWorkerJob(t, pools.RemoveNodeStep, "shop-node-hel1", "LISTED_AT=2026-11-05T12:00:00Z", "FAKE_NODE="+tc.node)
 
-	require.NoError(t, err, out)
-	assert.Equal(t, []string{
-		"kubectl delete pvc data-db-0 -n shop --wait=false",
-		"kubectl delete pod db-0 -n shop --wait=false",
-		"kubectl delete node " + worker + " --ignore-not-found",
-	}, slices.DeleteFunc(calls, func(call string) bool { return strings.HasPrefix(call, "kubectl get ") }),
-		"the claim on another node's volume, a claim made anew under a released one's name and a network volume's are kept")
+			require.NoError(t, err, out)
+			assert.Equal(t, tc.calls, withoutReads(calls),
+				"the claim on another node's volume, a claim made anew under a released one's name and a network volume's are kept")
+			if slices.Equal(tc.calls, deleted) {
+				assert.Contains(t, out, `"preconditions":{"uid":"uid-1"}`, "what the deletion of the Node object holds to")
+			}
+		})
+	}
 }
 
 func TestWorkerJob_RefusesToActOnTheNodeItRunsOn(t *testing.T) {

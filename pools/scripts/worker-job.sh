@@ -3,10 +3,10 @@
 # every pod but a DaemonSet's under the pods' disruption budgets and ends naming the budget that holds one; with
 # IDLE_ONLY=true it first cordons NODE and, while a pod that is not the cluster's own runs there, uncordons it and fails
 # naming that pod. "remove-node" releases each claim on a local volume of NODE, whose data goes with its server, then
-# deletes the Node object.
+# deletes the Node object, and leaves both alone when a kubelet wrote to the object after LISTED_AT.
 # Usage: STEP=drain|remove-node NODE=<worker> NODE_NAME=<this pod's node> JOB=<this Job> JOB_NAMESPACE=<its namespace>
 #   ATTEMPTS=<the Job's attempts> DRAIN_TIMEOUT=<one attempt's drain> SERVICE_ACCOUNT_DIR=<the pod's token>
-#   [IDLE_ONLY=true] worker-job.sh
+#   [IDLE_ONLY=true] [LISTED_AT=<when NODE's server was listed off or gone, for remove-node>] worker-job.sh
 # It exists because a replacement must not strand a pod: a released claim lets its workload make a new one on another
 # node and fill it from its own copies, where a claim left bound would hold its pod to a volume that is gone.
 set -euo pipefail
@@ -75,13 +75,18 @@ keep_busy() {
   fi
 }
 
-release_local_claims() {
-  local volumes namespace claim uid current pods pod
-  volumes=$(kubectl get pv -o json | jq -r --arg node "$NODE" '.items[]
+# claims_on_local_volumes prints the namespace, name and uid of each claim on a local volume of NODE.
+claims_on_local_volumes() {
+  kubectl get pv -o json | jq -r --arg node "$NODE" '.items[]
     | select(.spec.claimRef != null and (.spec.local != null or .spec.hostPath != null))
     | select([.spec.nodeAffinity.required.nodeSelectorTerms[]?.matchExpressions[]?
         | select(.key == "kubernetes.io/hostname") | .values[]] == [$node])
-    | "\(.spec.claimRef.namespace) \(.spec.claimRef.name) \(.spec.claimRef.uid)"')
+    | "\(.spec.claimRef.namespace) \(.spec.claimRef.name) \(.spec.claimRef.uid)"'
+}
+
+# release_claims <claims> deletes each claim claims_on_local_volumes printed, and the pods on NODE that mount it.
+release_claims() {
+  local namespace claim uid current pods pod
   while read -r namespace claim uid; do
     [ -n "$namespace" ] || continue
     current=$(kubectl get pvc "$claim" -n "$namespace" -o jsonpath='{.metadata.uid}' --ignore-not-found)
@@ -94,7 +99,24 @@ release_local_claims() {
     for pod in $pods; do
       kubectl delete pod "$pod" -n "$namespace" --wait=false
     done
-  done <<<"$volumes"
+  done <<<"$1"
+}
+
+# remove_node lists the claims before it judges the Node object, so none of them is a successor's. The kubelet writes a
+# heartbeat as it registers or takes over an object of its name, and one with none yet is judged by its creation.
+remove_node() {
+  local claims found uid created heard
+  claims=$(claims_on_local_volumes)
+  found=$(kubectl get node "$NODE" --ignore-not-found \
+    -o jsonpath='{.metadata.uid} {.metadata.creationTimestamp} {.status.conditions[?(@.type=="Ready")].lastHeartbeatTime}')
+  read -r uid created heard <<<"$found"
+  if [[ "$heard" > "$LISTED_AT" || "$created" > "$LISTED_AT" ]]; then
+    echo "remove-node: left $NODE alone, whose kubelet wrote to its Node object after $LISTED_AT, when its server was listed off or gone"
+    return
+  fi
+  release_claims "$claims"
+  [ -n "$uid" ] || return 0
+  printf '{"apiVersion":"v1","kind":"DeleteOptions","preconditions":{"uid":"%s"}}' "$uid" | kubectl delete --raw "/api/v1/nodes/$NODE" -f -
 }
 
 [ "$NODE" != "$NODE_NAME" ] || fail "refused, since this pod runs on $NODE, the node it acts on"
@@ -103,9 +125,6 @@ case "$STEP" in
     [ "${IDLE_ONLY:-}" != true ] || keep_busy
     drain
     ;;
-  remove-node)
-    release_local_claims
-    kubectl delete node "$NODE" --ignore-not-found
-    ;;
+  remove-node) remove_node ;;
   *) fail "no such step" ;;
 esac

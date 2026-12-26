@@ -88,7 +88,7 @@ func renderManifests(t *testing.T) map[string][]byte {
 	require.NoError(t, err)
 	out["report with runners"] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
 	began := time.Date(2026, 11, 8, 9, 0, 0, 0, time.UTC)
-	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"hostname":"shop-node-fsn1","healthy":true},{"hostname":"shop-node-nbg1","healthy":false},{"hostname":"shop-node-hel1","healthy":true}]}}`)}
+	healthy := report.Read{At: began, Body: []byte(`{"etcd":{"members":[{"id":"a48f107742a8605c","hostname":"shop-node-fsn1","healthy":true},{"id":"25afe91c7e8956f1","hostname":"shop-node-nbg1","healthy":false},{"id":"9341865dff9e2b03","hostname":"shop-node-hel1","healthy":true}]}}`)}
 	removeMember, err := etcd.RemoveMemberJob(etcd.RemoveMember{Hostname: "shop-node-nbg1", ToolsImage: testutil.ToolsImage, Report: healthy, StepStart: began, Guard: redundanttest.Guard})
 	require.NoError(t, err)
 	out["etcd remove-member"] = removeMember
@@ -173,7 +173,7 @@ func addControlPlane(t *testing.T, out map[string][]byte, now time.Time) {
 		LeaseResource: "storage.backup-bucket"}
 	// A hosting plane's Traefik publishes the ingress load balancer's address, so its release needs one.
 	ingress := controlplane.State{LoadBalancers: map[controlplane.Role][]controlplane.LoadBalancer{
-		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, PublicIPv4: "203.0.113.10"}}}}
+		controlplane.RoleIngress: {{Location: controlplane.GatewayLocation, AssignedPublicIPv4: "203.0.113.10"}}}}
 	release, err = hosting.Release(ingress)
 	require.NoError(t, err)
 	out[deployKeyCredentials] = testutil.Manifest(t, "mitstack-cluster-tokens", release.Components).Bytes
@@ -252,7 +252,7 @@ func TestManifests_EveryPodThatSelectsControlPlaneNodesToleratesTheirNoScheduleT
 
 	assert.Contains(t, selecting, "report: CronJob mitstack-node-report.spec.jobTemplate.spec.template.spec", "the pods that select control-plane nodes")
 	assert.Contains(t, selecting, "etcd remove-member: Job mitstack-etcd-remove-shop-node-nbg1.spec.template.spec", "the pods that select control-plane nodes")
-	assert.Contains(t, selecting, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the pods that select control-plane nodes")
+	assert.Contains(t, selecting, "runners/gha-runner-scale-set-controller: Deployment arc-gha-rs-controller.spec.template.spec", "the pods that select control-plane nodes")
 }
 
 // neededBeforeTheFirstWorker are the workloads that lead to the first worker of a cluster whose autoscaler alone orders
@@ -322,7 +322,7 @@ func TestRelease_KeepsIstiodAndArgoCDOffTheControlPlaneUnlessTheAutoscalerAloneO
 					}
 				}
 			}
-			assert.Equal(t, 8, checked, "istiod and Argo CD's seven workloads")
+			assert.Equal(t, 9, checked, "istiod, Argo CD's seven workloads and the empty StatefulSet beside its application controller")
 		})
 	}
 }
@@ -390,5 +390,5 @@ func TestManifests_ALongRunningPodThatSelectsControlPlaneNodesWaitsForTheCordonT
 			"%s tolerates %s:NoSchedule, so the pod a drain evicts may be placed back on the node it empties, which Talos then reboots", where, cordonTaint)
 	}
 
-	assert.Contains(t, longRunning, "telemetry/mitstack-telemetry: Deployment mitstack-telemetry-cluster.spec.template.spec", "the long-running pods that select control-plane nodes")
+	assert.Contains(t, longRunning, "runners/gha-runner-scale-set-controller: Deployment arc-gha-rs-controller.spec.template.spec", "the long-running pods that select control-plane nodes")
 }

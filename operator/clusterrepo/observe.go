@@ -21,13 +21,14 @@ const (
 	Gone
 )
 
-// Observation is what reading the cluster repository found; Detail says why its state is unknown, and Access is the
-// access it read with, nil when it could not dial.
+// Observation is what reading the cluster repository found; Detail says why its state is unknown, Access is the access it
+// read with, nil when it could not dial, and Read is what the state was judged from.
 type Observation struct {
 	State     State
 	Name, URL string
 	Detail    string
 	Access    *Access
+	Read      Read
 }
 
 func (o Observation) Describe() string {
@@ -35,6 +36,9 @@ func (o Observation) Describe() string {
 	case Present:
 		return "the cluster repository " + o.Name + " exists"
 	case Unmarked:
+		if o.Read.Renamed {
+			return "the repository " + o.Name + " was created for this subscription and goes by another name now"
+		}
 		return "the repository " + o.Name + " does not carry this subscription's mark, so it is not the cluster's"
 	case Gone:
 		return "the cluster repository " + o.Name + " does not exist"
@@ -68,6 +72,7 @@ func Observe(ctx context.Context, d contract.Desired, dial DialFunc) (Observatio
 	if err != nil {
 		return obs, err
 	}
+	obs.Read = read
 	switch {
 	case !read.Exists:
 		obs.State = Gone

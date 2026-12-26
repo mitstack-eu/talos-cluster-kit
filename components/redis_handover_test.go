@@ -94,7 +94,7 @@ func (server stoppingServer) asked(t *testing.T) []string {
 	var asked []string
 	for _, call := range server.Calls(t) {
 		for _, start := range []string{"CLIENT ", "SENTINEL failover "} {
-			if i := strings.Index(call, start); i >= 0 {
+			if i := strings.Index(call, start); i >= 0 && strings.HasPrefix(call, "redis-cli ") {
 				asked = append(asked, call[i:])
 			}
 		}
@@ -131,7 +131,7 @@ case "$*" in
 *"SENTINEL failover"*)
   says=("` + strings.Join(says, `" "`) + `")
   events=("` + strings.Join(events, `" "`) + `")
-  i=$(($(grep -c "SENTINEL failover" "$HOME/calls.log") - 1))
+  i=$(($(grep -c "^redis-cli .*SENTINEL failover" "$HOME/calls.log") - 1))
   echo "${says[i]:-}"
   [ "${events[i]:-}" != +switch-master ] || sed -i 's/^\(sentinel monitor [a-z]*\) [0-9.]*/\1 ` + otherRedisAddress + `/' "$HOME/sentinel.conf"
   publish "${events[i]:-closed}" ;;
@@ -281,7 +281,7 @@ func TestRedis_AServerThatFollowsStopsAtOnceWithoutItsSentinel(t *testing.T) {
 
 // One of the two other Sentinels is gone, and the other one does not name the new writer when it is first asked.
 func TestRedis_ASentinelStaysUntilTheServerBesideItHasEndedAndTheOthersKnowTheNewWriter(t *testing.T) {
-	for name, first := range map[string]string{"the other names the server that stops": ownRedisAddress + " 6379", "the other names none": ""} {
+	for name, first := range map[string]string{"the other names the server that stops": ownRedisAddress, "the other names none": ""} {
 		t.Run(name, func(t *testing.T) {
 			eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
 				server := newStoppingServer(t, group, docs, otherRedisAddress, sentinelBesideAnEndingServer(first))
@@ -316,7 +316,7 @@ func sentinelBesideAnEndingServer(first string) string {
   while read -r payload <&3; do printf '%s\n' message +switch-master "$payload"; done ;;
 *` + otherRedisAddress + `*get-master-addr-by-name*)
   if [ -e "$HOME/told" ]; then printf '%s\n' ` + otherRedisAddress + ` 6379; else
-    printf '%s\n' "` + first + `"
+    printf '%s\n' "` + first + `" 6379
     touch "$HOME/told"
     exec 3<>"$HOME/events"
     echo "a payload" >&3

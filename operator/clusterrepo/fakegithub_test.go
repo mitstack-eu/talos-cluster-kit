@@ -82,6 +82,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return gh
 }
 
+// locked locks the fake until the answer is called.
+func (gh *fakeGitHub) locked() (unlock func()) {
+	gh.mu.Lock()
+	return gh.mu.Unlock
+}
+
 func (gh *fakeGitHub) listen(t *testing.T) *httptest.Server {
 	server := httptest.NewServer(http.HandlerFunc(gh.serve))
 	t.Cleanup(server.Close)
@@ -101,8 +107,7 @@ func (gh *fakeGitHub) instance(t *testing.T, transport http.RoundTripper) *clust
 
 // client stands in for ghapi.NewClient, recording the base Dial resolved and pointing the client at the fake.
 func (gh *fakeGitHub) client(base, token string) *ghapi.Client {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	gh.bases = append(gh.bases, base)
 	gh.clientOf = token
 	return ghapi.NewClient(gh.server.URL, token, gh.server.Client())
@@ -120,8 +125,7 @@ func (gh *fakeGitHub) access(t *testing.T) *clusterrepo.Access {
 }
 
 func (gh *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	call := r.Method + " " + r.URL.Path
 	gh.calls = append(gh.calls, call)
 	gh.headers[call] = r.Header.Clone()
@@ -247,45 +251,44 @@ func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file
 
 // holdRepo holds a repository a person made, which has a commit and no description.
 func (gh *fakeGitHub) holdRepo(topics ...string) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	gh.repos[testRepo], gh.commits = topics, []string{firstCommit, "First version"}
 }
 
 // holdCreatedFor holds what a create for subscription subID leaves when nothing follows it.
 func (gh *fakeGitHub) holdCreatedFor(subID string) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	gh.repos[testRepo], gh.commits, gh.description = nil, []string{firstCommit}, "Created by mitstack for subscription "+subID
 }
 
+// holdRenamed holds such a repository under another name, to which GitHub sends every call for the old one.
+func (gh *fakeGitHub) holdRenamed(subID string) {
+	gh.holdCreatedFor(subID)
+	gh.renamedTo = "acme/moved"
+}
+
 func (gh *fakeGitHub) holdFile(path, content string) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	gh.files[testRepo+"/"+path] = seededFile{content: content}
 }
 
 func (gh *fakeGitHub) answerWith(call string, status int, body string) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	gh.answers[call] = fakeAnswer{status: status, body: body}
 }
 
 func (gh *fakeGitHub) madeCalls() []string {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	return append([]string(nil), gh.calls...)
 }
 
 func (gh *fakeGitHub) topics() []string {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	return append([]string(nil), gh.repos[testRepo]...)
 }
 
 func (gh *fakeGitHub) file(path string) (seededFile, bool) {
-	gh.mu.Lock()
-	defer gh.mu.Unlock()
+	defer gh.locked()()
 	f, ok := gh.files[testRepo+"/"+path]
 	return f, ok
 }

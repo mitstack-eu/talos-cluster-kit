@@ -390,6 +390,22 @@ func (a *Access) write(ctx context.Context, f fileWrite) error {
 	return nil
 }
 
+// DeleteOwn keeps every repository but the subscription's own, and tells narrate what it does before it does it.
+func (a *Access) DeleteOwn(ctx context.Context, narrate func(step string)) error {
+	read, err := a.Read(ctx)
+	switch {
+	case err != nil:
+		return err
+	case !read.Exists:
+		return nil
+	case !read.Marked:
+		narrate(fmt.Sprintf("keeping the repository %s, which does not carry this subscription's mark", a.Repo.FullName()))
+		return nil
+	}
+	narrate("deleting the cluster repository")
+	return a.Delete(ctx)
+}
+
 // Delete deletes the cluster repository; the caller reads its mark first.
 func (a *Access) Delete(ctx context.Context) error {
 	if err := a.Client.DeleteRepo(ctx, a.Repo.Owner, a.Repo.Name); err != nil {

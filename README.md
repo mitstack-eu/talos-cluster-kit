@@ -2978,10 +2978,12 @@ the nodes of a cluster:
 
 A server that is told to stop while it takes the writes listens to its Sentinel,
 holds its clients' writes and asks that Sentinel to make another server write.
-It stops once the Sentinel names another one. The Sentinel beside it stays until
-its server has ended and each other Sentinel it can reach names the new one.
-Neither step waits by the clock. A server that is refused releases the writes
-and asks again at the Sentinel's next event.
+It stops once the Sentinel names another one. A server that is refused releases
+the writes and asks again at the Sentinel's next event.
+
+The Sentinel beside it stays until its server has ended and each other Sentinel
+it can reach names the new writer. It leaves after three seconds for each of
+them that does not, which happens when no server took over.
 
 A server stops without a handover when its Sentinel is gone, or when no other
 server took over within 40 seconds. Kubernetes then records the event

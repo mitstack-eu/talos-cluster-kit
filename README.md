@@ -1901,9 +1901,9 @@ same reading count as one.
 A step that waits on a report has the cluster run the probe and the report once
 more at once, beside the scheduled ones. One short outage can then meet both
 probes. So the two readings must lie at least `ReadingsApart`, four minutes,
-apart. The plane passes over a closer reading that did not serve and looks for
-an older one. A reading that served in between ends the count, however close it
-lies.
+apart. Where the reading before the newest lies closer than that and did not
+serve either, the plane passes over it and looks at the one before. Once it
+meets a reading that served, however close, the gateway is not judged failed.
 
 When the probe has stopped, nothing new is learned of any gateway:
 

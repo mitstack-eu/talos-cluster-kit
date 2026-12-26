@@ -8,7 +8,10 @@ and gives it back.
 
 **The install erases the server. It clears every disk's arrays and signatures,
 and writes the worker's image to the disk whose serial number sorts first.**
-Tell the person to move their data off the server before they name it.
+The module takes any working server the login may use, even one in use. It
+refuses only a server whose name starts with `mitstack-` and is not this
+cluster's own. Tell the person to check the number, and to move their data off
+the server before they name it.
 
 ## What the server and the Robot login must allow
 
@@ -28,7 +31,7 @@ The module refuses a server it cannot use before it changes anything:
 | `server-not-found` | The account holds no server with this number |
 | `server-cancelled` | The server's contract is cancelled |
 | `location-unsupported` | The server stands outside `fsn1`, `nbg1` and `hel1`, where a dedicated server's private network, the vSwitch, reaches the Cloud network |
-| `server-taken` | The server carries the name of another mitstack subscription |
+| `server-taken` | The server's name starts with `mitstack-` and is another subscription's. A server with any other name is taken |
 | `firewall-unavailable` | Robot offers no firewall for this server, and the module uses no server without one |
 
 The server must also boot by UEFI. The first step below finds that out, and the
@@ -86,7 +89,11 @@ When the hardware read fails, the operator refuses with `worker-install-failed`
 before it orders the image server, and no disk is touched.
 
 The labels on the cluster's Hetzner network record each step, so any later call
-carries on from there. Between the two helper steps, the operator connects the
+carries on from there. **Never remove or edit those labels by hand.** Without
+`mitstack.dev/worker-install`, the next subscribe takes a running worker for a
+new server, starts the install again and erases its disks.
+
+Between the two helper steps, the operator connects the
 vSwitch subnet `10.0.1.0/24` to the network. It then waits until the gateway in
 `fsn1` holds its address, because the image server would take that address
 otherwise. A Job builds the worker's configuration, because only the

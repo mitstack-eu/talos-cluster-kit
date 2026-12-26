@@ -52,6 +52,7 @@ your module names that path.
 | `MITSTACK_JWKS_URL` | Where mitstack publishes the keys it signs its calls with. The operator does not start without it. |
 | `LISTEN_ADDR` | The address the operator listens on, `:8080` when empty. |
 | `MITSTACK_EGRESS_GUARD` | [The proxy](egress-guard.md) that is the operator's only way out. block-kit's forwarder starts before any call leaves, and the operator does not start when the forwarder cannot. |
+| `MITSTACK_EGRESS_TOKEN_FILE` | The file that holds the operator's token for that proxy. Required with it. |
 | `MITSTACK_ENROLMENT_CODE` or `MITSTACK_PLATFORM_TOKEN_FILE` | The operator [fetches its jobs from mitstack](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md#fetching-a-copys-jobs-from-the-platform) as well as answering calls. |
 | `MITSTACK_GITHUB_API_HOSTS` | GitHub API hosts allowed beside `api.github.com`. |
 

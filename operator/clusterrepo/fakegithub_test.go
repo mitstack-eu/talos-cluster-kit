@@ -218,7 +218,7 @@ func (gh *fakeGitHub) serveTopics(w http.ResponseWriter, r *http.Request) {
 		}
 		gh.repos[testRepo] = names
 	}
-	_ = json.NewEncoder(w).Encode(map[string][]string{"names": gh.repos[testRepo]})
+	_ = json.NewEncoder(w).Encode(map[string][]string{"names": append([]string{}, gh.repos[testRepo]...)})
 }
 
 // serveContents refuses a write over an existing file, or a delete, that does not name the file's sha, as GitHub does.

@@ -107,7 +107,7 @@ holds the following parts, beside every component a cluster runs anyway:
   DaemonSet, the pods the kit runs once on each node, such as the mesh and
   network agents. A job that finds no room on any node waits, so a Cloud pool
   that scales adds a burst member for it, as
-  [the README](../README.md#how-a-cloud-pool-scales-with-the-load) explains. A
+  [the page on node pools](cloud-pool-scaling.md) explains. A
   test in `rendered_set_test.go` at the kit's root sums those DaemonSets'
   requests against the published sizes, or against what a node report read for
   a cpx32, and fails once a size no longer fits.
@@ -509,11 +509,11 @@ last row.
 
 A removal deletes every Cloud resource that carries the subscription's labels,
 as
-[How a block drives the Cloud control plane](../README.md#how-a-block-drives-the-cloud-control-plane)
+[How a block drives the Cloud control plane](cloud-control-plane.md)
 explains. Those include the worker image and the snapshot that holds the
 cluster's keys. A block built on the robot cluster module also deletes the
 cluster repository and releases the dedicated server, as
-[A cluster with no dedicated server](../README.md#a-cluster-with-no-dedicated-server)
+[What a delete removes for good](operator-module.md#what-a-delete-removes-for-good)
 describes. `Cluster.Delete` in `operator/robotcluster/teardown.go` holds that
 removal.
 
@@ -582,7 +582,7 @@ subscribe commits the release's machine configuration rollout", and the
 platform sends a subscribe while the observe names a step. The kit does not
 say when the platform observes the cluster after a node report arrives, so
 this page cannot say how long a member runs without the policy.
-[How an Update reaches each node's configuration](../README.md#how-an-update-reaches-each-nodes-configuration)
+[How running nodes take a new release](zone-rollout.md)
 gives the rollout's full rules.
 
 ## Why the runner token stays on the control plane
@@ -987,7 +987,7 @@ Kubernetes keeps the tail of the daemon's log as the message of each failed
 run, since the `dind` container sets `terminationMessagePolicy:
 FallbackToLogsOnError` with the switch on. The node report carries that
 message, as
-[the README's section on runner pods](../README.md#how-the-report-carries-why-a-runner-pods-container-failed)
+[the node report page](node-report.md)
 explains.
 
 `docker exec` worked in that job with `SYS_PTRACE`, though Talos's hardening
@@ -1166,7 +1166,7 @@ A job's pod sits in the cluster's service mesh, a layer that wraps each TCP
 call between pods in mutual TLS, an encrypted connection in which both ends
 present a certificate. The mesh is Istio, run in its ambient mode, which adds
 no container to a pod, as
-[the README's mesh section](../README.md#how-every-call-between-pods-proves-who-makes-it)
+[the mesh page](mesh.md)
 explains. Istio's CNI agent, its Container Network Interface plugin, runs as a
 pod on each node and sets up each new pod's network for the mesh. It does so
 by writing rules into the pod's packet filter.
@@ -1589,7 +1589,7 @@ A node applies the caches' manifest at its build, as it applies the scale
 set's. The builder's user data has no room for the caches beside the scale
 set, so the builder fetches their manifest from the short-lived serving
 server, as
-[the README's section on the serving server](../README.md#how-the-hosting-set-reaches-the-builder)
+[the hosting page](hosting-the-platform.md#where-the-keys-travel)
 explains. A build of a cluster with runner services therefore orders that
 server, which the plane deletes once the build ends.
 
@@ -1640,8 +1640,8 @@ renders as it did before.
 
 A block built on the robot cluster module never sets the plane itself. That
 module lives under `operator/robotcluster` and holds what an operator of a
-cluster with a Robot worker shares, as the
-[README](../README.md#the-robot-cluster-module-for-a-cluster-with-a-robot-worker)
+cluster with a Robot worker shares, as
+[the operator module page](operator-module.md#how-to-set-up-the-robot-cluster-module)
 describes. The block sets `Config.Runners` instead, a function that reads the
 request and returns its `RunnerInputs`, and the module puts the answer on every
 plane it renders. A nil `Config.Runners` runs no runner.

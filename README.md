@@ -2981,7 +2981,7 @@ Before Kubernetes stops a server or its Sentinel, it runs a step in each, the
 Sentinel publishes, holds its clients' writes and asks that Sentinel to make
 another server write. It stops once the Sentinel names another one. If the
 Sentinel refuses, the server takes writes again and repeats its request at the
-next event, such as a server that follows it again.
+next event, such as the return of a server the Sentinel had counted as down.
 
 The Sentinel stays until its server has ended and each other Sentinel it can
 reach names the new writer. It waits three seconds at most for each of the two.

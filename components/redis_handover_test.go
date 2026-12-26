@@ -212,6 +212,7 @@ func TestRedis_AServerWhoseSentinelFallsSilentWhileItIsAskedReleasesItsWritesAnd
 	for call, asked := range map[string][]string{
 		"get-master-addr-by-name": nil,
 		"SENTINEL failover":       {"CLIENT PAUSE 20000 WRITE", "SENTINEL failover GROUP", "CLIENT UNPAUSE"},
+		"CLIENT ":                 {"CLIENT PAUSE 20000 WRITE", "SENTINEL failover GROUP", "CLIENT UNPAUSE"},
 	} {
 		t.Run(call, func(t *testing.T) {
 			eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
@@ -286,7 +287,7 @@ func sentinelBesideAnEndingServer(first string) string {
   printf '%s\n' subscribe a-channel 1
   echo "its server ended" >> "$HOME/calls.log"
   exit 1 ;;
-*` + otherRedisAddress + `*SUBSCRIBE*)
+*` + otherRedisAddress + `*"SUBSCRIBE +switch-master")
   mkfifo "$HOME/events"
   exec 3<>"$HOME/events"
   printf '%s\n' subscribe +switch-master 1
@@ -312,12 +313,14 @@ func TestRedis_ASentinelOutlastsItsServersHandoverAndLeavesWithinThePodsTime(t *
 		require.NoError(t, err)
 		assert.GreaterOrEqual(t, seconds, 50, "the Sentinel leaves while its server still hands over")
 
-		server = newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *SUBSCRIBE*) `+silent+` ;; esac`)
+		for _, others := range []string{silent, "echo subscribe"} {
+			server = newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *switch-master) `+others+` ;; *) `+silent+` ;; esac`)
 
-		seconds, err = server.run(t, "sentinel preStop")
+			seconds, err = server.run(t, "sentinel preStop")
 
-		require.NoError(t, err)
-		assert.Less(t, seconds, server.grace, "a wait for a Sentinel that names no new writer has no end of its own")
+			require.NoError(t, err)
+			assert.Less(t, seconds, server.grace, "a wait for a Sentinel that names no new writer has no end of its own")
+		}
 	})
 }
 

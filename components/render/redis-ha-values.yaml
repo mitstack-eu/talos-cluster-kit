@@ -10,10 +10,38 @@ rbac:
 redis:
   config:
     save: '""'
+    # A new writer refuses writes until one server follows it, and the default has that server wait five seconds first.
+    repl-diskless-sync-delay: 0
+  # A server that stops while it takes the writes has its Sentinel make another one write first, and asks again after a
+  # refusal, since the chart's own step ends at the first one. The kubelet reports the step failed after 40 seconds.
+  lifecycle:
+    preStop:
+      exec:
+        command:
+          - /bin/sh
+          - -c
+          - |
+            leads() { awk '{ gsub(/"/, "") } $2 == "monitor" { group = $3; writer = $4 } $2 == "announce-ip" { own = $3 } END { if (writer == own) print group }' /data/conf/sentinel.conf; }
+            end=$(($(date +%s) + 40))
+            while group=$(leads) && [ -n "$group" ]; do
+              [ "$(date +%s)" -lt "$end" ] || exit 1
+              redis-cli -p 26379 SENTINEL failover "$group"
+              sleep 1
+            done
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 500m, memory: 256Mi}
 sentinel:
+  config:
+    # A Sentinel starts no second vote before twice this time, so a vote no one won costs 20 seconds and not the chart's
+    # 360. A promotion that takes longer than this is given up, and Redis's own tests of Sentinel run with this value.
+    failover-timeout: 10000
+  # Kubernetes stops both containers at once, so the Sentinel waits for its server to end and then three seconds more, in
+  # which it tells the others the new writer, as it does every two seconds.
+  lifecycle:
+    preStop:
+      exec:
+        command: [/bin/sh, -c, 'for _ in $(seq 50); do redis-cli -p 6379 ping || break; sleep 1; done; sleep 3']
   resources:
     requests: {cpu: 10m, memory: 16Mi}
     limits: {cpu: 250m, memory: 64Mi}

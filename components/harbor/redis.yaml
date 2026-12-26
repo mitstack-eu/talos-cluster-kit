@@ -53,13 +53,14 @@ data:
     rdbchecksum yes
     rdbcompression yes
     repl-diskless-sync yes
+    repl-diskless-sync-delay 0
     save ""
 
   sentinel.conf: |
     dir "/data"
     port 26379
     sentinel down-after-milliseconds harbor 10000
-    sentinel failover-timeout harbor 180000
+    sentinel failover-timeout harbor 10000
     maxclients 10000
     sentinel parallel-syncs harbor 5
 
@@ -990,7 +991,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/init-config: ef12d31abad014b8736456de9ab46e4f14710a860275c2a55642c44a27c1e20c
+        checksum/init-config: b65be14db3f0240b05687a54a463b58f9cfc45a16cdc9653b1be0bc1e719fd8b
       labels:
         release: harbor
         app: redis-ha
@@ -1136,7 +1137,15 @@ spec:
             exec:
               command:
               - /bin/sh
-              - /readonly-config/trigger-failover-if-master.sh
+              - -c
+              - |
+                leads() { awk '{ gsub(/"/, "") } $2 == "monitor" { group = $3; writer = $4 } $2 == "announce-ip" { own = $3 } END { if (writer == own) print group }' /data/conf/sentinel.conf; }
+                end=$(($(date +%s) + 40))
+                while group=$(leads) && [ -n "$group" ]; do
+                  [ "$(date +%s)" -lt "$end" ] || exit 1
+                  redis-cli -p 26379 SENTINEL failover "$group"
+                  sleep 1
+                done
       - name: sentinel
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         imagePullPolicy: IfNotPresent
@@ -1203,7 +1212,13 @@ spec:
         - mountPath: /health
           name: health
         lifecycle:
-          {}
+          preStop:
+            exec:
+              command:
+              - /bin/sh
+              - -c
+              - for _ in $(seq 50); do redis-cli -p 6379 ping || break; sleep 1; done; sleep
+                3
 
       - name: split-brain-fix
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3

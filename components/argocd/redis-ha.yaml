@@ -133,6 +133,7 @@ data:
     rdbchecksum yes
     rdbcompression yes
     repl-diskless-sync yes
+    repl-diskless-sync-delay 0
     save ""
     requirepass replace-default-auth
     masterauth replace-default-auth
@@ -141,7 +142,7 @@ data:
     dir "/data"
     port 26379
     sentinel down-after-milliseconds argocd 10000
-    sentinel failover-timeout argocd 180000
+    sentinel failover-timeout argocd 10000
     maxclients 10000
     sentinel parallel-syncs argocd 5
     sentinel auth-pass argocd replace-default-auth
@@ -1342,7 +1343,7 @@ spec:
   template:
     metadata:
       annotations:
-        checksum/init-config: c9231078e3de2e9473bedd617561152a0a6ef998e1f18c37ea06994c52ca6382
+        checksum/init-config: 0d7eaa286969c29a69a22f880a13d49494672cc1aed8e01f6c5a9cf05c51fcf5
       labels:
         release: argocd
         app: redis-ha
@@ -1504,7 +1505,15 @@ spec:
             exec:
               command:
               - /bin/sh
-              - /readonly-config/trigger-failover-if-master.sh
+              - -c
+              - |
+                leads() { awk '{ gsub(/"/, "") } $2 == "monitor" { group = $3; writer = $4 } $2 == "announce-ip" { own = $3 } END { if (writer == own) print group }' /data/conf/sentinel.conf; }
+                end=$(($(date +%s) + 40))
+                while group=$(leads) && [ -n "$group" ]; do
+                  [ "$(date +%s)" -lt "$end" ] || exit 1
+                  redis-cli -p 26379 SENTINEL failover "$group"
+                  sleep 1
+                done
       - name: sentinel
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         imagePullPolicy: IfNotPresent
@@ -1583,6 +1592,13 @@ spec:
               - /bin/sh
               - -c
               - sleep 30; redis-cli -p 26379 sentinel reset argocd
+          preStop:
+            exec:
+              command:
+              - /bin/sh
+              - -c
+              - for _ in $(seq 50); do redis-cli -p 6379 ping || break; sleep 1; done; sleep
+                3
 
       - name: split-brain-fix
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3

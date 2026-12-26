@@ -719,19 +719,42 @@ func TestRelease_RunsASecondCopyOfIstiodAndTheControllersOnceTheCloudPoolGainsAW
 		"the CloudNativePG operator once a worker in nbg1 joins")
 }
 
-func TestRelease_CountsNeitherANodeNorAZoneForACloudWorkerThatIsOff(t *testing.T) {
-	h := builtHarness(t, appsOnWorkers)
+func TestRelease_CountsACloudWorkerThatIsOffAsItCountedItRunningAndCountsItNoMoreOnceItsServerIsGone(t *testing.T) {
+	h := builtHarness(t, hosting, withHarbor, appsOnWorkers, workerIn("hel1"))
+	plane := h.gatewayPlane(t)
+	h.poolWorkers(1, "fsn1")
+	alone := h.releaseOf(plane)
 	workers := h.poolWorkers(2, "fsn1", "nbg1")
+	running := h.releaseOf(plane)
 	i := slices.IndexFunc(workers, func(s controlplane.Server) bool { return s.Location == "nbg1" })
 	require.GreaterOrEqual(t, i, 0, "the Cloud pool's workers %v hold one in nbg1", workers)
-	h.cloud.Servers[workers[i].ID].Status = controlplane.ServerOff
+	lost := workers[i]
 
-	release := h.release()
+	h.cloud.Servers[lost.ID].Status = controlplane.ServerOff
+	off := h.releaseOf(plane)
+	require.NoError(t, h.cloud.DeleteServer(t.Context(), lost.ID))
+	gone := h.releaseOf(plane)
+	network, _ := h.read().Network()
+	h.cloud.Networks[network.ID].Labels[pools.KeyWorkerRemove+lost.Labels[pools.KeyMember]] = "1-1"
+	removed := h.releaseOf(plane)
 
-	assert.Equal(t, testutil.Manifest(t, "cloudnative-pg", testutil.Pausing(t, components.Default().Served)), testutil.Manifest(t, "cloudnative-pg", release.Components),
-		"the operator of a cluster whose only worker outside fsn1 is off")
-	assert.Equal(t, istiodOver(t, components.Default(), "", "fsn1"), testutil.Manifest(t, "istiod", release.Components),
-		"istiod on a cluster whose worker in nbg1 is off, which leaves its Robot worker and the worker in fsn1")
+	assert.Subset(t, changedParts(alone, running), []string{"cert-manager", components.HarborName, "istiod"}, "the parts a worker in a third zone changes")
+	assert.Empty(t, changedParts(running, off), "the parts the release changes while the worker in nbg1 is off")
+	assert.Empty(t, changedParts(alone, gone), "the parts that differ from a pool of the worker in fsn1 alone once the other's server is gone")
+	assert.Empty(t, changedParts(alone, removed), "the same parts while the network still records the other's removal")
+}
+
+// changedParts names each part that one release carries and the other does not carry with the same bytes.
+func changedParts(one, other rollout.Release) []string {
+	var changed []string
+	for _, m := range slices.Concat(one.Components, other.Components) {
+		same := func(n components.Manifest) bool { return assert.ObjectsAreEqual(m, n) }
+		if !slices.ContainsFunc(one.Components, same) || !slices.ContainsFunc(other.Components, same) {
+			changed = append(changed, m.Name)
+		}
+	}
+	slices.Sort(changed)
+	return slices.Compact(changed)
 }
 
 const (

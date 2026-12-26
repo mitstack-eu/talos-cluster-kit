@@ -94,6 +94,8 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	nbg1, network, image := cloudWorker(e, "nbg1-1"), e.Network(), e.WorkerImage()
 	nodes := controlplane.IDs(e.ByRole(controlplane.RoleNode), controlplane.ServerID)
 	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
+	anyPath := func(string) bool { return true }
+	commits := len(e.CommitsOf(anyPath))
 
 	planned := e.PostWith("validate", map[string]any{"replace": []string{robotcluster.MemberName("fsn1-1"), robotcluster.MemberName("hel1-9")}})
 	e.SettledUpgrade()
@@ -112,7 +114,7 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	assert.True(t, clusterrepo.CarriesMark(e.GitHub.Topics(e.Repo()), robotclustertest.Block, hel1Sub), "the repository's mark of subscription %s: %v", hel1Sub, e.GitHub.Topics(e.Repo()))
 	assert.Equal(t, nbg1.ID, cloudWorker(e, "nbg1-1").ID, "the Cloud worker the request does not name")
 	assert.Equal(t, nodes, controlplane.IDs(e.ByRole(controlplane.RoleNode), controlplane.ServerID), "the control-plane nodes")
-	assert.Equal(t, wholeReplacement, workerJobCommits(e), "the replacement's commits to the cluster repository")
+	assert.Equal(t, wholeReplacement, e.CommitsOf(anyPath)[commits:], "every commit to the cluster repository since the upgrade, none of a part the cluster runs")
 	for _, c := range e.GitHub.Commits(e.Repo()) {
 		if slices.ContainsFunc(slices.Concat(c.Written, c.TakenOut), pools.IsRemovalPath) {
 			assert.Contains(t, c.Message, "Cloud worker", "the message of the commit of %v", slices.Concat(c.Written, c.TakenOut))

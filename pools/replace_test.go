@@ -8,8 +8,10 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"net/netip"
 	"slices"
 	"strings"
 	"testing"
@@ -18,12 +20,15 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
+	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
@@ -473,6 +478,51 @@ func TestReplaceStep_AReplacementStoppedOnceItsWorkerIsOffResumesAtItsNodeObject
 	assert.Equal(t, []string{"write " + drainPath, "delete " + drainPath, "write " + removePath, "delete " + removePath}, w.commits,
 		"the commits of the resumed replacement")
 	assert.Len(t, s.cloud.ServerSpecs[created:], 1, "the servers created while the replacement ran")
+}
+
+func TestReplaceStep_EveryCallOfAReplacementLeavesTheReleaseAsItWasThroughCallsCutOffAndARestartAfterEach(t *testing.T) {
+	for _, burst := range []bool{false, true} {
+		t.Run(fmt.Sprintf("of a worker whose burst label is %t", burst), func(t *testing.T) {
+			s, w := withWorkers(t)
+			old := w.worker("fsn1-1")
+			if burst {
+				s.cloud.Servers[old.ID].Labels[pools.KeyBurst] = components.BurstValue
+			}
+			ca, err := gateway.NewCA(s.clock, time.Hour, []netip.Addr{netip.MustParseAddr("10.0.0.2")})
+			require.NoError(t, err)
+			rendered := func() rollout.Release {
+				plane := s.newPlane()
+				plane.Boundary, plane.PlatformURL, plane.RepoURL, plane.GatewayCA = "a-boundary", "https://platform.test", "https://github.com/acme/shop", &ca
+				plane.ReportProofScript, plane.AppsOnWorkers = "echo proof\n", true
+				plane.WorkerAddresses, plane.WorkerLocations = []string{"10.0.1.2"}, map[string]string{"10.0.1.2": "hel1"}
+				st, err := plane.Read(t.Context())
+				require.NoError(t, err)
+				release, err := plane.Release(st)
+				require.NoError(t, err)
+				return release
+			}
+			before, calls, changed := rendered(), 0, []int(nil)
+			require.NoError(t, w.upgrade(pool2, "fsn1-1"))
+			s.cloud.FailDeleteOf = map[controlplane.Role]error{pools.RoleCloudWorker: errors.New("the delete was cut off")}
+			s.cloud.FailCreate[pools.RoleCloudWorker] = errors.New("the order was cut off")
+
+			for cutOff := 0; w.replacing(); cutOff++ {
+				err := w.replace(pool2, func() bool {
+					if calls++; !assert.ObjectsAreEqual(before, rendered()) {
+						changed = append(changed, calls)
+					}
+					s.plane = s.newPlane()
+					w.attach(&s.plane)
+					return false
+				})
+				require.Equal(t, cutOff < 2, err != nil, "whether drive %d of the replacement was cut off: %v", cutOff, err)
+			}
+
+			assert.Empty(t, changed, "the calls of %d before which the release differs from the one before the replacement", calls)
+			assert.True(t, assert.ObjectsAreEqual(before, rendered()), "whether the release is the earlier one once the replacement ended")
+			assert.NotEqual(t, old.ID, w.worker("fsn1-1").ID, "the worker in fsn1")
+		})
+	}
 }
 
 func TestReplaceStep_ASuccessorTakesThePoolsNextTypeWhenItsLocationCannotOrderTheFirstAndThePoolPlansNoneMeanwhile(t *testing.T) {

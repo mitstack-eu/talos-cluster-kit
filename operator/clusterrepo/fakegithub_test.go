@@ -29,6 +29,7 @@ const (
 	testOwner = "acme"
 	testApp   = "shop"
 	testRepo  = "acme/shop-cluster"
+	movedRepo = "acme/moved"
 	testToken = "gh-test-token"
 )
 
@@ -145,7 +146,7 @@ func (gh *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (gh *fakeGitHub) answer(w http.ResponseWriter, r *http.Request) {
-	path := r.URL.Path
+	path := strings.Replace(r.URL.Path, "/repos/"+movedRepo, "/repos/"+testRepo, 1)
 	switch {
 	case r.Method == http.MethodPost && path == "/orgs/"+testOwner+"/repos":
 		gh.create(w, gh.bodies[r.Method+" "+path])
@@ -166,17 +167,17 @@ func (gh *fakeGitHub) answer(w http.ResponseWriter, r *http.Request) {
 
 const firstCommit = "Initial commit"
 
-// create refuses a name that is taken, as GitHub does.
+// create refuses a name that is taken, as GitHub does, and gives a new repository the name a renamed one had.
 func (gh *fakeGitHub) create(w http.ResponseWriter, body map[string]any) {
 	name := testOwner + "/" + body["name"].(string)
-	if _, taken := gh.repos[name]; taken {
+	if _, taken := gh.repos[name]; taken && gh.renamedTo == "" {
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
 		return
 	}
 	gh.repos[name] = append([]string(nil), gh.createdTopics...)
 	gh.description, _ = body["description"].(string)
-	gh.commits = []string{firstCommit}
+	gh.commits, gh.renamedTo = []string{firstCommit}, ""
 	w.WriteHeader(http.StatusCreated)
 	_ = json.NewEncoder(w).Encode(map[string]string{"full_name": name})
 }
@@ -263,7 +264,7 @@ func (gh *fakeGitHub) holdCreatedFor(subID string) {
 // holdRenamed holds such a repository under another name, to which GitHub sends every call for the old one.
 func (gh *fakeGitHub) holdRenamed(subID string) {
 	gh.holdCreatedFor(subID)
-	gh.renamedTo = "acme/moved"
+	gh.renamedTo = movedRepo
 }
 
 func (gh *fakeGitHub) holdFile(path, content string) {

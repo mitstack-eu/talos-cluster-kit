@@ -123,10 +123,10 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 			gh.holdCreatedFor(testSub)
 			gh.commits = append(gh.commits, "My own work")
 		}, clusterrepo.Read{Exists: true}},
-		{"one another call marks and seeds during the read", func(gh *fakeGitHub) {
-			gh.holdCreatedFor(testSub)
+		{"one another call marks and seeds during the read, renamed since", func(gh *fakeGitHub) {
+			gh.holdRenamed(testSub)
 			gh.beforeCall = func(call string) {
-				if call == "GET /repos/acme/shop-cluster/commits" {
+				if strings.HasSuffix(call, "/commits") {
 					gh.repos[testRepo] = clusterrepo.Mark(testBlock, testSub)
 					gh.commits = append(gh.commits, "Seed "+clusterrepo.SeedMarkerFile)
 				}
@@ -287,6 +287,18 @@ func TestEnsure_ARepositoryThatIsNotTheSubscriptionsOrWasRenamedStaysUnchanged(t
 	}
 }
 
+func TestEnsure_ARepositoryAPersonTookOverAndRenamedLeavesItsNameFree(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdRenamed(testSub)
+	gh.commits = append(gh.commits, "My own work")
+
+	err := subscribe(gh.access(t))
+
+	require.NoError(t, err)
+	assert.Contains(t, gh.madeCalls(), "POST /orgs/acme/repos")
+	assert.ElementsMatch(t, clusterrepo.Mark(testBlock, testSub), gh.topics())
+}
+
 func TestEnsure_ARepositoryAnotherCallCreatedFirstIsAWaitThatIsAskedAgain(t *testing.T) {
 	gh := newFakeGitHub(t)
 	gh.holdCreatedFor(testSub)
@@ -315,17 +327,19 @@ func TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark(t *testin
 }
 
 func TestDeleteOwn_DeletesTheSubscriptionsOwnRepositoryAloneAndSaysWhichItDid(t *testing.T) {
-	const deleting = "deleting the cluster repository"
+	const (
+		deleting = "deleting the cluster repository"
+		keeping  = "keeping the repository acme/shop-cluster, which does not carry this subscription's mark"
+	)
 	for name, tc := range map[string]struct {
-		hold    func(gh *fakeGitHub)
-		said    []string
-		refused string
+		hold func(gh *fakeGitHub)
+		said []string
 	}{
-		"its own":                          {func(gh *fakeGitHub) { gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...) }, []string{deleting}, ""},
-		"its own, cut off before its mark": {func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) }, []string{deleting}, ""},
-		"another subscription's":           {func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, []string{"keeping the repository acme/shop-cluster, which does not carry this subscription's mark"}, ""},
-		"none":                             {func(*fakeGitHub) {}, nil, ""},
-		"its own, renamed before its mark": {func(gh *fakeGitHub) { gh.holdRenamed(testSub) }, nil, "the repository acme/shop-cluster was created for this subscription and goes by another name now; give it the name acme/shop-cluster again, or delete it, and retry"},
+		"its own":                          {func(gh *fakeGitHub) { gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...) }, []string{deleting}},
+		"its own, cut off before its mark": {func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) }, []string{deleting}},
+		"another subscription's":           {func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, []string{keeping}},
+		"none":                             {func(*fakeGitHub) {}, nil},
+		"its own, renamed before its mark": {func(gh *fakeGitHub) { gh.holdRenamed(testSub) }, []string{keeping}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
@@ -334,11 +348,7 @@ func TestDeleteOwn_DeletesTheSubscriptionsOwnRepositoryAloneAndSaysWhichItDid(t 
 
 			err := gh.access(t).DeleteOwn(ctx(), func(step string) { said = append(said, step) })
 
-			if tc.refused != "" {
-				assert.Equal(t, tc.refused, refusal(t, err).Detail)
-			} else {
-				require.NoError(t, err)
-			}
+			require.NoError(t, err)
 			assert.Equal(t, tc.said, said)
 			assert.Equal(t, slices.Contains(said, deleting), slices.Contains(gh.madeCalls(), "DELETE /repos/acme/shop-cluster"), "a delete is sent")
 		})

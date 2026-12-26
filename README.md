@@ -7909,10 +7909,12 @@ began. Reports leave the cluster every five minutes, so each such wait could
 last that long. These steps therefore ask the cluster for a report as they
 begin to wait:
 
-- A gateway's replacement asks before it deletes the gateway, before it builds
-  the next one, and before it goes on once that one serves.
-- A control-plane node's replacement asks before it powers the node off, and
-  again once the node is found off, before its member is removed.
+- A gateway's replacement asks three times: before it deletes the old gateway,
+  before it builds the new one, and once the new one serves, before the Update
+  takes its next step.
+- A control-plane node's replacement asks before it powers the node off. Once
+  it finds the node off it asks again, before it commits the Job that takes the
+  node's member out of etcd.
 - A Cloud worker's replacement, or its removal by the pool's scaling, asks
   before it drains the worker.
 - A release asks to be read back once Argo CD has applied it. An Update that
@@ -7929,13 +7931,15 @@ An Update's other waits still take the five-minute report:
 - the drain of a node or worker and the Job that removes it from the cluster;
 - a new node becoming Ready;
 - each node reporting the release's machine configuration;
-- the end of a first build, or of any release that lands before the cluster
-  repository holds the node report.
+- the check that ends a first build, and the one that ends a release committed
+  before the cluster repository held the node report's manifest.
 
-Every cluster built through `operator/robotcluster` does this from the release
-that carries it, with nothing to set. A block that drives `controlplane.Plane`
-itself has to set `Plane.AwaitReport` and commit what `Ask.Manifests` renders.
-Until it does, its steps wait for the five-minute report.
+A block that builds its cluster through `operator/robotcluster` has nothing to
+set: its steps ask in this way once it uses a kit release that can. A block that
+drives `controlplane.Plane` itself has to set `Plane.AwaitReport` and commit
+what `Ask.Manifests` renders. Until it does, its steps wait for the five-minute
+report. `pools.PlanCloud`, which can also take a worker out of a pool, never
+asks, so the drain it plans waits for that report either way.
 
 A step asks through `Plane.AwaitReport`, with the time its report must be newer
 than. It can name a gateway too, and then asks for a report made once that
@@ -7952,13 +7956,14 @@ The file holds these Jobs, a pair for each step and one for a release:
 | `mitstack-node-report-asked-…` and `mitstack-node-report-serving-…` | Waits for that mark, then sends one node report |
 | `mitstack-node-report-release-…` | Watches Argo CD's Applications until each reads Synced and Healthy on this release, then sends one node report |
 
-`Ask.Manifests` copies each Job's pod from the CronJob of the release the
-cluster runs, so its image, addresses and account are the cluster's own. A
-Role and its binding let the report's account wait on that one ConfigMap.
-A release's request adds a second Role and binding, which let that account watch
+`Ask.Manifests` copies each Job's pod from the CronJob in the cluster
+repository, or for a release's request from the release itself, so its image,
+addresses and account are the cluster's own. A Role and its binding let the
+report's account wait on that one ConfigMap. A release's request adds a second Role and binding, which let that account watch
 Argo CD's Applications in the `argocd` namespace. It may already get and list
-them. The file and these rights stay until a later step's request replaces them,
-since taking them out would cost a quiet cluster a commit.
+them. The file stays until a later request replaces it, since taking it out
+would cost a quiet cluster a commit. A request made within an hour of the
+release keeps the release's Job and these rights. A later one leaves both out.
 
 | What could go wrong | What happens |
 |---|---|
@@ -7967,9 +7972,12 @@ since taking them out would cost a quiet cluster a commit.
 | The report shows an earlier state | The step does not count it, since it judges only by a reading newer than its own start |
 | A gateway never serves | Its Jobs stop at `gateway.Deadline`, and the five-minute reports go on naming the gateway as overdue |
 | Argo CD never applies a release | Its Job stops after `report.ReleaseLimit`, one hour, and the five-minute reports go on naming what is missing |
-| A release cannot carry its request, or the held request cannot be read | The release is committed all the same, and the log says so |
+| Building a release's request fails | The release is committed without one, and the log says why. The five-minute report then reads the release back |
+| The cluster repository holds no node report yet, or the release carries none | The release is committed without a request, and the five-minute report reads it back. The log does not mention it, since nothing failed |
+| A release cannot read the request the repository already holds | The release is committed with a request of its own, without what the earlier one still waited for, and the log says so |
 | A request moves main's head while a release's node agents wait for istiod | The wait accepts the revision istiod's Application synced when main differs from it by the request alone. Any other difference, or one that cannot be read, still waits |
 | A later step replaces the file while a gateway still starts or a release is still applied | The new file keeps their Jobs. A Job's name carries a digest of its content, so an unchanged one keeps running and a finished one never runs again |
+| A release changes the report's pod less than five minutes after a step asked | The step's Jobs are made anew from the release and may send a second report. The step can judge by either, since both are newer than its start |
 | The cluster's only gateway is gone | Argo CD reads the commit once the next gateway serves, since the cluster reaches GitHub only through it |
 
 A cluster with no step waiting gets no such commit, and sends no report beyond

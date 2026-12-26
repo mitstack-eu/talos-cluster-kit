@@ -460,12 +460,10 @@ a cluster that hosts the platform its OpenBao member, do not serve, and the
 gate wants every listed member to. The Update goes on once the location is
 back.
 
-On a cluster without the autoscaler, the kit counts only the Cloud workers that
-run. A release it renders while a location's only worker is powered off runs two
-instances of each part it spreads over the locations, instead of three.
-Kyverno's admission controller
-and Cilium's operator keep three. The next release it renders after the worker
-runs again brings back the third.
+A release the kit renders while a location's only worker is powered off spreads
+each part over the locations as before. The instance of that location waits as
+Pending until the worker runs again, and the others serve, as
+[How the release counts the zones](#how-the-release-counts-the-zones) says.
 
 Harbor's database and Harbor's Redis each run one instance in each location and
 elect the one that writes. While Harbor is switched on, **a location without a
@@ -10122,8 +10120,9 @@ the same name.
 The drain evicts the pods on the named worker. The release
 restarts no other pod for the replacement:
 
-- **A component with an instance in each zone** loses the one on this worker,
-  which waits as Pending until the successor joins. The others serve meanwhile.
+- **A component with an instance in each zone** loses the one on this worker.
+  It starts on another node of the same zone that it may use, and otherwise
+  waits as Pending until the successor joins. The others serve meanwhile.
 - **A component with fewer instances than zones** starts the evicted one on
   another worker that its placement and its disk allow, and waits for the
   successor when there is none.
@@ -10134,7 +10133,8 @@ restarts no other pod for the replacement:
 One setting may still change, on a cluster that runs GitHub Actions jobs. The
 highest number of runners a runner scale set starts follows the room the node
 report measures on a worker of each server type. While the only worker of a type
-is away, that number follows the type's published size, which can differ.
+is away, that number follows the type's published size, which can differ. No run
+has shown yet whether that restarts the pod that listens for the jobs.
 
 ### How a worker's removal Job spares its successor
 

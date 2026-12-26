@@ -175,10 +175,9 @@ func (p Plane) istiodNodes(nodes []string) []string {
 	return nodes
 }
 
-// podNodes holds the location of each node a kit pod without a toleration may run on: the control-plane nodes unless
-// AppsOnWorkers taints them, each worker outside Hetzner Cloud, empty where the plane names no location for it, and each
-// one of poolWorkers but a burst member, since a node counted that a pod may never use would leave a replica Pending. One
-// that is off counts, so an outage restarts no instance that serves, and the lost zone's instance waits for its zone.
+// podNodes holds the location of each node a kit pod without a toleration may run on, empty where the plane names none:
+// the control-plane nodes unless AppsOnWorkers taints them, each worker outside Hetzner Cloud, and each one of poolWorkers
+// but a burst member, which such a pod may never use, counting one that is off so an outage restarts no serving instance.
 func (p Plane) podNodes(poolWorkers []Server) []string {
 	var nodes []string
 	if !p.AppsOnWorkers {

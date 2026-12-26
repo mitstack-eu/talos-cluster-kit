@@ -223,6 +223,15 @@ func TestManifests_DeclareNoEmptyLabelsOrAnnotationsMap(t *testing.T) {
 	assert.Empty(t, empty, "the API server stores no empty map, so the live object never matches the committed one")
 }
 
+func TestManifests_TraefiksOwnIngressKeepsNoClusterWithoutARunningTraefikFromReadingItsApplicationHealthy(t *testing.T) {
+	docs := testutil.Documents(t, testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes)
+
+	ready := testutil.Named(t, docs, "Ingress", "ready")
+
+	assert.Equal(t, "true", testutil.Field(t, ready, "metadata", "annotations", "argocd.argoproj.io/ignore-healthcheck"),
+		"Argo CD counts an Ingress as Progressing until a running Traefik wrote its status")
+}
+
 func TestDropEmptyMetadataMaps(t *testing.T) {
 	for _, tc := range []struct{ name, in, want string }{
 		{"drops a map written on two lines", "metadata:\n  labels:\n    {}\n  annotations:\n    {}\n  name: a\n", "metadata:\n  name: a\n"},

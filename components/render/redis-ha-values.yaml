@@ -29,16 +29,18 @@ redis:
             conf=/data/conf/sentinel.conf
             group=$(awk '$2 == "monitor" { print $3 }' "$conf")
             own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
-            clients() { redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT "$@"; }
+            [ "$(awk '$2 == "monitor" { print $4 }' "$conf")" = "$own" ] || exit 0
+            sentinel() { timeout 2 redis-cli -p 26379 SENTINEL "$@"; }
+            clients() { timeout 2 redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT "$@"; }
             sh -c 'echo $$; exec timeout 40 redis-cli -p 26379 PSUBSCRIBE "*"' | {
               read -r subscriber
               while read -r line; do
                 case $line in psubscribe|pmessage) ;; *) continue ;; esac
-                writer=$(redis-cli -p 26379 SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                writer=$(sentinel get-master-addr-by-name "$group" | head -n 1)
                 [ -n "$writer" ] || continue
                 [ "$writer" = "$own" ] || { kill "$subscriber"; exit 0; }
                 clients PAUSE 20000 WRITE
-                answer=$(redis-cli -p 26379 SENTINEL failover "$group")
+                answer=$(sentinel failover "$group")
                 echo "$answer"
                 case $answer in OK|INPROG*) ;; *) clients UNPAUSE ;; esac
               done
@@ -53,7 +55,9 @@ sentinel:
     # 360. A promotion that takes longer than this is given up, and Redis's own tests of Sentinel run with this value.
     failover-timeout: 10000
   # Kubernetes stops both containers at once, so the Sentinel stays until its server closes the connection as it ends, and
-  # then until each other Sentinel it can reach names another writer, since after a handover they learn it from this one.
+  # then until each other Sentinel it can reach names another writer, since after a handover they learn it from this one. Its
+  # server ends within 50 seconds. A Sentinel tells the others of its writer every two seconds at least, so one that names
+  # no other writer in three has none to name.
   lifecycle:
     preStop:
       exec:
@@ -63,13 +67,13 @@ sentinel:
           - |
             conf=/data/conf/sentinel.conf
             own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
-            redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 SUBSCRIBE end
+            timeout 50 redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 SUBSCRIBE end
             awk '$2 == "known-sentinel" { print $3, $4, $5 }' "$conf" | while read -r group ip port; do
-              sh -c 'echo $$; exec redis-cli -t 2 -h "$0" -p "$1" SUBSCRIBE +switch-master' "$ip" "$port" | {
+              sh -c 'echo $$; exec timeout 3 redis-cli -h "$0" -p "$1" SUBSCRIBE +switch-master' "$ip" "$port" | {
                 read -r subscriber
                 while read -r line; do
                   case $line in subscribe|message) ;; *) continue ;; esac
-                  writer=$(redis-cli -t 2 -h "$ip" -p "$port" SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                  writer=$(timeout 1 redis-cli -h "$ip" -p "$port" SENTINEL get-master-addr-by-name "$group" | head -n 1)
                   [ -z "$writer" ] || [ "$writer" = "$own" ] || { kill "$subscriber"; break; }
                 done
               }

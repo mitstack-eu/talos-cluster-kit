@@ -17,7 +17,7 @@ updateStrategy:
 # /ping answers before Traefik has read the cluster, while it still serves visitors its own default certificate. A new
 # Traefik therefore becomes ready only once /ready answers, which takes a route from the Ingress provider and a
 # middleware from the custom resource provider, each loaded together with that provider's certificates. A startup probe
-# asks once, so a running Traefik keeps its visitors when the API server or the route goes away.
+# stops once it passes, so a running Traefik keeps its visitors when the API server or the route goes away.
 startupProbe:
   httpGet:
     path: /ready
@@ -46,7 +46,7 @@ extraObjects:
         # The entry point of the probes alone, which the Service does not carry.
         traefik.ingress.kubernetes.io/router.entrypoints: traefik
         traefik.ingress.kubernetes.io/router.middlewares: traefik-ready@kubernetescrd
-        # Argo CD reads an Ingress Healthy once Traefik wrote its status, which a cluster with no node for Traefik waits for.
+        # Argo CD reads an Ingress Healthy only once Traefik wrote its status, and a cluster may have no node for Traefik.
         argocd.argoproj.io/ignore-healthcheck: "true"
     spec:
       ingressClassName: traefik

@@ -2035,19 +2035,20 @@ two sources Traefik reads routes from:
 | Object | Source it proves loaded | What it does |
 |---|---|---|
 | The Ingress `traefik/ready` | Ingresses | Gives Traefik the route `/ready` |
-| The Middleware `traefik/ready` | Traefik's own kinds, such as IngressRoute | Answers that route by sending the caller on to `/ping` |
+| The Middleware `traefik/ready` | Traefik's own kinds, such as IngressRoute | Answers that route with a redirect to `/ping` |
 
-Traefik answers 404 at `/ready` while either is missing. It loads the
-certificates that a source's routes name in one step with those routes. The
-answer comes from Traefik itself, so an app that is down, or a cluster without
-any app, holds up no Traefik. Port 8080 is not part of Traefik's Service, so no
-visitor reaches `/ready` through a load balancer.
+Traefik answers 404 at `/ready` while either is missing. Each source hands
+Traefik all its routes and their certificates at once. An object that has
+arrived therefore shows that the apps' routes from the same source have too.
+The answer comes from Traefik itself, so an app that is down, or a cluster
+without any app, holds up no Traefik. Port 8080 is not part of Traefik's
+Service, so no visitor reaches `/ready` through a load balancer.
 
 A startup probe stops asking once it has passed. A running Traefik therefore
 stays ready while the API server is down or when the two objects are deleted,
-and it goes on serving the routes it has read. A new Traefik that has read
-nothing after ten minutes is started again, and its pod's events name the
-failed startup probe.
+and it goes on serving the routes it has read. A new Traefik needs the API
+server and both objects. One whose `/ready` has not answered after ten minutes
+is started again, and its pod's events name the failed startup probe.
 
 ### How long Traefik lets a request take to arrive
 

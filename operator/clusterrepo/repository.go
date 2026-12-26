@@ -146,12 +146,10 @@ func CarriesMark(topics []string, blockID, subID string) bool {
 }
 
 type Read struct {
-	Exists, Marked bool
-	// Unfinished is whether the subscription's create stopped before the mark Ensure then writes, and Marked is true with it.
-	Unfinished bool
+	Exists, Marked, Unfinished bool
 }
 
-// Read takes an unmarked repository for the subscription's own only when it still is as the subscription's create left it.
+// Read answers an unmarked repository Marked and Unfinished while it still is as the subscription's create left it.
 func (a *Access) Read(ctx context.Context) (Read, error) {
 	raw, found, err := a.GetIfFound(ctx, "/repos/"+a.Repo.FullName(), a.Repo.FullName())
 	if err != nil || !found {

@@ -58,7 +58,7 @@ func refusedAs(t *testing.T, err error, class string) *handler.Refused {
 // assertRefused checks err is a refusal of class, for a test that reads nothing more of it.
 func assertRefused(t *testing.T, err error, class string) {
 	t.Helper()
-	refusedAs(t, err, class)
+	_ = refusedAs(t, err, class)
 }
 
 func TestCloudOnlyCluster_BuildsTheWorkerImageAndOnePoolWorkerTheIngressTargetsWithNoRobotCall(t *testing.T) {

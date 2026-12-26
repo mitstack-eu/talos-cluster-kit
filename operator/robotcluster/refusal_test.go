@@ -4,6 +4,7 @@ package robotcluster_test
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -14,7 +15,7 @@ import (
 
 var poolOfTwo = map[string]string{"cloudPoolServerTypes": "cpx32", "cloudPoolLocations": "fsn1,nbg1", "cloudPoolMin": "2", "cloudPoolMax": "2"}
 
-func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoadBalancerDrift(t *testing.T) {
+func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsDrift(t *testing.T) {
 	t.Parallel()
 	cases := map[string]struct {
 		settledWith map[string]string
@@ -37,13 +38,14 @@ func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoa
 				for id := range e.Cloud.Snapshots {
 					require.NoError(e.T, e.Cloud.DeleteSnapshot(context.Background(), id))
 				}
-				for k, v := range poolOfTwo {
-					e.Params[k] = v
-				}
+				maps.Copy(e.Params, poolOfTwo)
 			},
 			class: "worker-image-missing",
 			drift: "does not target the subscription's nodes by label",
 		},
+		"a repository renamed between its create and its mark": {
+			change: func(e *robotclustertest.Env) { e.GitHub.RenameUnfinished(e.Repo(), e.Sub) },
+			class:  "repository-renamed", drift: "was created for this subscription and goes by another name now"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -55,7 +57,7 @@ func TestObserve_AClusterTheNextSubscribeWouldRefuseReadsTheRefusalAheadOfItsLoa
 
 			assert.Equal(t, contract.Unknown, obs.State, "the cluster: %s", obs.StatusDetail)
 			assert.Regexp(t, "^the next subscribe refuses with "+tc.class+": ", obs.StatusDetail, "what the observe reads first")
-			assert.Contains(t, obs.StatusDetail, tc.drift, "the load balancer drift the observe still names")
+			assert.Contains(t, obs.StatusDetail, tc.drift, "the drift the observe still names")
 			assertRefused(t, e.Ensure(), tc.class)
 		})
 	}

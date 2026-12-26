@@ -43,7 +43,7 @@ func TestObserve_ReadsTheClusterRepositoryAndItsSeedAndSaysWhy(t *testing.T) {
 		{"one created for the subscription and stopped before its mark", nil, func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) },
 			clusterrepo.Present, testRepo, exists, contract.Present},
 		{"one created for the subscription and renamed before its mark", nil, func(gh *fakeGitHub) { gh.holdRenamed(testSub) },
-			clusterrepo.Unmarked, testRepo, "the repository acme/shop-cluster does not carry this subscription's mark, so it is not the cluster's", contract.Absent},
+			clusterrepo.Unmarked, testRepo, "the repository acme/shop-cluster was created for this subscription and goes by another name now", contract.Absent},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

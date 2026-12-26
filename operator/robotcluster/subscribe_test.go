@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strconv"
 	"testing"
 	"time"
 
@@ -449,13 +450,21 @@ func TestSubscribe_KeepsASecondVSwitchWhileRobotListsNoNetworkOnTheOldestOrTheSe
 	oldest, second := e.Robot.AddVSwitch(name, 4000, false), e.Robot.AddVSwitch(name, 4001, false)
 	e.Robot.PutVSwitchServer(oldest, hel1Server, "ready")
 
-	read, unlisted := e.RobotReadings()[robotcluster.ResourceVSwitch], e.Ensure()
+	read, elsewhere := e.RobotReadings()[robotcluster.ResourceVSwitch], e.Ensure()
+	clear(e.Cloud.Networks[e.Network().ID].VSwitchSubnets)
+	require.NoError(t, e.Ensure(), "the subscribe while the network has no vSwitch subnet")
+	created := e.Created
+	unlisted := e.Ensure()
 	e.Robot.CoupleVSwitch(oldest, e.Network().ID)
 	e.Robot.BookVSwitchSubnet(second, "203.0.113.64")
 	inUse := e.Ensure()
 
 	assert.Equal(t, contract.Unknown, read.State, "the vSwitch while two of its name stand")
-	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and the next subscribe keeps vSwitch %d and cancels each unused one beside it", name, oldest))
+	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it", name, oldest))
+	assertRefused(t, elsewhere, "ambiguous-vswitch")
+	assert.Equal(t, map[int64]string{oldest: "10.0.1.0/24"}, e.Network().VSwitchSubnets, "the network's vSwitch subnets")
+	assert.Contains(t, created, contract.CreatedResource{Name: robotcluster.ResourceVSwitch, Type: robotcluster.TypeVSwitch,
+		Identity: map[string]string{"vswitchId": strconv.FormatInt(oldest, 10)}}, "the resources reported while two vSwitches stand")
 	assert.True(t, robotclustertest.Waiting(unlisted), "the subscribe while Robot lists no network on the oldest: %v", unlisted)
 	assertRefused(t, inUse, "ambiguous-vswitch")
 	assert.Len(t, e.VSwitches(), 2, "the vSwitches left")
@@ -594,7 +603,7 @@ func TestObserve_AWaitingClusterMissingWhatNamesItsOutputsCarriesNeitherAndSaysW
 		"no " + controlplane.KeyEnrolmentSHA256 + " label": func(e *robotclustertest.Env, _ contract.Desired) {
 			delete(e.Cloud.Networks[e.Network().ID].Labels, controlplane.KeyEnrolmentSHA256)
 		},
-		"": func(e *robotclustertest.Env, _ contract.Desired) { e.GitHub.Remove(e.Repo()) },
+		"shop-cluster does not exist": func(e *robotclustertest.Env, _ contract.Desired) { e.GitHub.Remove(e.Repo()) },
 	} {
 		t.Run(says, func(t *testing.T) {
 			t.Parallel()

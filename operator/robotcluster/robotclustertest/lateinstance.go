@@ -39,8 +39,7 @@ func (e *Env) interpose(wrap func(controlplane.API, func()) controlplane.API, me
 	e.Restart()
 }
 
-// BeforeVSwitchOrder restarts the cluster as an instance that stands still before Robot takes its order of a vSwitch,
-// while a second instance, which every later call reaches, runs meanwhile.
+// BeforeVSwitchOrder has a second instance, which every later call reaches, run meanwhile before the first orders a vSwitch.
 func (e *Env) BeforeVSwitchOrder(meanwhile func()) {
 	first := e.InstanceThrough(beforeVSwitchOrder(func() {
 		e.Restart()

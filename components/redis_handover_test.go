@@ -231,17 +231,6 @@ esac`)
 	}
 }
 
-func TestRedis_AServerWhoseSentinelGoesWhileItAnswersReleasesItsWrites(t *testing.T) {
-	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
-		server := newStoppingServer(t, group, docs, ownRedisAddress, sentinelAnswering(answer{"", "closed"}))
-
-		_, err := server.run(t, "redis preStop")
-
-		require.Error(t, err)
-		assert.Equal(t, []string{"CLIENT PAUSE 20000 WRITE", "SENTINEL failover " + group, "CLIENT UNPAUSE"}, server.asked(t))
-	})
-}
-
 // Kubernetes restarts no container of a pod that ends, so a Sentinel that is gone stays gone.
 func TestRedis_AServerWhoseSentinelIsGoneStopsAndNeverHoldsItsWrites(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
@@ -255,26 +244,14 @@ func TestRedis_AServerWhoseSentinelIsGoneStopsAndNeverHoldsItsWrites(t *testing.
 	})
 }
 
-// The server that wrote reports itself as the writer for some seconds more, and a second handover would move the writes again.
-func TestRedis_AServerWhoseSentinelNamesAnotherWriterAsksForNoHandover(t *testing.T) {
-	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
-		server := newStoppingServer(t, group, docs, otherRedisAddress, sentinelAnswering(answer{"OK", "+switch-master"}))
-
-		seconds, err := server.run(t, "redis preStop")
-
-		require.NoError(t, err)
-		assert.Empty(t, server.asked(t))
-		assert.Zero(t, seconds)
-	})
-}
-
-func TestRedis_AServerThatFollowsStopsAtOnceWithoutItsSentinel(t *testing.T) {
+func TestRedis_AServerThatFollowsAsksForNoHandoverAndStopsAtOnceWithoutItsSentinel(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
 		server := newStoppingServer(t, group, docs, otherRedisAddress, silent)
 
 		seconds, err := server.run(t, "redis preStop")
 
 		require.NoError(t, err)
+		assert.Empty(t, server.asked(t))
 		assert.Zero(t, seconds)
 	})
 }

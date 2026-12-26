@@ -93,7 +93,7 @@ func (st robotState) createdResources(t robotTarget) []contract.CreatedResource 
 		{Name: ResourceDedicatedServer, Type: TypeDedicatedServer, Identity: server},
 		{Name: ResourceRobotFirewall, Type: TypeRobotFirewall, Identity: server},
 	}
-	if st.vswitches == 1 {
+	if st.vswitches > 0 {
 		out = append(out, contract.CreatedResource{Name: ResourceVSwitch, Type: TypeVSwitch, Identity: map[string]string{"vswitchId": strconv.FormatInt(st.vswitch.ID, 10)}})
 	}
 	return out

@@ -11895,7 +11895,10 @@ before it done, and none waits on a timer:
    VLAN and the server's location, none of them secret.
 2. The subscribe couples the vSwitch's subnet to the cluster's network. The
    vSwitch is the private Hetzner switch that joins a dedicated server to the
-   cluster's Cloud network.
+   cluster's Cloud network. Two instances of the operator that take the first
+   subscribe at once may each create one of the same name. The cluster then
+   uses the oldest, and a later subscribe cancels the other. It refuses with
+   class `ambiguous-vswitch` when the other is in use.
 3. Once the gateway in `fsn1` holds its address on the cluster's network,
    the subscribe commits a Job to the cluster repository. The gateway comes
    first because the image server joins the same network and would otherwise

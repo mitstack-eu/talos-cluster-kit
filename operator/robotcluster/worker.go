@@ -263,8 +263,8 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 	if err != nil {
 		return "", nil, errors.Join(err, left)
 	}
-	if st.vswitches != 1 {
-		return "", nil, errors.Join(fmt.Errorf("%d vSwitches are named %s, so the read's VLAN is unknown", st.vswitches, RobotName(c.req.subID)), left)
+	if st.vswitches == 0 {
+		return "", nil, errors.Join(fmt.Errorf("no vSwitch is named %s, so the read's VLAN is unknown", RobotName(c.req.subID)), left)
 	}
 	return WorkerRead, map[string]string{
 		KeyWorkerMAC: hex.EncodeToString(hw.MAC), KeyWorkerVLAN: strconv.Itoa(st.vswitch.VLAN), KeyWorkerLocation: st.server.Location(),
@@ -660,16 +660,14 @@ func (c convergence) writeArgs(network controlplane.Network, standing controlpla
 }
 
 func (c convergence) coupleSubnet(ctx context.Context, networkID int64) error {
-	name := RobotName(c.req.subID)
-	all, err := c.req.robot.ListVSwitches(ctx)
+	own, err := c.robotTarget().ownVSwitches(ctx)
 	if err != nil {
-		return fmt.Errorf("listing vSwitches: %w", err)
+		return err
 	}
-	i := slices.IndexFunc(all, func(v robot.VSwitch) bool { return v.Name == name && !v.Cancelled })
-	if i < 0 {
-		return fmt.Errorf("no vSwitch named %s is left to couple to network %d", name, networkID)
+	if len(own) == 0 {
+		return fmt.Errorf("no vSwitch named %s is left to couple to network %d", RobotName(c.req.subID), networkID)
 	}
-	return c.plane.API.AddVSwitchSubnet(ctx, networkID, all[i].ID, workerSubnet)
+	return c.plane.API.AddVSwitchSubnet(ctx, networkID, own[0].ID, workerSubnet)
 }
 
 // workerKey names the read the network records, so each read orders its image server through a Job of its own.
@@ -825,7 +823,8 @@ func (t robotTarget) admits(ctx context.Context) error {
 }
 
 type robotState struct {
-	server    robot.Server
+	server robot.Server
+	// vswitch is the oldest of the vswitches that carry the subscription's name, the one the worker uses.
 	vswitch   robot.VSwitch
 	vswitches int
 	onSwitch  bool
@@ -851,13 +850,12 @@ func (t robotTarget) identify(ctx context.Context) (robotState, error) {
 	if st.server, err = t.robot.GetServer(ctx, t.server); err != nil {
 		return st, fmt.Errorf("reading dedicated server %d: %w", t.server, err)
 	}
-	all, err := t.robot.ListVSwitches(ctx)
+	own, err := t.ownVSwitches(ctx)
 	if err != nil {
-		return st, fmt.Errorf("listing vSwitches: %w", err)
+		return st, err
 	}
-	named := slices.DeleteFunc(all, func(v robot.VSwitch) bool { return v.Name != t.name || v.Cancelled })
-	if st.vswitches = len(named); st.vswitches == 1 {
-		st.vswitch = named[0]
+	if st.vswitches = len(own); st.vswitches > 0 {
+		st.vswitch = own[0]
 	}
 	return st, nil
 }
@@ -867,7 +865,7 @@ func (t robotTarget) readAfresh(ctx context.Context) (robotState, error) {
 	if err != nil {
 		return st, err
 	}
-	if id := st.vswitch.ID; st.vswitches == 1 {
+	if id := st.vswitch.ID; st.vswitches > 0 {
 		if st.vswitch, err = t.robot.GetVSwitch(ctx, id); err != nil {
 			return st, fmt.Errorf("reading vSwitch %d: %w", id, err)
 		}
@@ -909,7 +907,8 @@ func HoldsWorkerRules(fw robot.Firewall, want robot.Firewall) bool {
 }
 
 // repairStep puts back the one Robot resource a written worker lost that it can put back unchanged: the server's
-// name, its place on the vSwitch, or its firewall. A cancelled vSwitch takes the worker's VLAN with it, so it refuses.
+// name, a vSwitch no other shares its name with, its place on that vSwitch, or its firewall. A cancelled vSwitch takes
+// the worker's VLAN with it, so it refuses.
 func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, error) {
 	st, err := t.read(ctx)
 	if err != nil {
@@ -925,7 +924,7 @@ func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, e
 		return controlplane.Step{}, false, handler.Refuse("vswitch-lost",
 			"no vSwitch named %s is left, and the worker on dedicated server %d boots on its VLAN alone, so nothing was changed; unsubscribe and subscribe again", t.name, t.server)
 	case st.vswitches > 1:
-		return controlplane.Step{}, false, handler.Refuse("ambiguous-vswitch", "%d vSwitches are named %s, so nothing was changed; cancel the extra ones in Robot and retry", st.vswitches, t.name)
+		return controlplane.Step{What: fmt.Sprintf("cancel each unused vSwitch named %s beside vSwitch %d", t.name, st.vswitch.ID), Run: t.cancelSpares}, true, nil
 	case !st.onSwitch:
 		return controlplane.Step{What: fmt.Sprintf("put dedicated server %d back on vSwitch %d", t.server, st.vswitch.ID), Run: func(ctx context.Context) error {
 			_, err := t.robot.Couple(ctx, t.name, t.server)
@@ -937,6 +936,15 @@ func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, e
 		}}, true, nil
 	}
 	return controlplane.Step{}, false, nil
+}
+
+// cancelSpares waits while Robot lists no Cloud network on the oldest vSwitch, since Couple succeeds then and cancels none.
+func (t robotTarget) cancelSpares(ctx context.Context) error {
+	kept, err := t.robot.Couple(ctx, t.name, t.server)
+	if err == nil && len(kept.CloudNetworks) == 0 {
+		return &handler.Waiting{Detail: fmt.Sprintf("Robot lists no Cloud network on vSwitch %d yet, so no other vSwitch named %s was cancelled", kept.ID, t.name), Redrive: true}
+	}
+	return err
 }
 
 // release takes the server off the subscription's vSwitch, releases it, and cancels the vSwitch.
@@ -951,13 +959,13 @@ func (t robotTarget) release(ctx context.Context) error {
 	return t.cancelVSwitches(ctx, own)
 }
 
-// ownVSwitches are the subscription's vSwitches that are not cancelled.
+// ownVSwitches are the subscription's vSwitches that are not cancelled, the one the worker uses first.
 func (t robotTarget) ownVSwitches(ctx context.Context) ([]robot.VSwitch, error) {
 	all, err := t.robot.ListVSwitches(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing vSwitches: %w", err)
 	}
-	return slices.DeleteFunc(all, func(v robot.VSwitch) bool { return v.Name != t.name || v.Cancelled }), nil
+	return robot.VSwitchesNamed(t.name, all), nil
 }
 
 // releaseServer takes the server off own and releases it without cancelling it, which no Robot call this block makes

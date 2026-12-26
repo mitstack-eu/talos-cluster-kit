@@ -44,7 +44,7 @@ func TestObserve_ReadsTheClusterRepositoryAndItsSeedAndSaysWhy(t *testing.T) {
 			clusterrepo.Present, testRepo, exists, contract.Present},
 		{"one created for the subscription and renamed before its mark", nil, func(gh *fakeGitHub) { gh.holdRenamed(testSub) },
 			clusterrepo.Unknown, testRepo, "the cluster repository cannot be read: the repository acme/shop-cluster was created for this subscription and " +
-				"goes by another name now, so nothing was changed; give it the name acme/shop-cluster again and retry", contract.Unknown},
+				"goes by another name now; give it the name acme/shop-cluster again, or delete it, and retry", contract.Unknown},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -314,15 +314,35 @@ func TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark(t *testin
 	assert.NoError(t, a.RefuseUnmarked(clusterrepo.Read{}), "no repository")
 }
 
-func TestDelete_DeletesTheClusterRepository(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
+func TestDeleteOwn_DeletesTheSubscriptionsOwnRepositoryAloneAndSaysWhichItDid(t *testing.T) {
+	const deleting = "deleting the cluster repository"
+	for name, tc := range map[string]struct {
+		hold    func(gh *fakeGitHub)
+		said    []string
+		refused string
+	}{
+		"its own":                          {func(gh *fakeGitHub) { gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...) }, []string{deleting}, ""},
+		"its own, cut off before its mark": {func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) }, []string{deleting}, ""},
+		"another subscription's":           {func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, []string{"keeping the repository acme/shop-cluster, which does not carry this subscription's mark"}, ""},
+		"none":                             {func(*fakeGitHub) {}, nil, ""},
+		"its own, renamed before its mark": {func(gh *fakeGitHub) { gh.holdRenamed(testSub) }, nil, "the repository acme/shop-cluster was created for this subscription and goes by another name now; give it the name acme/shop-cluster again, or delete it, and retry"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			tc.hold(gh)
+			var said []string
 
-	err := gh.access(t).Delete(ctx())
+			err := gh.access(t).DeleteOwn(ctx(), func(step string) { said = append(said, step) })
 
-	require.NoError(t, err)
-	assert.Contains(t, gh.madeCalls(), "DELETE /repos/acme/shop-cluster")
-	assert.Nil(t, gh.topics(), "the repository is gone")
+			if tc.refused != "" {
+				assert.Equal(t, tc.refused, refusal(t, err).Detail)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.said, said)
+			assert.Equal(t, slices.Contains(said, deleting), slices.Contains(gh.madeCalls(), "DELETE /repos/acme/shop-cluster"), "a delete is sent")
+		})
+	}
 }
 
 func TestCall_SendsTheTokenAndGitHubsAPIVersionAndAJSONBody(t *testing.T) {

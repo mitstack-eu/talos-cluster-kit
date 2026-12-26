@@ -2966,12 +2966,25 @@ keeps its data on a disk.
 | What it holds | A cache, which Argo CD's guide calls [safe to rebuild](https://github.com/argoproj/argo-cd/blob/v3.5.5/docs/operator-manual/high_availability.md) | The sign-ins of people who use Harbor's pages, the queue of its jobs, and the caches of its registry and scanner |
 | While a server waits for a zone without a worker | An Update [goes on](#when-the-gate-passes-a-waiting-instance) | An Update waits, since one more server away would leave no two Sentinels to agree |
 
-When the node of the server that writes is lost, another server writes after
-about 11 to 14 seconds. A planned stop takes one to two seconds. Both are worked
-out from the settings, and neither is measured.
+The writes pause while another server takes over. These times were measured with
+the kit's own manifests and Redis image in containers on one machine, and not on
+the nodes of a cluster:
 
-Four limits follow from this form:
+| What happens | How long the writes pause | Rounds measured |
+|---|---|---|
+| The server that writes is stopped, as in an Update or a drain | One to three seconds, and no answered write was lost | 20 for each Redis |
+| The server that writes is lost | 11 to 13 seconds, of which the Sentinels wait 10 before they call it lost | 20 for each Redis |
+| It is lost and the two Sentinels left each vote for themselves | About 32 seconds, since they vote again after 20 | 10 for Harbor's |
 
+A server that is told to stop first holds its clients' writes and has its
+Sentinel make another server write. That Sentinel stays until its server has
+ended. If no other server can take over within 40 seconds, the server stops
+without a handover and Kubernetes records the event `FailedPreStopHook`.
+
+Five limits follow from this form:
+
+- Redis copies a write to the other servers after it has answered it. A server
+  that is lost, and not stopped, can take its last writes with it.
 - Argo CD's cache is empty for about a minute when a cluster moves from one
   Redis to three, or back. Argo CD builds it again from Git and the cluster.
 - The first release with three Harbor servers replaces the one that ran before.

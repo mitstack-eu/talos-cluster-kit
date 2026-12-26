@@ -578,7 +578,7 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	}
 	// The observe's own access holds the listing of main the read-back took, and its runners the room it read.
 	req.gh, req.runners = repo.gh, p.Runners
-	c := convergence{plane: awaitingWorker(req.plane(ctx, k.cfg.CloudAPI(req.token)), st), state: st, req: req, repo: clusterrepo.Read{Exists: repo.State != clusterrepo.Gone, Marked: repo.State == clusterrepo.Present}}
+	c := convergence{plane: awaitingWorker(req.plane(ctx, k.cfg.CloudAPI(req.token)), st), state: st, req: req, repo: repo.Read}
 	network, ok := st.Network()
 	if err := c.refusal(ctx); errors.Is(err, robot.ErrRateLimited) {
 		return "", false, "", err

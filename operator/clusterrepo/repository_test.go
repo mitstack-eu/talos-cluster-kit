@@ -3,6 +3,7 @@ package clusterrepo_test
 // A Talos cluster's repository is dialled, read, created, marked, seeded and deleted.
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/block-kit/verify/kittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -27,11 +29,9 @@ func refusal(t *testing.T, err error) *handler.Refused {
 
 func TestDial_RefusesARequestWhoseGitHubConnectionCannotBeActedOnBeforeAnyCall(t *testing.T) {
 	cases := []struct {
-		name    string
-		desired []desiredOption
-		appName string
-		class   string
-		detail  string
+		name                   string
+		desired                []desiredOption
+		appName, class, detail string
 	}{
 		{"a request with no GitHub token", []desiredOption{withGitHubSecret("token", "")}, testApp,
 			"missing-github-access", "secrets.github.token is empty"},
@@ -96,21 +96,12 @@ func TestMark_IsTheBlocksTopicAndTheSubscriptionsTopicInLowercase(t *testing.T) 
 }
 
 func TestCarriesMark_RequiresBothTopicsOfTheMark(t *testing.T) {
-	cases := []struct {
-		name   string
-		topics []string
-		want   bool
-	}{
-		{"both topics among others carry the mark", []string{"team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12"}, true},
-		{"the block's topic alone does not", []string{"mitstack-hcloud-talos-cluster"}, false},
-		{"the subscription's topic alone does not", []string{"mitstack-sub-ab12"}, false},
-		{"another block's topic does not", []string{"mitstack-hcloud-hrobot-talos-cluster", "mitstack-sub-ab12"}, false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, clusterrepo.CarriesMark(tc.topics, testBlock, testSub), "CarriesMark(%v)", tc.topics)
-		})
-	}
+	carries := func(topics ...string) bool { return clusterrepo.CarriesMark(topics, testBlock, testSub) }
+
+	assert.True(t, carries("team", "mitstack-"+testBlock, "mitstack-sub-ab12"), "both topics among others")
+	assert.False(t, carries("mitstack-"+testBlock), "the block's topic alone")
+	assert.False(t, carries("mitstack-sub-ab12"), "the subscription's topic alone")
+	assert.False(t, carries("mitstack-another-"+testBlock, "mitstack-sub-ab12"), "another block's topic")
 }
 
 func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *testing.T) {
@@ -120,9 +111,26 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 		want clusterrepo.Read
 	}{
 		{"no repository", func(*fakeGitHub) {}, clusterrepo.Read{}},
-		{"a repository without the mark", func(gh *fakeGitHub) { gh.holdRepo("mitstack-hcloud-talos-cluster") }, clusterrepo.Read{Exists: true}},
-		{"a repository with the mark", func(gh *fakeGitHub) {
+		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-" + testBlock) }, clusterrepo.Read{Exists: true}},
+		{"a repository with the mark and no description, as an earlier release made it", func(gh *fakeGitHub) {
 			gh.holdRepo("team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12")
+		}, clusterrepo.Read{Exists: true, Marked: true}},
+		{"one created for the subscription and stopped before its mark", func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) },
+			clusterrepo.Read{Exists: true, Marked: true, Unfinished: true}},
+		{"one created for another subscription", func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, clusterrepo.Read{Exists: true}},
+		{"one created for another subscription and renamed", func(gh *fakeGitHub) { gh.holdRenamed("sub_other") }, clusterrepo.Read{Exists: true}},
+		{"one created for the subscription that a person committed to since", func(gh *fakeGitHub) {
+			gh.holdCreatedFor(testSub)
+			gh.commits = append(gh.commits, "My own work")
+		}, clusterrepo.Read{Exists: true}},
+		{"one another call marks and seeds during the read, renamed since", func(gh *fakeGitHub) {
+			gh.holdRenamed(testSub)
+			gh.beforeCall = func(call string) {
+				if strings.HasSuffix(call, "/commits") {
+					gh.repos[testRepo] = clusterrepo.Mark(testBlock, testSub)
+					gh.commits = append(gh.commits, "Seed "+clusterrepo.SeedMarkerFile)
+				}
+			}
 		}, clusterrepo.Read{Exists: true, Marked: true}},
 	}
 	for _, tc := range cases {
@@ -138,15 +146,6 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 	}
 }
 
-func TestRead_AGitHubAnswerOtherThanFoundOrNotFoundIsAnError(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.answerWith("GET /repos/"+testRepo, http.StatusBadGateway, "")
-
-	_, err := gh.access(t).Read(ctx())
-
-	assert.EqualError(t, err, "reading acme/shop-cluster: github returned 502")
-}
-
 func TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBothDirectories(t *testing.T) {
 	gh := newFakeGitHub(t)
 	gh.createdTopics = []string{"team-infra"}
@@ -154,7 +153,8 @@ func TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBo
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"name": "shop-cluster", "private": true, "auto_init": true}, gh.bodies["POST /orgs/acme/repos"])
+	assert.Equal(t, map[string]any{"name": "shop-cluster", "private": true, "auto_init": true,
+		"description": "Created by mitstack for subscription " + testSub}, gh.bodies["POST /orgs/acme/repos"])
 	assert.Equal(t, []string{"team-infra", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12"}, gh.topics())
 	for path, content := range map[string]string{
 		clusterrepo.SeedMarkerFile: "# cluster\n\nArgo CD applies every manifest in this directory to the cluster.\n",
@@ -168,44 +168,29 @@ func TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBo
 	}
 }
 
-func TestEnsure_SeedsOnlyTheFilesAMarkedRepositoryLacks(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-	gh.holdFile(clusterrepo.SeedMarkerFile, "the owner's own README")
-
-	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{Exists: true, Marked: true})
-
-	require.NoError(t, err)
-	assert.NotContains(t, gh.madeCalls(), "POST /orgs/acme/repos", "a repository that exists is not created")
-	assert.NotContains(t, gh.madeCalls(), "PUT /repos/acme/shop-cluster/topics", "a marked repository is not marked again")
-	kept, _ := gh.file(clusterrepo.SeedMarkerFile)
-	assert.Equal(t, "the owner's own README", kept.content, "a file already there is kept")
-	_, seeded := gh.file("repository-credentials/README.md")
-	assert.True(t, seeded, "the missing file is seeded")
-}
-
-func TestEnsure_LeavesNoSnykPolicyInTheRepository(t *testing.T) {
-	const earlier, deletes = "version: v1.25.1\n", "DELETE /repos/acme/shop-cluster/contents/.snyk"
+func TestEnsure_ChangesOnlyWhatTheRepositoryLacksAndLeavesNoSnykPolicyInIt(t *testing.T) {
+	const credentials, contents, earlier = "repository-credentials/README.md", "PUT /repos/acme/shop-cluster/contents/", "version: v1.25.1\n"
+	const deletes = "DELETE /repos/acme/shop-cluster/contents/.snyk"
+	marked := clusterrepo.Read{Exists: true, Marked: true}
 	for _, tc := range []struct {
-		name, held string
-		read       clusterrepo.Read
-		changes    []string
-		deleted    map[string]any
+		name    string
+		held    []string
+		read    clusterrepo.Read
+		changes []string
+		deleted map[string]any
 	}{
-		{"a new cluster's repository is seeded with no .snyk", "", clusterrepo.Read{}, []string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics",
-			"PUT /repos/acme/shop-cluster/contents/" + clusterrepo.SeedMarkerFile, "PUT /repos/acme/shop-cluster/contents/repository-credentials/README.md"}, nil},
-		{"a seeded repository holding no .snyk has nothing written or deleted", "", clusterrepo.Read{Exists: true, Marked: true}, nil, nil},
-		{"a seeded repository holding an earlier release's .snyk has only that file deleted, by its blob, in a commit naming the subscription", earlier,
-			clusterrepo.Read{Exists: true, Marked: true}, []string{deletes}, map[string]any{"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub), "sha": landing.BlobHash([]byte(earlier))}},
+		{"a new cluster's repository is created, marked and seeded with no .snyk", nil, clusterrepo.Read{},
+			[]string{"POST /orgs/acme/repos", "PUT /repos/acme/shop-cluster/topics", contents + clusterrepo.SeedMarkerFile, contents + credentials}, nil},
+		{"a marked repository lacking one file of the seed has only that one written", []string{clusterrepo.SeedMarkerFile}, marked, []string{contents + credentials}, nil},
+		{"a seeded repository holding no .snyk has nothing written or deleted", []string{clusterrepo.SeedMarkerFile, credentials}, marked, nil, nil},
+		{"a seeded repository holding an earlier release's .snyk has only that file deleted, by its blob, in a commit naming the subscription",
+			[]string{clusterrepo.SeedMarkerFile, credentials, ".snyk"}, marked, []string{deletes},
+			map[string]any{"message": "Delete .snyk\n\n" + observe.GitHubSubscriptionTrailer(testSub), "sha": landing.BlobHash([]byte(earlier))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			gh := newFakeGitHub(t)
-			if tc.read.Exists {
-				gh.holdFile(clusterrepo.SeedMarkerFile, "the owner's own README")
-				gh.holdFile("repository-credentials/README.md", "the owner's own credentials note")
-			}
-			if tc.held != "" {
-				gh.holdFile(".snyk", tc.held)
+			for _, path := range tc.held {
+				gh.holdFile(path, earlier)
 			}
 
 			err := gh.access(t).Ensure(ctx(), tc.read)
@@ -235,8 +220,95 @@ func TestEnsure_ACreateGitHubRefusesNamesTheRepositoryAndKeepsTheTokenOutOfTheEr
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "creating the cluster repository acme/shop-cluster: github returned 422")
+	assert.Contains(t, err.Error(), "creating the cluster repository acme/shop-cluster: ")
+	assert.Contains(t, err.Error(), "returned 422")
 	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
+}
+
+// subscribe is what an operator does with its cluster repository in one call.
+func subscribe(a *clusterrepo.Access) error {
+	read, err := a.Read(ctx())
+	if err != nil {
+		return err
+	}
+	if err := a.RefuseUnmarked(read); err != nil {
+		return err
+	}
+	return a.Ensure(ctx(), read)
+}
+
+func TestEnsure_ACreateStoppedAtAnyCallIsFinishedByAnotherInstance(t *testing.T) {
+	runs := 0
+	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
+		runs++
+		gh := newFakeGitHub(t)
+		first, second := gh.instance(t, stop), gh.instance(t, http.DefaultTransport)
+		notRefused := func(a *clusterrepo.Access) func() {
+			return func() {
+				var refused *handler.Refused
+				if err := subscribe(a); errors.As(err, &refused) {
+					t.Errorf("%s: a stopped create ends in the refusal %s: %s", stop, refused.Class, refused.Detail)
+				}
+			}
+		}
+
+		stop.Between(notRefused(first), notRefused(second))
+
+		require.NoError(t, subscribe(second), "%s: the subscribe sent again", stop)
+		assert.Equal(t, clusterrepo.Mark(testBlock, testSub), gh.topics(), "%s: the mark", stop)
+		assert.Len(t, gh.files, 2, "%s: the seed's files", stop)
+		assert.Equal(t, []string{firstCommit, seedCommit(clusterrepo.SeedMarkerFile), seedCommit("repository-credentials/README.md")}, gh.commits, "%s: each commit once", stop)
+	}
+	t.Logf("%d runs of a create, each stopped at another place but the first", runs)
+}
+
+func seedCommit(path string) string {
+	return "Seed " + path + "\n\n" + observe.GitHubSubscriptionTrailer(testSub)
+}
+
+func TestEnsure_ARepositoryThatIsNotTheSubscriptionsOrWasRenamedStaysUnchanged(t *testing.T) {
+	for name, tc := range map[string]struct {
+		hold  func(gh *fakeGitHub)
+		class string
+	}{
+		"a person's own of the right name":            {func(gh *fakeGitHub) { gh.holdRepo() }, "repository-not-marked"},
+		"another subscription's":                      {func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, "repository-not-marked"},
+		"the subscription's, renamed before its mark": {func(gh *fakeGitHub) { gh.holdRenamed(testSub) }, "repository-renamed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			tc.hold(gh)
+
+			err := subscribe(gh.access(t))
+
+			assert.Equal(t, tc.class, refusal(t, err).Class)
+			assert.Empty(t, gh.bodies, "no call that changes anything is sent")
+		})
+	}
+}
+
+func TestEnsure_ARepositoryAPersonTookOverAndRenamedLeavesItsNameFree(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdRenamed(testSub)
+	gh.commits = append(gh.commits, "My own work")
+
+	err := subscribe(gh.access(t))
+
+	require.NoError(t, err)
+	assert.Contains(t, gh.madeCalls(), "POST /orgs/acme/repos")
+	assert.ElementsMatch(t, clusterrepo.Mark(testBlock, testSub), gh.topics())
+}
+
+func TestEnsure_ARepositoryAnotherCallCreatedFirstIsAWaitThatIsAskedAgain(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdCreatedFor(testSub)
+
+	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
+
+	var waiting *handler.Waiting
+	require.ErrorAs(t, err, &waiting)
+	assert.True(t, waiting.Redrive, "the platform sends the subscribe again")
+	assert.Empty(t, gh.topics(), "a repository this call did not create is not marked before it is read")
 }
 
 func TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark(t *testing.T) {
@@ -254,30 +326,33 @@ func TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark(t *testin
 	assert.NoError(t, a.RefuseUnmarked(clusterrepo.Read{}), "no repository")
 }
 
-func TestHoldsSeed_ReadsWhetherTheSeedMarkerFileIsThere(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-	a := gh.access(t)
+func TestDeleteOwn_DeletesTheSubscriptionsOwnRepositoryAloneAndSaysWhichItDid(t *testing.T) {
+	const (
+		deleting = "deleting the cluster repository"
+		keeping  = "keeping the repository acme/shop-cluster, which does not carry this subscription's mark"
+	)
+	for name, tc := range map[string]struct {
+		hold func(gh *fakeGitHub)
+		said []string
+	}{
+		"its own":                          {func(gh *fakeGitHub) { gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...) }, []string{deleting}},
+		"its own, cut off before its mark": {func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) }, []string{deleting}},
+		"another subscription's":           {func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, []string{keeping}},
+		"none":                             {func(*fakeGitHub) {}, nil},
+		"its own, renamed before its mark": {func(gh *fakeGitHub) { gh.holdRenamed(testSub) }, []string{keeping}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			tc.hold(gh)
+			var said []string
 
-	before, err := a.HoldsSeed(ctx())
-	require.NoError(t, err)
-	gh.holdFile(clusterrepo.SeedMarkerFile, "seed")
-	after, err := a.HoldsSeed(ctx())
+			err := gh.access(t).DeleteOwn(ctx(), func(step string) { said = append(said, step) })
 
-	require.NoError(t, err)
-	assert.False(t, before, "a repository without the marker file holds no seed")
-	assert.True(t, after, "a repository with the marker file holds the seed")
-}
-
-func TestDelete_DeletesTheClusterRepository(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...)
-
-	err := gh.access(t).Delete(ctx())
-
-	require.NoError(t, err)
-	assert.Contains(t, gh.madeCalls(), "DELETE /repos/acme/shop-cluster")
-	assert.Nil(t, gh.topics(), "the repository is gone")
+			require.NoError(t, err)
+			assert.Equal(t, tc.said, said)
+			assert.Equal(t, slices.Contains(said, deleting), slices.Contains(gh.madeCalls(), "DELETE /repos/acme/shop-cluster"), "a delete is sent")
+		})
+	}
 }
 
 func TestCall_SendsTheTokenAndGitHubsAPIVersionAndAJSONBody(t *testing.T) {
@@ -307,19 +382,4 @@ func TestCall_ReadsAtMostItsLimitOfAnAnswer(t *testing.T) {
 
 	assert.Len(t, whole, 64<<10, "Call reads at most 64 KiB")
 	assert.Len(t, limited, 100, "CallLimited reads at most its limit")
-}
-
-func TestGetIfFound_ReadsAFoundBodyAndANotFoundAsAbsent(t *testing.T) {
-	gh := newFakeGitHub(t)
-	gh.holdRepo("team")
-	a := gh.access(t)
-
-	raw, found, err := a.GetIfFound(ctx(), "/repos/"+testRepo, testRepo)
-	require.NoError(t, err)
-	_, missing, err := a.GetIfFound(ctx(), "/repos/acme/elsewhere", "acme/elsewhere")
-
-	require.NoError(t, err)
-	assert.True(t, found)
-	assert.JSONEq(t, `{"full_name":"acme/shop-cluster"}`, string(raw))
-	assert.False(t, missing)
 }

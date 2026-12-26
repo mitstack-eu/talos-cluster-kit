@@ -1215,6 +1215,8 @@ type GitHub struct {
 	writes int
 	// moves are the files each repository's main takes just before the next read of one of them.
 	moves map[string]map[string]string
+	// renamed and descriptions are the new name of each repository RenameUnfinished moved, and what GitHub says of it.
+	renamed, descriptions map[string]string
 	// now, planted and stamped are the harness clock, the last plant on each main, and each git fake commit's time.
 	now     func() time.Time
 	planted map[string]time.Time
@@ -1232,11 +1234,31 @@ func (gh *GitHub) MoveMainOnRead(repo string, files map[string]string) {
 	})
 }
 
+// RenameUnfinished leaves repository repo as its create for subscription subID left it, with no commit, under another
+// name to which GitHub sends every call for repo.
+func (gh *GitHub) RenameUnfinished(repo, subID string) {
+	with(&gh.mu, func() {
+		now := repo + "-renamed"
+		delete(gh.repos, repo)
+		gh.repos[now], gh.renamed[repo], gh.descriptions[now] = []string{}, now, ghapi.CreationDescription(subID)
+	})
+}
+
+// nameNow is path under the name its repository has now.
+func (gh *GitHub) nameNow(path string) string {
+	for old, now := range gh.renamed {
+		if rest, ok := strings.CutPrefix(path+"/", old+"/"); ok {
+			return strings.TrimSuffix(now+"/"+rest, "/")
+		}
+	}
+	return path
+}
+
 func newGitHub(t *testing.T, now func() time.Time) *GitHub {
 	gitTest := &ownedCleanups{TB: t}
 	gh := &GitHub{t: t, gitTest: gitTest, repos: map[string][]string{}, files: map[string]string{},
 		keys: map[string][]robotcluster.DeployKey{}, nextKey: 100, git: map[string]*landingtest.Fake{}, commits: map[string][]Commit{},
-		now: now, planted: map[string]time.Time{}, stamped: map[string]time.Time{}}
+		renamed: map[string]string{}, descriptions: map[string]string{}, now: now, planted: map[string]time.Time{}, stamped: map[string]time.Time{}}
 	server := httptest.NewServer(http.HandlerFunc(gh.serve))
 	gh.server = server
 	// The kept cleanup reaches the fake only through the server's handler and the git fakes' cleanups.
@@ -1266,7 +1288,7 @@ func (o *ownedCleanups) run() {
 func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
-	path := strings.TrimPrefix(r.URL.Path, "/repos/")
+	path := gh.nameNow(strings.TrimPrefix(r.URL.Path, "/repos/"))
 	if r.Method != http.MethodGet {
 		gh.writes++
 	}
@@ -1274,8 +1296,10 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/orgs/"):
 		var body struct{ Name string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		gh.repos[strings.Split(r.URL.Path, "/")[2]+"/"+body.Name] = []string{}
+		created := strings.Split(r.URL.Path, "/")[2] + "/" + body.Name
+		gh.repos[created] = []string{}
 		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": created})
 	case strings.Contains(path, "/git/"):
 		repo, _, _ := strings.Cut(path, "/git/")
 		gh.serveGit(w, r, repo)
@@ -1285,6 +1309,8 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 		gh.serveContents(w, r, path)
 	case strings.Contains(path, "/keys"):
 		gh.serveKeys(w, r, path)
+	case strings.HasSuffix(path, "/branches") && gh.descriptions[strings.TrimSuffix(path, "/branches")] != "":
+		_, _ = io.WriteString(w, "[]")
 	case r.Method == http.MethodDelete:
 		delete(gh.repos, path)
 		delete(gh.keys, path)
@@ -1296,7 +1322,7 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": path})
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": path, "default_branch": "main", "description": gh.descriptions[path]})
 	}
 }
 

@@ -79,8 +79,8 @@ func Observe(ctx context.Context, d contract.Desired, dial DialFunc) (Observatio
 	return obs, nil
 }
 
-// RepositoryObserver reads the cluster repository from GitHub alone; one without the subscription's mark is not the
-// cluster's. Check, when set, names each way a marked repository still falls short, which reads it absent.
+// RepositoryObserver reads the cluster repository from GitHub alone; one that is not the subscription's reads absent.
+// Check, when set, names each way a marked repository still falls short, which reads it absent.
 type RepositoryObserver struct {
 	Dial  DialFunc
 	Check func(ctx context.Context, d contract.Desired, a *Access) ([]string, error)

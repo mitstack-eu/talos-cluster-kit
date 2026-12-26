@@ -146,9 +146,8 @@ func CarriesMark(topics []string, blockID, subID string) bool {
 }
 
 type Read struct {
-	// Marked is whether the repository is the subscription's: it carries the mark, or it is Unfinished.
 	Exists, Marked bool
-	// Unfinished is whether the subscription's own create stopped before the mark, which Ensure then writes.
+	// Unfinished is whether the subscription's create stopped before the mark Ensure then writes, and Marked is true with it.
 	Unfinished bool
 }
 
@@ -196,7 +195,7 @@ func (a *Access) readCreated(ctx context.Context) (Read, error) {
 	return a.readMark(ctx)
 }
 
-// RefuseUnmarked refuses a repository that exists without the subscription's mark, which is not the cluster's to take.
+// RefuseUnmarked refuses a repository that exists and neither carries the subscription's mark nor is its unfinished one.
 func (a *Access) RefuseUnmarked(read Read) error {
 	if read.Exists && !read.Marked {
 		return handler.Refuse("repository-not-marked",
@@ -206,8 +205,7 @@ func (a *Access) RefuseUnmarked(read Read) error {
 	return nil
 }
 
-// Ensure creates the cluster repository when none exists, marks one it created or finds unfinished, since the caller has
-// already refused any other unmarked one, seeds whatever of the seed is missing and deletes a .snyk it holds.
+// Ensure expects RefuseUnmarked to have passed, so the only unmarked repository it marks is the subscription's own.
 func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if !read.Exists {
 		if err := a.create(ctx); err != nil {
@@ -261,7 +259,6 @@ func foundAnswer(status int, raw []byte, what string) ([]byte, bool, error) {
 	}
 }
 
-// create answers a repository that appeared after Read with a wait, so the next call reads whose it is before it marks it.
 func (a *Access) create(ctx context.Context) error {
 	if err := a.creator().CreateRepo(ctx, a.Repo.Owner, a.Repo.Name); err != nil {
 		return fmt.Errorf("creating the cluster repository %s: %w", a.Repo.FullName(), err)

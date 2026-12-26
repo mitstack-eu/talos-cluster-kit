@@ -42,8 +42,9 @@ ignores a bound bucket without a message.
 Both run once an hour. The time is in UTC, such as `20261201T150500Z`.
 
 **After each successful save a Job deletes its own snapshots older than 90 days.**
-In a bucket without versioning that is final. The kit does not check whether
-versioning is on.
+In a bucket without versioning that is final. A bucket with versioning keeps each
+deleted snapshot as a hidden version, so old secrets stay there until the bucket's own
+rule removes them. The kit does not check whether versioning is on.
 
 Each run leases the bucket's key for one hour and keeps it in memory, so no key
 stands in the repository or in a Secret. It asks again every 15 seconds for ten

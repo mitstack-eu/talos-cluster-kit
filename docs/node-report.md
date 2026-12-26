@@ -54,7 +54,7 @@ Some members appear only where they mean something:
 |---|---|
 | `serviceProbe` | The cluster runs OpenBao |
 | `copySubjects` | The cluster [hosts the platform](hosting-the-platform.md) |
-| `runners` | It runs [GitHub runners](runner-services.md) |
+| `runners` | It runs [GitHub runners](runner-tokens.md#read-what-the-sweep-did) |
 | `sealingCertificate`, or `sealingCertificateUnread` with the reason | It runs [the cluster autoscaler](cluster-autoscaler.md) |
 
 The `checks` member names the contract, `node-report/v1`, and the nine checks:

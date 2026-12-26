@@ -117,7 +117,7 @@ that may read and change a node's configuration. Its script is
    and uncordons the node.
 6. It waits until the node reads Ready.
 
-On a cluster whose [runners](runner-services.md) isolate CI jobs, a new
+On a cluster whose [runners isolate CI jobs](runner-isolation-setup.md), a new
 dedicated worker joins with a taint that keeps those jobs off it. The Job lifts
 that taint only after one isolated test pod has completed on the node.
 

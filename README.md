@@ -115,8 +115,9 @@ To change the kit itself, read [Developing the kit](docs/development.md).
 | Safety | [What a cluster refuses](docs/isolation.md), [signed images](docs/image-signatures.md), [the mesh](docs/mesh.md), [kubelet certificates](docs/kubelet-certificates.md), [AWS access](docs/aws-access.md), [outside access for operators](docs/egress-guard.md) |
 | Watching a cluster | [What the node report carries](docs/node-report.md), [how to read it](docs/reading-a-node-report.md), [logs, metrics and traces](docs/telemetry.md) |
 | Running apps | [Where pods run](docs/where-pods-run.md), [traffic from the internet](docs/ingress.md), [volumes](docs/storage.md) |
-| Optional services | [CI runners](docs/runner-services.md), [the Harbor image registry](docs/harbor.md), [OpenBao for secrets](docs/openbao.md), [hosting mitstack itself](docs/hosting-the-platform.md) |
-| Changing the kit | [Development](docs/development.md), [scratch clusters](docs/scratch-cluster.md) |
+| CI runners | [Offer them on a cluster](docs/runner-services.md), [how many jobs run at once](docs/runner-capacity.md), [what a job can use](docs/runner-jobs.md), [what keeps a job away from the cluster](docs/runner-isolation.md), [switch job isolation on](docs/runner-isolation-setup.md), [the GitHub token and dead runners](docs/runner-tokens.md), [the image a job runs in](docs/runner-image.md) |
+| Optional services | [The Harbor image registry](docs/harbor.md), [OpenBao for secrets](docs/openbao.md), [hosting mitstack itself](docs/hosting-the-platform.md) |
+| Changing the kit | [Development](docs/development.md), [update a component](docs/component-set.md), [change a policy](docs/changing-a-policy.md), [test the kit](docs/testing-the-kit.md), [CI and releases](docs/ci-and-releases.md), [scratch clusters](docs/scratch-cluster.md) |
 
 ## How a block takes node pools
 

@@ -61,7 +61,7 @@ that log away. To study a failed build, repeat it with throwaway secrets.
 
 `AppsOnWorkers`, `Autoscaled` and the labels decide
 [where pods run](where-pods-run.md). `RunsCIJobs` and `IsolatesJobs` belong to
-[runner clusters](runner-services.md). `VerifiesKubelets` is explained under
+[runner clusters](runner-capacity.md#which-nodes-have-the-settings-for-ci-jobs). `VerifiesKubelets` is explained under
 [who verifies a kubelet's certificate](kubelet-certificates.md).
 
 ## What the kit changes from Talos's defaults

@@ -549,9 +549,7 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	case progress == WorkerLost:
 		return c.readAgain(network, "the write this process ran was lost with its image server, and no node report since lists the worker"), true, nil
 	case !slices.Contains(slices.Collect(maps.Values(network.VSwitchSubnets)), workerSubnet):
-		return controlplane.Step{What: fmt.Sprintf("couple vSwitch %s's subnet %s to the cluster network", RobotName(c.req.subID), workerSubnet), Run: func(ctx context.Context) error {
-			return c.coupleSubnet(ctx, network.ID)
-		}}, true, nil
+		return c.robotTarget().coupleSubnetStep(network.ID), true, nil
 	}
 	if gw, ok := c.state.GatewayIn(controlplane.GatewayLocation); !ok || !gw.Holds(network.ID, controlplane.GatewayAddress) {
 		// The image server joins the network only once the gateway holds its address, as its own or as the alias a
@@ -659,15 +657,17 @@ func (c convergence) writeArgs(network controlplane.Network, standing controlpla
 	return robotworker.WriteArgs(robotworker.Write{VLAN: int(box.VLAN), Address: box.Address, ImageServer: address, Port: box.Port, Pin: pin, MAC: mac})
 }
 
-func (c convergence) coupleSubnet(ctx context.Context, networkID int64) error {
-	own, err := c.robotTarget().ownVSwitches(ctx)
-	if err != nil {
-		return err
-	}
-	if len(own) == 0 {
-		return fmt.Errorf("no vSwitch named %s is left to couple to network %d", RobotName(c.req.subID), networkID)
-	}
-	return c.plane.API.AddVSwitchSubnet(ctx, networkID, own[0].ID, workerSubnet)
+func (t robotTarget) coupleSubnetStep(networkID int64) controlplane.Step {
+	return controlplane.Step{What: fmt.Sprintf("couple vSwitch %s's subnet %s to the cluster network", t.name, workerSubnet), Run: func(ctx context.Context) error {
+		own, err := t.ownVSwitches(ctx)
+		if err != nil {
+			return err
+		}
+		if len(own) == 0 {
+			return fmt.Errorf("no vSwitch named %s is left to couple to network %d", t.name, networkID)
+		}
+		return t.plane.API.AddVSwitchSubnet(ctx, networkID, own[0].ID, workerSubnet)
+	}}
 }
 
 // workerKey names the read the network records, so each read orders its image server through a Job of its own.
@@ -865,7 +865,7 @@ func (t robotTarget) readAfresh(ctx context.Context) (robotState, error) {
 	if err != nil {
 		return st, err
 	}
-	if id := st.vswitch.ID; st.vswitches > 0 {
+	if id := st.vswitch.ID; st.vswitches == 1 {
 		if st.vswitch, err = t.robot.GetVSwitch(ctx, id); err != nil {
 			return st, fmt.Errorf("reading vSwitch %d: %w", id, err)
 		}
@@ -906,10 +906,8 @@ func HoldsWorkerRules(fw robot.Firewall, want robot.Firewall) bool {
 	return true
 }
 
-// repairStep puts back the one Robot resource a written worker lost that it can put back unchanged: the server's
-// name, a vSwitch no other shares its name with, its place on that vSwitch, or its firewall. A cancelled vSwitch takes
-// the worker's VLAN with it, so it refuses.
-func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, error) {
+// repairStep repairs the server's name, vSwitch or firewall, and refuses a cancelled vSwitch, which took the worker's VLAN.
+func (t robotTarget) repairStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	st, err := t.read(ctx)
 	if err != nil {
 		return controlplane.Step{}, false, err
@@ -924,7 +922,7 @@ func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, e
 		return controlplane.Step{}, false, handler.Refuse("vswitch-lost",
 			"no vSwitch named %s is left, and the worker on dedicated server %d boots on its VLAN alone, so nothing was changed; unsubscribe and subscribe again", t.name, t.server)
 	case st.vswitches > 1:
-		return controlplane.Step{What: fmt.Sprintf("cancel each unused vSwitch named %s beside vSwitch %d", t.name, st.vswitch.ID), Run: t.cancelSpares}, true, nil
+		return t.sparesStep(network, st.vswitch.ID)
 	case !st.onSwitch:
 		return controlplane.Step{What: fmt.Sprintf("put dedicated server %d back on vSwitch %d", t.server, st.vswitch.ID), Run: func(ctx context.Context) error {
 			_, err := t.robot.Couple(ctx, t.name, t.server)
@@ -936,6 +934,21 @@ func (t robotTarget) repairStep(ctx context.Context) (controlplane.Step, bool, e
 		}}, true, nil
 	}
 	return controlplane.Step{}, false, nil
+}
+
+// sparesStep couples the oldest vSwitch before it cancels the others, since Robot never lists an uncoupled network.
+func (t robotTarget) sparesStep(network controlplane.Network, oldest int64) (controlplane.Step, bool, error) {
+	if network.VSwitchSubnets[oldest] == workerSubnet {
+		return controlplane.Step{What: fmt.Sprintf("cancel each unused vSwitch named %s beside vSwitch %d", t.name, oldest), Run: t.cancelSpares}, true, nil
+	}
+	for id, subnet := range network.VSwitchSubnets {
+		if subnet == workerSubnet {
+			return controlplane.Step{}, false, handler.Refuse("ambiguous-vswitch",
+				"the cluster network's subnet %s is on vSwitch %d, not on vSwitch %d, the oldest of those named %s, so nothing was changed; cancel in Robot the ones dedicated server %d does not use and retry",
+				subnet, id, oldest, t.name, t.server)
+		}
+	}
+	return t.coupleSubnetStep(network.ID), true, nil
 }
 
 // cancelSpares waits while Robot lists no Cloud network on the oldest vSwitch, since Couple succeeds then and cancels none.

@@ -7935,11 +7935,13 @@ An Update's other waits still take the five-minute report:
   before the cluster repository held the node report's manifest.
 
 A block that builds its cluster through `operator/robotcluster` has nothing to
-set: its steps ask in this way once it uses a kit release that can. A block that
+set, and its steps ask from the kit release that brings this on. A block that
 drives `controlplane.Plane` itself has to set `Plane.AwaitReport` and commit
 what `Ask.Manifests` renders. Until it does, its steps wait for the five-minute
-report. `pools.PlanCloud`, which can also take a worker out of a pool, never
-asks, so the drain it plans waits for that report either way.
+report.
+
+`pools.PlanCloud` can take a worker out of a pool too, and never asks for a
+report. The drain of such a worker always waits for the five-minute one.
 
 A step asks through `Plane.AwaitReport`, with the time its report must be newer
 than. It can name a gateway too, and then asks for a report made once that
@@ -7956,10 +7958,13 @@ The file holds these Jobs, a pair for each step and one for a release:
 | `mitstack-node-report-asked-…` and `mitstack-node-report-serving-…` | Waits for that mark, then sends one node report |
 | `mitstack-node-report-release-…` | Watches Argo CD's Applications until each reads Synced and Healthy on this release, then sends one node report |
 
-`Ask.Manifests` copies each Job's pod from the CronJob in the cluster
-repository, or for a release's request from the release itself, so its image,
-addresses and account are the cluster's own. A Role and its binding let the
-report's account wait on that one ConfigMap. A release's request adds a second Role and binding, which let that account watch
+`Ask.Manifests` copies each Job's pod from the report's own CronJob, so its
+image, addresses and account are the cluster's own. A step's request takes that
+CronJob from the cluster repository, and a release's request takes it from the
+release. A Role and its binding let the report's account wait on that one
+ConfigMap.
+
+A release's request adds a second Role and binding, which let that account watch
 Argo CD's Applications in the `argocd` namespace. It may already get and list
 them. The file stays until a later request replaces it, since taking it out
 would cost a quiet cluster a commit. A request made within an hour of the

@@ -465,7 +465,9 @@ func TestSubscribe_KeepsASecondVSwitchWhileRobotListsNoNetworkOnTheOldestOrTheSe
 	assert.Equal(t, map[int64]string{oldest: "10.0.1.0/24"}, e.Network().VSwitchSubnets, "the network's vSwitch subnets")
 	assert.Contains(t, created, contract.CreatedResource{Name: robotcluster.ResourceVSwitch, Type: robotcluster.TypeVSwitch,
 		Identity: map[string]string{"vswitchId": strconv.FormatInt(oldest, 10)}}, "the resources reported while two vSwitches stand")
-	assert.True(t, robotclustertest.Waiting(unlisted), "the subscribe while Robot lists no network on the oldest: %v", unlisted)
+	var waiting *handler.Waiting
+	require.ErrorAs(t, unlisted, &waiting, "the subscribe while Robot lists no network on the oldest")
+	assert.True(t, waiting.Redrive, "the subscribe asks the platform to call again: %s", waiting.Detail)
 	assertRefused(t, inUse, "ambiguous-vswitch")
 	assert.Len(t, e.VSwitches(), 2, "the vSwitches left")
 }

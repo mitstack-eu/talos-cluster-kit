@@ -8666,8 +8666,8 @@ What that Update adds depends on the cluster:
 | | A cluster with one control-plane node | A cluster with three control-plane nodes |
 |---|---|---|
 | Ingress load balancers | One, as before | Three in place of one, so Hetzner bills two more of type `lb11`. [The section on the ingress load balancers](#how-a-running-cluster-gains-its-other-ingress-load-balancers) says how they open |
-| Instances of each part | One, as before | One in each location with a node the part may run on, up to three. [This table](#the-controllers-the-release-spreads) and [the one after it](#the-parts-of-which-one-instance-acts-at-a-time) name the parts |
-| Extra CPU and memory the parts request | 20m and 48 MiB, and what the Collector asks when the cluster ships its telemetry | As in the next table |
+| Instances of each part | One, as before, or two of most parts when the workers stand in two locations | One in each location with a node the part may run on, up to three. [This table](#the-controllers-the-release-spreads) and [the one after it](#the-parts-of-which-one-instance-acts-at-a-time) name the parts |
+| Extra CPU and memory the parts request | 20m and 48 MiB, or up to 615m and 616 MiB with workers in two locations. The Collector asks for more when the cluster ships its telemetry | As in the next table |
 
 The next table is for a cluster with three control-plane nodes. It counts the
 requests in the manifests this release renders, less those of the release
@@ -8678,6 +8678,7 @@ thousandths of a CPU core, written `m`, and in MiB of memory.
 |---|---|---|
 | No workers, or workers in all three locations | 1,125m | 2,944 MiB |
 | Workers in one location alone | 50m | 128 MiB |
+| Workers in two locations | Up to 645m | Up to 696 MiB |
 | Workers in all three locations, and the cluster autoscaler | 1,445m | 3,944 MiB |
 | Workers in all three locations, hosting the platform with Harbor and telemetry | 1,460m | 4,048 MiB |
 

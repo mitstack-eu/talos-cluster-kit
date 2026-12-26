@@ -29,11 +29,9 @@ func refusal(t *testing.T, err error) *handler.Refused {
 
 func TestDial_RefusesARequestWhoseGitHubConnectionCannotBeActedOnBeforeAnyCall(t *testing.T) {
 	cases := []struct {
-		name    string
-		desired []desiredOption
-		appName string
-		class   string
-		detail  string
+		name                   string
+		desired                []desiredOption
+		appName, class, detail string
 	}{
 		{"a request with no GitHub token", []desiredOption{withGitHubSecret("token", "")}, testApp,
 			"missing-github-access", "secrets.github.token is empty"},

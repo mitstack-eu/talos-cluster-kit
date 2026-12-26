@@ -82,7 +82,6 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 	return gh
 }
 
-// locked locks the fake until the answer is called.
 func (gh *fakeGitHub) locked() (unlock func()) {
 	gh.mu.Lock()
 	return gh.mu.Unlock

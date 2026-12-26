@@ -2976,17 +2976,28 @@ the nodes of a cluster:
 | The server that writes is lost | 11 to 13 seconds, of which the Sentinels wait 10 before they call it lost | 20 for each Redis |
 | It is lost and the two Sentinels left each vote for themselves | About 32 seconds, since they vote again after 20 | 10 for Harbor's |
 
-A server that is told to stop first holds its clients' writes and has its
-Sentinel make another server write. That Sentinel stays until its server has
-ended. If no other server can take over within 40 seconds, the server stops
-without a handover and Kubernetes records the event `FailedPreStopHook`.
+A server that is told to stop while it takes the writes listens to its Sentinel,
+holds its clients' writes and asks that Sentinel to make another server write.
+It stops once the Sentinel names another one. The Sentinel beside it stays until
+its server has ended and each other Sentinel it can reach names the new one.
+Neither step waits by the clock. A server that is refused releases the writes
+and asks again at the Sentinel's next event.
 
-Six limits follow from this form:
+A server stops without a handover when its Sentinel is gone, or when no other
+server took over within 40 seconds. Kubernetes then records the event
+`FailedPreStopHook`, and the two other Sentinels make another server write as
+they do after a loss.
+
+Seven limits follow from this form:
 
 - Redis copies a write to the other servers after it has answered it. A server
   that is lost, and not stopped, can take its last writes with it.
 - Kubernetes restarts a Sentinel that hangs up to a minute late, since the
   Sentinel first waits for its server to end. The two others can still agree.
+- A Sentinel refuses a handover when neither other server has answered it for
+  five seconds, and it sends no event if one answers again within ten. A server
+  told to stop at that moment takes writes for up to 40 seconds more, and then
+  stops without a handover.
 - Argo CD's cache is empty for about a minute when a cluster moves from one
   Redis to three, or back. Argo CD builds it again from Git and the cluster.
 - The first release with three Harbor servers replaces the one that ran before.
@@ -3015,7 +3026,9 @@ meanwhile. An Update of one test cluster ran with that default:
 | The registry's address `/v2/`, twice a second without a login | 57 wrong answers, the longest row of them over 39 seconds |
 
 Nobody pulled an image with a login in that time, so how long pulls failed is
-not known. How long Harbor stops with the 0 is not measured yet either.
+not known. With the 0, an Update of a test cluster from release 0.269.0 left 36
+of 4,236 pulls unanswered, in gaps of 19, 16 and 1 seconds. The build it moved
+to did not have the handover of Redis described above yet.
 
 Harbor's documentation asks for a
 [highly available Redis of your own](https://goharbor.io/docs/2.15.0/install-config/harbor-ha-helm/)

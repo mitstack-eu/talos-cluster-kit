@@ -136,9 +136,10 @@ func TestRedis_AServerWhoseSentinelIsGoneGoesOnTakingWritesUntilItStops(t *testi
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
 		server := newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *26379*) echo "Connection refused" >&2; exit 1 ;; esac`)
 
-		_, err := server.stop(t, "redis")
+		seconds, err := server.stop(t, "redis")
 
 		require.Error(t, err)
+		assert.Greater(t, seconds, 10, "one call its Sentinel misses ends the server without a handover")
 		assert.NotContains(t, strings.Join(server.Calls(t), "\n"), "PAUSE", "no Sentinel hands over while the writes are held")
 	})
 }

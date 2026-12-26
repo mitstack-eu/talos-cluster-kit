@@ -982,10 +982,7 @@ func TestValidate_NamesTheRollOfAOneLocationRunnerClusterCountingItsControlPlane
 	require.Len(t, node, 1, "the one control-plane node")
 	require.NotEmpty(t, workers, "the Cloud pool's workers")
 	var poolWorkers []string
-	e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
-	for _, s := range append(node, workers...) {
-		e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
-	}
+	behind(e)
 	for _, s := range workers {
 		poolWorkers = append(poolWorkers, s.Name)
 	}
@@ -1079,10 +1076,7 @@ func TestValidate_NamesTheRollOfARunnerClusterWhoseEveryNodeTheUpdateReplacesByT
 			require.Len(t, workers, 1, "the Cloud pool's one worker")
 			require.Equal(t, []string{"fsn1", "fsn1"}, []string{node[0].Location, workers[0].Location}, "the nodes' zone")
 			replace := []string{robotcluster.Located(robotcluster.ResourceNode, node[0].Location), robotcluster.MemberName(workers[0].Labels[pools.KeyMember])}
-			e.Earlier, e.EarlierTalos = map[string]string{}, map[string]string{}
-			for _, s := range append(node, workers...) {
-				e.Earlier[s.Name], e.EarlierTalos[s.Name] = earlierRelease, earlierTalos
-			}
+			behind(e)
 			release := releaseMarkOf(t, e)
 			switch tc.nodeImage {
 			case "":

@@ -147,9 +147,8 @@ func TestAsk_KeepsAReleaseBesideALaterStepForAnHourUntilALaterReleaseTakesItsPla
 	assert.Equal(t, releaseAsk.Release, step.Beside(releaseAsk, limit.Add(-time.Second)).Release)
 	assert.Nil(t, step.Beside(releaseAsk, limit).Release, "a release no step waits on any more")
 	assert.Equal(t, next.Release, next.Beside(releaseAsk, askedAt.Add(time.Minute)).Release)
-	first, _ := askedJob(t, renderedAsk(t, releaseAsk), "mitstack-node-report-release-")
-	second, _ := askedJob(t, renderedAsk(t, next), "mitstack-node-report-release-")
-	assert.NotEqual(t, testutil.RefOf(t, first), testutil.RefOf(t, second), "a finished Job of the same name would never run again")
+	jobs := testutil.Kind(slices.Concat(renderedAsk(t, releaseAsk), renderedAsk(t, next)), "Job")
+	assert.NotEqual(t, testutil.RefOf(t, jobs[0]), testutil.RefOf(t, jobs[1]), "a finished Job of the same name would never run again")
 }
 
 func TestAsk_ReportsOnceEachApplicationOfTheReleaseIsAppliedAndEndsQuietlyAtItsLimit(t *testing.T) {

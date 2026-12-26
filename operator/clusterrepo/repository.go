@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -120,6 +121,10 @@ func DialApp(d contract.Desired, blockID string, newClient func(base, token stri
 
 func (a *Access) SubscriptionID() string { return a.subID }
 
+func (a *Access) creator() ghapi.Creator {
+	return ghapi.Creator{Client: a.Client, SubscriptionID: a.subID}
+}
+
 // SubscriptionTopic lowercases first, since GitHub takes only lowercase topics and block-kit's helper keeps case.
 func SubscriptionTopic(subID string) string {
 	return observe.GitHubSubscriptionTopic(strings.ToLower(subID))
@@ -141,20 +146,54 @@ func CarriesMark(topics []string, blockID, subID string) bool {
 }
 
 type Read struct {
+	// Marked is whether the repository is the subscription's: it carries the mark, or it is Unfinished.
 	Exists, Marked bool
+	// Unfinished is whether the subscription's own create stopped before the mark, which Ensure then writes.
+	Unfinished bool
 }
 
-// Read reads the topics from their own endpoint, since GitHub leaves them out of the repository.
+// Read takes an unmarked repository for the subscription's own only when it still is as the subscription's create left it.
 func (a *Access) Read(ctx context.Context) (Read, error) {
-	_, found, err := a.GetIfFound(ctx, "/repos/"+a.Repo.FullName(), a.Repo.FullName())
+	raw, found, err := a.GetIfFound(ctx, "/repos/"+a.Repo.FullName(), a.Repo.FullName())
 	if err != nil || !found {
 		return Read{}, err
 	}
+	var about struct{ Description string }
+	if err := json.Unmarshal(raw, &about); err != nil {
+		return Read{}, fmt.Errorf("reading %s: %w", a.Repo.FullName(), err)
+	}
+	read, err := a.readMark(ctx)
+	if err != nil || read.Marked || about.Description != ghapi.CreationDescription(a.subID) {
+		return read, err
+	}
+	return a.readCreated(ctx)
+}
+
+// readMark reads the topics from their own endpoint, since GitHub leaves them out of the repository.
+func (a *Access) readMark(ctx context.Context) (Read, error) {
 	topics, found, err := a.readTopics(ctx)
 	if err != nil || !found {
 		return Read{}, err
 	}
 	return Read{Exists: true, Marked: CarriesMark(topics, a.blockID, a.subID)}, nil
+}
+
+func (a *Access) readCreated(ctx context.Context) (Read, error) {
+	untouched, err := a.creator().AsCreated(ctx, a.Repo.FullName())
+	switch {
+	case errors.Is(err, ghapi.ErrRepoRenamed):
+		return Read{}, handler.Refuse("repository-renamed",
+			"the repository %[1]s was created for this subscription and goes by another name now, so nothing was changed; give it the name %[1]s again and retry",
+			a.Repo.FullName())
+	case errors.Is(err, ghapi.ErrRepoNotFound):
+		return Read{}, nil
+	case err != nil:
+		return Read{}, err
+	case untouched:
+		return Read{Exists: true, Marked: true, Unfinished: true}, nil
+	}
+	// Another call may have marked and seeded it since the topics were read, and the mark comes before the seed.
+	return a.readMark(ctx)
 }
 
 // RefuseUnmarked refuses a repository that exists without the subscription's mark, which is not the cluster's to take.
@@ -167,13 +206,16 @@ func (a *Access) RefuseUnmarked(read Read) error {
 	return nil
 }
 
-// Ensure creates and marks the cluster repository only when none exists, since the caller has already refused an
-// unmarked one, seeds whatever of the seed is missing and deletes a .snyk it holds.
+// Ensure creates the cluster repository when none exists, marks one it created or finds unfinished, since the caller has
+// already refused any other unmarked one, seeds whatever of the seed is missing and deletes a .snyk it holds.
 func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if !read.Exists {
 		if err := a.create(ctx); err != nil {
 			return err
 		}
+	}
+	// The mark comes before the seed, whose first commit ends the proof that the repository is as its create left it.
+	if !read.Exists || read.Unfinished {
 		if err := a.mark(ctx); err != nil {
 			return err
 		}
@@ -219,17 +261,10 @@ func foundAnswer(status int, raw []byte, what string) ([]byte, bool, error) {
 	}
 }
 
-// create skips a read, so GitHub's 422 stops a repository that appeared after Read being marked.
+// create answers a repository that appeared after Read with a wait, so the next call reads whose it is before it marks it.
 func (a *Access) create(ctx context.Context) error {
-	status, raw, err := a.Call(ctx, http.MethodPost, "/orgs/"+url.PathEscape(a.Repo.Owner)+"/repos", map[string]any{
-		"name": a.Repo.Name, "private": true, "auto_init": true,
-	})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusCreated {
-		return fmt.Errorf("creating the cluster repository %s: github returned %d: %s",
-			a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
+	if err := a.creator().CreateRepo(ctx, a.Repo.Owner, a.Repo.Name); err != nil {
+		return fmt.Errorf("creating the cluster repository %s: %w", a.Repo.FullName(), err)
 	}
 	return nil
 }

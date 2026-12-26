@@ -2,9 +2,11 @@ package clusterrepo
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
 
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 )
@@ -58,6 +60,11 @@ func Observe(ctx context.Context, d contract.Desired, dial DialFunc) (Observatio
 	}
 	obs.Name, obs.URL, obs.Access = a.Repo.FullName(), a.Repo.URL(), a
 	read, err := a.Read(ctx)
+	var refused *handler.Refused
+	if errors.As(err, &refused) {
+		obs.Detail = "the cluster repository cannot be read: " + operator.RefusalDetail(err)
+		return obs, nil
+	}
 	if err != nil {
 		return obs, err
 	}

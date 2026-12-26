@@ -1274,7 +1274,7 @@ func TestReaderScript_LogsEachReadAsReaderReadsTakesIt(t *testing.T) {
 	assert.Empty(t, reads[fromPodOutbound][0].problem, "any answer of the outside proves the way there")
 	pauses, err := os.ReadFile(slept)
 	require.NoError(t, err)
-	assert.ElementsMatch(t, []string{"0.025", "0.2"}, strings.Fields(string(pauses)), "the seconds between two reads inside the cluster, and between two outgoing calls")
+	assert.ElementsMatch(t, []string{fmt.Sprint(z.times.every.Seconds()), "0.2"}, strings.Fields(string(pauses)), "the seconds between two reads inside the cluster, and between two outgoing calls")
 }
 
 func TestReaderReads_LeavesOutLinesThatAreNoRead(t *testing.T) {

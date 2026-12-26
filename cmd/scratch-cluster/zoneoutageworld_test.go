@@ -928,7 +928,7 @@ func (w *outageWorld) check(t *testing.T) *zoneOutage {
 		return (&net.Dialer{}).DialContext(ctx, network, server.Listener.Addr().String())
 	}
 	// Every read opens a connection, so a faster rhythm in parallel tests starves the reads the outage waits for.
-	z.times = outageTimes{every: 25 * time.Millisecond, outgoing: 200 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
+	z.times = outageTimes{every: 100 * time.Millisecond, outgoing: 200 * time.Millisecond, readLimit: 5 * time.Second, slow: 5 * time.Second, retry: 2 * time.Millisecond,
 		firstAnswer: 10 * time.Second, entranceOff: 150 * time.Millisecond, apiOff: 150 * time.Millisecond, outageAtLeast: 150 * time.Millisecond,
 		outageMost: 10 * time.Second, recoverMost: 10 * time.Second, settleMost: 10 * time.Second,
 		silence: worldSilence, repairMost: 2 * time.Second, keeperMost: 3 * time.Second, routeOutageMost: 10 * time.Second}

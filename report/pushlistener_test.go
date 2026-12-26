@@ -26,15 +26,20 @@ import (
 
 const pushListener = "mitstack-push-listener"
 
-// fakeArgo holds each Application's repositories by its name, and refuses the next refusals refreshes.
+// fakeArgo holds each Application's repositories by its name, runs listing at each read of them, and refuses the next
+// refusals refreshes.
 type fakeArgo struct {
 	fakeEgressCluster
 	repositories map[string][]string
+	listing      func()
 	refreshed    [][]string
 	refusals     int
 }
 
 func (a *fakeArgo) Applications(context.Context) (map[string][]string, error) {
+	if a.listing != nil {
+		a.listing()
+	}
 	return a.repositories, nil
 }
 
@@ -388,13 +393,14 @@ func TestPushFollow_FailsOnAnAnswerThatIsNoEventStreamAndRefreshesNothing(t *tes
 }
 
 func TestPushFollow_EndsAStreamThatFallsSilentNamingWhatItWaitedFor(t *testing.T) {
-	f, _, _ := pushFollower(t, &fakeArgo{}, func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "text/event-stream")
-		w.WriteHeader(http.StatusOK)
+	argo := &fakeArgo{}
+	f, _, _ := pushFollower(t, argo, func(w http.ResponseWriter, r *http.Request) {
+		streaming()(w, r)
 		w.(http.Flusher).Flush()
-		<-r.Context().Done()
+		<-t.Context().Done()
 	})
-	f.Silence = 20 * time.Millisecond
+	// The Applications are listed once the stream is open, and the next line it carries starts the limit anew.
+	argo.listing = func() { f.Silence = 20 * time.Millisecond }
 
 	err := f.Step(t.Context())
 

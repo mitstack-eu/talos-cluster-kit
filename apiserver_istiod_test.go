@@ -633,6 +633,9 @@ func TestAPIServer_EachControllerOfAClusterThatShrinksFromThreeZonesToTwoRollsOu
 	for deployment := range two {
 		m.admin(t, nil, "rollout", "status", "deployment", deployment, "-n", m.namespaces[deployment], "--timeout=2m")
 	}
+	// The rollouts leave a Deployment that keeps its three zones as it runs, and a cordon moves none of its pods.
+	out, err := m.drain(t, "worker-3")
+	require.NoError(t, err, "the drain of worker-3, which leaves the cluster:\n%s\n%s", out, m.logs())
 	m.await(t, func() bool {
 		return m.serveApart(t, two, spreadNodes{workers: []string{"worker-1", "worker-2"}, controlPlane: controlPlane}, nil)
 	}, "one instance of each controller in each zone left, and all three of Kyverno's admission controller")

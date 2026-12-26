@@ -1959,9 +1959,12 @@ the visitor's. The Update therefore opens the new ones last:
 2. It replaces the gateways, so each forwards port 80 to all three public
    addresses.
 3. The block commits the release, whose Traefik trusts all three senders, and
-   Argo CD rolls it out. Traefik starts the new pod on a node before it stops
-   the old one, and the old one still takes new requests for ten seconds after
-   it is told to stop.
+   Argo CD rolls it out. Each node starts its new Traefik pod before it stops
+   the old one. A pod whose release sets `requestAcceptGraceTimeout`, as this one
+   does, still takes new requests for ten seconds after it is told to stop. A pod
+   of an earlier release refuses new connections at once. So an Update from such
+   a release may lose requests for a moment as each old pod stops, and a later
+   Update loses none for this reason.
 4. `Plane.IngressTrust`, a function the block sets, returns what is still missing
    from the proof that every Traefik runs that release, or an empty text once
    nothing is. The module `operator/robotcluster` reads that proof in

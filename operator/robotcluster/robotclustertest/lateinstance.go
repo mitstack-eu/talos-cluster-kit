@@ -2,8 +2,15 @@ package robotclustertest
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
 
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/stretchr/testify/require"
 )
 
 // AfterReadOf restarts the cluster on a Hetzner client that runs meanwhile after each answer on how server stands, the
@@ -30,6 +37,41 @@ func (e *Env) interpose(wrap func(controlplane.API, func()) controlplane.API, me
 		})
 	}
 	e.Restart()
+}
+
+// BeforeVSwitchOrder restarts the cluster as an instance that stands still before Robot takes its order of a vSwitch,
+// while a second instance, which every later call reaches, runs meanwhile.
+func (e *Env) BeforeVSwitchOrder(meanwhile func()) {
+	first := e.InstanceThrough(beforeVSwitchOrder(func() {
+		e.Restart()
+		meanwhile()
+	}))
+	e.Cluster, e.hooks = first, nil
+}
+
+// InstanceThrough is another instance of the operator beside the Env's own, whose every Robot call goes through rt.
+func (e *Env) InstanceThrough(rt http.RoundTripper) *robotcluster.Cluster {
+	e.T.Helper()
+	at, err := url.Parse(e.Robot.URL)
+	require.NoError(e.T, err, "the Robot fake's address")
+	proxy := httputil.NewSingleHostReverseProxy(at)
+	proxy.Transport = rt
+	// A call rt gives no answer to ends as a dropped connection, as it would without the proxy.
+	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
+	front := httptest.NewServer(proxy)
+	e.T.Cleanup(front.Close)
+	cfg := e.Config
+	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.ClientAt(front.URL) }
+	return robotcluster.New(cfg)
+}
+
+type beforeVSwitchOrder func()
+
+func (run beforeVSwitchOrder) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.Method == http.MethodPost && r.URL.Path == "/vswitch" {
+		run()
+	}
+	return http.DefaultTransport.RoundTrip(r)
 }
 
 type afterRead struct {

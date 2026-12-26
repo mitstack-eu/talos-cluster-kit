@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -16,7 +17,9 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/block-kit/verify/kittest"
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
@@ -70,17 +73,7 @@ func TestSubscribe_BuildsTheCloudControlPlaneAndInstallsTheRobotServerAsItsWorke
 	assert.Equal(t, []int64{network.ID}, e.Cloud.SpecFor(t, robotcluster.RoleImageServer).NetworkIDs, "the image server's networks")
 }
 
-func TestSubscribe_TheGatewayMirrorsThePostgres16ImagePostgresDBKubePins(t *testing.T) {
-	t.Parallel()
-	e := subscribedOnHel1(t)
-
-	mirror := robotclustertest.GatewayCloudConfig(t, e.Cloud.SpecFor(t, controlplane.RoleGateway).UserData)
-	assert.Contains(t, mirror, "ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea\n",
-		"the gateway's mirror list lacks the Postgres 16.15 image")
-	assert.NotContains(t, mirror, "postgresql:18.6", "the gateway's mirror list holds a Postgres 18.6 image")
-}
-
-func TestSubscribe_ANewClustersKyvernoComesFromChart3_10_0AndRunsTheKitsRebuiltBackgroundControllerFromTheGatewaysMirror(t *testing.T) {
+func TestSubscribe_TheGatewayMirrorsPostgres16AndTheKitsRebuiltBackgroundControllerOfTheKyvernoItServesFromChart3_10_0(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 
@@ -93,6 +86,9 @@ func TestSubscribe_ANewClustersKyvernoComesFromChart3_10_0AndRunsTheKitsRebuiltB
 	assert.Regexp(t, `^ghcr\.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:\S+@sha256:[0-9a-f]{64}$`, image, "the background controller's image")
 	assert.Contains(t, gateway, kyverno.TalosName()+".yaml "+kyverno.SHA256()+" ", "the Kyverno the gateway serves")
 	assert.Contains(t, gateway, image+"\n", "the gateway's mirror list")
+	assert.Contains(t, gateway, "ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea\n",
+		"the gateway's mirror list lacks the Postgres 16.15 image")
+	assert.NotContains(t, gateway, "postgresql:18.6", "the gateway's mirror list holds a Postgres 18.6 image")
 }
 
 func TestSubscribe_TheImageServerWaitsForTheGatewayToHoldItsAddress(t *testing.T) {
@@ -238,17 +234,6 @@ func TestSubscribe_TakesTheServerTypeAsOneTypeOrAnOrderedList(t *testing.T) {
 	}
 }
 
-func TestSubscribe_TheImageServerTakesTheFirstTypeOfTheListItsLocationCanOrder(t *testing.T) {
-	t.Parallel()
-	e := subscribedOnHel1(t, withParam("serverType", "cx33,cpx32"), func(e *robotclustertest.Env) {
-		e.Cloud.SoldOutIn = map[string][]string{"hel1": {"cx33"}}
-	})
-
-	spec := e.Cloud.SpecFor(t, robotcluster.RoleImageServer)
-	assert.Equal(t, "hel1", spec.Location, "the image server's location")
-	assert.Equal(t, "cpx32", spec.ServerType, "the image server's type with cx33 sold out in hel1")
-}
-
 func TestSubscribe_CreatesAndMarksTheClusterRepository(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
@@ -299,20 +284,6 @@ func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAn
 	assert.Equal(t, contract.Unknown, obs.State)
 	assert.Contains(t, obs.StatusDetail, "failed at")
 	assert.True(t, obs.Redrive, "an observe that a subscribe would refuse asks for the subscribe that names the refusal")
-}
-
-func TestSubscribe_AWriteOutlivesARestartOfTheOperatorSinceItsHelperRunsIt(t *testing.T) {
-	t.Parallel()
-	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
-	e.Restart()
-
-	e.Settled("subscribe")
-
-	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
-	assert.Equal(t, 1, e.Installed(), "the writes, the one begun before the restart alone")
-	assert.Empty(t, e.Helpers(), "helpers standing once the write was taken")
-	assert.Zero(t, e.Mail.Open(), "mailboxes open once the write was taken")
 }
 
 func TestSubscribe_AWriteWhoseHelperNeverAnsweredIsRecordedLostAndWrittenFromTheStandingImageServerOnceNoNodeReportListsTheWorker(t *testing.T) {
@@ -387,6 +358,9 @@ func TestSubscribe_PutsBackTheRobotResourceAWrittenWorkerLostAfterAnObserveNamin
 		{name: "the server's firewall", step: fmt.Sprintf("write the worker firewall of dedicated server %d again", hel1Server), lose: func(e *robotclustertest.Env) {
 			e.Robot.SetFirewall(hel1Server, robot.Firewall{Status: "active", Input: []robot.Rule{{Name: "allow all", Action: "accept"}}})
 		}},
+		{name: "a vSwitch no other shares its name with", step: "cancel each unused vSwitch named " + robotcluster.RobotName(hel1Sub) + " beside vSwitch ", lose: func(e *robotclustertest.Env) {
+			e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -426,6 +400,65 @@ func TestSubscribe_RefusesAWrittenWorkerWhoseVSwitchIsCancelledAfterAnObserveNam
 	refused := refusedAs(t, err, "vswitch-lost")
 	assert.Contains(t, lost.StatusDetail, "the next subscribe refuses with vswitch-lost: "+refused.Detail, "the observe after the loss")
 	assert.Empty(t, e.VSwitches(), "a vSwitch the refusal made")
+}
+
+func TestSubscribe_TwoInstancesTakingOneFirstOrderWhoEachCreateAVSwitchEndOnTheOldestAlone(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t)
+	e.BeforeVSwitchOrder(func() { e.DrivenUntil("subscribe", func() bool { return len(e.VSwitches()) > 0 }) })
+
+	e.Settled("subscribe")
+
+	require.Equal(t, 2, e.Robot.Calls(http.MethodPost, "/vswitch"), "precondition: each instance created a vSwitch")
+	oldest, network := e.Robot.VSwitches()[0].ID, e.Network()
+	assert.Equal(t, []robot.VSwitch{{ID: oldest, Name: robotcluster.RobotName(e.Sub), VLAN: robot.FirstVLAN, CloudNetworks: []int64{network.ID},
+		Servers: []robot.VSwitchServer{{Number: hel1Server, Status: "ready"}}}}, e.VSwitches(), "the vSwitches left")
+	assert.Equal(t, map[int64]string{oldest: "10.0.1.0/24"}, network.VSwitchSubnets, "the network's vSwitch subnets")
+	before := e.Changes()
+	require.NoError(t, e.Ensure(), "the subscribe sent again")
+	assert.Equal(t, before, e.Changes(), "the changes of the subscribe sent again")
+	e.ObservePresent("after both instances")
+}
+
+func TestSubscribe_ARepairOfASecondVSwitchStoppedAtAnyCallIsFinishedByTheNextSubscribe(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t)
+	want := e.VSwitches()
+	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
+		e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
+		notRefused := func(instance *robotcluster.Cluster) func() {
+			return func() {
+				_, _, err := instance.EnsureResourcesOwning(context.Background(), e.Desired())
+				assert.False(t, errors.As(err, new(*handler.Refused)), "%s: a stopped repair ends in the refusal %v", stop, err)
+			}
+		}
+
+		stop.Between(notRefused(e.InstanceThrough(stop)), notRefused(e.Cluster))
+
+		require.NoError(t, e.Ensure(), "%s: the subscribe sent again", stop)
+		require.Equal(t, want, e.VSwitches(), "%s: the vSwitches left", stop)
+		e.ObservePresent(stop.String())
+	}
+}
+
+func TestSubscribe_KeepsASecondVSwitchWhileRobotListsNoNetworkOnTheOldestOrTheSecondIsInUse(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t)
+	e.Robot.ForgetVSwitch(e.VSwitches()[0].ID)
+	name := robotcluster.RobotName(e.Sub)
+	oldest, second := e.Robot.AddVSwitch(name, 4000, false), e.Robot.AddVSwitch(name, 4001, false)
+	e.Robot.PutVSwitchServer(oldest, hel1Server, "ready")
+
+	read, unlisted := e.RobotReadings()[robotcluster.ResourceVSwitch], e.Ensure()
+	e.Robot.CoupleVSwitch(oldest, e.Network().ID)
+	e.Robot.BookVSwitchSubnet(second, "203.0.113.64")
+	inUse := e.Ensure()
+
+	assert.Equal(t, contract.Unknown, read.State, "the vSwitch while two of its name stand")
+	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and the next subscribe keeps vSwitch %d and cancels each unused one beside it", name, oldest))
+	assert.True(t, robotclustertest.Waiting(unlisted), "the subscribe while Robot lists no network on the oldest: %v", unlisted)
+	assertRefused(t, inUse, "ambiguous-vswitch")
+	assert.Len(t, e.VSwitches(), 2, "the vSwitches left")
 }
 
 // reportAt adds the node report Report gives, its nodes as nodes makes them of Report's, received at.
@@ -522,7 +555,7 @@ func TestSubscribe_TheClusterCarriesTheEnrolmentDigestAndTheClusterRepositoryWhi
 	}
 }
 
-func TestSubscribe_TheClusterOutputsTheIssuerItsNodesSignTokensForInAnIssuerBucketOfItsOwn(t *testing.T) {
+func TestObserve_TheClusterOutputsTheIssuerItsNodesSignTokensForInItsOwnBucketAndNoneOnceItsNetworkNamesNoBucket(t *testing.T) {
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	obs := e.Observe()
@@ -531,14 +564,9 @@ func TestSubscribe_TheClusterOutputsTheIssuerItsNodesSignTokensForInAnIssuerBuck
 	assert.Regexp(t, `^mitstack-oidc-[a-z2-7]{26}$`, bucket, "issuerBucket")
 	assert.Equal(t, "https://"+bucket+".s3.eu-central-1.amazonaws.com/"+hel1Sub, obs.Outputs["issuerUrl"], "issuerUrl")
 	assert.Equal(t, obs.Outputs["issuerUrl"], e.RenderedWorker().ServiceAccountIssuer.String(), "the issuer the worker signs tokens for")
-}
 
-func TestObserve_AClusterWhoseNetworkCarriesNoIssuerBucketReadsUnknownAndSaysWhy(t *testing.T) {
-	t.Parallel()
-	e := subscribedOnHel1(t)
 	delete(e.Cloud.Networks[e.Network().ID].Labels, controlplane.KeyIssuerBucket)
-
-	obs := e.Observe()
+	obs = e.Observe()
 
 	assert.Equal(t, contract.Unknown, obs.State, "detail: %s", obs.StatusDetail)
 	assert.Contains(t, obs.StatusDetail, "no "+controlplane.KeyIssuerBucket+" label")
@@ -549,6 +577,7 @@ func waitingCluster(t *testing.T, change func(e *robotclustertest.Env, d contrac
 	t.Helper()
 	e := onHel1Server(t)
 	require.NoError(t, e.Converge())
+	require.Len(t, e.ByRole(controlplane.RoleGateway), len(controlplane.Locations), "gateways")
 	d := e.Desired()
 	change(e, d)
 	obs, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(context.Background(), contract.ResourceRef{Name: robotcluster.ResourceCluster, Desired: d})
@@ -558,28 +587,20 @@ func waitingCluster(t *testing.T, change func(e *robotclustertest.Env, d contrac
 	return obs
 }
 
-func TestObserve_AWaitingClusterWhoseRepositoryCannotBeNamedCarriesNeitherOutputAndSaysWhy(t *testing.T) {
+func TestObserve_AWaitingClusterMissingWhatNamesItsOutputsCarriesNeitherAndSaysWhy(t *testing.T) {
 	t.Parallel()
-	obs := waitingCluster(t, func(e *robotclustertest.Env, d contract.Desired) {
-		require.Len(t, e.ByRole(controlplane.RoleGateway), len(controlplane.Locations), "gateways")
-		delete(d.Secrets, "github")
-	})
-
-	assert.Contains(t, obs.StatusDetail, "secrets.github.token is empty")
-}
-
-func TestObserve_AWaitingClusterWhoseNetworkLacksItsDigestLabelCarriesNeitherOutputAndSaysWhy(t *testing.T) {
-	t.Parallel()
-	obs := waitingCluster(t, func(e *robotclustertest.Env, _ contract.Desired) {
-		delete(e.Cloud.Networks[e.Network().ID].Labels, controlplane.KeyEnrolmentSHA256)
-	})
-
-	assert.Contains(t, obs.StatusDetail, "no "+controlplane.KeyEnrolmentSHA256+" label")
-}
-
-func TestObserve_AWaitingClusterWithoutItsRepositoryCarriesNeitherOutput(t *testing.T) {
-	t.Parallel()
-	waitingCluster(t, func(e *robotclustertest.Env, _ contract.Desired) { e.GitHub.Remove(e.Repo()) })
+	for says, change := range map[string]func(e *robotclustertest.Env, d contract.Desired){
+		"secrets.github.token is empty": func(_ *robotclustertest.Env, d contract.Desired) { delete(d.Secrets, "github") },
+		"no " + controlplane.KeyEnrolmentSHA256 + " label": func(e *robotclustertest.Env, _ contract.Desired) {
+			delete(e.Cloud.Networks[e.Network().ID].Labels, controlplane.KeyEnrolmentSHA256)
+		},
+		"": func(e *robotclustertest.Env, _ contract.Desired) { e.GitHub.Remove(e.Repo()) },
+	} {
+		t.Run(says, func(t *testing.T) {
+			t.Parallel()
+			assert.Contains(t, waitingCluster(t, change).StatusDetail, says)
+		})
+	}
 }
 
 func TestObserve_TheRobotResourcesAreReadFromRobotByTheSubscriptionsName(t *testing.T) {

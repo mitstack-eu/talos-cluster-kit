@@ -28,7 +28,7 @@ const (
 func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServer {
 	t.Helper()
 	release := jobsRelease(t)
-	server := startAPIServer(t)
+	server := startAPIServer(t, auditedWatches...)
 	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes) {
 		if doc["kind"] == "CustomResourceDefinition" {
 			server.admin(t, jsonOf(t, doc), "create", "-f", "-")

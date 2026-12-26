@@ -1,6 +1,8 @@
 package robotclustertest
 
 import (
+	"encoding/json"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -64,8 +66,8 @@ func (e *Env) reportDue() {
 	}
 }
 
-// playAskedReports has each asked Job report one Progress after Argo CD holds it, once any gateway it waits on serves,
-// and never past its limit.
+// playAskedReports has each asked Job report one Progress after Argo CD holds it, once any gateway it waits on serves
+// and any release it waits on is applied, and never past its limit.
 func (e *Env) playAskedReports() {
 	e.T.Helper()
 	jobs := testutil.Kind(testutil.Documents(e.T, []byte(e.GitHub.RepoFiles(e.Repo())[report.AskFile])), "Job")
@@ -94,12 +96,56 @@ func (e *Env) playAskedReports() {
 			e.askedJobs[ref.Name] = askedJobEnded
 			continue
 		}
-		if address := waitsOn[env["ASK_KEY"]]; address != "" && !e.gatewayServes(address) {
+		if address := waitsOn[env["ASK_KEY"]]; address != "" && !e.gatewayServes(address) || !e.applied(e.awaitedBy(env)) {
 			continue
 		}
 		e.askedJobs[ref.Name] = askedJobEnded
 		e.ReportNodes()
 	}
+}
+
+// AwaitedApplications is the marker each Application must list before the cluster sends the report main's request asks
+// for once a release is applied, and is empty while it asks for none.
+func (e *Env) AwaitedApplications() map[string]string {
+	e.T.Helper()
+	awaited := map[string]string{}
+	for _, job := range testutil.Kind(testutil.Documents(e.T, []byte(e.GitHub.RepoFiles(e.Repo())[report.AskFile])), "Job") {
+		maps.Copy(awaited, e.awaitedBy(e.askEnv(job)))
+	}
+	return awaited
+}
+
+func (e *Env) awaitedBy(env map[string]string) (markers map[string]string) {
+	e.T.Helper()
+	if awaited := env["ASK_APPLICATIONS"]; awaited != "" {
+		require.NoError(e.T, json.Unmarshal([]byte(awaited), &markers), "the Applications a report waits on")
+	}
+	return markers
+}
+
+// applied is whether each Application markers names reads Synced and Healthy after a sync that succeeded, and lists its
+// marker Synced.
+func (e *Env) applied(markers map[string]string) bool {
+	e.T.Helper()
+	raw, err := e.argoCD()
+	require.NoError(e.T, err)
+	var state struct {
+		Applications []struct {
+			Name, Sync, Health string
+			Operation          struct{ Phase string }
+			Resources          []struct{ Kind, Name, Sync string }
+		}
+	}
+	require.NoError(e.T, json.Unmarshal(raw, &state))
+	for _, app := range state.Applications {
+		listed := slices.ContainsFunc(app.Resources, func(r struct{ Kind, Name, Sync string }) bool {
+			return r.Kind == "ConfigMap" && r.Name == markers[app.Name] && r.Sync == "Synced"
+		})
+		if app.Sync == "Synced" && app.Health == "Healthy" && app.Operation.Phase == "Succeeded" && listed {
+			delete(markers, app.Name)
+		}
+	}
+	return len(markers) == 0
 }
 
 func (e *Env) askEnv(job map[string]any) map[string]string {

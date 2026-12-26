@@ -996,9 +996,15 @@ func (e *Env) isWorkerImageJob(name string) bool {
 	return held
 }
 
-// SendReport adds report to the node reports the cluster reads, received now.
+// SendReport adds report to the node reports the cluster reads, received now and, unless the cluster reports at each
+// Progress, carrying what Argo CD holds now, so nothing that happens later is read from it.
 func (e *Env) SendReport(report map[string]any) {
 	e.T.Helper()
+	if e.Reporting != ReportsEachProgress {
+		argocd, err := e.argoCD()
+		require.NoError(e.T, err)
+		report["argocd"] = argocd
+	}
 	body, err := json.Marshal(report)
 	require.NoError(e.T, err)
 	e.Reports = append(e.Reports, observe.NodeReport{ReceivedAt: e.Now, Body: body})
@@ -1042,7 +1048,9 @@ func (e *Env) nodeReports(context.Context, contract.Desired, string) ([]observe.
 		if err := json.Unmarshal(r.Body, &body); err != nil {
 			return nil, err
 		}
-		body["argocd"] = argocd
+		if body["argocd"] == nil {
+			body["argocd"] = argocd
+		}
 		r.Body, _ = json.Marshal(body)
 		out = append(out, r)
 	}
@@ -1149,6 +1157,13 @@ func (l *StepLog) Write(p []byte) (int, error) {
 	return l.buf.Write(p)
 }
 
+// String is all the log said since CaptureSteps.
+func (l *StepLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
 var tookStep = regexp.MustCompile(`the step to (.*) (took|failed after) \S+$`)
 
 // CaptureSteps sends the log to a StepLog until the test ends.
@@ -1194,6 +1209,8 @@ type GitHub struct {
 	OnCommit func() []string
 	// TreeListing, when set, answers every tree listing in place of the git fake.
 	TreeListing string
+	// RefuseRead, when set, is the path whose content every read fails on.
+	RefuseRead string
 	// writes counts the calls that are no read.
 	writes int
 	// moves are the files each repository's main takes just before the next read of one of them.
@@ -1300,6 +1317,10 @@ func (gh *GitHub) serveTopics(w http.ResponseWriter, r *http.Request, repo strin
 // naming a ref from that commit of the git fake.
 func (gh *GitHub) serveContents(w http.ResponseWriter, r *http.Request, path string) {
 	repo, file, _ := strings.Cut(path, "/contents/")
+	if r.Method == http.MethodGet && file == gh.RefuseRead {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
 	if moved := gh.moves[repo]; r.Method == http.MethodGet && moved != nil {
 		if _, moves := moved[file]; moves {
 			delete(gh.moves, repo)
@@ -1497,8 +1518,8 @@ func (gh *GitHub) restamped(body []byte) []byte {
 	return out
 }
 
-// Landed is the paths each write the cluster made to repository repo's main changed, oldest first, whether it moved
-// the ref through the git routes or wrote one file through the contents route.
+// Landed is the paths each write the cluster made to repository repo's main changed, but for report.AskFile, oldest
+// first, whether it moved the ref through the git routes or wrote one file through the contents route.
 func (gh *GitHub) Landed(repo string) (landed [][]string) {
 	for _, c := range gh.Commits(repo) {
 		landed = append(landed, slices.Sorted(slices.Values(slices.Concat(c.Written, c.TakenOut))))

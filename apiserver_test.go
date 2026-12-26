@@ -721,7 +721,7 @@ func tmpfsOptions(t *testing.T, pod any) map[any]string {
 const podNode = "shop-node-hel1"
 
 // envVariable is one variable of a container's environment as the kubelet sets it, reading a field reference from the
-// pod's namespace or node, the two fields the kit's pods read, and a stand-in for a Secret's value.
+// pod's namespace, node or node's address, the fields the kit's pods read, and a stand-in for a Secret's value.
 func envVariable(t *testing.T, env any, namespace string) string {
 	t.Helper()
 	name := testutil.Field(t, env, "name").(string)
@@ -730,7 +730,7 @@ func envVariable(t *testing.T, env any, namespace string) string {
 			return name + "=stand-in-secret"
 		}
 		field := testutil.Field(t, env, "valueFrom", "fieldRef", "fieldPath").(string)
-		value, known := map[string]string{"metadata.namespace": namespace, "spec.nodeName": podNode}[field]
+		value, known := map[string]string{"metadata.namespace": namespace, "spec.nodeName": podNode, "status.hostIP": "127.0.0.1"}[field]
 		require.True(t, known, "%s reads the field %s", name, field)
 		return name + "=" + value
 	}

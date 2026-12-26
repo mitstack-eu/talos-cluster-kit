@@ -111,7 +111,7 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 		want clusterrepo.Read
 	}{
 		{"no repository", func(*fakeGitHub) {}, clusterrepo.Read{}},
-		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-"+testBlock) }, clusterrepo.Read{Exists: true}},
+		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-" + testBlock) }, clusterrepo.Read{Exists: true}},
 		{"a repository with the mark and no description, as an earlier release made it", func(gh *fakeGitHub) {
 			gh.holdRepo("team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12")
 		}, clusterrepo.Read{Exists: true, Marked: true}},

@@ -54,9 +54,8 @@ type Plane struct {
 	ReadReport func(ctx context.Context, since time.Time) (*report.Read, error)
 	// ReadEnrolment reads whether the cluster ever spent its enrolment token with the platform; a nil one reads none.
 	ReadEnrolment func(ctx context.Context) (bool, error)
-	// AwaitReport asks the cluster for a node report made after since, without waiting for the next scheduled one: at
-	// once, or once the gateway at the address gateway serves when it names one; a nil one leaves each step to the schedule.
-	AwaitReport func(since time.Time, gateway string)
+	// AwaitReport requests the node report a step waits on; a nil one leaves each step to the schedule.
+	AwaitReport ReportRequest
 	// Guard is block-kit's redundancy guard, which judges each replacement or drain of a running cluster's gateway, node
 	// or Cloud worker, never a reinstall's deletes, whose cluster sends no node report to judge by; nil removes none.
 	Guard redundant.Guard

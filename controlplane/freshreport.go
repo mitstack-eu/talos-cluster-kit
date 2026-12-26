@@ -7,9 +7,13 @@ import (
 	"time"
 )
 
-func (p Plane) awaitReport(since time.Time, gateway string) {
-	if p.AwaitReport != nil {
-		p.AwaitReport(since, gateway)
+// ReportRequest asks the cluster for a node report made after since, without waiting for the next scheduled one: at
+// once, or once the gateway at the address gateway serves when it names one.
+type ReportRequest func(since time.Time, gateway string)
+
+func (ask ReportRequest) send(since time.Time, gateway string) {
+	if ask != nil {
+		ask(since, gateway)
 	}
 }
 
@@ -21,7 +25,7 @@ func (p Plane) MarkRemoval(ctx context.Context, s Server, plan string) (time.Tim
 		return time.Time{}, err
 	}
 	began, _ := RemovalBegan(Server{Labels: labels}, plan)
-	p.awaitReport(began, "")
+	p.AwaitReport.send(began, "")
 	return began, nil
 }
 
@@ -43,7 +47,7 @@ func (p Plane) beginRemovalStep(r removal) Step {
 // successorCreated tells when a running cluster's gateway was created, and asks for a report once it serves at address.
 func (p Plane) successorCreated(ctx context.Context, gw Server, address string) {
 	p.notify(ctx, "created %s at %s", gatewayName(gw), gw.Created.UTC().Format(time.RFC3339))
-	p.awaitReport(gw.Created, address)
+	p.AwaitReport.send(gw.Created, address)
 }
 
 // lastServed names the newest gateway built from this release's list and the report that reads it serving, and is empty

@@ -1079,6 +1079,7 @@ which the rest of this page calls the platform.
 | `TestEnsure_ARepositoryThatIsNotTheSubscriptionsOrWasRenamedStaysUnchanged` | A person's own repository of the right name, and another subscription's, refuse with class `repository-not-marked`, and the subscription's own, renamed before its mark, with class `repository-renamed`. No call changes anything | A fake GitHub |
 | `TestEnsure_ARepositoryAnotherCallCreatedFirstIsAWaitThatIsAskedAgain` | A create that finds the name just taken answers a wait that asks for the subscribe again, and marks nothing it has not read | A fake GitHub |
 | `TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark` | An unmarked repository refuses with class `repository-not-marked`, naming both topics | A fake GitHub |
+| `TestDeleteOwn_DeletesTheSubscriptionsOwnRepositoryAloneAndSaysWhichItDid` | A removal deletes the subscription's own repository, one whose create was cut off before its mark included. It keeps another subscription's and says so, and does nothing when there is none. One renamed before its mark is refused, and the refusal says to rename it back or delete it | A fake GitHub |
 | `TestCall_ReadsAtMostItsLimitOfAnAnswer` | A call reads at most 64 KiB of an answer, and a limited call at most its limit | A fake GitHub |
 
 The tests below belong to the robot cluster module under

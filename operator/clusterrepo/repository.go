@@ -135,7 +135,7 @@ func Mark(blockID, subID string) []string {
 	return []string{"mitstack-" + blockID, SubscriptionTopic(subID)}
 }
 
-// CarriesMark requires both topics, since Ensure adopts, Observe counts and an unsubscribe deletes only a whole mark.
+// CarriesMark requires both topics, since half a mark proves no repository the subscription's.
 func CarriesMark(topics []string, blockID, subID string) bool {
 	for _, want := range Mark(blockID, subID) {
 		if !slices.Contains(topics, want) {
@@ -180,7 +180,7 @@ func (a *Access) readCreated(ctx context.Context) (Read, error) {
 	switch {
 	case errors.Is(err, ghapi.ErrRepoRenamed):
 		return Read{}, handler.Refuse("repository-renamed",
-			"the repository %[1]s was created for this subscription and goes by another name now, so nothing was changed; give it the name %[1]s again and retry",
+			"the repository %[1]s was created for this subscription and goes by another name now; give it the name %[1]s again, or delete it, and retry",
 			a.Repo.FullName())
 	case errors.Is(err, ghapi.ErrRepoNotFound):
 		return Read{}, nil

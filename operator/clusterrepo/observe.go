@@ -43,7 +43,7 @@ func (o Observation) Describe() string {
 	}
 }
 
-// Absent is whether no repository of this subscription's is there, since an unmarked one is not the cluster's.
+// Absent is whether no repository of this subscription's is there; its own unfinished one reads Present.
 func (o Observation) Absent() bool { return o.State == Gone || o.State == Unmarked }
 
 // Observe leaves the repository unknown, with no GitHub call, when the request cannot name it or reach GitHub.

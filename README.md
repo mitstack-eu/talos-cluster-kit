@@ -2027,8 +2027,8 @@ health address, `/ping` on port 8080, already answers by then, so that answer
 alone cannot tell when the pod may take visitors.
 
 The pod's startup probe therefore asks for `/ready` on the same port. The pod
-counts as ready only once that address has answered, and until then the node's
-old Traefik keeps the visitors. Two objects beside Traefik in
+counts as ready only once that address has answered with success, and until then
+the node's old Traefik keeps the visitors. Two objects beside Traefik in
 `components/render/traefik-values.yaml` make up the address, one for each of the
 two sources Traefik reads routes from:
 
@@ -2041,8 +2041,9 @@ Traefik answers 404 at `/ready` while either is missing. Each source hands
 Traefik all its routes and their certificates at once. An object that has
 arrived therefore shows that the apps' routes from the same source have too.
 The answer comes from Traefik itself, so an app that is down, or a cluster
-without any app, holds up no Traefik. Port 8080 is not part of Traefik's
-Service, so no visitor reaches `/ready` through a load balancer.
+without any app, holds up no Traefik. The Ingress binds `/ready` to port 8080
+alone, which is not part of Traefik's Service, so no visitor reaches it through a
+load balancer.
 
 A startup probe stops asking once it has passed. A running Traefik therefore
 stays ready while the API server is down or when the two objects are deleted,

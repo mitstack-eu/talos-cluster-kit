@@ -2981,10 +2981,14 @@ Sentinel make another server write. That Sentinel stays until its server has
 ended. If no other server can take over within 40 seconds, the server stops
 without a handover and Kubernetes records the event `FailedPreStopHook`.
 
-Five limits follow from this form:
+Seven limits follow from this form:
 
 - Redis copies a write to the other servers after it has answered it. A server
   that is lost, and not stopped, can take its last writes with it.
+- The first Update that brings this step still stops servers without it. A
+  planned stop then pauses the writes for as long as a loss does.
+- Kubernetes restarts a Sentinel that hangs up to a minute late, since the
+  Sentinel first waits for its server to end. The two others can still agree.
 - Argo CD's cache is empty for about a minute when a cluster moves from one
   Redis to three, or back. Argo CD builds it again from Git and the cluster.
 - The first release with three Harbor servers replaces the one that ran before.

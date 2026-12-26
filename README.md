@@ -3030,7 +3030,7 @@ table counts:
 | Node | Counts when | Why |
 |---|---|---|
 | A control-plane node | The plane keeps apps on its control-plane nodes | A plane that runs apps on workers gives these nodes a taint, a mark that keeps off every pod without a matching toleration, and of the controllers only the approver, the cluster autoscaler, the egress guard's policy writer, the push listener and Cilium's operator carry one, joined by the CloudNativePG operator on a cluster whose runners isolate their jobs |
-| A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Its server is running, and it is not a [burst member](#steady-and-burst-members) | A server that is off holds no node a pod could use, and every kit pod refuses a burst member, which the pool removes once it is idle |
+| A worker of a [Cloud pool](#how-a-block-takes-node-pools) | Hetzner lists its server, on or off, or the network records [its replacement](#how-a-cloud-worker-is-replaced), and it is not a [burst member](#steady-and-burst-members) | A worker that is away for a while comes back or gets a successor in the same location. Every kit pod refuses a burst member, which the pool removes once it is idle |
 | A [Robot worker](#the-robot-cluster-module-for-a-cluster-with-a-robot-worker), a dedicated server | The plane names its location in `Plane.WorkerLocations` | Hetzner Cloud keeps no record of the server, so the plane cannot read where it stands |
 
 The robot cluster module names a dedicated server's location once Talos is
@@ -3043,9 +3043,18 @@ toward no zone. If its node carries no zone label either, it takes a replica of
 Cilium's operator alone, since the node rule below requires the label of every
 other Deployment.
 
-A Cloud worker counts once Hetzner reports its server running, which comes
-before its node joins the cluster. The replica meant for its zone can
-therefore wait as Pending until the node joins.
+A Cloud worker counts once Hetzner lists its server, which comes before its
+node joins the cluster. The replica meant for its zone can therefore wait as
+Pending until the node joins.
+
+A worker that is off still counts, so an outage or a replacement writes no
+component for fewer zones. Writing them would restart the replicas that still
+serve, and restart them again once the worker is back. The replica of the lost
+zone waits as Pending meanwhile, and the others serve. The count falls once a
+worker's server is gone and the network records no replacement for it: when the
+pool removed the worker, or when somebody deleted its server by hand. For a
+pool the autoscaler runs, the release counts the minimum its settings name,
+spread over its locations.
 
 ### What the spread changes in a Deployment
 
@@ -10024,7 +10033,8 @@ network's before the upgrade writes them. The plane runs each of
 labels a node replacement and a gateway list set.
 `ReplaceWorkers` labels the network with `mitstack.dev/worker-replace-<key>`,
 holding the id Hetzner gives the worker's server, the time of that call and
-the worker's server type, as in `104857321-1795435200-cx33`. A key already
+the worker's server type, as in `104857321-1795435200-cx33`. The record of a
+burst member ends in `-burst`, and its successor is one too. A key already
 recorded keeps its first record. Every later call reads the label,
 so a replacement stopped part way resumes where it stood. Once a server of
 another id holds the key, `ReplaceStep` takes it for the worker's successor.
@@ -10106,6 +10116,25 @@ skips steps 1 to 6 but still gets its removal Job before its successor. The pool
 file first, and creates the successor only in the step that takes the removal
 file out, since Argo CD would run a held Job again against the new server of
 the same name.
+
+### What a replacement restarts
+
+The drain evicts the pods on the named worker, and nothing else on the cluster
+restarts for the replacement:
+
+- **A component with an instance in each zone** loses the one on this worker,
+  which waits as Pending until the successor joins. The others serve meanwhile.
+- **A component with fewer instances than zones** starts the evicted one on
+  another worker that its placement and its disk allow, and waits for the
+  successor when there is none.
+- **Every other pod** stays as it is, since each release rendered while the
+  worker is away is the one from before, as
+  [How the release counts the zones](#how-the-release-counts-the-zones) says.
+
+One part may still change. The highest number of runners a scale set starts
+follows the room the node report measures on a worker of each server type.
+While the only worker of a type is away, that number follows the type's
+published size, which can differ.
 
 ### How a worker's removal Job spares its successor
 

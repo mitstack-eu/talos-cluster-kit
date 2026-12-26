@@ -1507,14 +1507,24 @@ spec:
               - /bin/sh
               - -c
               - |
-                leads() { awk '{ gsub(/"/, "") } $2 == "monitor" { group = $3; writer = $4 } $2 == "announce-ip" { own = $3 } END { if (writer == own) print group }' /data/conf/sentinel.conf; }
-                end=$(($(date +%s) + 40))
-                while group=$(leads) && [ -n "$group" ]; do
-                  [ "$(date +%s)" -lt "$end" ] || exit 1
-                  redis-cli -p 26379 ping && redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE
-                  redis-cli -p 26379 SENTINEL failover "$group"
-                  sleep 1
-                done
+                conf=/data/conf/sentinel.conf
+                group=$(awk '$2 == "monitor" { print $3 }' "$conf")
+                own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+                clients() { redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT "$@"; }
+                sh -c 'echo $$; exec timeout 40 redis-cli -p 26379 PSUBSCRIBE "*"' | {
+                  read -r subscriber
+                  while read -r line; do
+                    case $line in psubscribe|pmessage) ;; *) continue ;; esac
+                    writer=$(redis-cli -p 26379 SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                    [ -n "$writer" ] || continue
+                    [ "$writer" = "$own" ] || { kill "$subscriber"; exit 0; }
+                    clients PAUSE 20000 WRITE
+                    answer=$(redis-cli -p 26379 SENTINEL failover "$group")
+                    echo "$answer"
+                    case $answer in OK|INPROG*) ;; *) clients UNPAUSE ;; esac
+                  done
+                  exit 1
+                }
       - name: sentinel
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
         imagePullPolicy: IfNotPresent
@@ -1598,8 +1608,20 @@ spec:
               command:
               - /bin/sh
               - -c
-              - for _ in $(seq 50); do redis-cli -p 6379 ping || break; sleep 1; done; sleep
-                3
+              - |
+                conf=/data/conf/sentinel.conf
+                own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+                redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 SUBSCRIBE end
+                awk '$2 == "known-sentinel" { print $3, $4, $5 }' "$conf" | while read -r group ip port; do
+                  sh -c 'echo $$; exec redis-cli -t 2 -h "$0" -p "$1" SUBSCRIBE +switch-master' "$ip" "$port" | {
+                    read -r subscriber
+                    while read -r line; do
+                      case $line in subscribe|message) ;; *) continue ;; esac
+                      writer=$(redis-cli -t 2 -h "$ip" -p "$port" SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                      [ -z "$writer" ] || [ "$writer" = "$own" ] || { kill "$subscriber"; break; }
+                    done
+                  }
+                done
 
       - name: split-brain-fix
         image: public.ecr.aws/docker/library/redis:8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3

@@ -13,9 +13,12 @@ redis:
     # A new writer refuses writes until one server follows it, and by default a follower that needs a full copy waits
     # five seconds for it.
     repl-diskless-sync-delay: 0
-  # A server that stops while it takes the writes has its Sentinel make another one write first, and asks again after a
-  # refusal, since the chart's own step ends at the first one. While that Sentinel answers it holds its clients' writes, since
-  # one it still took after the other's promotion would be lost. The kubelet reports the step failed after 40 seconds.
+  # A server that stops while it takes the writes has its Sentinel make another one write first, since the chart's own step
+  # asks once and ends at a refusal. It listens to its Sentinel before it asks, and asks again at each event, since a
+  # promotion given up comes as one, and so does a server that follows again after its Sentinel counted it as down. It holds
+  # its clients' writes for as long as a promotion can take, since one it still took after the other's promotion would be
+  # lost, and releases them at a refusal. The step fails when its Sentinel is gone or after 40 seconds, which leaves Redis
+  # the time to end within the pod's 60.
   lifecycle:
     preStop:
       exec:
@@ -23,14 +26,24 @@ redis:
           - /bin/sh
           - -c
           - |
-            leads() { awk '{ gsub(/"/, "") } $2 == "monitor" { group = $3; writer = $4 } $2 == "announce-ip" { own = $3 } END { if (writer == own) print group }' /data/conf/sentinel.conf; }
-            end=$(($(date +%s) + 40))
-            while group=$(leads) && [ -n "$group" ]; do
-              [ "$(date +%s)" -lt "$end" ] || exit 1
-              redis-cli -p 26379 ping && redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE
-              redis-cli -p 26379 SENTINEL failover "$group"
-              sleep 1
-            done
+            conf=/data/conf/sentinel.conf
+            group=$(awk '$2 == "monitor" { print $3 }' "$conf")
+            own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+            clients() { redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT "$@"; }
+            sh -c 'echo $$; exec timeout 40 redis-cli -p 26379 PSUBSCRIBE "*"' | {
+              read -r subscriber
+              while read -r line; do
+                case $line in psubscribe|pmessage) ;; *) continue ;; esac
+                writer=$(redis-cli -p 26379 SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                [ -n "$writer" ] || continue
+                [ "$writer" = "$own" ] || { kill "$subscriber"; exit 0; }
+                clients PAUSE 20000 WRITE
+                answer=$(redis-cli -p 26379 SENTINEL failover "$group")
+                echo "$answer"
+                case $answer in OK|INPROG*) ;; *) clients UNPAUSE ;; esac
+              done
+              exit 1
+            }
   resources:
     requests: {cpu: 20m, memory: 64Mi}
     limits: {cpu: 500m, memory: 256Mi}
@@ -39,12 +52,28 @@ sentinel:
     # A Sentinel starts no second vote before twice this time, so a vote no one won costs 20 seconds and not the chart's
     # 360. A promotion that takes longer than this is given up, and Redis's own tests of Sentinel run with this value.
     failover-timeout: 10000
-  # Kubernetes stops both containers at once, so the Sentinel waits for its server to end and then three seconds more, in
-  # which it tells the others the new writer, as it does every two seconds.
+  # Kubernetes stops both containers at once, so the Sentinel stays until its server closes the connection as it ends, and
+  # then until each other Sentinel it can reach names another writer, since after a handover they learn it from this one.
   lifecycle:
     preStop:
       exec:
-        command: [/bin/sh, -c, 'for _ in $(seq 50); do redis-cli -p 6379 ping || break; sleep 1; done; sleep 3']
+        command:
+          - /bin/sh
+          - -c
+          - |
+            conf=/data/conf/sentinel.conf
+            own=$(awk '$2 == "announce-ip" { gsub(/"/, ""); print $3 }' "$conf")
+            redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 SUBSCRIBE end
+            awk '$2 == "known-sentinel" { print $3, $4, $5 }' "$conf" | while read -r group ip port; do
+              sh -c 'echo $$; exec redis-cli -t 2 -h "$0" -p "$1" SUBSCRIBE +switch-master' "$ip" "$port" | {
+                read -r subscriber
+                while read -r line; do
+                  case $line in subscribe|message) ;; *) continue ;; esac
+                  writer=$(redis-cli -t 2 -h "$ip" -p "$port" SENTINEL get-master-addr-by-name "$group" | head -n 1)
+                  [ -z "$writer" ] || [ "$writer" = "$own" ] || { kill "$subscriber"; break; }
+                done
+              }
+            done
   resources:
     requests: {cpu: 10m, memory: 16Mi}
     limits: {cpu: 250m, memory: 64Mi}

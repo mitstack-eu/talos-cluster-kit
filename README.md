@@ -3880,6 +3880,12 @@ The policy names no log, so Kyverno v1.20.0 checks that entry against the
 log's key from the trust root and calls no log (`getRekor` in its
 [`opts.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/image/verifiers/ivpol/cosign/opts.go)).
 
+Each Kyverno instance that checks signatures keeps the trust root in memory, in
+the volume `sigstore`, and fetches it again after its node restarts. On the
+node's disk, a power cut could leave those files empty, and the instance would
+then refuse every signed image until its pod is replaced. The files count toward
+the memory limit of the instance's container.
+
 The check reads the issuer and the subject of the certificate and nothing
 else in it. A GitHub Actions certificate also names the repository, the
 branch and the event that started the run. Kyverno v1.20.0 can check those

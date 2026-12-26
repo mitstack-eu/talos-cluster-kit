@@ -10,11 +10,12 @@ rbac:
 redis:
   config:
     save: '""'
-    # A new writer refuses writes until one server follows it, and the default has that server wait five seconds first.
+    # A new writer refuses writes until one server follows it, and by default a follower that needs a full copy waits
+    # five seconds for it.
     repl-diskless-sync-delay: 0
   # A server that stops while it takes the writes has its Sentinel make another one write first, and asks again after a
-  # refusal, since the chart's own step ends at the first one. It holds its clients' writes meanwhile, since one it still
-  # took after the other's promotion would be lost. The kubelet reports the step failed after 40 seconds.
+  # refusal, since the chart's own step ends at the first one. While that Sentinel answers it holds its clients' writes, since
+  # one it still took after the other's promotion would be lost. The kubelet reports the step failed after 40 seconds.
   lifecycle:
     preStop:
       exec:
@@ -26,7 +27,7 @@ redis:
             end=$(($(date +%s) + 40))
             while group=$(leads) && [ -n "$group" ]; do
               [ "$(date +%s)" -lt "$end" ] || exit 1
-              redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE
+              redis-cli -p 26379 ping && redis-cli ${AUTH:+-a "$AUTH"} --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE
               redis-cli -p 26379 SENTINEL failover "$group"
               sleep 1
             done

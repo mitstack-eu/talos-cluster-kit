@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -30,7 +31,10 @@ func eachRedisSet(t *testing.T, check func(t *testing.T, group string, docs []ma
 	}
 }
 
-// stoppingServer is one server that is being stopped, on a clock only sleep moves.
+// silent is a call that no one answers. It lasts as long as its caller's timeout lets it, and longer than any pod without one.
+const silent = `{ echo $(($(cat "$HOME/clock") + ${BOUND:-1000})) > "$HOME/clock"; exit 143; }`
+
+// stoppingServer is one server that is being stopped, on a clock only sleep and a silent call move.
 type stoppingServer struct {
 	*testutil.Tools
 	grace int
@@ -44,7 +48,7 @@ func newStoppingServer(t *testing.T, group string, docs []map[string]any, writer
 	server := stoppingServer{steps: map[string][]string{}, Tools: testutil.NewTools(t, map[string]string{
 		"redis-cli": cli,
 		"sleep":     `echo $(($(cat "$HOME/clock") + $1)) > "$HOME/clock"`,
-		"timeout":   `shift; exec "$@"`,
+		"timeout":   `export BOUND="$1"; shift; exec "$@"`,
 	})}
 	testutil.WriteFile(t, filepath.Join(server.Dir, "clock"), "0")
 	testutil.WriteFile(t, filepath.Join(server.Dir, "sentinel.conf"), fmt.Sprintf(`sentinel myid 1
@@ -71,7 +75,7 @@ sentinel announce-ip "%[5]s"
 	return server
 }
 
-// run runs a container's step, and returns the seconds it slept.
+// run runs a container's step, and returns the seconds it slept or waited for an answer.
 func (server stoppingServer) run(t *testing.T, step string) (int, error) {
 	t.Helper()
 	require.NotEmpty(t, server.steps[step])
@@ -193,17 +197,38 @@ func TestRedis_AServerNoOtherCanFollowTakesWritesUntilItStops(t *testing.T) {
 // 10 seconds more for a server that follows it, its shutdown-timeout.
 func TestRedis_AServerWaitsForItsSentinelsWordWithinThePodsTime(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
-		server := newStoppingServer(t, group, docs, ownRedisAddress, sentinelAnswering(answer{noFollower, "closed"}))
+		server := newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *PSUBSCRIBE*) `+silent+` ;; esac`)
 
-		_, err := server.run(t, "redis preStop")
+		seconds, err := server.run(t, "redis preStop")
 
 		require.Error(t, err)
-		bound, wait, _ := strings.Cut(strings.TrimPrefix(server.Calls(t)[0], "timeout "), " ")
-		assert.Equal(t, "redis-cli -p 26379 PSUBSCRIBE *", wait, "the wait for its Sentinel's word has no end of its own")
-		seconds, err := strconv.Atoi(bound)
-		require.NoError(t, err)
-		assert.Less(t, seconds+10, server.grace)
+		assert.Empty(t, server.asked(t), "no Sentinel hands over while the writes are held")
+		assert.Greater(t, seconds, 20, "a promotion can take this long")
+		assert.Less(t, seconds+10, server.grace, "Redis has no time left to end by itself")
 	})
+}
+
+func TestRedis_AServerWhoseSentinelFallsSilentWhileItIsAskedReleasesItsWritesAndReportsNoHandover(t *testing.T) {
+	for call, asked := range map[string][]string{
+		"get-master-addr-by-name": nil,
+		"SENTINEL failover":       {"CLIENT PAUSE 20000 WRITE", "SENTINEL failover GROUP", "CLIENT UNPAUSE"},
+	} {
+		t.Run(call, func(t *testing.T) {
+			eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
+				server := newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in
+*"`+call+`"*) `+silent+` ;;
+*PSUBSCRIBE*) printf '%s\n' psubscribe '*' 1; exit 1 ;;
+*get-master-addr-by-name*) printf '%s\n' `+ownRedisAddress+` 6379 ;;
+esac`)
+
+				seconds, err := server.run(t, "redis preStop")
+
+				require.Error(t, err, "a Sentinel that names no server passes for one that names another writer")
+				assert.Equal(t, strings.ReplaceAll(strings.Join(asked, "\n"), "GROUP", group), strings.Join(server.asked(t), "\n"))
+				assert.Less(t, seconds, 5)
+			})
+		})
+	}
 }
 
 func TestRedis_AServerWhoseSentinelGoesWhileItAnswersReleasesItsWrites(t *testing.T) {
@@ -243,45 +268,79 @@ func TestRedis_AServerWhoseSentinelNamesAnotherWriterAsksForNoHandover(t *testin
 	})
 }
 
-// One of the two other Sentinels is gone, and the other one still names the server that stops when it is first asked.
-func TestRedis_ASentinelStaysUntilTheServerBesideItHasEndedAndTheOthersKnowTheNewWriter(t *testing.T) {
+func TestRedis_AServerThatFollowsStopsAtOnceWithoutItsSentinel(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
-		server := newStoppingServer(t, group, docs, otherRedisAddress, `case "$*" in
-*`+goneRedisAddress+`*) echo "Connection refused" >&2; exit 1 ;;
+		server := newStoppingServer(t, group, docs, otherRedisAddress, silent)
+
+		seconds, err := server.run(t, "redis preStop")
+
+		require.NoError(t, err)
+		assert.Zero(t, seconds)
+	})
+}
+
+// One of the two other Sentinels is gone, and the other one does not name the new writer when it is first asked.
+func TestRedis_ASentinelStaysUntilTheServerBesideItHasEndedAndTheOthersKnowTheNewWriter(t *testing.T) {
+	for name, first := range map[string]string{"the other names the server that stops": ownRedisAddress + " 6379", "the other names none": ""} {
+		t.Run(name, func(t *testing.T) {
+			eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
+				server := newStoppingServer(t, group, docs, otherRedisAddress, sentinelBesideAnEndingServer(first))
+
+				seconds, err := server.run(t, "sentinel preStop")
+
+				require.NoError(t, err)
+				calls := strings.Join(server.Calls(t), "\n")
+				before, after, ended := strings.Cut(calls, "its server ended")
+				require.True(t, ended, "the Sentinel leaves while its server still hands over")
+				assert.NotContains(t, before, otherRedisAddress)
+				question := regexp.MustCompile(`(?m)^redis-cli .*` + otherRedisAddress + ` .*SENTINEL get-master-addr-by-name ` + group + `$`)
+				assert.Len(t, question.FindAllString(after, -1), 2, "the Sentinel leaves before the other names the new writer, or asks it without an event")
+				assert.Zero(t, seconds, "the step waits by the clock and not for the other Sentinels' word")
+			})
+		})
+	}
+}
+
+func sentinelBesideAnEndingServer(first string) string {
+	return `case "$*" in
+*` + goneRedisAddress + `*) echo "Connection refused" >&2; exit 1 ;;
 *"-p 6379 SUBSCRIBE"*)
   if [ -n "${AUTH:-}" ]; then case "$*" in *"-a $AUTH "*) ;; *) echo "NOAUTH Authentication required."; exit 0 ;; esac; fi
   printf '%s\n' subscribe a-channel 1
   echo "its server ended" >> "$HOME/calls.log"
   exit 1 ;;
-*`+otherRedisAddress+`*SUBSCRIBE*)
+*` + otherRedisAddress + `*SUBSCRIBE*)
   mkfifo "$HOME/events"
   exec 3<>"$HOME/events"
   printf '%s\n' subscribe +switch-master 1
   while read -r payload <&3; do printf '%s\n' message +switch-master "$payload"; done ;;
-*`+otherRedisAddress+`*get-master-addr-by-name*)
-  if [ -e "$HOME/told" ]; then printf '%s\n' `+otherRedisAddress+` 6379; else
-    printf '%s\n' `+ownRedisAddress+` 6379
+*` + otherRedisAddress + `*get-master-addr-by-name*)
+  if [ -e "$HOME/told" ]; then printf '%s\n' ` + otherRedisAddress + ` 6379; else
+    printf '%s\n' "` + first + `"
     touch "$HOME/told"
     exec 3<>"$HOME/events"
     echo "a payload" >&3
   fi ;;
-esac`)
+esac`
+}
+
+// A server told to stop can take 40 seconds to hand over and 10 more to end. No other Sentinel names a new writer when no
+// server could take over.
+func TestRedis_ASentinelOutlastsItsServersHandoverAndLeavesWithinThePodsTime(t *testing.T) {
+	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
+		server := newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *"-p 6379 SUBSCRIBE"*) `+silent+` ;; *) exit 1 ;; esac`)
 
 		seconds, err := server.run(t, "sentinel preStop")
 
 		require.NoError(t, err)
-		calls := server.Calls(t)
-		require.Greater(t, len(calls), 2)
-		assert.Equal(t, "its server ended", calls[1], "the Sentinel leaves while its server still hands over")
-		var others []string
-		for _, call := range calls[2:] {
-			if strings.Contains(call, otherRedisAddress) {
-				others = append(others, call[strings.Index(call, "26379 ")+len("26379 "):])
-			}
-		}
-		word := "SENTINEL get-master-addr-by-name " + group
-		assert.Equal(t, []string{"SUBSCRIBE +switch-master", word, word}, others)
-		assert.Zero(t, seconds, "the step waits by the clock and not for the other Sentinels' word")
+		assert.GreaterOrEqual(t, seconds, 50, "the Sentinel leaves while its server still hands over")
+
+		server = newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *SUBSCRIBE*) `+silent+` ;; esac`)
+
+		seconds, err = server.run(t, "sentinel preStop")
+
+		require.NoError(t, err)
+		assert.Less(t, seconds, server.grace, "a wait for a Sentinel that names no new writer has no end of its own")
 	})
 }
 

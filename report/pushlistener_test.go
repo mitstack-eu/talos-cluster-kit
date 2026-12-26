@@ -408,6 +408,21 @@ func TestPushFollow_EndsAStreamThatFallsSilentNamingWhatItWaitedFor(t *testing.T
 	assert.ErrorContains(t, err, "reading the signal stream")
 }
 
+func TestPushFollow_EndsAStreamThatNeverCarriesALine(t *testing.T) {
+	f, _, _ := pushFollower(t, &fakeArgo{}, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.(http.Flusher).Flush()
+		<-t.Context().Done()
+	})
+	// The limit covers opening the stream too, which takes a busy machine longer than milliseconds.
+	f.Silence = 5 * time.Second
+
+	err := f.Step(t.Context())
+
+	assert.ErrorContains(t, err, "silent")
+	assert.ErrorContains(t, err, "reading the signal stream")
+}
+
 func TestPushFollow_RunOpensAStreamAfterEachThatEndsAndAtMostOneInEveryRetry(t *testing.T) {
 	const retry = 50 * time.Millisecond
 	ctx, stop := context.WithCancel(t.Context())

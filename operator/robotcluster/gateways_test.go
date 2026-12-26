@@ -301,6 +301,7 @@ func TestGatewayReports_NameTheProbesEarlierReadingNotServingOnlyWhenTwoInARowAt
 		"a report without a reading in between":        {reports(probed(down, "10:03"), probed(noReading, "10:03"), probed(down, "10:13")), at(3)},
 		"an earlier reading from before the time read": {reports(probed(down, "09:58"), probed(down, "10:08")), time.Time{}},
 		"two readings a minute apart":                  {reports(probed(down, "10:03"), probed(down, "10:04")), time.Time{}},
+		"two readings three minutes apart":             {reports(probed(down, "10:03"), probed(down, "10:06")), time.Time{}},
 		"a scheduled reading a minute early":           {reports(probed(down, "10:03"), probed(down, "10:07")), at(3)},
 		"an older reading behind one too close":        {reports(probed(down, "10:03"), probed(down, "10:07"), probed(down, "10:08")), at(3)},
 		"a reading serving a minute before":            {reports(probed(down, "10:03"), probed(serving, "10:07"), probed(down, "10:08")), time.Time{}},

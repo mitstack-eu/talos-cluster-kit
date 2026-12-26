@@ -213,8 +213,8 @@ func (g *GatewayReports) servedSince(address netip.Addr, since time.Time) bool {
 	return !reachesBack
 }
 
-// failedBefore is when the outside probe last read the gateway at address before probed, when that reading is after
-// since and found it not serving, else zero. A report that holds no reading the probe took counts for nothing.
+// failedBefore is when the outside probe took its newest reading of the gateway at address at least ReadingsApart before
+// probed, when that one is after since and it and each one the probe took up to probed did not serve, else zero.
 func (g *GatewayReports) failedBefore(address netip.Addr, since, probed time.Time) time.Time {
 	newestFirst := slices.SortedFunc(slices.Values(g.reports), func(a, b observe.NodeReport) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
 	for _, r := range newestFirst {
@@ -228,7 +228,9 @@ func (g *GatewayReports) failedBefore(address netip.Addr, since, probed time.Tim
 		if read.Passed {
 			return time.Time{}
 		}
-		return read.ProbedAt
+		if probed.Sub(read.ProbedAt) >= controlplane.ReadingsApart {
+			return read.ProbedAt
+		}
 	}
 	return time.Time{}
 }

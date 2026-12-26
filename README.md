@@ -1893,10 +1893,17 @@ younger than the gateway's last start, since a gateway that was off served
 nobody and that is no fault of its own. The rule is the same in one location and
 in three.
 
-The probe starts two minutes before each node report and may run for those two
-minutes, so a report carries the reading of a probe that has ended. The plane
-compares the probe's own times, so two reports that carry the same reading count
-as one.
+The scheduled probe starts two minutes before each scheduled node report and may
+run for those two minutes, so a report carries the reading of a probe that has
+ended. The plane compares the probe's own times, so two reports that carry the
+same reading count as one.
+
+A step that waits on a report has the cluster run the probe and the report once
+more at once, beside the scheduled ones. One short outage can then meet both
+probes. So the two readings must lie at least `ReadingsApart`, four minutes,
+apart. The plane passes over a closer reading that did not serve and looks for
+an older one. A reading that served in between ends the count, however close it
+lies.
 
 When the probe has stopped, nothing new is learned of any gateway:
 

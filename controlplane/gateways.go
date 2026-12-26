@@ -53,8 +53,8 @@ type GatewayReading struct {
 	Read, Serving bool
 	// At is when the reading was taken, as report.GatewayReadAt gives it, and no removal rests on a reading without one.
 	At time.Time
-	// FailedBefore is when the outside probe took its reading before this one, when both found the gateway not serving,
-	// else zero. A report that repeats a reading, as each does once the probe stops, is not a second one.
+	// FailedBefore is when the outside probe took its newest reading at least ReadingsApart before this one, when it and
+	// each one since found the gateway not serving, else zero.
 	FailedBefore time.Time
 	// ServedSince is whether any kept report received since then reads the gateway serving, and true too once the kept
 	// reports no longer reach back that far, since none of them can then show that it never served.
@@ -332,9 +332,16 @@ func (p Plane) readFailing(ctx context.Context, gw Server, network Network) (boo
 	return p.goneSince(ctx, gw, r.At)
 }
 
+// readingEarly is how much sooner than one interval after the last a scheduled reading or health check may come.
+const readingEarly = time.Minute
+
+// ReadingsApart is the least time between two readings that together show a gateway failed, so that a scheduled one and
+// one the plane asked for beside it, which one short outage can both meet, count as one.
+const ReadingsApart = report.Interval - readingEarly
+
 // ReportSilence is how old a reading may grow before it alone no longer shows a gateway serving: three missed reports,
-// less the minute by which a health check may come early.
-const ReportSilence = 3*report.Interval - time.Minute
+// less the time by which a health check may come early.
+const ReportSilence = 3*report.Interval - readingEarly
 
 // goneSince reports a gateway last read serving at read as gone once that is older than ReportSilence and Hetzner holds
 // no recent sample of it, since reports also stop when the platform alone is unreachable.
@@ -502,7 +509,7 @@ func (p Plane) readBeforeStart(ctx context.Context, gw Server, r GatewayReading)
 	case !slices.Contains(startCommands, command):
 		return "Hetzner lists no start of it, so nothing shows that its readings came after the last one"
 	case !r.FailedBefore.After(at):
-		return fmt.Sprintf("it last started at %s, and the outside probe has not read it twice since", stampOf(at))
+		return fmt.Sprintf("it last started at %s, and the outside probe has not read it twice since, %d minutes or more apart", stampOf(at), int(ReadingsApart.Minutes()))
 	}
 	return ""
 }
@@ -599,7 +606,7 @@ func (p Plane) failure(ctx context.Context, gw Server) (gatewayFailure, error) {
 		}
 		return gatewayFailure{unjudged: fmt.Sprintf("it is %s: %s", gw.Status, r.Detail)}, nil
 	case !r.failedTwice():
-		return gatewayFailure{unjudged: "the outside probe has not read it not serving twice in a row: " + r.Detail}, nil
+		return gatewayFailure{unjudged: fmt.Sprintf("the outside probe has not read it not serving twice in a row, %d minutes or more apart: %s", int(ReadingsApart.Minutes()), r.Detail)}, nil
 	}
 	if why := p.readBeforeStart(ctx, gw, r); why != "" {
 		return gatewayFailure{unjudged: why + ": " + r.Detail}, nil

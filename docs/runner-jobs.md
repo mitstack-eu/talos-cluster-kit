@@ -69,9 +69,12 @@ iptables -t nat -I OUTPUT -o br-+ -j RETURN
 
 **Known gaps:**
 
-- A container that fetches over plain HTTP, port 80, got `Connection reset by
-  peer` after ten seconds in that test, with the added rules in place. It was not
-  tried without them, so the cause is not known. Use HTTPS.
+- A container's fetch over plain HTTP, port 80, failed in tests with and without
+  the added rules. With them it got `Connection reset by peer` after ten seconds.
+  A gateway lets out port 443 alone unless the block
+  [opens port 80 too](gateways.md#which-outside-ports-a-gateway-forwards). That
+  may be the cause, but no recorded test repeats the fetch with port 80 open. Use
+  HTTPS.
 - The two `iptables` rules match IPv4 only. A call into a Docker network that a
   job creates with `--ipv6` still meets the redirect, and nobody has tried it.
 - The rules that the annotation makes Istio write have never been read on any

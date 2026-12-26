@@ -145,8 +145,9 @@ func CarriesMark(topics []string, blockID, subID string) bool {
 	return true
 }
 
+// Read is what the repository's name leads to; Renamed is the subscription's own unfinished one under another name.
 type Read struct {
-	Exists, Marked, Unfinished bool
+	Exists, Marked, Unfinished, Renamed bool
 }
 
 // Read answers an unmarked repository Marked and Unfinished while it still is as the subscription's create left it.
@@ -155,7 +156,10 @@ func (a *Access) Read(ctx context.Context) (Read, error) {
 	if err != nil || !found {
 		return Read{}, err
 	}
-	var about struct{ Description string }
+	var about struct {
+		FullName    string `json:"full_name"`
+		Description string `json:"description"`
+	}
 	if err := json.Unmarshal(raw, &about); err != nil {
 		return Read{}, fmt.Errorf("reading %s: %w", a.Repo.FullName(), err)
 	}
@@ -163,7 +167,7 @@ func (a *Access) Read(ctx context.Context) (Read, error) {
 	if err != nil || read.Marked || about.Description != ghapi.CreationDescription(a.subID) {
 		return read, err
 	}
-	return a.readCreated(ctx)
+	return a.readCreated(ctx, about.FullName)
 }
 
 // readMark reads the topics from their own endpoint, since GitHub leaves them out of the repository.
@@ -175,26 +179,36 @@ func (a *Access) readMark(ctx context.Context) (Read, error) {
 	return Read{Exists: true, Marked: CarriesMark(topics, a.blockID, a.subID)}, nil
 }
 
-func (a *Access) readCreated(ctx context.Context) (Read, error) {
-	untouched, err := a.creator().AsCreated(ctx, a.Repo.FullName())
+// readCreated judges the repository by nameNow, the name GitHub answers it with.
+func (a *Access) readCreated(ctx context.Context, nameNow string) (Read, error) {
+	renamed := !strings.EqualFold(nameNow, a.Repo.FullName())
+	untouched, err := a.creator().AsCreated(ctx, nameNow)
 	switch {
-	case errors.Is(err, ghapi.ErrRepoRenamed):
-		return Read{}, handler.Refuse("repository-renamed",
-			"the repository %[1]s was created for this subscription and goes by another name now; give it the name %[1]s again, or delete it, and retry",
-			a.Repo.FullName())
 	case errors.Is(err, ghapi.ErrRepoNotFound):
 		return Read{}, nil
 	case err != nil:
 		return Read{}, err
+	case untouched && renamed:
+		return Read{Exists: true, Renamed: true}, nil
 	case untouched:
 		return Read{Exists: true, Marked: true, Unfinished: true}, nil
 	}
 	// Another call may have marked and seeded it since the topics were read, and the mark comes before the seed.
-	return a.readMark(ctx)
+	read, err := a.readMark(ctx)
+	if renamed && !read.Marked {
+		// It is a person's work moved out of the way, and GitHub gives its old name to the next repository created.
+		return Read{}, err
+	}
+	return read, err
 }
 
 // RefuseUnmarked refuses a repository that exists and neither carries the subscription's mark nor is its unfinished one.
 func (a *Access) RefuseUnmarked(read Read) error {
+	if read.Renamed {
+		return handler.Refuse("repository-renamed",
+			"the repository %[1]s was created for this subscription and goes by another name now; give it the name %[1]s again, or delete it, and retry",
+			a.Repo.FullName())
+	}
 	if read.Exists && !read.Marked {
 		return handler.Refuse("repository-not-marked",
 			"the repository %s exists but does not carry this subscription's mark, the topics %s, so nothing was changed. Add both topics if it is this cluster's repository, or move it out of the way, and retry",

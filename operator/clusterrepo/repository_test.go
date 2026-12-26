@@ -98,10 +98,10 @@ func TestMark_IsTheBlocksTopicAndTheSubscriptionsTopicInLowercase(t *testing.T) 
 func TestCarriesMark_RequiresBothTopicsOfTheMark(t *testing.T) {
 	carries := func(topics ...string) bool { return clusterrepo.CarriesMark(topics, testBlock, testSub) }
 
-	assert.True(t, carries("team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12"), "both topics among others")
-	assert.False(t, carries("mitstack-hcloud-talos-cluster"), "the block's topic alone")
+	assert.True(t, carries("team", "mitstack-"+testBlock, "mitstack-sub-ab12"), "both topics among others")
+	assert.False(t, carries("mitstack-"+testBlock), "the block's topic alone")
 	assert.False(t, carries("mitstack-sub-ab12"), "the subscription's topic alone")
-	assert.False(t, carries("mitstack-hcloud-hrobot-talos-cluster", "mitstack-sub-ab12"), "another block's topic")
+	assert.False(t, carries("mitstack-another-"+testBlock, "mitstack-sub-ab12"), "another block's topic")
 }
 
 func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *testing.T) {
@@ -111,7 +111,7 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 		want clusterrepo.Read
 	}{
 		{"no repository", func(*fakeGitHub) {}, clusterrepo.Read{}},
-		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-hcloud-talos-cluster") }, clusterrepo.Read{Exists: true}},
+		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-"+testBlock) }, clusterrepo.Read{Exists: true}},
 		{"a repository with the mark and no description, as an earlier release made it", func(gh *fakeGitHub) {
 			gh.holdRepo("team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12")
 		}, clusterrepo.Read{Exists: true, Marked: true}},

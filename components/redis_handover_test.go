@@ -30,6 +30,7 @@ func eachRedisSet(t *testing.T, check func(t *testing.T, group string, docs []ma
 type stoppingServer struct {
 	*testutil.Tools
 	grace int
+	env   []string
 	steps map[string][]string
 }
 
@@ -49,6 +50,9 @@ func newStoppingServer(t *testing.T, group string, docs []map[string]any, writer
 
 	pod := testutil.Field(t, testutil.Named(t, docs, "StatefulSet", group+"-redis-ha-server"), "spec", "template", "spec")
 	server.grace = testutil.Field(t, pod, "terminationGracePeriodSeconds").(int)
+	if _, named := testutil.Item(t, pod, "redis", "containers")["env"]; named {
+		server.env = []string{"AUTH=secret"}
+	}
 	for _, container := range []string{"redis", "sentinel"} {
 		lifecycle, _ := testutil.Field(t, testutil.Item(t, pod, container, "containers"), "lifecycle").(map[string]any)
 		if lifecycle["preStop"] == nil {
@@ -65,7 +69,7 @@ func newStoppingServer(t *testing.T, group string, docs []map[string]any, writer
 // stop runs the step container takes before it stops, if it has one, and returns how many seconds it took.
 func (server stoppingServer) stop(t *testing.T, container string) (int, error) {
 	t.Helper()
-	out, err := testutil.RunBash(t, `"$@"`, server.Env("AUTH=secret"), server.steps[container]...)
+	out, err := testutil.RunBash(t, `"$@"`, server.Env(server.env...), server.steps[container]...)
 	t.Logf("the step of %s printed:\n%s", container, out)
 	clock, readErr := os.ReadFile(filepath.Join(server.Dir, "clock"))
 	require.NoError(t, readErr)
@@ -80,14 +84,16 @@ func (server stoppingServer) handovers(t *testing.T) int {
 	return strings.Count(strings.Join(server.Calls(t), "\n"), "SENTINEL failover")
 }
 
-// sentinelAnswering is a redis-cli whose Sentinel gives answers in turn, and hands over once it answers OK.
+const givenUp = "given up later: "
+
+// sentinelAnswering is a redis-cli whose Sentinel gives answers in turn, and hands over once it answers OK and does not give up.
 func sentinelAnswering(answers ...string) string {
 	return `case "$*" in
 *"SENTINEL failover"*)
   answers=("` + strings.Join(answers, `" "`) + `")
   tried=$(grep -c "SENTINEL failover" "$HOME/calls.log")
   answer=${answers[$((tried <= ${#answers[@]} ? tried - 1 : ${#answers[@]} - 1))]}
-  echo "$answer"
+  echo "${answer#` + givenUp + `}"
   if [ "$answer" = OK ]; then sed -i "s/^sentinel monitor \([a-z]*\) [0-9.]*/sentinel monitor \1 10.0.0.3/" "$HOME/sentinel.conf"; touch "$HOME/follows"; fi ;;
 *info*) if [ -e "$HOME/follows" ]; then echo role:slave; else echo role:master; fi ;;
 esac`
@@ -96,12 +102,12 @@ esac`
 func TestRedis_AServerThatWritesAsksItsSentinelAgainUntilAnotherServerWrites(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
 		server := newStoppingServer(t, group, docs, ownRedisAddress,
-			sentinelAnswering("Could not connect to Redis at localhost:26379: Connection refused", "NOGOODSLAVE No suitable replica to promote", "OK"))
+			sentinelAnswering("Could not connect to Redis at localhost:26379: Connection refused", "NOGOODSLAVE No suitable replica to promote", givenUp+"OK", "OK"))
 
 		seconds, err := server.stop(t, "redis")
 
 		require.NoError(t, err)
-		assert.Equal(t, 3, server.handovers(t), "a refusal ends the server without a handover")
+		assert.Equal(t, 4, server.handovers(t), "a refusal, or a handover Sentinel gives up, ends the server while it still writes")
 		assert.Less(t, seconds, 10)
 	})
 }
@@ -114,14 +120,26 @@ func TestRedis_AServerHoldsItsWritesBeforeEachHandoverItAsksFor(t *testing.T) {
 		_, err := server.stop(t, "redis")
 
 		require.NoError(t, err)
-		hold, ask := "redis-cli -a secret --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE", "redis-cli -p 26379 SENTINEL failover "+group
+		hold := map[string]string{"argocd": "redis-cli -a secret --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE", "harbor": "redis-cli --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE"}[group]
+		ask := "redis-cli -p 26379 SENTINEL failover " + group
 		var asked []string
 		for _, call := range server.Calls(t) {
-			if strings.HasPrefix(call, "redis-cli") {
+			if strings.HasPrefix(call, "redis-cli") && !strings.HasSuffix(call, "ping") {
 				asked = append(asked, call)
 			}
 		}
 		assert.Equal(t, []string{hold, ask, hold, ask}, asked)
+	})
+}
+
+func TestRedis_AServerWhoseSentinelIsGoneGoesOnTakingWritesUntilItStops(t *testing.T) {
+	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
+		server := newStoppingServer(t, group, docs, ownRedisAddress, `case "$*" in *26379*) echo "Connection refused" >&2; exit 1 ;; esac`)
+
+		_, err := server.stop(t, "redis")
+
+		require.Error(t, err)
+		assert.NotContains(t, strings.Join(server.Calls(t), "\n"), "PAUSE", "no Sentinel hands over while the writes are held")
 	})
 }
 

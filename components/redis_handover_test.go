@@ -106,6 +106,25 @@ func TestRedis_AServerThatWritesAsksItsSentinelAgainUntilAnotherServerWrites(t *
 	})
 }
 
+// A server that still takes writes while another is promoted loses them, though its clients read OK.
+func TestRedis_AServerHoldsItsWritesBeforeEachHandoverItAsksFor(t *testing.T) {
+	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {
+		server := newStoppingServer(t, group, docs, ownRedisAddress, sentinelAnswering("INPROG Failover already in progress", "OK"))
+
+		_, err := server.stop(t, "redis")
+
+		require.NoError(t, err)
+		hold, ask := "redis-cli -a secret --no-auth-warning -p 6379 CLIENT PAUSE 5000 WRITE", "redis-cli -p 26379 SENTINEL failover "+group
+		var asked []string
+		for _, call := range server.Calls(t) {
+			if strings.HasPrefix(call, "redis-cli") {
+				asked = append(asked, call)
+			}
+		}
+		assert.Equal(t, []string{hold, ask, hold, ask}, asked)
+	})
+}
+
 // The server that wrote reports itself as the writer for some seconds more, and a second handover would move the writes again.
 func TestRedis_AServerWhoseSentinelNamesAnotherWriterAsksForNoHandover(t *testing.T) {
 	eachRedisSet(t, func(t *testing.T, group string, docs []map[string]any) {

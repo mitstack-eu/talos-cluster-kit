@@ -1257,8 +1257,10 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/orgs/"):
 		var body struct{ Name string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
-		gh.repos[strings.Split(r.URL.Path, "/")[2]+"/"+body.Name] = []string{}
+		created := strings.Split(r.URL.Path, "/")[2] + "/" + body.Name
+		gh.repos[created] = []string{}
 		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": created})
 	case strings.Contains(path, "/git/"):
 		repo, _, _ := strings.Cut(path, "/git/")
 		gh.serveGit(w, r, repo)

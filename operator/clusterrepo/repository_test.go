@@ -3,6 +3,7 @@ package clusterrepo_test
 // A Talos cluster's repository is dialled, read, created, marked, seeded and deleted.
 
 import (
+	"errors"
 	"maps"
 	"net/http"
 	"slices"
@@ -12,6 +13,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/github/landing"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/observe"
+	"github.com/mitstack-eu/block-kit/verify/kittest"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -120,9 +122,25 @@ func TestRead_ReadsWhetherTheRepositoryExistsAndCarriesTheSubscriptionsMark(t *t
 		want clusterrepo.Read
 	}{
 		{"no repository", func(*fakeGitHub) {}, clusterrepo.Read{}},
-		{"a repository without the mark", func(gh *fakeGitHub) { gh.holdRepo("mitstack-hcloud-talos-cluster") }, clusterrepo.Read{Exists: true}},
-		{"a repository with the mark", func(gh *fakeGitHub) {
+		{"a person's repository with half the mark and no description", func(gh *fakeGitHub) { gh.holdRepo("mitstack-hcloud-talos-cluster") }, clusterrepo.Read{Exists: true}},
+		{"a repository with the mark and no description, as an earlier release made it", func(gh *fakeGitHub) {
 			gh.holdRepo("team", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12")
+		}, clusterrepo.Read{Exists: true, Marked: true}},
+		{"one created for the subscription and stopped before its mark", func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) },
+			clusterrepo.Read{Exists: true, Marked: true, Unfinished: true}},
+		{"one created for another subscription", func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") }, clusterrepo.Read{Exists: true}},
+		{"one created for the subscription that a person committed to since", func(gh *fakeGitHub) {
+			gh.holdCreatedFor(testSub)
+			gh.commits = append(gh.commits, "My own work")
+		}, clusterrepo.Read{Exists: true}},
+		{"one another call marks and seeds during the read", func(gh *fakeGitHub) {
+			gh.holdCreatedFor(testSub)
+			gh.beforeCall = func(call string) {
+				if call == "GET /repos/acme/shop-cluster/commits" {
+					gh.repos[testRepo] = clusterrepo.Mark(testBlock, testSub)
+					gh.commits = append(gh.commits, "Seed "+clusterrepo.SeedMarkerFile)
+				}
+			}
 		}, clusterrepo.Read{Exists: true, Marked: true}},
 	}
 	for _, tc := range cases {
@@ -147,6 +165,29 @@ func TestRead_AGitHubAnswerOtherThanFoundOrNotFoundIsAnError(t *testing.T) {
 	assert.EqualError(t, err, "reading acme/shop-cluster: github returned 502")
 }
 
+func TestRead_ARenamedRepositoryIsRefusedOnlyWhenItWasCreatedForTheSubscription(t *testing.T) {
+	for _, tc := range []struct{ name, createdFor, class string }{
+		{"one created for the subscription", testSub, "repository-renamed"},
+		{"another's", "sub_other", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			gh.holdCreatedFor(tc.createdFor)
+			gh.renamedTo = "acme/moved"
+
+			read, err := gh.access(t).Read(ctx())
+
+			if tc.class == "" {
+				require.NoError(t, err)
+				assert.Equal(t, clusterrepo.Read{Exists: true}, read, "it stays a repository without the mark")
+				return
+			}
+			assert.Equal(t, tc.class, refusal(t, err).Class)
+			assert.Contains(t, refusal(t, err).Detail, "give it the name acme/shop-cluster again")
+		})
+	}
+}
+
 func TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBothDirectories(t *testing.T) {
 	gh := newFakeGitHub(t)
 	gh.createdTopics = []string{"team-infra"}
@@ -154,7 +195,8 @@ func TestEnsure_CreatesAPrivateRepositoryMarksItBesideGitHubsOwnTopicsAndSeedsBo
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
 
 	require.NoError(t, err)
-	assert.Equal(t, map[string]any{"name": "shop-cluster", "private": true, "auto_init": true}, gh.bodies["POST /orgs/acme/repos"])
+	assert.Equal(t, map[string]any{"name": "shop-cluster", "private": true, "auto_init": true,
+		"description": "Created by mitstack for subscription " + testSub}, gh.bodies["POST /orgs/acme/repos"])
 	assert.Equal(t, []string{"team-infra", "mitstack-hcloud-talos-cluster", "mitstack-sub-ab12"}, gh.topics())
 	for path, content := range map[string]string{
 		clusterrepo.SeedMarkerFile: "# cluster\n\nArgo CD applies every manifest in this directory to the cluster.\n",
@@ -235,8 +277,79 @@ func TestEnsure_ACreateGitHubRefusesNamesTheRepositoryAndKeepsTheTokenOutOfTheEr
 	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "creating the cluster repository acme/shop-cluster: github returned 422")
+	assert.Contains(t, err.Error(), "creating the cluster repository acme/shop-cluster: ")
+	assert.Contains(t, err.Error(), "returned 422")
 	assert.NotContains(t, err.Error(), testToken, "the error carries no token")
+}
+
+// subscribe is what an operator does with its cluster repository in one call.
+func subscribe(a *clusterrepo.Access) error {
+	read, err := a.Read(ctx())
+	if err != nil {
+		return err
+	}
+	if err := a.RefuseUnmarked(read); err != nil {
+		return err
+	}
+	return a.Ensure(ctx(), read)
+}
+
+func TestEnsure_ACreateStoppedAtAnyCallIsFinishedByAnotherInstance(t *testing.T) {
+	runs := 0
+	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
+		runs++
+		gh := newFakeGitHub(t)
+		first, second := gh.instance(t, stop), gh.instance(t, http.DefaultTransport)
+		notRefused := func(a *clusterrepo.Access) func() {
+			return func() {
+				var refused *handler.Refused
+				if err := subscribe(a); errors.As(err, &refused) {
+					t.Errorf("%s: a stopped create ends in the refusal %s: %s", stop, refused.Class, refused.Detail)
+				}
+			}
+		}
+
+		stop.Between(notRefused(first), notRefused(second))
+
+		require.NoError(t, subscribe(second), "%s: the subscribe sent again", stop)
+		assert.Equal(t, clusterrepo.Mark(testBlock, testSub), gh.topics(), "%s: the mark", stop)
+		assert.Len(t, gh.files, 2, "%s: the seed's files", stop)
+		assert.Equal(t, []string{firstCommit, seedCommit(clusterrepo.SeedMarkerFile), seedCommit("repository-credentials/README.md")}, gh.commits, "%s: each commit once", stop)
+	}
+	t.Logf("%d runs of a create, each stopped at another place but the first", runs)
+}
+
+func seedCommit(path string) string {
+	return "Seed " + path + "\n\n" + observe.GitHubSubscriptionTrailer(testSub)
+}
+
+func TestEnsure_LeavesARepositoryItWasNotCreatedForUnchanged(t *testing.T) {
+	for name, hold := range map[string]func(gh *fakeGitHub){
+		"a person's own of the right name": func(gh *fakeGitHub) { gh.holdRepo() },
+		"another subscription's":           func(gh *fakeGitHub) { gh.holdCreatedFor("sub_other") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			gh := newFakeGitHub(t)
+			hold(gh)
+
+			err := subscribe(gh.access(t))
+
+			assert.Equal(t, "repository-not-marked", refusal(t, err).Class)
+			assert.Empty(t, gh.bodies, "no call that changes anything is sent")
+		})
+	}
+}
+
+func TestEnsure_ARepositoryAnotherCallCreatedFirstIsAWaitThatIsAskedAgain(t *testing.T) {
+	gh := newFakeGitHub(t)
+	gh.holdCreatedFor(testSub)
+
+	err := gh.access(t).Ensure(ctx(), clusterrepo.Read{})
+
+	var waiting *handler.Waiting
+	require.ErrorAs(t, err, &waiting)
+	assert.True(t, waiting.Redrive, "the platform sends the subscribe again")
+	assert.Empty(t, gh.topics(), "a repository this call did not create is not marked before it is read")
 }
 
 func TestRefuseUnmarked_RefusesOnlyARepositoryThatExistsWithoutTheMark(t *testing.T) {
@@ -320,6 +433,6 @@ func TestGetIfFound_ReadsAFoundBodyAndANotFoundAsAbsent(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, found)
-	assert.JSONEq(t, `{"full_name":"acme/shop-cluster"}`, string(raw))
+	assert.Contains(t, string(raw), `"full_name":"acme/shop-cluster"`)
 	assert.False(t, missing)
 }

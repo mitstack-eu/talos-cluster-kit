@@ -1,14 +1,16 @@
 package clusterrepo_test
 
-// A fake GitHub answering the repository, topics and contents calls a cluster repository's handling makes.
+// A fake GitHub answering the repository, topics, contents, branch and commit calls a cluster repository's handling makes.
 
 import (
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -48,6 +50,13 @@ type fakeGitHub struct {
 	repos map[string][]string
 	// files holds each file by "owner/name/path".
 	files map[string]seededFile
+	// description and commits are the repository's own, the commits by message and oldest first.
+	description string
+	commits     []string
+	// renamedTo is the repository's name now, when it differs from the one it is asked for by.
+	renamedTo string
+	// beforeCall, when set, runs before each call is answered, with the fake's lock held.
+	beforeCall func(call string)
 	// createdTopics are the topics GitHub gives a repository it creates.
 	createdTopics []string
 	// answers override the answer to "METHOD /path".
@@ -69,9 +78,25 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		bodies:  map[string]map[string]any{},
 		headers: map[string]http.Header{},
 	}
-	gh.server = httptest.NewServer(http.HandlerFunc(gh.serve))
-	t.Cleanup(gh.server.Close)
+	gh.server = gh.listen(t)
 	return gh
+}
+
+func (gh *fakeGitHub) listen(t *testing.T) *httptest.Server {
+	server := httptest.NewServer(http.HandlerFunc(gh.serve))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// instance is the access of one operator instance, at an address of its own since ghapi paces writes by address, sending through transport.
+func (gh *fakeGitHub) instance(t *testing.T, transport http.RoundTripper) *clusterrepo.Access {
+	t.Helper()
+	server := gh.listen(t)
+	a, err := clusterrepo.Dial(desired(), testBlock, testApp, func(_, token string) *ghapi.Client {
+		return ghapi.NewClient(server.URL, token, &http.Client{Transport: transport})
+	})
+	require.NoError(t, err)
+	return a
 }
 
 // client stands in for ghapi.NewClient, recording the base Dial resolved and pointing the client at the fake.
@@ -105,6 +130,9 @@ func (gh *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		require.NoError(gh.t, json.Unmarshal(raw, &body), "the body of %s is JSON", call)
 		gh.bodies[call] = body
 	}
+	if gh.beforeCall != nil {
+		gh.beforeCall(call)
+	}
 	if a, ok := gh.answers[call]; ok {
 		w.WriteHeader(a.status)
 		_, _ = io.WriteString(w, a.body)
@@ -117,17 +145,52 @@ func (gh *fakeGitHub) answer(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Path
 	switch {
 	case r.Method == http.MethodPost && path == "/orgs/"+testOwner+"/repos":
-		gh.repos[testOwner+"/"+gh.bodies[r.Method+" "+path]["name"].(string)] = append([]string(nil), gh.createdTopics...)
-		w.WriteHeader(http.StatusCreated)
+		gh.create(w, gh.bodies[r.Method+" "+path])
 	case strings.HasPrefix(path, "/repos/"+testRepo+"/contents/"):
 		gh.serveContents(w, r, strings.TrimPrefix(path, "/repos/"))
 	case path == "/repos/"+testRepo+"/topics":
 		gh.serveTopics(w, r)
+	case path == "/repos/"+testRepo+"/branches":
+		_, _ = io.WriteString(w, `[{"name":"main"}]`)
+	case path == "/repos/"+testRepo+"/commits":
+		gh.serveCommits(w)
 	case path == "/repos/"+testRepo:
 		gh.serveRepo(w, r)
 	default:
 		w.WriteHeader(http.StatusNotFound)
 	}
+}
+
+const firstCommit = "Initial commit"
+
+// create refuses a name that is taken, as GitHub does.
+func (gh *fakeGitHub) create(w http.ResponseWriter, body map[string]any) {
+	name := testOwner + "/" + body["name"].(string)
+	if _, taken := gh.repos[name]; taken {
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		_, _ = io.WriteString(w, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
+		return
+	}
+	gh.repos[name] = append([]string(nil), gh.createdTopics...)
+	gh.description, _ = body["description"].(string)
+	gh.commits = []string{firstCommit}
+	w.WriteHeader(http.StatusCreated)
+	_ = json.NewEncoder(w).Encode(map[string]string{"full_name": name})
+}
+
+// serveCommits signs the first commit alone, which GitHub writes itself.
+func (gh *fakeGitHub) serveCommits(w http.ResponseWriter) {
+	listed := []map[string]any{}
+	for _, message := range slices.Backward(gh.commits) {
+		email := "person@example.com"
+		if message == firstCommit {
+			email = "noreply@github.com"
+		}
+		listed = append(listed, map[string]any{"commit": map[string]any{
+			"message": message, "committer": map[string]string{"email": email}, "verification": map[string]any{"verified": message == firstCommit},
+		}})
+	}
+	_ = json.NewEncoder(w).Encode(listed)
 }
 
 func (gh *fakeGitHub) serveRepo(w http.ResponseWriter, r *http.Request) {
@@ -139,7 +202,7 @@ func (gh *fakeGitHub) serveRepo(w http.ResponseWriter, r *http.Request) {
 		delete(gh.repos, testRepo)
 		w.WriteHeader(http.StatusNoContent)
 	default:
-		_, _ = io.WriteString(w, `{"full_name":"`+testRepo+`"}`)
+		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": cmp.Or(gh.renamedTo, testRepo), "default_branch": "main", "description": gh.description})
 	}
 }
 
@@ -172,18 +235,28 @@ func (gh *fakeGitHub) serveContents(w http.ResponseWriter, r *http.Request, file
 		w.WriteHeader(http.StatusConflict)
 	case r.Method == http.MethodDelete:
 		delete(gh.files, path)
+		gh.commits = append(gh.commits, body["message"].(string))
 	default:
 		content, err := base64.StdEncoding.DecodeString(body["content"].(string))
 		require.NoError(gh.t, err, "the content of %s is base64", path)
 		gh.files[path] = seededFile{content: string(content), message: body["message"].(string)}
+		gh.commits = append(gh.commits, body["message"].(string))
 		w.WriteHeader(http.StatusCreated)
 	}
 }
 
+// holdRepo holds a repository a person made, which has a commit and no description.
 func (gh *fakeGitHub) holdRepo(topics ...string) {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
-	gh.repos[testRepo] = topics
+	gh.repos[testRepo], gh.commits = topics, []string{firstCommit, "First version"}
+}
+
+// holdCreatedFor holds what a create for subscription subID leaves when nothing follows it.
+func (gh *fakeGitHub) holdCreatedFor(subID string) {
+	gh.mu.Lock()
+	defer gh.mu.Unlock()
+	gh.repos[testRepo], gh.commits, gh.description = nil, []string{firstCommit}, "Created by mitstack for subscription "+subID
 }
 
 func (gh *fakeGitHub) holdFile(path, content string) {

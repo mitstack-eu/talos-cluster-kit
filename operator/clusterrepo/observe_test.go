@@ -48,6 +48,19 @@ func TestObserve_ReadsTheClusterRepositorysStateAndSaysWhy(t *testing.T) {
 			name: "a repository with the mark", hold: func(gh *fakeGitHub) { gh.holdRepo(clusterrepo.Mark(testBlock, testSub)...) },
 			state: clusterrepo.Present, repoName: testRepo, detail: "the cluster repository acme/shop-cluster exists",
 		},
+		{
+			name: "a repository created for the subscription and stopped before its mark", hold: func(gh *fakeGitHub) { gh.holdCreatedFor(testSub) },
+			state: clusterrepo.Present, repoName: testRepo, detail: "the cluster repository acme/shop-cluster exists",
+		},
+		{
+			name: "a repository created for the subscription and renamed", hold: func(gh *fakeGitHub) {
+				gh.holdCreatedFor(testSub)
+				gh.renamedTo = "acme/moved"
+			},
+			state: clusterrepo.Unknown, repoName: testRepo,
+			detail: "the cluster repository cannot be read: the repository acme/shop-cluster was created for this subscription and goes by another name now, " +
+				"so nothing was changed; give it the name acme/shop-cluster again and retry",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

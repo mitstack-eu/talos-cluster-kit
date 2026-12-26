@@ -294,10 +294,10 @@ func sentinelBesideAnEndingServer(first string) string {
   while read -r payload <&3; do printf '%s\n' message +switch-master "$payload"; done ;;
 *` + otherRedisAddress + `*get-master-addr-by-name*)
   if [ -e "$HOME/told" ]; then printf '%s\n' ` + otherRedisAddress + ` 6379; else
-    printf '%s\n' "` + first + `" 6379
     touch "$HOME/told"
     exec 3<>"$HOME/events"
     echo "a payload" >&3
+    printf '%s\n' "` + first + `" 6379
   fi ;;
 esac`
 }

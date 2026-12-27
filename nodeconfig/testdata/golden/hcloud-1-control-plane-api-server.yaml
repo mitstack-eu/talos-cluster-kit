@@ -13,5 +13,5 @@ certExtraSANs:
     - 10.0.0.3
 extraArgs:
     service-account-extend-token-expiration: "false"
-image: registry.k8s.io/kube-apiserver:v1.37.1
+image: registry.k8s.io/kube-apiserver:v1.37.4
 kind: KubeAPIServerConfig

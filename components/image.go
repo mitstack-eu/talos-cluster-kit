@@ -74,12 +74,12 @@ var earlierPostgresImage = Image{Name: "ghcr.io/cloudnative-pg/postgresql", Tag:
 // pinnedTalosImages are the images the pinned Talos release pulls for the Kubernetes release tools.env pins, by digest,
 // with the etcd of the Talos release before it, which a node keeps running until its zone's upgrade reaches it.
 var pinnedTalosImages = []Image{
-	{Name: "ghcr.io/siderolabs/kubelet", Tag: "v1.37.1", Digest: "sha256:3777bdaaa352e1f425dff9d8868a970923c66d0629bad16f935c41018a83d9d8"},
+	{Name: "ghcr.io/siderolabs/kubelet", Tag: "v1.37.4", Digest: "sha256:fd044185da778d850533eb5b5c5ce0fde12c5265efea8b3f9857cc3c301cb87a"},
 	coreDNSImage,
 	{Name: "registry.k8s.io/etcd", Tag: "v3.7.2", Digest: "sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3"},
 	{Name: "registry.k8s.io/etcd", Tag: "v3.7.4", Digest: "sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4"},
-	{Name: "registry.k8s.io/kube-apiserver", Tag: "v1.37.1", Digest: "sha256:e190f914a6cc21cab9268485d1ae7282fdeab1315ac64b668aa42d732fd1061d"},
-	{Name: "registry.k8s.io/kube-controller-manager", Tag: "v1.37.1", Digest: "sha256:d470c1b85aebb466e971c06239cc6a31a4ac337a78600cef80375a79a1be1641"},
-	{Name: "registry.k8s.io/kube-scheduler", Tag: "v1.37.1", Digest: "sha256:b6e2474a6c20309f0df1e7337364281fda95c6a0722259ba7f032a1e177d3f29"},
+	{Name: "registry.k8s.io/kube-apiserver", Tag: "v1.37.4", Digest: "sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f"},
+	{Name: "registry.k8s.io/kube-controller-manager", Tag: "v1.37.4", Digest: "sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58"},
+	{Name: "registry.k8s.io/kube-scheduler", Tag: "v1.37.4", Digest: "sha256:30b53ba2fbd7bfc563614875be6d6f7c17816c4203f4fcee4ce6224e26d5566e"},
 	{Name: "registry.k8s.io/pause", Tag: "3.10.2", Digest: "sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4"},
 }

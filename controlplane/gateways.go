@@ -447,8 +447,8 @@ type RouteAPI interface {
 	DeleteRoute(ctx context.Context, networkID int64, r Route) error
 }
 
-// RouteVia replaces from, zero when the network has no default route, by one via gateway and returns the default route
-// the network then has, which is another caller's when that one was added between the delete and the add.
+// RouteVia replaces from, zero when the network has no default route, by one via gateway, deleting from first since
+// Hetzner refuses a second default route, and returns the route the network then has, which another caller may have set.
 func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) (Route, error) {
 	had := from != Route{}
 	if had {

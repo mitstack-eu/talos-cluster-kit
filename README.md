@@ -2339,9 +2339,9 @@ answers, in location order:
   | One through another gateway | It leaves the route, and its next call judges that route before it deletes any gateway | It leaves the route, and moves it only once that gateway fails three checks in a row |
   | None, although Hetzner refused the add because of another route, as while Hetzner still runs the other add | It leaves the route to its next call | It leaves the route, and adds one only once three checks in a row find none |
 
-  An add that fails for another reason fails the call. When the old route is
-  already deleted, the error also says that the network has none until the next
-  call adds it.
+  Any other failed add that leaves no default route fails the call. When the
+  move deleted the old route first, the error also says that the network has
+  none until the next call adds it.
 
 Four cases add to the keeper's minute:
 
@@ -2978,8 +2978,10 @@ such a replica only when both of these hold, and an Update waits otherwise:
 
 When a location loses only its control-plane node, the replica of `coredns`
 there waits as Pending until that node runs again, since it runs on no worker.
-The replica on the worker answers alone, and Argo CD reads the component as
-Progressing meanwhile.
+In a location with a steady worker, the replica on that worker answers alone.
+In a location without one, pods ask the other locations once the lost node is
+marked not ready. Argo CD reads the component as Progressing meanwhile, and the
+gate of a node rollout does not pass this replica, so an Update waits.
 
 When a location's nodes all go down, the replacements for its replicas wait as
 Pending, the replicas of the other two locations answer, and they start there

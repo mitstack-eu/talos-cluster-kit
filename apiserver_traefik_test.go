@@ -94,6 +94,25 @@ func TestAPIServer_ANewTraefikInAClusterWithNoAppIsReadyOnceItHasReadBothIngress
 	}
 }
 
+func TestAPIServer_ATraefikThatStartsBeforeItsReadyRouteIsReadyOnceTheRouteArrives(t *testing.T) {
+	for _, late := range []string{"middlewares.traefik.io", "ingress"} {
+		t.Run(late+" comes last", func(t *testing.T) {
+			server := startAPIServer(t)
+			server.applyTraefik(t, "")
+			server.admin(t, nil, "delete", late, "ready", "-n", "traefik")
+			pod := server.startTraefik(t, server.serviceAccount(t, "traefik", "traefik"))
+			require.Eventually(t, func() bool { return pod.passes(t, "livenessProbe") }, time.Minute, time.Second, "Traefik never answered its liveness probe")
+
+			for range 10 {
+				require.False(t, pod.ready(t), "Traefik is ready before its %s arrives", late)
+			}
+
+			server.applyTraefik(t, "")
+			require.Eventually(t, func() bool { return pod.ready(t) }, time.Minute, time.Second, "Traefik never became ready once its %s arrived", late)
+		})
+	}
+}
+
 // applyTraefik applies the kit's Traefik, whose account may not read the API group unread.
 func (s *apiServer) applyTraefik(t *testing.T, unread string) {
 	t.Helper()

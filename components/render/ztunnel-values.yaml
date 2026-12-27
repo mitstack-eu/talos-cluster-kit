@@ -1,5 +1,5 @@
 profile: ambient
-image: docker.io/istio/ztunnel:1.32.1-distroless@sha256:9a372db65e04b6c864673db960f43855c18556aa662f88011dd04a99af63749e
+image: docker.io/istio/ztunnel:1.32.2-distroless@sha256:11bcd50b992c7ef3b446d356b8b0b39259cd7e3c046e21eb3a63f204e2d6c538
 env:
   # ztunnel gives a connection 10 seconds, split evenly over its tries, so each of these five gets 2 seconds. A try
   # of 1 second would end as Linux sends a lost first packet again.

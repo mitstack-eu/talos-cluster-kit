@@ -4321,7 +4321,7 @@ its address and labels, so it cannot tell a real caller from a pod that took
 over that address. A certificate can. The ADR asked for Cilium's own mutual
 authentication if it was ready, and a mesh otherwise. Cilium v1.19 documents
 that feature as an incomplete beta that authenticates once per pair of
-identities, so this module runs Istio 1.32.1 in ambient mode.
+identities, so this module runs Istio 1.32.2 in ambient mode.
 
 Ambient mode adds no container to your pods. Each node runs ztunnel, a proxy
 that holds a certificate for every pod on the node and wraps each TCP call
@@ -7151,9 +7151,10 @@ In these cases the engine is stopped for a while, or not there yet:
   one, when its engine is stopped and the active member writes one of the
   engine's roles or its account. The hourly setup Job and the engine account
   CronJob make such writes. This is a known limit too, and the fault is
-  OpenBao's own. The cluster's owner sees the standby's container restart after
-  exit code 2, with `invalid memory address or nil pointer dereference` in its
-  previous log. When both standbys crash at once, one of three members is left.
+  OpenBao's own. The release notes of 2.7.4 name no fix for it. The cluster's
+  owner sees the standby's container restart after exit code 2, with
+  `invalid memory address or nil pointer dereference` in its previous log.
+  When both standbys crash at once, one of three members is left.
   OpenBao needs two, so expect it to serve no request until one is back.
   Kubernetes starts the
   container again, and the crashes end once the settle Job has the engine
@@ -7519,7 +7520,7 @@ every Docker Hub image goes on the list under its full name.
 
 | Component | What it does here | Values |
 |---|---|---|
-| OpenBao 2.7.3 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
+| OpenBao 2.7.4 | Three Raft members, one per control-plane node, each tolerating the control-plane taint. Both listeners, the API on 8200 and the metrics listener on 9101, serve TLS 1.3 only, with the certificate cert-manager issues, and reload it when it is renewed. The static seal reads its key from `/openbao/seal/key` | `components/render/openbao-values.yaml` |
 | cert-manager v1.21.4 | Issues OpenBao's serving certificate from OpenBao's own authority, the shared Postgres server's from the database authority, and the External Secrets webhook's certificate. It reads each `ClusterIssuer`'s key in `mitstack-trust` | `components/render/cert-manager-values.yaml` |
 | trust-manager v0.26.0 | Copies each authority's certificate from `mitstack-trust` into a ConfigMap of the authority's name, under `ca.crt`, in every namespace | `components/render/trust-manager-values.yaml` |
 | External Secrets v2.11.0 | Copies values from OpenBao into Kubernetes Secrets | `components/render/external-secrets-values.yaml` |
@@ -10144,7 +10145,7 @@ replacement never takes out a file that a Cloud worker's replacement holds.
 `listRemovals` and `commit` stand for the block's own code.
 
 The plane reads the Job's outcome from the node report, among the objects of
-the Application named `cluster`. Argo CD v3.5.5, which talos-cluster-kit
+the Application named `cluster`. Argo CD v3.5.7, which talos-cluster-kit
 deploys, reads a Job as `Progressing` until it ends, as `Healthy` once it
 completed and as `Degraded` once it failed, in its
 `gitops-engine/pkg/health/health_job.go`. The plane reads the last two as

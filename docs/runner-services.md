@@ -1186,7 +1186,7 @@ packet that a container sends comes into the pod's network through a bridge,
 so it meets `PREROUTING`. A packet that the job's own step sends is generated
 in the pod, so it meets `OUTPUT`.
 
-At Istio 1.32.1, the release the kit installs, `cni/pkg/iptables/iptables.go`
+At Istio 1.32.2, the release the kit installs, `cni/pkg/iptables/iptables.go`
 hooks Istio's own chain `ISTIO_PRERT` into `PREROUTING`. That chain sends each
 arriving TCP packet to what the code calls ztunnel's inbound plaintext port,
 the port where Istio takes calls into the pod. The run described below listed
@@ -1454,7 +1454,7 @@ The Go and npm caches run `package-cache`, a server the kit builds into its
 tools image from `cmd/package-cache`. Each passes through what no digest
 covers, such as a module's version list or a package's metadata, since a
 release changes those. The image cache runs the registry
-`docker.io/library/registry:3.1.4` as a pull-through mirror of Docker Hub, with
+`docker.io/library/registry:3.1.5` as a pull-through mirror of Docker Hub, with
 `package-cache sweep` beside it in the same pod.
 
 An init container named `npmrc` writes that global npmrc before the job
@@ -1617,7 +1617,7 @@ C4Container
     Container(runner, "Runner pod", "Pod per job", "Runs the job beside a Docker daemon sidecar")
     Container(gocache, "go-cache", "Deployment, package-cache go", "Keeps Go modules whose hash sum.golang.org holds")
     Container(npmcache, "npm-cache", "Deployment, package-cache npm", "Keeps npm tarballs whose digest their metadata names")
-    Container(imagecache, "image-cache", "Deployment, registry 3.1.4 and package-cache sweep", "Mirrors Docker Hub images")
+    Container(imagecache, "image-cache", "Deployment, registry 3.1.5 and package-cache sweep", "Mirrors Docker Hub images")
   }
   System_Ext(goproxy, "proxy.golang.org and sum.golang.org", "Serve Go modules and their signed hashes")
   System_Ext(npm, "registry.npmjs.org", "Serves npm packages and their metadata")

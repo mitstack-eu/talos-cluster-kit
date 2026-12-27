@@ -56,21 +56,21 @@ readonly local_path_commit=21f7208e29e88c314e9bf29829860c44831bd57d
 readonly local_path_archive_sha256=a5d71347a7dcae8bbd6acfd8128b40ed55f9899513194db8a09ea992501151ab
 readonly local_path_archive_url="https://github.com/rancher/local-path-provisioner/archive/${local_path_commit}.tar.gz"
 
-readonly istio_version=1.32.1
+readonly istio_version=1.32.2
 # Istio and ARC publish their charts on GitHub's registry, where each chart's layer digest is the sha256 its pin names.
 readonly istio_chart_registry=oci://ghcr.io/istio/release/charts
 # Each Istio chart is chart, file and the sha256 Istio publishes for its archive, in the order a node applies them.
 readonly istio_charts=(
-  "base istio-base 0e0086f92ce212d2ec0268eaefbc79ffab0b794efe2b52fb649f4ec915814ff7"
-  "istiod istiod 2ce2c49f69991fb6aa613fb3d1fafe573ef73ee48793d2cba1878c97c3c28ee9"
-  "cni istio-cni 299898c14e92ce3c7bd5b43e1a460c8b42416907ce9ede9d5df222a350aa19dc"
-  "ztunnel ztunnel cf276b10e39295c686bb48f961dc84273f8d563934d17dde281d317bc6bc8a34"
+  "base istio-base 0f03833c6bc321914a79f65a252f55c73b8e7ed8989d785bed863f9634a14a90"
+  "istiod istiod a9dac4cecc539a40783b896ddca99f91de4293215a18ecab29aa09c64381c3c5"
+  "cni istio-cni 9cee366a57150eaddd86c48f78382f54ace408aeb6a846bff531de7aaafd2932"
+  "ztunnel ztunnel bc9409fec307c9adda8b1c33aa5f7aa20b1d711a2b623969a119915851602239"
 )
 
 # Each hosting chart is name, version, the sha256 its repository's index.yaml publishes, URL, namespace, and whether
 # the render creates that namespace.
 readonly hosting_charts=(
-  "openbao 0.30.8 a1a202d6300de36b3be9d924d52ba7dd24c6a1c7cd5b660b9bbda975f725f02b https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.8/openbao-0.30.8.tgz openbao create"
+  "openbao 0.30.9 02663a5937d32ed7ac30d1979c7c33104a0d4802d6148cda9c7bdb8b187b6bf1 https://github.com/openbao/openbao-helm/releases/download/openbao-0.30.9/openbao-0.30.9.tgz openbao create"
   "cert-manager v1.21.4 5c5c7bc9ef81192ea5b4e3f32cf5d1524557d39c26b86ef4f3ebd96429750ae2 https://charts.jetstack.io/charts/cert-manager-v1.21.4.tgz cert-manager create"
   "trust-manager v0.26.0 9230abdfe42580c7dd2996432d1bf6a2521b659a7f38e26c3b9a91e8033ea5b6 https://charts.jetstack.io/charts/trust-manager-v0.26.0.tgz cert-manager -"
   "external-secrets 2.11.0 8199b42fe80b871c6a86233a80bb14f599fd6e1e6462c1216d836577f845e161 https://github.com/external-secrets/external-secrets/releases/download/helm-chart-2.11.0/external-secrets-2.11.0.tgz external-secrets create"

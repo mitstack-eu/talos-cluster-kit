@@ -2051,12 +2051,14 @@ then claim every path on it. The Ingress `traefik/ready` therefore has the
 highest priority Traefik accepts from a route, so its answer comes first. Only an
 HTTP route that asks for exactly that priority on that port could compete with
 it. An app's TCP route, Traefik's object IngressRouteTCP, has no such order. One
-for every host on that port takes all its connections, those to `/ping`
-included, and Traefik then stops being ready.
+for every host on that port takes all its connections. The pod's readiness and
+liveness probes ask `/ping` on the same port. Unless the app answers them with
+success, a running Traefik then stops being ready and is restarted.
 
-A startup probe stops asking once it has passed. A running Traefik therefore
-stays ready while the API server is down or when the two objects are deleted,
-and it goes on serving the routes it has read. A new or restarted Traefik needs
+A startup probe stops asking once it has passed, and `/ping` needs neither the
+API server nor the two objects. A running Traefik therefore stays ready while
+the API server is down or when the two objects are deleted, and it goes on
+serving the routes it has read. A new or restarted Traefik needs
 the API server and both objects. One whose `/ready` has not answered with
 success after ten minutes is started again, and its pod's events name the failed
 startup probe.

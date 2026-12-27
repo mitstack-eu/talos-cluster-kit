@@ -54,6 +54,7 @@ case "$(state ssh "") $remote" in
     echo $! > "$HOME/left-running"
     read -r _ < "$HOME/begun"
     exit 255 ;;
+  "slow to end "*"--control"*) bash -c "$remote"; echo begun > "$HOME/begun"; cat > /dev/null; exit 0 ;;
   "cut short "*"/bootstrap.sh"*) head -c 6000 | bash -c "$remote"; exit ;;
   "lost for good "*) [ -d "$opened" ] || mkdir -m 700 "$opened"; exit 255 ;;
   "lost "*"--control"*) mkdir -m 700 "$opened"; echo none > "$HOME/left-running"; exit 255 ;;

@@ -4,6 +4,7 @@ package recovery_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -63,7 +64,8 @@ func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 		"a cluster whose API still answers":                {"curl-10.0.0.3:6443", "0", "look for an old control server", `10\.0\.0\.3:6443 answers`},
 		"an API that answers with another authority":       {"curl-10.0.0.3:6443", "60", "look for an old control server", `10\.0\.0\.3:6443 answers`},
 		"a server whose Talos port does not answer":        {"curl-10.0.0.98:50000", "28", "look for an old control server", `port 50000 of cp-2 \(10\.0\.0\.98\) did not answer`},
-		"a server that refuses the cluster's own key":      {"talos-10.0.0.99", "1", "look for an old control server", `cp-3 \(10\.0\.0\.99\)`},
+		"a server that gives the cluster's key no answer":  {"talos-10.0.0.99", "124", "look for an old control server", `cp-3 \(10\.0\.0\.99\) gave.*no answer.*exit code 124`},
+		"a server that names no machine type":              {"machinetype-10.0.0.97", "", "look for an old control server", `could not read the machine type of cp-1`},
 		"a server that carries another name":               {"nodename-10.0.0.97", "cp-9", "look for an old control server", `10\.0\.0\.97 is cp-9, not cp-1`},
 		"a server that is a worker":                        {"machinetype-10.0.0.97", "worker", "look for an old control server", `cp-1 \(10\.0\.0\.97\).*worker`},
 		"a tool that is not the one the kit pins":          {"sha256sum", "1", "fetch the tools", "talosctl"},
@@ -196,7 +198,7 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 		state, value, step, names string
 		changes                   []string
 	}{
-		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", "", etcdChanges[:1]},
+		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", `restore of etcd on cp-1.*10\.0\.0\.3:6443`, etcdChanges[:1]},
 		"a member of etcd stays a learner":          {"members", "10.0.0.97 1 cp-1 https://10.0.0.97:2380 https://10.0.0.97:2379 true\n", "wait for every etcd member and node", "10.0.0.97", etcdChanges},
 		"a member of etcd is listed and down":       {"health-10.0.0.99", "Fail", "wait for every etcd member and node", "10.0.0.99", etcdChanges},
 		"a node never gets ready":                   {"ready", "cp-1 True\ncp-2 Unknown\ncp-3 True\nwk-1 True\n", "wait for every etcd member and node", "cp-2", etcdChanges},
@@ -230,26 +232,37 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 	}
 }
 
-func TestRun_DeletesWhatItOpenedWhenItIsInterruptedHalfWay(t *testing.T) {
-	h := newHelper(t)
-	h.set(t, "bootstrap", "hangs")
-	begun, err := os.OpenFile(filepath.Join(h.Dir, "begun"), os.O_RDWR, 0)
-	require.NoError(t, err)
-	defer begun.Close()
-	ctx, interrupt := context.WithCancel(t.Context())
-	defer interrupt()
-	go func() {
-		_, _ = begun.Read(make([]byte, 1))
-		interrupt()
-	}()
+func TestRun_DeletesWhatItOpenedWhenItIsInterruptedAndCountsAsFinishedAfterItsLastStep(t *testing.T) {
+	for name, tc := range map[string]struct {
+		state, value string
+		stopped      bool
+		changes      []string
+	}{
+		"half way":            {"bootstrap", "hangs", true, etcdChanges[:1]},
+		"after its last step": {"ssh", "slow to end", false, append(etcdChanges, openBaoChanges...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHelper(t)
+			h.set(t, tc.state, tc.value)
+			begun, err := os.OpenFile(filepath.Join(h.Dir, "begun"), os.O_RDWR, 0)
+			require.NoError(t, err)
+			defer begun.Close()
+			ctx, interrupt := context.WithCancel(t.Context())
+			defer interrupt()
+			go func() {
+				_, _ = begun.Read(make([]byte, 1))
+				interrupt()
+			}()
 
-	printed, err := run(ctx, h.recovery(t))
+			printed, err := run(ctx, h.recovery(t))
 
-	require.ErrorIs(t, err, context.Canceled, printed)
-	assert.Contains(t, printed, `recovery: stopped at "restore etcd"`)
-	assert.Equal(t, etcdChanges[:1], h.changes(t), "what the recovery changed:\n%s", printed)
-	h.checkClean(t)
-	h.checkSecret(t, printed)
+			assert.Equal(t, tc.stopped, errors.Is(err, context.Canceled), "%v\n%s", err, printed)
+			assert.Equal(t, tc.stopped, strings.Contains(printed, `recovery: stopped at "restore etcd"`), printed)
+			assert.Equal(t, tc.changes, h.changes(t), "what the recovery changed:\n%s", printed)
+			h.checkClean(t)
+			h.checkSecret(t, printed)
+		})
+	}
 }
 
 var openedFolder = regexp.MustCompile(`/dev/shm/[A-Za-z0-9-]+`)
@@ -272,7 +285,7 @@ func TestRun_StopsAndDeletesWhatALostConnectionLeftAndNamesItWhenItHadToKillIt(t
 
 			_, err := run(t.Context(), h.recovery(t))
 
-			require.Error(t, err)
+			require.ErrorContains(t, err, "how far the recovery got is unknown")
 			assert.Equal(t, tc.named, openedFolder.MatchString(err.Error()), "it names the folder: %v", err)
 			running, _ := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(h.read(t, "left-running")), "cmdline"))
 			assert.Empty(t, running, "the script still runs")

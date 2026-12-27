@@ -460,8 +460,8 @@ func TestSubscribe_KeepsASecondVSwitchWhileRobotListsNoNetworkOnTheOldestOrTheSe
 	inUse := e.Ensure()
 
 	assert.Equal(t, contract.Unknown, read.State, "the vSwitch while two of its name stand")
-	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it", name, oldest))
-	assertRefused(t, elsewhere, "ambiguous-vswitch")
+	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it, or refuses while the cluster network's subnet is on another", name, oldest))
+	assert.Contains(t, refusedAs(t, elsewhere, "ambiguous-vswitch").Detail, fmt.Sprintf("otherwise take that subnet off network %d in Hetzner Cloud, and the next subscribe gives it to vSwitch %d", e.Network().ID, oldest))
 	assert.Equal(t, map[int64]string{oldest: "10.0.1.0/24"}, e.Network().VSwitchSubnets, "the network's vSwitch subnets")
 	assert.Contains(t, created, contract.CreatedResource{Name: robotcluster.ResourceVSwitch, Type: robotcluster.TypeVSwitch,
 		Identity: map[string]string{"vswitchId": strconv.FormatInt(oldest, 10)}}, "the resources reported while two vSwitches stand")

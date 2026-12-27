@@ -10048,8 +10048,9 @@ hcloud server poweron <name>
 
 A new server that waits for the recovery looks like any other running server
 at Hetzner. `recover-cluster` checks whether it is ready. While one still
-starts, the command says that port 50000 of that server did not answer, and
-changes nothing. Run it again a few minutes later.
+starts, the command says that port 50000 of that server did not answer, or that
+it could not read the state of etcd there, and changes nothing. Run it again a
+few minutes later.
 
 ### How you run the recovery
 
@@ -10136,6 +10137,11 @@ keys and copies from the helper server. When it cannot reach that server any
 more, or the recovery there does not stop when asked, it says so and names the
 folder that may be left. Part of the recovery may then still run there, so
 delete the helper server.
+
+The new servers still miss the settings that the kit gives a node only while it
+runs, such as the check of each node's certificate by the API server. Once the
+program has ended with exit status 0, start an update of the cluster on
+mitstack, which gives each server these settings, one location after the other.
 
 Your own files stay. Once the program has ended with exit status 0, delete the
 helper server, its firewall and its SSH key at Hetzner, the folder `~/recovery`

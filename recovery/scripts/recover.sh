@@ -210,7 +210,7 @@ check_new_server() {
   [ "$answer" = controlplane ] || fail "$server is a $answer, not a control server"
   answer=$(talos "$address" get nodename -o 'jsonpath={.spec.nodename}') || fail "could not read the node name of $server"
   [ "$answer" = "$name" ] || fail "the server at $address is $answer, not $name"
-  answer=$(talos "$address" service etcd | sed -n 's/^STATE *//p') || fail "could not read the state of etcd on $server"
+  answer=$(talos "$address" service etcd | sed -n 's/^STATE *//p') || fail "could not read the state of etcd on $server, which may still be starting, so run the command again in a few minutes"
   case $answer in
     Preparing | Waiting) ;;
     *) fail "etcd on $server is $answer and not waiting to be started, so this is no new server" ;;

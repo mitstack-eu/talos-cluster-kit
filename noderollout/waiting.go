@@ -161,7 +161,7 @@ func (b Baseline) passWaiting(apps []report.Application, read report.Read) (stri
 	var voting, lost []string
 	passed := map[string]bool{}
 	for i, app := range apps {
-		m := slices.IndexFunc(b.Components, func(m components.Manifest) bool { return app.Name == rollout.ApplicationPrefix+m.Name })
+		m := componentOf(b.Components, app.Name)
 		if m < 0 || app.Health == healthy {
 			continue
 		}

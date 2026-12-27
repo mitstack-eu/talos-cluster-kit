@@ -19,7 +19,8 @@ import (
 const practiceState = `state() { if [ -e "$HOME/state-$1" ]; then cat "$HOME/state-$1"; else printf '%s' "$2"; fi; }
 `
 
-// practiceKubectl keeps each mark in a file, which every API server and OpenBao member reads unless a test hides it there.
+// practiceKubectl keeps each mark in a file, which every API server and OpenBao member reads unless a test sets what
+// one of them reads.
 const practiceKubectl = practiceState + `
 [[ "$*" =~ (openbao-[0-2]|https://[0-9.]+) ]] && member=${BASH_REMATCH[1]#https://}
 [[ "$*" =~ (recovery-practice-(before|after)) ]] && mark=${BASH_REMATCH[1]}
@@ -33,7 +34,7 @@ case "$*" in
   *"create token"*) echo jwt-value-61fe ;;
   *"auth/kubernetes/login"*) cat > /dev/null; echo token-value-7c10 ;;
   *"bao status"*) printf '{\n  "is_self": %s\n}\n' "$([ "$member" = openbao-1 ] && echo true || echo false)" ;;
-  *"snapshot save"*) cat > /dev/null; printf 'openbao copy' ;;
+  *"snapshot save"*) cat > /dev/null; printf 'openbao copy' | gzip | head -c "$(state copied 999)" | tee "$HOME/openbao-copy" ;;
   *"bao read"*) cat > /dev/null; value=$(shown "$mark" openbao)
     [ -n "$value" ] || { echo "No value found at kv/data/apps" >&2; exit 2; }
     printf '{\n  "data": {\n    "data": {\n      "mark": "%s"\n    }\n  }\n}\n' "$value" ;;
@@ -46,7 +47,7 @@ func newPractice(t *testing.T) *testutil.Tools {
 	t.Helper()
 	tools := testutil.NewTools(t, map[string]string{
 		"ssh": `exec bash -c "${!#}"`, "kubectl": practiceKubectl, "sha256sum": "cat > /dev/null",
-		"talosctl": `[[ "$*" != *"etcd snapshot"* ]] || printf 'etcd copy' > "${!#}"`,
+		"talosctl": `[[ "$*" != *"etcd snapshot"* ]] || printf 'etcd copy' | tee "$HOME/etcd-copy" > "${!#}"`,
 		"curl": practiceState + `url="${!#}"
 while [ $# -gt 0 ]; do [ "$1" != --output ] || out=$2; shift; done
 case $url in
@@ -109,7 +110,9 @@ func TestPractiseRecovery_MarksBothStoresCopiesThemAndThenMarksThemAgain(t *test
 	for _, store := range []string{"etcd", "openbao"} {
 		copied, err := os.ReadFile(filepath.Join(stateDir(label), practiceDir, store+".snapshot"))
 		require.NoError(t, err)
-		assert.Equal(t, store+" copy", string(copied), "the copy of %s the run keeps for the recovery command", store)
+		taken, err := os.ReadFile(filepath.Join(tools.Dir, store+"-copy"))
+		require.NoError(t, err)
+		assert.Equal(t, taken, copied, "the copy of %s the run keeps for the recovery command", store)
 		first, err := os.ReadFile(filepath.Join(tools.Dir, store+"-recovery-practice-before"))
 		require.NoError(t, err)
 		assert.NotContains(t, strings.Join(tools.Calls(t), "\n"), strings.TrimSpace(string(first)), "the mark in an argument")
@@ -127,6 +130,16 @@ func TestPractiseRecovery_NamesTheServerWhoseTalosPortDoesNotAnswerAndMarksNothi
 
 	require.ErrorContains(t, err, "port 50000 of cp-8 (10.0.0.98) does not answer")
 	assert.NoFileExists(t, filepath.Join(tools.Dir, "etcd-recovery-practice-before"))
+}
+
+func TestPractiseRecovery_IsNotPreparedWhenTheCopyOfOpenBaoComesOutCutShort(t *testing.T) {
+	tools := newPractice(t)
+	setState(t, tools, "copied", "20")
+
+	err := practise(t, practicePrepare)
+
+	require.ErrorContains(t, err, "the copy of OpenBao is incomplete")
+	assert.NoFileExists(t, filepath.Join(stateDir(label), practiceDir, practiceMarksFile))
 }
 
 func TestPractiseRecovery_RefusesToRunOutOfOrderOrWithoutTheJumpHost(t *testing.T) {

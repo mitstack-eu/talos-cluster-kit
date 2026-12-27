@@ -25,8 +25,7 @@ const (
 	throwawayToken = "s.throwaway-root-token-4c1e"
 	etcdContent    = "etcd-content-5f1c"
 	openBaoContent = "openbao-content-8d27"
-	// heardSince and heardBefore are a node's last heartbeat after and before the restore.
-	heardSince  = "2999-01-01T00:00:00.000000Z"
+	// heardBefore is the last heartbeat of a node that writes none any more.
 	heardBefore = "2020-01-01T00:00:00.000000Z"
 )
 
@@ -34,27 +33,41 @@ const (
 const fakeState = `state() { if [ -e "$HOME/state/$1" ]; then cat "$HOME/state/$1"; else printf '%s' "$2"; fi; }
 `
 
-// fakeSSH runs the remote command on this machine, unless the connection is set to break.
+// fakeSSH runs the remote command on this machine, unless the connection is set to break. A connection lost half way
+// leaves the script running until another connection stops it.
 const fakeSSH = fakeState + `
 remote="${!#}"
 opened=$(grep -o -m1 '/dev/shm/[A-Za-z0-9-]*' <<<"$remote" | head -n 1)
 case "$(state ssh "") $remote" in
+  "lost half way "*"--control"*)
+    mkfifo "$HOME/open"
+    exec 8<> "$HOME/open"
+    cat <&0 >&8 2> /dev/null &
+    bash -c "$remote" < "$HOME/open" > /dev/null 2>&1 &
+    echo $! > "$HOME/left-running"
+    read -r _ < "$HOME/begun"
+    exit 255 ;;
   "cut short "*"/bootstrap.sh"*) head -c 6000 | bash -c "$remote"; exit ;;
   "lost for good "*) [ -d "$opened" ] || mkdir -m 700 "$opened"; exit 255 ;;
-  "lost rm "*) ;;
-  "lost "*) mkdir -m 700 "$opened"; exit 255 ;;
+  "lost "*"--control"*) mkdir -m 700 "$opened"; exit 255 ;;
 esac
 exec bash -c "$remote"
 `
 
-// fakeCurl hands over the other fakes as the tools it fetches, and else exits as curl does at that host and port.
+// fakeCurl hands over the other fakes as the tools it fetches, and else exits as curl does at that host and port. A
+// connection opens except at the codes 7 and 28, and "stalls" opens one that then stays silent.
 const fakeCurl = fakeState + `
-url="${!#}"
+asked=$* url="${!#}"
 while [ $# -gt 0 ]; do [ "$1" != --output ] || out=$2; shift; done
 case $url in
   *talosctl-linux-amd64) cp "$HOME/talosctl" "$out" ;;
   */kubectl) cp "$HOME/kubectl" "$out" ;;
-  *) host=${url#https://}; exit "$(state "curl-${host%%/*}" 7)" ;;
+  *)
+    host=${url#https://}
+    code=$(state "curl-${host%%/*}" 7)
+    case $code in 7 | 28) opened=0.000000 ;; stalls) opened=0.000212 code=28 ;; *) opened=0.000212 ;; esac
+    [[ $asked != *time_connect* ]] || printf %s "$opened"
+    exit "$code" ;;
 esac
 `
 
@@ -65,10 +78,13 @@ case "$*" in
   *" version"*) exit "$(state "talos-$node" 0)" ;;
   *" get machinetype"*) state "machinetype-$node" controlplane ;;
   *" get nodename"*) state "nodename-$node" "cp-$((${node##*.} - 96))" ;;
-  *" service etcd"*) printf 'NODE     %s\nID       etcd\nSTATE    %s\nHEALTH   ?\n' "$node" "$(state "etcd-$node" Preparing)" ;;
+  *" service etcd"*)
+    [ -e "$HOME/restored" ] && now=Running health=OK || now=Preparing health=?
+    printf 'NODE     %s\nID       etcd\nSTATE    %s\nHEALTH   %s\n' "$node" "$(state "etcd-$node" $now)" "$(state "health-$node" $health)" ;;
   *" ls /var/lib/etcd"*) printf '.\n'; state "etcd-data-$node" "" ;;
   *" bootstrap "*)
     if [ "$(state bootstrap 0)" = hangs ]; then echo begun > "$HOME/begun"; read -r _ < "$HOME/never"; fi
+    touch "$HOME/restored"
     exit "$(state bootstrap 0)" ;;
   *" kubeconfig "*) echo made > "${@: -2:1}" ;;
   *" etcd members"*) state members "$(printf 'NODE ID HOSTNAME PEER URLS CLIENT URLS LEARNER\n'
@@ -84,7 +100,7 @@ case "$*" in
   *"get nodes -o name"*) state nodes $'node/cp-1\nnode/cp-2\nnode/cp-3\nnode/wk-1\nnode/wk-gone\n' ;;
   *"get nodes -o jsonpath"*) state ready $'cp-1 True\ncp-2 True\ncp-3 True\nwk-1 True\n' ;;
   *"get leases --watch-only"*) echo heard > "$HOME/state/restarted-2"; echo lease.coordination.k8s.io/cp-1 ;;
-  *"get leases"*) for node in cp-1 cp-2 cp-3 wk-1; do printf '%s %s\n' "$node" "$(state "heard-$node" ` + heardSince + `)"; done ;;
+  *"get leases"*) for node in cp-1 cp-2 cp-3 wk-1; do printf '%s %s\n' "$node" "$(state "heard-$node" "$(date +%s%N)")"; done ;;
   *"get pods -o name"*) state pods $'pod/openbao-0\npod/openbao-1\npod/openbao-2\npod/openbao-tools\n' ;;
   *"operator init"*)
     [ "$(state init 0)" = 0 ] || exit 2
@@ -93,6 +109,7 @@ case "$*" in
   *"snapshot restore"*) cat > "$HOME/loaded"; exit "$(state restore 0)" ;;
   *"delete pod"*) touch "$HOME/restarted-$member" ;;
   *"bao status"*)
+    [ "$(state "status-$member" read)" = read ] || { echo "error: the pod refused" >&2; exit 1; }
     [ ! -e "$HOME/restarted-$member" ] || [ "$(state "restarted-$member" heard)" = heard ] || exit 1
     initialised=$(state "initialised-$member" false) sealed=true leader=""
     [ ! -e "$HOME/initialised" ] || { initialised=true sealed=$(state "sealed-$member" false) leader='"leader_address": "https://openbao-0:8200",'; }
@@ -160,7 +177,7 @@ func (h *helper) recovery(t *testing.T) recovery.Recovery {
 	}
 }
 
-// changed names each step of the recovery that changes a store, a Node or a pod, in the order they ran.
+// changed matches a call that changes a store, a Node or a pod.
 var changed = regexp.MustCompile(`^(?:talosctl|kubectl) .*?(?:(bootstrap --recover-from|delete node \S+|operator init|delete pod \S+)|(openbao-\d) .*snapshot (restore))`)
 
 func (h *helper) changes(t *testing.T) []string {

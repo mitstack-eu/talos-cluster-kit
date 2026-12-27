@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -97,6 +98,20 @@ func TestRun_RefusesWhileAnAddressTheEtcdCopyNamesStillAnswers(t *testing.T) {
 	h.checkClean(t)
 }
 
+func TestRun_RefusesWhileAnOldControlServerTakesAConnectionAndStaysSilent(t *testing.T) {
+	h := newHelper(t)
+	r := h.recovery(t)
+	r.EtcdSnapshot = h.input(t, "etcd.snapshot", etcdSnapshot("10.0.0.97", "10.0.0.41"))
+	h.set(t, "curl-10.0.0.41:50000", "stalls")
+	h.set(t, "machinetype-10.0.0.41", "")
+
+	printed, err := run(t.Context(), r)
+
+	require.Error(t, err, printed)
+	assert.Contains(t, printed, "10.0.0.41, still answers")
+	assert.Empty(t, h.changes(t), "what the recovery changed:\n%s", printed)
+}
+
 func TestRun_TakesAWorkerThatHoldsAnOldControlServersAddressNow(t *testing.T) {
 	h := newHelper(t)
 	r := h.recovery(t)
@@ -143,6 +158,10 @@ func TestRun_RefusesInputsItCannotRestoreFromBeforeItReachesTheHelperServer(t *t
 			packed := openBaoSnapshot(t)
 			h.input(t, "openbao.snapshot", packed[:len(packed)/2])
 		}, "OpenBao.*incomplete"},
+		"an OpenBao copy that lost its last bytes": {func(t *testing.T, h *helper, r *recovery.Recovery) {
+			packed := openBaoSnapshot(t)
+			h.input(t, "openbao.snapshot", packed[:len(packed)-4])
+		}, "OpenBao.*incomplete"},
 		"two control servers":                         {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Controls = r.Controls[:2] }, "three.*2"},
 		"one address given twice":                     {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Controls[1].Address = r.Controls[0].Address }, "10.0.0.97.*twice"},
 		"one name given twice":                        {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Workers = []string{"cp-3"} }, "cp-3.*twice"},
@@ -178,9 +197,11 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 	}{
 		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", "", etcdChanges[:1]},
 		"a member of etcd stays a learner":          {"members", "10.0.0.97 1 cp-1 https://10.0.0.97:2380 https://10.0.0.97:2379 true\n", "wait for every etcd member and node", "10.0.0.97", etcdChanges},
+		"a member of etcd is listed and down":       {"health-10.0.0.99", "Fail", "wait for every etcd member and node", "10.0.0.99", etcdChanges},
 		"a node never gets ready":                   {"ready", "cp-1 True\ncp-2 Unknown\ncp-3 True\nwk-1 True\n", "wait for every etcd member and node", "cp-2", etcdChanges},
 		"a node reads ready from the copy alone":    {"heard-wk-1", heardBefore, "wait for every etcd member and node", "wk-1", etcdChanges},
 		"an OpenBao member is initialised already":  {"initialised-2", "true", "start an empty OpenBao", "openbao-2 is initialised already", etcdChanges},
+		"an OpenBao member does not tell its state": {"status-2", "refused", "start an empty OpenBao", "openbao-2.*the pod refused", etcdChanges},
 		"the first OpenBao member never starts":     {"pods", "pod/openbao-1\n", "start an empty OpenBao", "openbao-0", etcdChanges},
 		"OpenBao does not start":                    {"init", "2", "start an empty OpenBao", "", append(etcdChanges, "operator init")},
 		"an OpenBao member stays sealed":            {"sealed-1", "true", "start an empty OpenBao", "openbao-1", append(etcdChanges, "operator init")},
@@ -252,4 +273,18 @@ func TestRun_DeletesWhatALostConnectionLeftOrSaysWhereItIs(t *testing.T) {
 		require.DirExists(t, folder, "the folder the error names: %v", err)
 		require.NoError(t, os.RemoveAll(folder))
 	})
+}
+
+func TestRun_StopsTheRecoveryThatALostConnectionLeftRunning(t *testing.T) {
+	h := newHelper(t)
+	h.set(t, "ssh", "lost half way")
+	h.set(t, "bootstrap", "hangs")
+
+	_, err := run(t.Context(), h.recovery(t))
+
+	require.Error(t, err)
+	running, _ := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(h.read(t, "left-running")), "cmdline"))
+	assert.Empty(t, running, "the script still runs")
+	assert.Equal(t, etcdChanges[:1], h.changes(t))
+	h.checkClean(t)
 }

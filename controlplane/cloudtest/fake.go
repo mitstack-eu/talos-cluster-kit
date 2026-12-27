@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -677,7 +678,8 @@ func (f *Fake) AddRoute(_ context.Context, networkID int64, r controlplane.Route
 		delete(f.FailRoute, "add")
 		return err
 	case slices.ContainsFunc(n.Routes, func(have controlplane.Route) bool { return have.Destination == r.Destination }):
-		return fmt.Errorf("adding the route %s to network %d: route destination overlaps (invalid_input)", r.Destination, networkID)
+		return fmt.Errorf("adding the route %s to network %d: %w", r.Destination, networkID,
+			hcloud.Error{Code: hcloud.ErrorCodeInvalidInput, Message: "ip range overlaps with existing subnetwork or route"})
 	case !strings.HasPrefix(r.Gateway, "10.0.") || r.Gateway == "10.0.0.1":
 		return fmt.Errorf("adding the route via %s to network %d: invalid gateway (invalid_input)", r.Gateway, networkID)
 	}

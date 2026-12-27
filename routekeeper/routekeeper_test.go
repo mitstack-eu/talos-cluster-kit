@@ -20,32 +20,47 @@ import (
 const fsn1, nbg1, hel1 = "10.0.0.2", "10.0.0.248", "10.0.0.249"
 
 // cluster is a network in the fake cloud with its keeper, which gateways do not answer, the error each read of the
-// network fails with, and whether another keeper holds the lock; onLock runs as the keeper asks for the lock.
+// network fails with, whether a read lists no route, and whether another keeper holds the lock; onLock runs as the keeper
+// asks for the lock, and onAdd as it asks for a route.
 type cluster struct {
-	t       *testing.T
-	cloud   *cloudtest.Fake
-	network controlplane.Network
-	dead    map[string]bool
-	unread  error
-	locked  bool
-	onLock  func()
-	now     time.Time
-	keeper  *routekeeper.Keeper
+	t                *testing.T
+	cloud            *cloudtest.Fake
+	network          controlplane.Network
+	dead             map[string]bool
+	unread           error
+	unlisted, locked bool
+	onLock, onAdd    func()
+	now              time.Time
+	keeper           *routekeeper.Keeper
 }
 
-// unanswered is the fake cloud with every read of a network failing.
-type unanswered struct {
+// keepersCloud is the fake cloud as c's keeper calls it.
+type keepersCloud struct {
 	*cloudtest.Fake
-	err error
+	c *cluster
 }
 
-func (u unanswered) ListNetworks(context.Context, string) ([]controlplane.Network, error) {
-	return nil, u.err
+func (k keepersCloud) ListNetworks(ctx context.Context, selector string) ([]controlplane.Network, error) {
+	if k.c.unread != nil {
+		return nil, k.c.unread
+	}
+	networks, err := k.Fake.ListNetworks(ctx, selector)
+	for i := range networks {
+		if k.c.unlisted {
+			networks[i].Routes = nil
+		}
+	}
+	return networks, err
+}
+
+func (k keepersCloud) AddRoute(ctx context.Context, networkID int64, r controlplane.Route) error {
+	k.c.onAdd()
+	return k.Fake.AddRoute(ctx, networkID, r)
 }
 
 func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
 	t.Helper()
-	c := &cluster{t: t, dead: map[string]bool{}, now: time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC), onLock: func() {}}
+	c := &cluster{t: t, dead: map[string]bool{}, now: time.Date(2026, 10, 21, 8, 0, 0, 0, time.UTC), onLock: func() {}, onAdd: func() {}}
 	c.cloud = cloudtest.New(func() time.Time { return c.now })
 	network, err := c.cloud.CreateNetwork(t.Context(), controlplane.NetworkSpec{Name: "shop", IPRange: "10.0.0.0/16",
 		Labels: map[string]string{"mitstack.dev/subscription": "sub_0123"}, Routes: routes})
@@ -62,10 +77,7 @@ func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
 		Gateways: []netip.Addr{netip.MustParseAddr(fsn1), netip.MustParseAddr(nbg1), netip.MustParseAddr(hel1)},
 		Answers:  answers,
 		Through: func(ctx context.Context, gateway netip.Addr) (routekeeper.Cloud, error) {
-			if c.unread != nil {
-				return unanswered{c.cloud, c.unread}, answers(ctx, gateway)
-			}
-			return c.cloud, answers(ctx, gateway)
+			return keepersCloud{c.cloud, c}, answers(ctx, gateway)
 		},
 		Hold: func(context.Context) (time.Time, error) {
 			c.onLock()
@@ -154,6 +166,54 @@ func TestPass_AddsTheRouteOnTheNextPassWhenItsAddFailedAfterItsDelete(t *testing
 	assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes one pass later")
 }
 
+func TestPass_IsDoneOnceAnotherCallerSetTheRouteViaTheSameGatewayBetweenItsDeleteAndItsAdd(t *testing.T) {
+	c := newCluster(t, via(fsn1))
+	c.dead[fsn1] = true
+	c.onAdd = func() { require.NoError(t, c.cloud.AddRoute(t.Context(), c.network.ID, via(nbg1))) }
+
+	require.NoError(t, c.passes(3), "the pass whose add Hetzner refused")
+	changes := c.cloud.Writes()
+	require.NoError(t, c.passes(20))
+
+	assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes")
+	assert.Equal(t, changes, c.cloud.Writes(), "the changes once that pass ended")
+}
+
+func TestPass_ChecksTheRouteAnotherCallerIsAddingThreeTimesOnceHetznerListsIt(t *testing.T) {
+	c := newCluster(t, via(fsn1))
+	c.dead[fsn1], c.dead[hel1] = true, true
+	c.onAdd = func() {
+		c.onAdd = func() {}
+		require.NoError(t, c.cloud.AddRoute(t.Context(), c.network.ID, via(hel1)))
+		c.unlisted = true
+	}
+
+	err := c.passes(3)
+	c.unlisted = false
+	require.Error(t, c.passes(2))
+	before := c.routes()
+	require.NoError(t, c.passes(1), "the third pass that finds the route's gateway failing")
+
+	assert.ErrorContains(t, err, "another default route stands at Hetzner, which lists none yet")
+	assert.Equal(t, []controlplane.Route{via(hel1)}, before, "the routes two passes after Hetzner listed the other caller's")
+	assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes three passes after")
+}
+
+func TestPass_SaysItCouldNotReadTheRouteWhenTheReadAfterItsFailedAddFailsTooAndAddsItOnTheNextPass(t *testing.T) {
+	c := newCluster(t, via(fsn1))
+	c.dead[fsn1] = true
+	c.cloud.FailRoute["add"] = errors.New("service unavailable")
+	c.onAdd = func() { c.unread = errors.New("bad gateway") }
+
+	err := c.passes(3)
+	c.unread, c.onAdd = nil, func() {}
+	require.NoError(t, c.passes(1))
+
+	assert.ErrorContains(t, err, "service unavailable")
+	assert.ErrorContains(t, err, "reading whether the network has another: bad gateway")
+	assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes one pass later")
+}
+
 func TestPass_AddsARouteTheNetworkLacksOnlyOnceThreePassesFoundNone(t *testing.T) {
 	c := newCluster(t)
 
@@ -167,13 +227,22 @@ func TestPass_AddsARouteTheNetworkLacksOnlyOnceThreePassesFoundNone(t *testing.T
 }
 
 func TestPass_KeepsTheRouteAnOperatorSetsAsTheKeeperIsAboutToChangeIt(t *testing.T) {
-	for name, routes := range map[string][]controlplane.Route{"moving it off the failed gateway": {via(fsn1)}, "adding one the network lacked": nil} {
+	for name, tc := range map[string]struct {
+		routes []controlplane.Route
+		// moment is when the operator acts.
+		moment func(c *cluster) *func()
+	}{
+		"moving it off the failed gateway": {[]controlplane.Route{via(fsn1)}, func(c *cluster) *func() { return &c.onLock }},
+		"moving it, with its own deleted":  {[]controlplane.Route{via(fsn1)}, func(c *cluster) *func() { return &c.onAdd }},
+		"adding one the network lacked":    {nil, func(c *cluster) *func() { return &c.onLock }},
+	} {
 		t.Run(name, func(t *testing.T) {
-			c := newCluster(t, routes...)
+			c := newCluster(t, tc.routes...)
 			c.dead[fsn1] = true
-			c.onLock = func() {
-				c.onLock = func() {}
-				for _, r := range routes {
+			moment := tc.moment(c)
+			*moment = func() {
+				*moment = func() {}
+				for _, r := range c.routes() {
 					require.NoError(t, c.cloud.DeleteRoute(t.Context(), c.network.ID, r))
 				}
 				require.NoError(t, c.cloud.AddRoute(t.Context(), c.network.ID, via(hel1)))

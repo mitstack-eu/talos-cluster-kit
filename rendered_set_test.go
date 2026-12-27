@@ -1813,6 +1813,38 @@ kind: Deployment
 metadata: {name: mitstack-telemetry-cluster, namespace: mitstack-telemetry}
 `
 
+func TestRelease_GoingBackToAReleaseWithoutTheDNSServiceKeepsTheClustersOwnAndBothWaysReadBack(t *testing.T) {
+	names, err := components.CoreDNS([]string{"fsn1", "nbg1", "hel1"}, []string{"fsn1", "nbg1", "hel1"})
+	require.NoError(t, err)
+	earlier := testutil.Manifest(t, "coredns", names)
+	earlier.Bytes = testutil.Stream(t, testutil.Named(t, testutil.Documents(t, earlier.Bytes), "Deployment", "coredns"))
+	service := testutil.ObjectRef{Kind: "Service", Namespace: "kube-system", Name: "kube-dns"}
+	c := testutil.BuildCluster(t, []byte("{apiVersion: v1, kind: Service, metadata: {name: kube-dns, namespace: kube-system}}"))
+
+	for _, step := range []struct {
+		name string
+		set  []components.Manifest
+	}{{"forward", names}, {"back", []components.Manifest{earlier}}, {"forward again", names}} {
+		release := rollout.Release{ToolsImage: testutil.ToolsImage, RepoURL: "https://github.com/acme/shop-cluster", Components: step.set}
+		files, err := release.Files("acme/shop-cluster")
+		require.NoError(t, err)
+		retired, err := release.Retired(c.Files())
+		require.NoError(t, err)
+		for _, path := range retired {
+			c.Commit(map[string][]byte{path: nil})
+		}
+		for _, f := range files {
+			c.Commit(map[string][]byte{f.Path: f.Bytes})
+		}
+		c.Sync()
+
+		assert.NotNil(t, c.Object(service), "%s: the DNS Service, which Talos creates once", step.name)
+		reading, err := release.ReadBack(c.Report())
+		require.NoError(t, err)
+		assert.Empty(t, reading.Problem, "%s: why the report does not read the release back", step.name)
+	}
+}
+
 func TestRelease_AnUpgradeFromAnEarlierCollectorLeavesNoneOfItsClusterCopiesNorTheRightsOnlyTheyUsed(t *testing.T) {
 	collector := telemetryOf(t, components.Default(), testutil.TelemetryExport())
 	c := testutil.BuildCluster(t)

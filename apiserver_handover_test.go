@@ -410,11 +410,10 @@ spec:
 func TestAPIServer_TheDNSServiceTalosCreatedKeepsItsAddressAndPortsAndPrefersAPodsOwnLocationOnceArgoCDTakesItOver(t *testing.T) {
 	dns, err := components.CoreDNS(nodeZones, nodeZones)
 	require.NoError(t, err)
-	release := carriedFile(t, dns[0])
-	created := testutil.Named(t, testutil.Documents(t, dns[0].Bytes), "Deployment", "coredns")
+	release := carriedFile(t, testutil.Manifest(t, "kube-dns", dns))
 	server := startAPIServer(t)
 	server.admin(t, argoCDIdentity(t), "apply", "-f", "-")
-	server.talosCreates(t, append(testutil.Stream(t, created), talosDNSService...))
+	server.talosCreates(t, []byte(talosDNSService))
 	service := func() (spec, labels, annotations any) {
 		var read map[string]any
 		require.NoError(t, json.Unmarshal(server.admin(t, nil, "get", "service", "kube-dns", "-n", "kube-system", "-o", "json"), &read))
@@ -422,7 +421,7 @@ func TestAPIServer_TheDNSServiceTalosCreatedKeepsItsAddressAndPortsAndPrefersAPo
 	}
 	spec, labels, _ := service()
 
-	server.argoCDSyncs(t, rollout.ApplicationPrefix+"coredns", release)
+	server.argoCDSyncs(t, rollout.ApplicationPrefix+"kube-dns", release)
 	out, err := server.runHandover(t, release)
 
 	require.NoError(t, err, "the handover printed:\n%s", out)

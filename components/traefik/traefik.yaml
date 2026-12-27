@@ -9042,6 +9042,7 @@ metadata:
     argocd.argoproj.io/ignore-healthcheck: "true"
     traefik.ingress.kubernetes.io/router.entrypoints: traefik
     traefik.ingress.kubernetes.io/router.middlewares: traefik-ready@kubernetescrd
+    traefik.ingress.kubernetes.io/router.priority: "9223372036854774807"
   name: ready
   namespace: traefik
 spec:

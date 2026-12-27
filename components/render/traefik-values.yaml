@@ -46,6 +46,8 @@ extraObjects:
         # The entry point of the probes alone, which the Service does not carry.
         traefik.ingress.kubernetes.io/router.entrypoints: traefik
         traefik.ingress.kubernetes.io/router.middlewares: traefik-ready@kubernetescrd
+        # The highest priority Traefik takes, so an app's route on this entry point cannot answer the probe first.
+        traefik.ingress.kubernetes.io/router.priority: "9223372036854774807"
         # Argo CD reads an Ingress Healthy only once Traefik wrote its status, and a cluster may have no node for Traefik.
         argocd.argoproj.io/ignore-healthcheck: "true"
     spec:

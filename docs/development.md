@@ -523,10 +523,11 @@ kubelet runs, so the test sends the pod's probes itself and reads the pod as
 ready when a kubelet would. It holds Traefik back in three ways. It pauses the
 API server's container, it takes one API group out of Traefik's ClusterRole, or
 it starts Traefik without the Ingress or the Middleware `ready`. A Traefik that
-starts must stay unready for as long as any of these lasts, while one that was
-ready before must stay ready. One test also gives the cluster an example app
-with a certificate of its own. It then visits the app and trusts that
-certificate alone, so the visit succeeds only when Traefik serves it.
+starts must stay unready for as long as any of these lasts. One that is ready
+already must stay so while the API server is paused and once both objects are
+deleted. One test also gives the cluster an example app with a certificate of
+its own. It then visits the app and trusts that certificate alone, so the visit
+succeeds only when Traefik serves it.
 
 To run the API server tests on a workstation, build the image first:
 
@@ -918,6 +919,7 @@ which the rest of this page calls the platform.
 | `TestAPIServer_ANewTraefikIsReadyOnceItServesAnAppsCertificateAndStaysReadyWithoutItsRouteOrTheAPIServer` | Traefik is not ready while the API server gives no answer. Once it is ready, a visitor gets the certificate of an app whose Service has no endpoints, and `/ready` answers 404 on ports 8000 and 8443, the pod's ports for a visit to port 80 and to port 443. It stays ready once its Ingress and Middleware are deleted and while the API server is paused again | The kit's Traefik image, a kube-apiserver and etcd from the images the kit pins for Talos, and no machine, under the `apiserver` build tag |
 | `TestAPIServer_ANewTraefikInAClusterWithNoAppIsReadyOnceItHasReadBothIngressesAndItsOwnRoutes` | Without the right to read Ingresses, or to read the `traefik.io` kinds, Traefik is not ready. It becomes ready once it gets that right back, in a cluster that holds no app | The same |
 | `TestAPIServer_ATraefikThatStartsBeforeItsReadyRouteIsReadyOnceTheRouteArrives` | A Traefik that runs before its Ingress or its Middleware `ready` exists, as in a cluster built from nothing, is not ready until that object arrives, and then becomes ready by itself. The test first waits until Traefik serves a route from the source whose object is in place | The same |
+| `TestAPIServer_ANewTraefikIsReadyBesideAnAppThatClaimsEveryPathOnItsHealthPort` | An app that is down has a route for every path on port 8080, with the priority one below the highest Traefik takes. That route answers `/any`, while `/ready` still gets the answer of the kit's own Ingress and Traefik becomes ready | The same |
 | `TestManifests_TraefiksOwnIngressTellsArgoCDToLeaveItOutOfItsApplicationsHealth` | The Ingress `traefik/ready` carries the annotation with which Argo CD leaves it out of its Application's health. Argo CD judges an Ingress by the address in its status, which only a running Traefik writes. The Application of a cluster with no node that takes apps, and so no Traefik, would otherwise never read healthy | The rendered Ingress |
 | `TestPlane_AnUpdateAddsEmptyIngressLoadBalancersThenGatewaysThatKnowThemAndOpensThemOnceTraefikTrustsThem` | A cluster with one ingress load balancer gains the others with no port or target, then gateways that forward port 80 to all three, and then the ports and targets once `IngressTrust` names no gap. The first load balancer is unchanged after every step, and `publicIpByLocation` lists the others only at the end | `controlplane/cloudtest` and a stand-in for the trust |
 | `TestPlane_AnUpdateThatStopsAtAnIngressLoadBalancersStepAndRunsAgainFinishesWithTheFirstEntranceServing` | An Update that Hetzner stops while it attaches a new load balancer, adds a port or adds a target ends with the same three load balancers when it runs again, and `publicIpByLocation` lists only the first where it stopped | The same |

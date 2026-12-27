@@ -411,6 +411,7 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 			before := cloudServerActions(e)
 			end(t, e)
 			installs := e.Installed()
+			e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
 			e.Params[robotcluster.ParamRobotServer] = ""
 
 			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")

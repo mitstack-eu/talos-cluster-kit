@@ -30,20 +30,7 @@ func firstRobotWrite(t *testing.T, e *robotclustertest.Env) error {
 	return nil
 }
 
-func TestSubscribe_ABeginThatFindsRobotApplyingItsChangeAsksForAnotherSubscribe(t *testing.T) {
-	t.Parallel()
-	e := onHel1Server(t)
-
-	err := firstRobotWrite(t, e)
-
-	var waiting *handler.Waiting
-	require.ErrorAs(t, err, &waiting, "the subscribe that first wrote to Robot")
-	assert.True(t, waiting.Redrive, "the subscribe asks the platform to call again: %s", waiting.Detail)
-	e.Settled("subscribe")
-	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
-}
-
-func TestSubscribe_RecordsTheServerOnTheNetworkBeforeItsFirstRobotWrite(t *testing.T) {
+func TestSubscribe_RecordsTheServerBeforeItsFirstRobotWriteAndAsksForAnotherSubscribeWhileRobotAppliesIt(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
 
@@ -52,7 +39,12 @@ func TestSubscribe_RecordsTheServerOnTheNetworkBeforeItsFirstRobotWrite(t *testi
 	labels := e.Network().Labels
 	require.NotEmpty(t, e.Robot.Writes(), "Robot writes: %v", err)
 	assert.Equal(t, fmt.Sprint(hel1Server), labels[robotcluster.KeyWorkerServer], "the server the network records")
-	assert.Equal(t, robotcluster.WorkerReading, labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+	assert.Equal(t, robotcluster.WorkerReading, labels[robotcluster.KeyWorkerInstall], "the worker's progress after the first write")
+	var waiting *handler.Waiting
+	require.ErrorAs(t, err, &waiting, "the subscribe that first wrote to Robot")
+	assert.True(t, waiting.Redrive, "the subscribe asks the platform to call again: %s", waiting.Detail)
+	e.Settled("subscribe")
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 }
 
 func TestSubscribe_WhoseServerRecordFailsSendsRobotNoWrite(t *testing.T) {
@@ -71,6 +63,7 @@ func TestDedicatedWorker_AnUnsubscribeNamingNoServerWhileRobotAppliesTheReleaseS
 	e := addingServer(t)
 	failRead(t, e)
 	require.NotEmpty(t, e.VSwitches(), "the vSwitch the failed install coupled the server to")
+	e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false)
 	e.Params[robotcluster.ParamRobotServer] = ""
 
 	_, first := e.Cluster.Delete(context.Background(), e.Desired())
@@ -80,7 +73,7 @@ func TestDedicatedWorker_AnUnsubscribeNamingNoServerWhileRobotAppliesTheReleaseS
 
 	require.NoError(t, err, "the unsubscribes after")
 	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
-	assert.Empty(t, e.VSwitches(), "the vSwitch, cancelled")
+	assert.Empty(t, e.VSwitches(), "both vSwitches of the name, cancelled")
 	assert.Equal(t, []robot.Rule{{Name: "allow all", Action: "accept"}}, e.Robot.Firewall(dedicatedServer).Input,
 		"the server's firewall, open as a released server's")
 	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left")

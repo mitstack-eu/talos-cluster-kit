@@ -4,7 +4,6 @@ package robotcluster_test
 // nothing it began stands once its step ends, fails, or the cluster is unsubscribed.
 
 import (
-	"context"
 	"errors"
 	"net/netip"
 	"os"
@@ -231,15 +230,19 @@ func TestSubscribe_ABeginWhoseRecordFailsAbandonsItsStepAndTheNextSubscribeLeave
 	assertNothingLeft(t, e, hel1Server)
 }
 
-func TestSubscribe_AHelperWhoseTypeIsSoldOutInItsLocationStartsOnTheNextTypeHetznerSellsThere(t *testing.T) {
+func TestSubscribe_TheHelperAndTheImageServerEachStartOnTheirNextTypeWhereTheirLocationSoldOutTheOnesBefore(t *testing.T) {
 	t.Parallel()
-	e := onHel1Server(t, func(e *robotclustertest.Env) {
+	e := onHel1Server(t, withParam("serverType", "cx33,cpx32"), func(e *robotclustertest.Env) {
 		e.Cloud.SoldOutIn = map[string][]string{"hel1": {"cx23", "cx33"}}
 	})
 
 	untilHelper(t, e, robotcluster.WorkerReading)
-
 	assert.Equal(t, "cpx22", e.Helpers()[0].ServerType, "the helper's server type")
+	e.Settled("subscribe")
+
+	spec := e.Cloud.SpecFor(t, robotcluster.RoleImageServer)
+	assert.Equal(t, "hel1", spec.Location, "the image server's location")
+	assert.Equal(t, "cpx32", spec.ServerType, "the image server's type with cx33 sold out in hel1")
 }
 
 func TestLeftPending_TakesAStepRecordedBeforeTheseLabelsAsAdoptedAndOwingItsReset(t *testing.T) {
@@ -258,17 +261,7 @@ func TestLeftPending_RefusesAHelperLabelThatIsNoServerID(t *testing.T) {
 func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSubscriptionsHelper(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
-	ctx := context.Background()
-	orphan := func(sub string) int64 {
-		labels := map[string]string{controlplane.KeyBlock: e.Config.Block, robotcluster.KeyHelperOf: sub, controlplane.KeyRole: string(robotcluster.RoleHelper)}
-		fw, err := e.Cloud.CreateFirewall(ctx, controlplane.FirewallSpec{Name: sub + "-helper", Labels: labels})
-		require.NoError(t, err)
-		servers, err := e.Cloud.CreateServers(ctx, controlplane.ServerSpec{Name: sub + "-helper", ServerType: "cx23", Location: "hel1",
-			Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
-		require.NoError(t, err)
-		return servers[0].ID
-	}
-	own, other := orphan(e.Sub), orphan("sub_ffffffffffff")
+	own, other := e.LeaveHelper(e.Sub), e.LeaveHelper("sub_ffffffffffff")
 
 	e.SettlePresent()
 
@@ -337,25 +330,6 @@ func TestSubscribe_AWriteWhoseImageServerGaveNoAnswerReadsAgainAndWritesFromTheS
 	assertNothingLeft(t, e, hel1Server)
 }
 
-func TestSubscribe_AWriteThatFindsTheServersCardChangedIsRefusedAndDeletesTheImageServer(t *testing.T) {
-	t.Parallel()
-	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
-	e.WorkerCard = "02:00:00:00:00:99"
-	e.PlayHelpers()
-
-	_, err := e.Settle()
-
-	assertRefused(t, err, "worker-card-changed")
-	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
-	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
-	assertNothingLeft(t, e, hel1Server)
-
-	_, again := e.Settle()
-
-	assertRefused(t, again, "worker-card-changed")
-}
-
 // It sets the log's output, which no other test may write to meanwhile, so it runs alone.
 func TestSubscribe_AServerWhoseRescueSystemBootedByLegacyBIOSIsRefusedBeforeAnyImageAndTheLogSaysWhy(t *testing.T) {
 	logged := robotclustertest.CaptureSteps(t)
@@ -382,7 +356,7 @@ func assertLeftRecorded(t *testing.T, e *robotclustertest.Env, helper int64) {
 func TestSubscribe_ATakenReadWhoseOutcomeGoesUnrecordedAfterItsCleanUpFailedRecordsTheResetTheCleanUpMade(t *testing.T) {
 	t.Parallel()
 	for refusal, unrecorded := range map[string]func(e *robotclustertest.Env){
-		"vSwitches are named": func(e *robotclustertest.Env) { e.Robot.AddVSwitch(robotcluster.RobotName(e.Sub), 4001, false) },
+		"no vSwitch is named": func(e *robotclustertest.Env) { e.Robot.ForgetVSwitch(e.VSwitches()[0].ID) },
 		"refused by the test": func(e *robotclustertest.Env) {
 			e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerMAC: errors.New("the network update was refused by the test")}
 		},
@@ -419,16 +393,20 @@ func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftA
 	assertNothingLeft(t, e, hel1Server)
 }
 
-func TestSubscribe_AReadOutlivesARestartOfTheOperatorOnTheOneHelperItBeganAndItsRescueKeyOpensNothingAfter(t *testing.T) {
+func TestSubscribe_AReadAndAWriteEachOutliveARestartOfTheOperatorOnTheHelperThatRunsItAndLeaveNoRescueKey(t *testing.T) {
 	t.Parallel()
-	e := onHel1Server(t)
+	e := onHel1Server(t, instantBuild)
 	untilHelper(t, e, robotcluster.WorkerReading)
 	reading := e.Helpers()[0].ID
+	e.Restart()
+	untilWrite(t, e)
 	e.Restart()
 
 	e.Settled("subscribe")
 
-	assert.Equal(t, 1, e.Reads(), "the reads, the one begun before the restart alone")
+	assert.Equal(t, 1, e.Reads(), "the reads, the one begun before the first restart alone")
+	assert.Equal(t, 1, e.Installed(), "the writes, the one begun before the second restart alone")
+	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.NotContains(t, e.Cloud.Servers, reading, "the read's helper")
 	assertNothingLeft(t, e, hel1Server)
 }
@@ -445,17 +423,26 @@ func assertOneWaitEach(t *testing.T, answers []robotclustertest.Answer) {
 
 func TestSubscribe_EachCallOfTheWorkersInstallWaitsOnOneHetznerActionAtMostAndLeavesNoImageServer(t *testing.T) {
 	t.Parallel()
-	e := onHel1Server(t)
+	for name, before := range map[string]func(e *robotclustertest.Env){
+		"with no helper before it":                        func(*robotclustertest.Env) {},
+		"whose start deletes the helper a lost call left": func(e *robotclustertest.Env) { e.LeaveHelper(e.Sub) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := onHel1Server(t)
+			before(e)
 
-	e.Settled("subscribe")
+			e.Settled("subscribe")
 
-	assertOneWaitEach(t, e.Answers())
-	assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
-	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "image servers once the worker is written")
-	assertNothingLeft(t, e, hel1Server)
+			assertOneWaitEach(t, e.Answers())
+			assert.Equal(t, robotcluster.WorkerWritten, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
+			assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "image servers once the worker is written")
+			assertNothingLeft(t, e, hel1Server)
+		})
+	}
 }
 
-func TestSubscribe_AFailedWriteDeletesItsImageServerBeforeItsRefusalWaitingOnOneHetznerActionAtMostPerCall(t *testing.T) {
+func TestSubscribe_AWriteThatFindsTheServersCardChangedDeletesItsImageServerBeforeEachRefusalWaitingOnOneHetznerActionAtMostPerCall(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
 	untilWrite(t, e)
@@ -473,8 +460,11 @@ func TestSubscribe_AFailedWriteDeletesItsImageServerBeforeItsRefusalWaitingOnOne
 	require.Error(t, refused.Err(), "the subscribes after the failed write ended in no refusal")
 	assert.Contains(t, refused.Detail, "worker-card-changed", "the refusal")
 	assertOneWaitEach(t, e.Answers()[before:])
+	assert.Equal(t, robotcluster.WorkerFailed, e.Network().Labels[robotcluster.KeyWorkerInstall], "the worker's progress")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a refused write leaves")
 	assertNothingLeft(t, e, hel1Server)
+	_, again := e.Settle()
+	assertRefused(t, again, "worker-card-changed")
 }
 
 func TestSubscribe_AFailedWriteWhoseServerIsThenCancelledStillDeletesItsImageServerBeforeItsRefusal(t *testing.T) {
@@ -493,22 +483,4 @@ func TestSubscribe_AFailedWriteWhoseServerIsThenCancelledStillDeletesItsImageSer
 	require.NoError(t, deleting, "the subscribe after the cancel deletes the failed write's image server")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server a failed write leaves once its server is cancelled")
 	assertRefused(t, refused, "worker-install-failed")
-}
-
-func TestSubscribe_AStartThatDeletesAHelperALostCallLeftWaitsOnThatDeleteAloneAndStartsInTheNextCall(t *testing.T) {
-	t.Parallel()
-	e := onHel1Server(t)
-	labels := map[string]string{controlplane.KeyBlock: e.Config.Block, robotcluster.KeyHelperOf: e.Sub, controlplane.KeyRole: string(robotcluster.RoleHelper)}
-	ctx := context.Background()
-	fw, err := e.Cloud.CreateFirewall(ctx, controlplane.FirewallSpec{Name: e.Sub + "-helper", Labels: labels})
-	require.NoError(t, err)
-	servers, err := e.Cloud.CreateServers(ctx, controlplane.ServerSpec{Name: e.Sub + "-helper", ServerType: "cx23", Location: "hel1",
-		Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
-	require.NoError(t, err)
-
-	e.Settled("subscribe")
-
-	assertOneWaitEach(t, e.Answers())
-	assert.NotContains(t, e.Cloud.Servers, servers[0].ID, "the helper a lost call left")
-	assertNothingLeft(t, e, hel1Server)
 }

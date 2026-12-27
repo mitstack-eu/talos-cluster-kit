@@ -97,7 +97,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
-	coreDNS, err := components.CoreDNS(p.NodeLocations(), p.steadyWorkers(poolWorkers))
+	coreDNS, err := components.CoreDNS(p.NodeLocations(), steadyWorkers(p, poolWorkers))
 	if err != nil {
 		return rollout.Release{}, err
 	}
@@ -178,17 +178,17 @@ func (p Plane) istiodNodes(nodes []string) []string {
 // podNodes holds the location of each node a kit pod without a toleration may run on, empty where the plane names none:
 // the control-plane nodes unless AppsOnWorkers taints them, and each worker steadyWorkers holds.
 func (p Plane) podNodes(poolWorkers []Server) []string {
-	workers := p.steadyWorkers(poolWorkers)
+	workers := steadyWorkers(p, poolWorkers)
 	if p.AppsOnWorkers {
 		return workers
 	}
 	return append(p.NodeLocations(), workers...)
 }
 
-// steadyWorkers holds the location of each worker outside Hetzner Cloud, empty where the plane names none, and of each
+// steadyWorkers holds the location of each of p's workers outside Hetzner Cloud, empty where p names none, and of each
 // one of poolWorkers but a burst member, which such a pod may never use, counting one that is off so an outage restarts
 // no serving instance.
-func (p Plane) steadyWorkers(poolWorkers []Server) []string {
+func steadyWorkers(p Plane, poolWorkers []Server) []string {
 	var nodes []string
 	for _, address := range p.WorkerAddresses {
 		nodes = append(nodes, p.WorkerLocations[address])

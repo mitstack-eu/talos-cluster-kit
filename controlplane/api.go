@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -332,6 +333,16 @@ func RefusedByHetzner(err error) bool {
 	}
 	status := apiErr.Response().StatusCode
 	return status >= 400 && status < 500 && status != http.StatusTooManyRequests
+}
+
+// ErrRouteUnlisted is Hetzner refusing a default route for another one it does not list, as while it still runs that
+// one's add.
+var ErrRouteUnlisted = errors.New("another default route stands at Hetzner, which lists none yet")
+
+// overlapsRoute reads Hetzner's message too, since it answers a gateway it cannot route to with the same code.
+func overlapsRoute(err error) bool {
+	var apiErr hcloud.Error
+	return errors.As(err, &apiErr) && apiErr.Code == hcloud.ErrorCodeInvalidInput && strings.Contains(apiErr.Message, "overlaps")
 }
 
 // createServerError refuses a create Hetzner cannot place now, naming its reason, since a retry of the same call fails alike.

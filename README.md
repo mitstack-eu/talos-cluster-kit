@@ -2326,6 +2326,21 @@ answers, in location order:
 - **A missing route counts as a failing one.** Hetzner refuses a second default
   route, so a move deletes the old one first. When the add then fails, the next
   check adds the route. The cluster has no way out between the two.
+- **A route that appears between a move's delete and its add stays.** An
+  upgrade moves the route too, and its delete and add take seconds. A keeper
+  that reads the network in between finds no route, and it can add one before
+  the upgrade does. A keeper's own move can meet an upgrade's the same way.
+  Hetzner refuses the later add, and whoever is refused reads the network
+  again:
+
+  | The route it then finds | What the upgrade does | What the keeper does |
+  |---|---|---|
+  | One through the gateway it wanted | The move is done | The same |
+  | One through another gateway | It leaves the route, and its next call judges that route before it deletes any gateway | It leaves the route, and moves it only once that gateway fails three checks in a row |
+  | None, although Hetzner refused the add because of another route, as while Hetzner still runs the other add | It leaves the route to its next call | The same as for another gateway |
+
+  An add that fails for another reason fails the call, which says that the
+  network has no route.
 
 Four cases add to the keeper's minute:
 
@@ -2772,19 +2787,21 @@ says. Talos never applies the Deployment or the Service again, as
 [the section on a running cluster](#how-a-running-cluster-takes-a-releases-components)
 explains, and a running node never takes a new machine configuration.
 
-The kit therefore carries CoreDNS as a release component named `coredns`. A
-release is the set of components one kit version carries, and a component is
-a group of manifests. A block, which the top of this file defines, commits
-them to the cluster's repository at each upgrade. Argo CD, the tool in the
-cluster that applies what that repository holds, applies each component
-through an Application of its own, here `component-coredns`.
+The kit therefore carries CoreDNS as two release components, `coredns` and
+`kube-dns`. A release is the set of components one kit version carries, and a
+component is a group of manifests. A block, which the top of this file defines,
+commits them to the cluster's repository at each upgrade. Argo CD, the tool in
+the cluster that applies what that repository holds, applies each component
+through an Application of its own, here `component-coredns` and
+`component-kube-dns`.
 [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
 describes that path.
 
-`components.CoreDNS` renders three objects. The Deployment `coredns` runs on
-the control-plane nodes, and the Deployment `coredns-workers` runs on the
-workers. The Service `kube-dns` sends lookups to the replicas of both. The
-Deployment `coredns` is the one that `CoreDNSDeployment` in Talos's
+`components.CoreDNS` renders both. The component `coredns` holds two
+Deployments: `coredns` runs on the control-plane nodes, and `coredns-workers`
+runs on the workers. The component `kube-dns` holds the Service of that name,
+which sends lookups to the replicas of both. The Deployment `coredns` is the
+one that `CoreDNSDeployment` in Talos's
 [`coredns.go`](https://github.com/siderolabs/talos/blob/v1.14.4/internal/app/machined/pkg/controllers/k8s/internal/k8stemplates/coredns.go)
 renders, with these fields changed:
 
@@ -2792,16 +2809,17 @@ renders, with these fields changed:
 |---|---|---|---|
 | `replicas` | 2 | One for each distinct location of the control-plane nodes | Each location holds one replica |
 | `nodeAffinity` | A Linux node that is no burst member | Also a control-plane node | The replica of `coredns-workers` in the same location then always runs on another server |
-| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | The scheduler places no second replica of a release in a location while another location has none, also while that other location has no node left |
+| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | During one rollout the scheduler places no second new replica in a location while another location has none, also while that other location has no node left |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout never runs more replicas than locations, and the spread puts each new one in a location that has no new one yet |
-| `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
+| `image` | The tag | The tag with the digest `components/image.go` pins | Each gateway keeps a copy of every image the nodes need, and each node pulls exactly that copy |
 | `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
+| `lifecycle.preStop` of the container and `terminationGracePeriodSeconds` | None, and unset, which Kubernetes reads as 30 seconds | A wait of 10 seconds, and 40 seconds, which the release adds to [each part with a Service](#how-a-stopping-pod-takes-its-last-requests) | A replica that stops still answers the lookups sent to it before every node knows that it leaves |
 
 The Deployment `coredns-workers` differs from `coredns` in these fields:
 
 | Field | Its value | Why |
 |---|---|---|
-| `replicas` | One for each distinct location with a steady worker. A dedicated server is one, in the location `Plane.WorkerLocations` names. A cluster without a steady worker gets no `coredns-workers` | A location without one has no second server that stays |
+| `replicas` | One for each distinct location with a steady worker. A worker outside Hetzner Cloud, such as a dedicated server you rent whole, is a steady worker too. It counts in the location that `WorkerLocations` gives it, a field of `controlplane.Plane`, the value in which a block describes its cluster to the kit. A cluster without a steady worker gets no `coredns-workers` | A location without one has no second server that stays |
 | `nodeAffinity` | No control-plane node | See `coredns` |
 | `selector` and the pod's labels | `app.kubernetes.io/component: workers` beside `k8s-app: kube-dns` | The spread and the rollout count its own pods alone, and the Service finds the pods of both |
 | `tolerations` | The taint `mitstack.dev/job-isolation-unproven` in place of the control plane's | A worker that has yet to prove it isolates runner jobs answers lookups too |
@@ -2811,9 +2829,9 @@ The selector of `coredns` stays Talos's, which also matches the pods of
 `coredns-workers`, so read logs by a pod's name and not by
 `deployment/coredns`.
 
-`Plane.Release` adds the component with the three locations of
+`Plane.Release` adds both components with the three locations of
 `controlplane.Locations`, in which the control-plane nodes run, and with the
-locations of the plane's steady workers. `components.CoreDNS` renders nothing
+locations of the cluster's steady workers. `components.CoreDNS` renders nothing
 for a cluster in one location, which keeps CoreDNS as Talos created it. The
 build applies none of this. Talos's own CoreDNS manifests apply before every
 manifest of the kit and create the objects first, so Talos would skip a copy of
@@ -2898,19 +2916,20 @@ it can reach the other replica.
 
 ### How a running cluster takes the kit's CoreDNS
 
-When a block commits the first release that carries the component, a running
+When a block commits the first release that carries both components, a running
 cluster in three locations changes in these steps:
 
 1. Argo CD's `component-coredns` Application applies the Deployment `coredns`
-   and the Service over the ones Talos created, and creates `coredns-workers`.
-   It applies by server-side apply, where the API server
+   over the one Talos created, and creates `coredns-workers`. Its
+   `component-kube-dns` Application applies the Service over Talos's.
+   Both apply by server-side apply, where the API server
    records which writer, its field manager, set each field. Argo CD v3.5.5
    forces conflicts on such an apply, as line 486 of gitops-engine's
    [`resource_ops.go`](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/utils/kube/resource_ops.go#L486)
    sets, so it takes `replicas` and the image over from Talos's field
-   manager. The component's handover Job then removes Talos's field manager
-   from both objects, so Talos owns no field of them and Argo CD owns them
-   from then on.
+   manager. Each component's handover Job then removes Talos's field manager
+   from its object, so Talos owns no field of it and Argo CD owns it from then
+   on.
 2. The pod template is the part of a Deployment that says how each pod runs.
    The kit's template adds the spread and names the image by digest, so the
    Deployment rolls, replacing its pods with pods built from the new template.
@@ -2949,7 +2968,12 @@ When the only worker of a location goes down, the replica of `coredns-workers`
 there waits as Pending until a worker runs again, and the control-plane node's
 replica answers alone. Argo CD reads the component as Progressing meanwhile.
 [The gate of a node rollout](#when-the-gate-passes-a-waiting-instance) passes
-such a replica only when the workers stand in three locations.
+such a replica only when both of these hold, and an Update waits otherwise:
+
+- The release counts steady workers in three locations.
+- The location that lost its steady worker has no Ready burst member either.
+  The gate takes a location with any Ready worker as able to run every part,
+  and this Deployment runs on no burst member.
 
 When a location's nodes all go down, the replacements for its replicas wait as
 Pending, the replicas of the other two locations answer, and they start there
@@ -2970,17 +2994,47 @@ Deployment reads as follows:
 | Until the progress deadline | `Available=True`, and `Progressing=True` with reason `ReplicaSetUpdated`, with two replicas Ready | `Progressing` |
 | 600 seconds without progress, the default `progressDeadlineSeconds` that Talos's Deployment keeps | `Progressing=False` with reason `ProgressDeadlineExceeded` | `Degraded`, as lines 39 to 58 of gitops-engine's [`health_deployment.go`](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/health/health_deployment.go#L39-L58) decide |
 
-The block's read-back checks from
+After an upgrade, the block checks that the cluster runs each component as the
+release states it. That check is the read-back, `ReadBack` in
+`rollout/rollout.go`. It reads
 [the node report](#what-the-node-report-carries), which the cluster posts to
-the platform, that the cluster runs each component as the release states it. `ReadBack` in `rollout/rollout.go` wants
-every Application Healthy, so it keeps reporting `component-coredns` with
-that health. Once the location's nodes are Ready again, the replicas start
-there and the rollout finishes, and the read-back then succeeds.
+the platform, and it wants every Application Healthy. So it names
+`component-coredns` as the problem until the location's nodes are Ready again.
+The replicas then start there, the rollout finishes and the read-back
+succeeds.
 
-No release may drop the component from a cluster that carries it. Argo CD's
-resources finalizer, the marker that has Argo CD delete every object an
-Application applied before the Application itself goes, would delete the
-Deployments and the Service, and Talos would not create its own again.
+### What going back to an earlier release does
+
+An earlier release may carry the component `coredns` and no `kube-dns`. A
+cluster that goes back to it loses the Application `component-kube-dns` and
+keeps the Service, with its address and with `trafficDistribution:
+PreferClose`. Two things keep it:
+
+- The Service is a component of its own. When a release drops an object from a
+  component it still carries, Argo CD prunes that object, which means that it
+  deletes it.
+- The Service carries the annotation
+  `argocd.argoproj.io/sync-options: Delete=false`. When a release drops a whole
+  component, Argo CD deletes every object the component's Application applied,
+  except those with this annotation.
+
+Without either, every lookup in the cluster would fail for good. Talos does
+not create the Service again, and a new one gets another address than the one
+each pod asks.
+
+The value `PreferClose` that stays does nothing once Cilium's service topology
+is off again. When the cluster takes a newer release later,
+`component-kube-dns` takes the same Service over again.
+
+No release may drop the component `coredns` from a cluster that carries it.
+Its Deployments carry no such annotation, so Argo CD would delete them, and
+Talos would not create its own again.
+
+`TestRelease_GoingBackToAReleaseWithoutTheDNSServiceKeepsTheClustersOwnAndBothWaysReadBack`
+in `rendered_set_test.go` takes a stand-in cluster forward, back and forward
+again, and finds the Service and a successful read-back at each step.
+
+### What tests the kit's CoreDNS
 
 Two tests check the render against golden files, the recordings of the
 expected render in `components/testdata/golden/`.
@@ -3328,7 +3382,7 @@ raises that by the same 10 seconds, so the pod keeps all the time its maker
 gave it.
 
 The rule covers each Deployment and StatefulSet of a release whose pods a
-Service in the same manifest selects. These parts need none of it:
+Service of that release selects. These parts need none of it:
 
 - OpenBao has a `preStop` hook of its own, which waits 5 seconds. The release
   leaves a pod with such a hook as it is.

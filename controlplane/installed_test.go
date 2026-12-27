@@ -24,8 +24,12 @@ func TestInstalledImages_NameEachOfTheseImagesAtTheseReleasesAlone(t *testing.T)
 			"16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea",
 			"16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d",
 		},
-		"quay.io/argoproj/argocd": {"v3.5.7@sha256:16df57da6f223808d204cd94c67c929b931fa01670b91b0b3a2298c4647de0db"},
-		"quay.io/openbao/openbao": {"2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"},
+		"ghcr.io/siderolabs/kubelet":              {"v1.37.4@sha256:fd044185da778d850533eb5b5c5ce0fde12c5265efea8b3f9857cc3c301cb87a"},
+		"registry.k8s.io/kube-apiserver":          {"v1.37.4@sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f"},
+		"registry.k8s.io/kube-controller-manager": {"v1.37.4@sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58"},
+		"registry.k8s.io/kube-scheduler":          {"v1.37.4@sha256:30b53ba2fbd7bfc563614875be6d6f7c17816c4203f4fcee4ce6224e26d5566e"},
+		"quay.io/argoproj/argocd":                 {"v3.5.7@sha256:16df57da6f223808d204cd94c67c929b931fa01670b91b0b3a2298c4647de0db"},
+		"quay.io/openbao/openbao":                 {"2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908"},
 	}
 
 	refs, err := controlplane.InstalledImages()

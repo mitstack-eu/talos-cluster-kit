@@ -9744,8 +9744,10 @@ nodes, here called its control servers. It restores two stores, each from one
 snapshot. Here a snapshot of a store is called its copy. etcd holds the state
 of Kubernetes, and OpenBao holds the secrets. The command works for any
 cluster of the kit that has three control servers and OpenBao, once you have a
-copy of each store and the cluster's Talos secrets. Only a cluster that hosts
-the platform saves these three by itself, a copy of each store every hour.
+copy of each store and the cluster's Talos secrets. Only a cluster that runs
+mitstack itself saves these three on its own, a copy of each store every hour.
+Any other cluster comes back this way only when someone saved all three by hand
+before the loss.
 
 You need it only when two or three control servers are gone for good. What the
 cluster wrote after the copies were taken is lost, also when one control server
@@ -9820,15 +9822,17 @@ the secrets and both copies:
 4. Write down the private address of the cluster's API, which is its load
    balancer's. `hcloud load-balancer list -l "$cluster,mitstack.dev/role=api"`
    names the load balancer, and `hcloud load-balancer describe <name>` shows
-   the address under `Private Net`. Check it twice, since the command takes a
-   wrong address for an API that is gone.
+   the address under `Private Net`. Check it twice. When the address is wrong,
+   nothing answers there, and the command concludes that the API is gone.
 5. Write down the node name of every worker that still runs, since the restore
-   deletes any worker you leave out from Kubernetes. A Cloud server's name is
-   its node name too, and this lists them:
-   `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"`. A
-   dedicated server is not in that list, and Hetzner shows it under another
-   name. Its node name is the load balancer's with `worker` in place of `api`
-   and the location, such as `shop-1a2b3c4d-worker`.
+   deletes any worker you leave out from Kubernetes. Leave out a worker that no
+   longer runs, since the recovery waits until each one you name is ready. A
+   Cloud server's name is its node name too, and this lists them:
+   `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"`. A cluster
+   can also have a dedicated server as a worker, which only Robot shows,
+   Hetzner's site for dedicated servers. Its node name is not the one Robot
+   shows. It is the load balancer's name with `worker` in place of `api` and the
+   location, such as `shop-1a2b3c4d-worker`.
 6. List the control servers that are left with
    `hcloud server list -l "$cluster,mitstack.dev/role=node"`. Write down what
    `hcloud server describe <name>` shows of each. The table below says which
@@ -9841,14 +9845,19 @@ the secrets and both copies:
    shows.
 9. Order the helper server, a small x86 server with Debian 12 on the same
    network. The recovery runs on it, since the control servers have no public
-   address. Use any location of the cluster and an SSH key made for this
-   recovery alone. The network's id comes from step 8:
+   address. It receives the cluster's admin keys and both copies, so its
+   firewall lets only your workstation log in. Use any location of the cluster
+   and an SSH key made for this recovery alone. The network's id comes from
+   step 8:
 
    ```bash
    ssh-keygen -t ed25519 -N '' -f id_ed25519
    hcloud ssh-key create --name recovery --public-key-from-file id_ed25519.pub
+   hcloud firewall create --name recovery-helper
+   hcloud firewall add-rule recovery-helper --direction in --protocol tcp --port 22 \
+     --source-ips <your workstation's public IPv4 address>/32
    hcloud server create --name recovery-helper --type <server type> --image debian-12 \
-     --location <location> --network <network id> --ssh-key recovery
+     --location <location> --network <network id> --firewall recovery-helper --ssh-key recovery
    ssh-keyscan <its public IPv4 address> > known_hosts
    ```
 
@@ -9856,7 +9865,7 @@ the secrets and both copies:
 |---|---|
 | Its name, which is also its node name | The load balancer's name from step 4, with `node` in place of `api` and the server's own location at the end. `shop-1a2b3c4d-api-fsn1` gives `shop-1a2b3c4d-node-nbg1` for the server in `nbg1` |
 | Its location | One server in each of `nbg1`, `hel1` and `fsn1` |
-| Its server type | `cx33`, unless the cluster's `serverType` setting on mitstack names others. Its disk must be at least as large as the image's |
+| Its server type | `cx33`, unless the cluster's settings on mitstack name another as `serverType`. When mitstack is what you lost and you cannot read them, take a larger x86 type rather than a smaller one. The type's disk must be at least as large as the image's |
 | Its private address | The same in every cluster: 10.0.0.97 in `nbg1`, 10.0.0.98 in `hel1` and 10.0.0.99 in `fsn1` |
 | Its image, network, firewall and labels | The commands below find them |
 
@@ -9907,7 +9916,8 @@ hcloud server list -l "$cluster,mitstack.dev/role=node" -o columns=name,status,p
 
 The error `ip_not_available` means that something else still holds the
 address, such as an old control server. When a value is wrong, delete the new
-server and create it again. When all three are right, switch each on:
+server and create it again. Once the name, address and labels of all three
+servers are right, switch each server on:
 
 ```bash
 hcloud server poweron <name>
@@ -9943,8 +9953,8 @@ go run ./cmd/recover-cluster -helper 203.0.113.9 \
 | `-api` | The private address of the cluster's API and its port, 6443 |
 | `-etcd-snapshot`, `-openbao-snapshot` | The two copies you downloaded |
 
-The helper server needs `bash`, `curl`, `openssl` and GNU coreutils, which
-Hetzner's Debian 12 image has. It also needs access to the internet, since it
+The helper server needs `bash`, `curl`, `openssl`, `grep`, `sed` and GNU
+coreutils, which Hetzner's Debian 12 image has. It also needs access to the internet, since it
 downloads the releases of `talosctl` and `kubectl` this repository pins. It
 checks each against `tools/tools.env`.
 
@@ -9973,9 +9983,9 @@ The program works in five stages:
 4. It restores etcd on the first server with `etcd/scripts/bootstrap.sh`, and
    waits until all three servers are full members and every kept node is
    ready.
-5. It starts OpenBao empty, which gives it a root token for that empty store
-   alone. With it, it loads the copy into the member that leads and restarts
-   the members one after another. From then on OpenBao holds the lost cluster's
+5. It starts OpenBao empty and gets a root token for that empty store alone.
+   With that token the program loads the copy into the member that leads. Then
+   it restarts the members one after another. From then on OpenBao holds the lost cluster's
    secrets, policies and tokens. All three members must have opened their store
    and name one leader. Last, OpenBao must refuse the empty store's root token,
    which proves that the copy took the empty store's place.
@@ -10003,30 +10013,42 @@ folder that may be left. Part of the recovery may then still run there, so
 delete the helper server.
 
 Your own files stay. Once the program has ended with exit status 0, delete the
-helper server, its SSH key at Hetzner, the folder `~/recovery` and the key you
-made to the bucket.
+helper server, its firewall and its SSH key at Hetzner, the folder `~/recovery`
+and the key you made to the bucket.
 
 ### How you practise the recovery
 
-`cmd/scratch-cluster` prepares and judges a practice on a test cluster it built,
-which [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
-describes. `<label>` is the label you gave that run. The helper server is the
-run's own jump host, `<label>-access`. The two `go run` commands here make and
-delete no server. Run them in `cmd/scratch-cluster`.
+You practise on a test cluster that you build for it, and never on a cluster
+someone uses. First build one with the command `cmd/scratch-cluster`, as
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
+describes. That section names the test accounts and tokens you need, and its
+first command block builds the cluster. The practice needs none of the
+components that block switches on, so leave `-harbor` and `-every-location`
+out. The cluster stays, and costs money, until you delete it with the
+`-teardown` command of that section.
+
+`<label>` below is the name you gave the test cluster as `label`. The build also
+ordered a server named `<label>-access`, which has a public address and stands
+on the cluster's network. It is the helper server of the practice, so you order
+no other. The two `go run` commands below make and delete no server. Run them in
+the folder `cmd/scratch-cluster`.
 
 1. `go run . -label <label> -recovery-practice prepare` checks that port 50000
    of each control server answers from the helper server. It writes a value
    called the first mark to each store, copies both stores, and writes a later
    mark.
-2. You take steps 4 to 8 of
+2. You follow
    [What you prepare before a recovery](#what-you-prepare-before-a-recovery) with
-   the token of the test's Hetzner project, and run `recover-cluster` from the
-   root of this repository with the values in the table below.
-3. `go run . -label <label> -recovery-practice judge` reads both marks through
+   the token of the test's Hetzner project. Set `cluster` as it says, where
+   `<label>` is the name of the app. Then take steps 4 to 8 alone, since the
+   practice already has the secrets, the copies and the helper server.
+3. You run `recover-cluster` from the root of this repository with the values
+   in the table below.
+4. `go run . -label <label> -recovery-practice judge` reads both marks through
    the API server of each control server and through each OpenBao member. It
    fails and names each member that lost the first mark, still holds the later
-   one, or gives no answer. It stops at the first OpenBao member that has not
-   opened its store or tells no status, and reads no further member.
+   one, or gives no answer. When an OpenBao member has not opened its store or
+   tells no status, the command names that member and reads no mark at all.
 
 | Flag of `recover-cluster` | Its value in a practice |
 |---|---|

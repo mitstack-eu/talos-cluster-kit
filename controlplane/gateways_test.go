@@ -396,6 +396,20 @@ func TestPlane_AddsTheDefaultRouteOnTheNextCallWhenItsAddFailsAfterItsDelete(t *
 	assert.Equal(t, []controlplane.Route{{Destination: "0.0.0.0/0", Gateway: controlplane.GatewayAddresses["nbg1"]}}, h.network().Routes, "the network's routes on the next call")
 }
 
+func TestPlane_ClaimsNothingOfTheRouteWhenTheReadAfterItsFailedAddFailsTooAndAddsItOnTheNextCall(t *testing.T) {
+	h := builtHarness(t, withReports)
+	h.cloud.StopServer(h.gatewayIn(controlplane.GatewayLocation).ID)
+	h.cloud.FailRoute["add"] = errors.New("server error (server_error)")
+	h.cloud.BeforeAddRoute = func(controlplane.Route) { h.cloud.FailNetworks = errors.New("bad gateway") }
+
+	err := h.ensure()
+	h.cloud.FailNetworks = nil
+
+	assert.ErrorContains(t, err, "server error (server_error), and reading whether the network has another: bad gateway")
+	require.NoError(t, h.ensure())
+	assert.Equal(t, []controlplane.Route{{Destination: "0.0.0.0/0", Gateway: controlplane.GatewayAddresses["nbg1"]}}, h.network().Routes, "the network's routes on the next call")
+}
+
 func TestPlane_PowersAStoppedGatewayBackOnOnceAnOutageAndReadsItUnhealthyWhenItStaysDown(t *testing.T) {
 	h := builtHarness(t, withReports)
 	gw := h.gatewayIn(controlplane.GatewayLocation)

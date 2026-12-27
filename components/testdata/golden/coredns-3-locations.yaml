@@ -276,35 +276,3 @@ spec:
             path: Corefile
           name: coredns
         name: config-volume
----
-# The cluster's address and address families stay out, since applying one the cluster was not built with fails.
-apiVersion: v1
-kind: Service
-metadata:
-  annotations:
-    prometheus.io/port: "9153"
-    prometheus.io/scrape: "true"
-  labels:
-    k8s-app: kube-dns
-    kubernetes.io/cluster-service: "true"
-    kubernetes.io/name: CoreDNS
-  name: kube-dns
-  namespace: kube-system
-spec:
-  ports:
-  - name: dns
-    port: 53
-    protocol: UDP
-    targetPort: 53
-  - name: dns-tcp
-    port: 53
-    protocol: TCP
-    targetPort: 53
-  - name: metrics
-    port: 9153
-    protocol: TCP
-    targetPort: 9153
-  selector:
-    k8s-app: kube-dns
-  # A pod asks an instance of its own location while one is ready, so none of its lookups wait on another location.
-  trafficDistribution: PreferClose

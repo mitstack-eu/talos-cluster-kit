@@ -210,8 +210,9 @@ func TestCoreDNS_RunsOnAControlPlaneNodeAndAWorkerOfEachLocationAndLeavesACluste
 				assert.Empty(t, manifests, "a cluster in %v keeps the Deployment Talos creates", tc.locations)
 				return
 			}
-			require.Len(t, manifests, 1, "the CoreDNS of a cluster in %v", tc.locations)
+			require.Len(t, manifests, 2, "the CoreDNS and the DNS Service of a cluster in %v", tc.locations)
 			testutil.Golden(t, filepath.Join("testdata", "golden", tc.golden), manifests[0].Bytes)
+			testutil.Golden(t, filepath.Join("testdata", "golden", "kube-dns.yaml"), manifests[1].Bytes)
 			assert.Equal(t, tc.spread, manifests[0].Spread, "the instances the node rollout may find waiting for a location without a worker")
 		})
 	}

@@ -297,7 +297,7 @@ func (c *Cluster) Steps(app string) []string { return slices.Clone(c.steps[app])
 const resourcesFinalizer = "resources-finalizer.argocd.argoproj.io"
 
 // delete takes ref out of the cluster, and once it is an Application, its list of what it applied, with each object on
-// that list when the Application carries Argo CD's resources finalizer.
+// that list but one annotated Delete=false when the Application carries Argo CD's resources finalizer.
 func (c *Cluster) delete(ref ObjectRef) {
 	obj := c.objects[ref]
 	delete(c.objects, ref)
@@ -314,8 +314,10 @@ func (c *Cluster) delete(ref ObjectRef) {
 	if !slices.Contains(finalizers, any(resourcesFinalizer)) {
 		return
 	}
-	for owned := range applied {
-		c.delete(owned)
+	for owned, doc := range applied {
+		if !slices.Contains(strings.Split(annotation(doc, "argocd.argoproj.io/sync-options"), ","), "Delete=false") {
+			c.delete(owned)
+		}
 	}
 }
 

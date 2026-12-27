@@ -196,11 +196,11 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		// releaseOnly is what the build cannot apply, so the release alone carries it.
 		releaseOnly []string
 	}{
-		{"a cluster that hosts no platform", nil, []string{"coredns", "mitstack-push-listener"}},
+		{"a cluster that hosts no platform", nil, []string{"coredns", "kube-dns", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform", []func(*harness){hosting},
-			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"mitstack-telemetry", "coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, plane, built := builtSet(t, tc.opts...)
@@ -542,7 +542,8 @@ func TestRelease_RunsCoreDNSInEachLocationAndOnASecondServerWhereASteadyWorkerRu
 		t.Helper()
 		want, err := components.CoreDNS(controlplane.Locations, workers)
 		require.NoError(t, err)
-		assert.Equal(t, testutil.Pausing(t, want), []components.Manifest{testutil.Manifest(t, "coredns", h.release().Components)}, why)
+		carried := h.release().Components
+		assert.Equal(t, testutil.Pausing(t, want), []components.Manifest{testutil.Manifest(t, "coredns", carried), testutil.Manifest(t, "kube-dns", carried)}, why)
 	}
 
 	placedFor("a cluster of control-plane nodes alone")

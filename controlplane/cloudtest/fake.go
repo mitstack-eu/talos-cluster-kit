@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -66,6 +67,12 @@ type Fake struct {
 	FailAttach map[controlplane.Role]error
 	// FailRoute, when set, fails the next route call of that name, "add" or "delete", with it.
 	FailRoute map[string]error
+	// BeforeAddRoute, when set, runs once before the next add of a route, as a caller whose own add comes first.
+	BeforeAddRoute func(controlplane.Route)
+	// UnlistedRoutes lists every network without its routes, as while Hetzner still runs an add, and FailNetworks, when
+	// set, fails each list of the networks with it.
+	UnlistedRoutes bool
+	FailNetworks   error
 	// SoldOut holds the server types no location can order, and SoldOutIn the types each location cannot.
 	SoldOut   []string
 	SoldOutIn map[string][]string
@@ -666,6 +673,10 @@ func (f *Fake) StopServer(id int64) {
 // AddRoute refuses a destination another route holds, and a gateway outside the network's range or at its first
 // address, as Hetzner's add_route reference says it does.
 func (f *Fake) AddRoute(_ context.Context, networkID int64, r controlplane.Route) error {
+	if before := f.BeforeAddRoute; before != nil {
+		f.BeforeAddRoute = nil
+		before(r)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n, ok := f.Networks[networkID]
@@ -677,7 +688,8 @@ func (f *Fake) AddRoute(_ context.Context, networkID int64, r controlplane.Route
 		delete(f.FailRoute, "add")
 		return err
 	case slices.ContainsFunc(n.Routes, func(have controlplane.Route) bool { return have.Destination == r.Destination }):
-		return fmt.Errorf("adding the route %s to network %d: route destination overlaps (invalid_input)", r.Destination, networkID)
+		return fmt.Errorf("adding the route %s to network %d: %w", r.Destination, networkID,
+			hcloud.Error{Code: hcloud.ErrorCodeInvalidInput, Message: "ip range overlaps with existing subnetwork or route"})
 	case !strings.HasPrefix(r.Gateway, "10.0.") || r.Gateway == "10.0.0.1":
 		return fmt.Errorf("adding the route via %s to network %d: invalid gateway (invalid_input)", r.Gateway, networkID)
 	}
@@ -753,7 +765,16 @@ func (f *Fake) ListNetworks(_ context.Context, sel string) ([]controlplane.Netwo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListNetworks")
-	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, sel), nil
+	if f.FailNetworks != nil {
+		return nil, f.FailNetworks
+	}
+	networks := selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, sel)
+	for i := range networks {
+		if f.UnlistedRoutes {
+			networks[i].Routes = nil
+		}
+	}
+	return networks, nil
 }
 
 func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (controlplane.Network, error) {

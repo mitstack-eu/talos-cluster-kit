@@ -172,10 +172,11 @@ check_admin_key() {
   fi
 }
 
-# connects succeeds once a connection opens, whatever comes after it, since a server that hangs is still alive.
+# connects succeeds once a connection opens, whatever comes after it, since a server that hangs is still alive. It speaks
+# plain HTTP, over which curl tells of a connection that stays silent, as it does not over TLS.
 connects() {
   local opened
-  opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "https://$1") || true
+  opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || true
   [[ $opened == *[1-9]* ]]
 }
 

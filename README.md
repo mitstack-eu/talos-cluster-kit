@@ -9775,12 +9775,12 @@ read -rsp 'Hetzner API token: ' HCLOUD_TOKEN && export HCLOUD_TOKEN
 Everything the cluster has at Hetzner carries two labels.
 `mitstack.dev/block` names the cluster's block, the unit on mitstack whose
 program built the cluster. `mitstack.dev/subscription` holds the id mitstack
-gave this one cluster. The first command below shows both, on servers whose
-names start with the name of the cluster's app. Put them in the second line,
-since the later commands use it:
+gave this one cluster. The first command below shows both, on a load balancer
+whose name starts with the name of the cluster's app. Put them in the second
+line, since the later commands use it:
 
 ```bash
-hcloud server list -o columns=name,status,private_net,labels
+hcloud load-balancer list -o columns=name,labels
 cluster=mitstack.dev/block=<block>,mitstack.dev/subscription=<subscription>
 ```
 
@@ -9792,7 +9792,8 @@ Make a new folder outside every Git checkout, such as `~/recovery`, and work in
 it. It will hold the cluster's keys in plain text.
 
 Take the steps in this order. You delete the last old server only once you hold
-the secrets and both copies:
+the secrets and both copies. When you saved these three by hand, put them in the
+folder, run the check at the end of step 3 and go on with step 4:
 
 1. Decrypt the cluster's Talos secrets, the file `talos-secrets.asc` in the
    cluster repository. The key that opens it is the private half of the one
@@ -9816,6 +9817,16 @@ the secrets and both copies:
    aws s3 ls s3://<bucket>/openbao/<subscription>/ --endpoint-url <endpoint> --region <region>
    aws s3 cp s3://<bucket>/etcd/<subscription>/<time>.snapshot etcd.snapshot --endpoint-url <endpoint> --region <region>
    aws s3 cp s3://<bucket>/openbao/<subscription>/<time>.snapshot openbao.snapshot --endpoint-url <endpoint> --region <region>
+   ```
+
+   Check that both arrived whole before you delete a server. The first two
+   commands must print the same digest, and the third must print nothing. When
+   one is not whole, download it again or take the copy before it:
+
+   ```bash
+   head -c -32 etcd.snapshot | sha256sum
+   tail -c 32 etcd.snapshot | od -An -v -tx1 | tr -d ' \n'
+   gzip -t openbao.snapshot
    ```
 
    Hand both files to the command as they are, with nothing unpacked.
@@ -9843,12 +9854,12 @@ the secrets and both copies:
 8. Order three new control servers, as
    [How you order the control servers](#how-you-order-the-control-servers)
    shows.
-9. Order the helper server, a small x86 server with Debian 12 on the same
-   network. The recovery runs on it, since the control servers have no public
-   address. It receives the cluster's admin keys and both copies, so its
-   firewall lets only your workstation log in. Use any location of the cluster
-   and an SSH key made for this recovery alone. The network's id comes from
-   step 8:
+9. Order the helper server, a small x86 server such as a `cx23` with Debian 12
+   on the same network. The recovery runs on it, since the control servers have
+   no public address. It receives the cluster's admin keys and both copies, so
+   its firewall lets only your workstation log in. Use any location of the
+   cluster and an SSH key made for this recovery alone. The network's id comes
+   from step 8:
 
    ```bash
    ssh-keygen -t ed25519 -N '' -f id_ed25519
@@ -9860,6 +9871,9 @@ the secrets and both copies:
      --location <location> --network <network id> --firewall recovery-helper --ssh-key recovery
    ssh-keyscan <its public IPv4 address> > known_hosts
    ```
+
+   A server that still starts leaves `known_hosts` empty. Run the last command
+   again until the file holds a key.
 
 | What a new control server gets | Where to find it when the old server is gone |
 |---|---|
@@ -9888,7 +9902,7 @@ a server that has no public address and no network yet, so this sends the
 request [Hetzner's API documents](https://docs.hetzner.cloud/reference/cloud#tag/servers/create_server)
 through `hcloud api`. The two ids are numbers and take no quotes. `<release>` is
 the value of the image's label `mitstack.dev/image-release`. When the image has
-no such label, leave it out:
+no such label, take that label and the comma before it out of the request:
 
 ```bash
 hcloud api -X POST /servers -d '{
@@ -10030,8 +10044,9 @@ out. The cluster stays, and costs money, until you delete it with the
 `<label>` below is the name you gave the test cluster as `label`. The build also
 ordered a server named `<label>-access`, which has a public address and stands
 on the cluster's network. It is the helper server of the practice, so you order
-no other. The two `go run` commands below make and delete no server. Run them in
-the folder `cmd/scratch-cluster`.
+no other. Do not delete it, since `judge` below needs it too. The two `go run`
+commands below make and delete no server. Run them in the folder
+`cmd/scratch-cluster`.
 
 1. `go run . -label <label> -recovery-practice prepare` checks that port 50000
    of each control server answers from the helper server. It writes a value

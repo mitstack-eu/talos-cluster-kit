@@ -351,7 +351,13 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
   report lists at least one. One of three instances may
   [wait for a location with no worker](#when-the-gate-passes-a-waiting-instance).
 - Every Application that read Healthy as the zone started still reads Healthy,
-  with the same exception. One that was already Degraded holds no zone.
+  with the same exception. One that was already Degraded holds no zone. Nor does
+  the Application of a kit component that the release the cluster runs does not
+  carry, once Argo CD has deleted it. While the report still lists it, it must
+  read Healthy and Synced like any other. The block hands the gate the release's
+  components in the `Components` field, on the same `noderollout.Rollout` and
+  `noderollout.Baseline` as the field `WithoutOpenBao` below. Without them, the
+  gate holds for every Application that is gone.
 
 A reading that lists none of a set fails the gate, naming the set, since a set
 judged by no member would pass whatever runs. So does a report that lists no
@@ -3029,6 +3035,12 @@ PreferClose`. Two things keep it:
 Without either, every lookup in the cluster would fail for good. Talos does
 not create the Service again, and a new one gets another address than the one
 each pod asks.
+
+The Update that goes back moves on from zone to zone without
+`component-kube-dns`, even when that Application still read Healthy as the
+first zone started.
+[The gate after each zone](#how-the-rollout-job-gives-each-node-the-release)
+does not wait for a component the release leaves out.
 
 The value `PreferClose` that stays does nothing once Cilium's service topology
 is off again. When the cluster takes a newer release later,

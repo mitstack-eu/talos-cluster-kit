@@ -62,13 +62,16 @@ clean_up() {
   trap '' INT TERM HUP PIPE
   [ -z "$running" ] || { kill "$running" && wait "$running"; } 2> /dev/null || true
   [ -z "$lifeline" ] || kill "$lifeline" 2> /dev/null || true
-  local undeleted=""
-  rm -rf -- "$dir" ${tools:+"$tools"} || undeleted=yes
+  rm -rf -- "$dir" ${tools:+"$tools"} || true
   if [ "$status" -ne 0 ]; then
     [ -z "$step" ] || say "stopped at \"$step\" after $((SECONDS - began)) s" || true
   fi
-  if [ -n "$undeleted" ]; then
-    say "could not delete $dir, which holds this recovery's keys and copies" || true
+  if [ -e "$dir" ]; then
+    say "could not delete $dir and this recovery's keys and copies in it" || true
+    status=1
+  fi
+  if [ -n "$tools" ] && [ -e "$tools" ]; then
+    say "could not delete $tools and the tools in it, which are no secret" || true
     status=1
   fi
   exit "$status"
@@ -171,11 +174,14 @@ check_admin_key() {
   fi
 }
 
-# connects speaks plain HTTP, over which curl tells of an open connection that stays silent, as it does not over TLS.
+# connects speaks plain HTTP, over which curl tells of an open connection that stays silent, as it does not over TLS. Only
+# a refused connection (7) or one that never opened (28) counts as none, so that a check that fails hides no old server.
 connects() {
-  local opened
-  opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || true
-  [[ $opened == *[1-9]* ]]
+  local opened status=0
+  opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || status=$?
+  case $status in
+    7 | 28) [[ $opened == *[1-9]* ]] ;;
+  esac
 }
 
 # api_answers leaves out a connection that closes or stays silent, since a load balancer with no server behind it may
@@ -202,7 +208,9 @@ check_new_server() {
     Preparing | Waiting) ;;
     *) fail "etcd on $server is $answer and not waiting to be started, so this is no new server" ;;
   esac
-  answer=$(talos "$address" ls /var/lib/etcd) || fail "could not list the etcd data of $server"
+  # A whole listing names the folder itself, as a dot.
+  answer=$(talos "$address" ls /var/lib/etcd) || answer=""
+  grep -qxF . <<< "$answer" || fail "could not list the etcd data of $server"
   [[ $answer != *member* ]] || fail "$server holds etcd data already, so this is no new server"
 }
 
@@ -353,20 +361,32 @@ load_openbao() {
   running=$!
   wait "$running" || status=$?
   running=""
-  token=""
   [ "$status" -eq 0 ] || fail "openbao-$active did not take the copy"
+}
+
+# copy_is_loaded asks OpenBao for the throwaway token, which only the empty store knows. The answer's own output holds the
+# token, so it is dropped.
+copy_is_loaded() {
+  local answer
+  missing="which store OpenBao holds"
+  if answer=$(printf '%s\n' "$token" | kube -n openbao exec -i "openbao-$active" -c openbao -- \
+    sh -c 'read -r BAO_TOKEN; export BAO_TOKEN; exec bao token lookup' 2>&1 > /dev/null); then
+    fail "OpenBao still holds the empty store and not the copy"
+  fi
+  [[ $answer == *"Code: 403"* ]] || { missing+=" ($(tail -n 1 <<< "$answer"))"; return 1; }
 }
 
 # restart_openbao goes up from openbao-0, since Kubernetes makes a deleted member again only while the earlier ones are ready.
 restart_openbao() {
-  local member
+  local member missing=""
   wait_for_openbao
   for ((member = 0; member < MEMBERS; member++)); do
     patiently "$OPENBAO_SECONDS" "$tools/kubectl" --kubeconfig "$dir/kubeconfig" -n openbao delete pod "openbao-$member" ||
       fail "openbao-$member did not stop"
     wait_for_openbao
   done
-  say "all three OpenBao members are unsealed and openbao-$active leads them"
+  wait_until copy_is_loaded || fail "could not learn $missing after $((SECONDS - began)) seconds"
+  say "all three OpenBao members are unsealed, openbao-$active leads them, and they hold the copy"
 }
 
 main() {

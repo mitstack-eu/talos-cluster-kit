@@ -38,6 +38,10 @@ const (
 	practiceKeyLifetime = time.Hour
 	// practiceUnread is what the script prints for a mark no answer came for.
 	practiceUnread = "unread"
+	// sshLost is ssh's own exit code for a connection it could not make or keep, and killedBySignal is what
+	// ProcessState.ExitCode gives for an interrupted one.
+	sshLost        = 255
+	killedBySignal = -1
 )
 
 // practiceMarks are the values of one preparation: first is in the copies, and later was written after them.
@@ -279,9 +283,10 @@ func practiceFiles(label runLabel, marks practiceMarks, control, api string) ([]
 	if err != nil {
 		return nil, fmt.Errorf("reading the cluster's keys the run minted: %w", err)
 	}
+	// The parser's own error can quote the file.
 	secrets, err := nodeconfig.ParseSecrets(bundle)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("the file of the keys the run minted does not hold a cluster's Talos secrets")
 	}
 	address, err := netip.ParseAddr(control)
 	if err != nil {
@@ -329,7 +334,11 @@ func runPractice(ctx context.Context, in inputs, host string, controls []practic
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(files), &answer, io.MultiWriter(os.Stderr, &stderr)
 	say("running the practice's %s through %s", in.recoveryPractice, host)
 	if err := cmd.Run(); err != nil {
-		return nil, fmt.Errorf("the practice's %s: %w: %s", in.recoveryPractice, err, bytes.TrimSpace(stderr.Bytes()))
+		err = fmt.Errorf("the practice's %s: %w: %s", in.recoveryPractice, err, bytes.TrimSpace(stderr.Bytes()))
+		if ended := cmd.ProcessState.ExitCode(); ended == sshLost || ended == killedBySignal {
+			err = fmt.Errorf("%w: its script may still run on %s, with admin keys in /dev/shm/recovery-practice- until it ends", err, host)
+		}
+		return nil, err
 	}
 	return answer.Bytes(), nil
 }

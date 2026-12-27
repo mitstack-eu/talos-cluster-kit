@@ -9836,7 +9836,9 @@ fails and names it. The steps run in this order:
 5. It starts OpenBao empty, which gives it a root token for that empty store
    alone. With it, it loads the copy into the member that leads and restarts
    the members one after another. The keys of the copy then count again. All
-   three members must have opened their store and name one leader.
+   three members must have opened their store and name one leader. Last,
+   OpenBao must refuse the empty store's root token, which proves that the
+   copy took the empty store's place.
 
 A refusal in the first three steps changed nothing on the cluster, so you
 repair the cause and run the command again. After a failure in step 4 or 5 the
@@ -9845,8 +9847,9 @@ three new ones and run it again. No flag skips a check.
 
 However it ends, also on Ctrl-C or a lost connection, the program deletes the
 keys and copies from the helper server. When it cannot reach that server any
-more, it says so and names the folder that may be left. The recovery may then
-still run there, so delete the helper server.
+more, or the recovery there does not stop when asked, it says so and names the
+folder that may be left. Part of the recovery may then still run there, so
+delete the helper server.
 
 Your own files stay. Once the cluster is back, delete the helper server, the
 decrypted secrets and both copies.

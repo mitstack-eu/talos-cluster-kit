@@ -189,12 +189,14 @@ func send(to io.Writer, files []file) error {
 	return err
 }
 
-// stopScript waits half a minute for the script to clean up after itself, and then deletes what is left.
+// stopScript waits for the script to clean up after itself, and then deletes what is left. It fails when it had to kill
+// the script, since a command the script had started may go on.
 const stopScript = `
+killed=0
 if pid=$(cat "$1/pid" 2> /dev/null) && kill "$pid" 2> /dev/null; then
-  timeout 30 tail --pid="$pid" -f /dev/null
+  timeout "${RECOVERY_STOP_SECONDS:-30}" tail --pid="$pid" -f /dev/null || { kill -KILL "$pid"; killed=1; }
 fi
-rm -rf -- "$1"`
+rm -rf -- "$1" && exit "$killed"`
 
 // stopAndDelete ends a script that did not see its connection break, and deletes the folder of one that could not.
 func (h Helper) stopAndDelete(ctx context.Context, out io.Writer, dir string) error {

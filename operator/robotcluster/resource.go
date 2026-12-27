@@ -447,7 +447,7 @@ func (c convergence) settledServerStep(ctx context.Context, network controlplane
 		if step, ok := c.deleteImageServerStep(); ok {
 			return step, true, nil
 		}
-		return c.robotTarget().repairStep(ctx)
+		return c.robotTarget().repairStep(ctx, network)
 	}
 	if releaseAsked(network) {
 		return c.releaseStep(ctx, network)

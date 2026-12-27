@@ -5529,8 +5529,31 @@ While a release replaces the instances one after another, an event may arrive
 twice. The cluster's metrics come once a minute, so a takeover leaves at most
 one reading out.
 
-The project marks the
-[extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/extension/k8sleaderelector)
+### How a Collector that hangs at its start is restarted
+
+At its start, each instance of both copies waits up to ten seconds for the pods'
+metadata, which its processor `k8s_attributes` reads from the API server to name
+the app of each record. When the API server stays away longer, the Collector
+0.167.0 hangs instead of exiting, and reads nothing:
+
+- A hung instance of the node copy sends none of its node's logs and metrics, and
+  takes nothing an app pushes.
+- A hung instance of the cluster copy can still take the Lease once the API server
+  is back, and then renews it. While it holds the Lease, **the cluster sends no
+  events and no cluster metrics.**
+
+Each instance therefore serves the Collector's health page on port 13133, which
+answers 503 until every part of the Collector runs. An instance that only waits
+for the Lease answers 200. A startup probe asks the page every five seconds, and
+Kubernetes restarts an instance that has not answered 200 within a minute.
+Kubernetes waits longer before each further restart, up to five minutes, so
+after a long outage an instance can come back that much later than the API
+server.
+
+### The maturity of `k8s_leader_elector`
+
+The OpenTelemetry project marks the extension
+[`k8s_leader_elector`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/extension/k8sleaderelector)
 as an early version, for which it promises no stable settings. The kit pins
 the Collector by digest, so a change there reaches a cluster only with a kit
 release.
@@ -5752,6 +5775,8 @@ count each time a process touched memory the kernel had to fetch.
 | `TestTelemetryCollector_TheClusterCopyRunsOnEveryNodeSoALostLocationTakesNoOtherNodesScrapesAway` | The cluster copy runs on every node, whatever taint the node carries |
 | `TestTelemetryCollector_OneClusterCopyAtATimeReadsTheEventsAndTheClustersMetricsUnderALeaseOfItsOwn` | Both cluster-wide receivers wait for the Lease `mitstack-telemetry-cluster`, and the account may change that Lease alone |
 | `TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemIsLost` | Two pinned Collectors run against a local Kubernetes API server. Once the one that reads the events is gone, the other reads them |
+| `TestCollector_EachCopyAnswersItsStartupProbeWith200OnceItRunsAndWith503WhenItStartsWithoutAnAPIServer` | The page the startup probe asks tells a running copy, 200, from one that started without an API server, 503. No test shows the restart itself |
+| `TestCollector_AClusterCopyThatWaitsWhileAnotherReadsTheEventsAnswersItsStartupProbeWith200` | The startup probe leaves alone a cluster copy that only waits for the Lease |
 | `TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse` | The rights of each copy's account, no more than its receivers use |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |

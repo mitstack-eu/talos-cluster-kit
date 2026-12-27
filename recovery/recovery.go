@@ -133,11 +133,21 @@ func (r Recovery) runOnHelper(ctx context.Context, out io.Writer, old []netip.Ad
 	if ended == nil {
 		return nil
 	}
-	ended = fmt.Errorf("the recovery did not finish, and the lines above say where it stopped: %w", ended)
+	if connectionBroke(ended) {
+		ended = fmt.Errorf("the connection to the helper server broke, so how far the recovery got is unknown; look at both stores before you delete a control server: %w", ended)
+	} else {
+		ended = fmt.Errorf("the recovery did not finish, and the lines above say where it stopped: %w", ended)
+	}
 	if err := r.Helper.stopAndDelete(context.WithoutCancel(ctx), out, dir); err != nil {
 		return errors.Join(ended, fmt.Errorf("delete the helper server, since the recovery may still run there and %s may hold admin keys and both copies: %w", dir, err))
 	}
 	return ended
+}
+
+// connectionBroke tells ssh's own end, by its exit code 255 or a signal, from the end of the script it ran.
+func connectionBroke(err error) bool {
+	var ended *exec.ExitError
+	return errors.As(err, &ended) && (ended.ExitCode() == 255 || !ended.Exited())
 }
 
 func (r Recovery) scriptArgs(dir string, old []netip.Addr) []string {
@@ -170,7 +180,8 @@ func (h Helper) runScript(ctx context.Context, out io.Writer, args []string, fil
 	}
 	// The script counts what arrives, so its own end tells of a send that broke off.
 	go func() { _ = send(stdin, files) }()
-	if err := cmd.Wait(); err != nil {
+	// Wait also fails when an interrupt came after the script had finished.
+	if err := cmd.Wait(); err != nil && !cmd.ProcessState.Success() {
 		return errors.Join(err, ctx.Err())
 	}
 	return nil
@@ -189,8 +200,8 @@ func send(to io.Writer, files []file) error {
 	return err
 }
 
-// stopScript waits for the script to clean up after itself, and then deletes what is left. It fails when it had to kill
-// the script, since a command the script had started may go on.
+// stopScript waits for the script to clean up, deletes what is left, and fails when it had to kill the script, since a
+// command the script had started may go on.
 const stopScript = `
 killed=0
 if pid=$(cat "$1/pid" 2> /dev/null) && kill "$pid" 2> /dev/null; then

@@ -52,8 +52,8 @@ type practiceMarks struct {
 
 type practiceControl struct{ name, address string }
 
-// practiceScript runs on the jump host, with keys and marks as a tar on stdin, and shares no code with package recovery,
-// since copyCommand puts this file into releases that predate it.
+// practiceScript marks and copies both stores, or reads the marks back, on the jump host with keys and marks as a tar on
+// stdin, and shares no code with package recovery, since copyCommand puts this file into releases that predate it.
 // Usage: <stage> <talosctl url> <sha256> <kubectl url> <sha256> <name>=<address>...
 const practiceScript = `
 set -euo pipefail
@@ -100,7 +100,7 @@ log_in() {
 find_active() {
   local member status
   for member in 0 1 2; do
-    status=$(in_openbao "$member" bao status -format=json) || fail "openbao-$member is not unsealed"
+    status=$(in_openbao "$member" bao status -format=json) || fail "openbao-$member is sealed or did not tell its status"
     ! grep -q '"is_self": true' <<< "$status" || active=$member
   done
   [ -n "$active" ] || fail "no member leads OpenBao"

@@ -106,8 +106,7 @@ holds_at_a_heartbeat() {
   return "$status"
 }
 
-# wait_for_api returns once the API reports itself ready or its retries are spent, since a watch ends when the API
-# restarts.
+# wait_for_api waits a while for the API to report itself ready, since a watch ends when the API restarts.
 wait_for_api() {
   patiently "$WATCH_SECONDS" curl --fail --silent --output /dev/null --cacert "$dir/kubernetes-ca.crt" --cert "$dir/kubernetes-admin.crt" --key "$dir/kubernetes-admin.key" \
     --max-time 10 --retry 10 --retry-delay 5 --retry-all-errors "https://$api/readyz" || true
@@ -174,8 +173,8 @@ check_admin_key() {
   fi
 }
 
-# connects speaks plain HTTP, over which curl tells of an open connection that stays silent, as it does not over TLS. Only
-# a refused connection (7) or one that never opened (28) counts as none, so that a check that fails hides no old server.
+# connects speaks plain HTTP, over which curl tells of an open but silent connection as it does not over TLS, and counts
+# only a refused (7) or never opened one (28) as none, so that a check that fails hides no old server.
 connects() {
   local opened status=0
   opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || status=$?
@@ -198,8 +197,9 @@ api_answers() {
 check_new_server() {
   local name=$1 address=$2 server="$1 ($2)" answer
   connects "$address:$TALOS_PORT" || fail "port $TALOS_PORT of $server did not answer from the helper server"
-  talos "$address" version > /dev/null || fail "$server did not take the cluster's admin key on port $TALOS_PORT"
-  answer=$(talos "$address" get machinetype -o 'jsonpath={.spec}') || fail "could not read the machine type of $server"
+  talos "$address" version > /dev/null || fail "$server gave the cluster's admin key no answer on port $TALOS_PORT (exit code $?)"
+  answer=$(talos "$address" get machinetype -o 'jsonpath={.spec}') || answer=""
+  [ -n "$answer" ] || fail "could not read the machine type of $server"
   [ "$answer" = controlplane ] || fail "$server is a $answer, not a control server"
   answer=$(talos "$address" get nodename -o 'jsonpath={.spec.nodename}') || fail "could not read the node name of $server"
   [ "$answer" = "$name" ] || fail "the server at $address is $answer, not $name"
@@ -218,8 +218,8 @@ check_new_server() {
 check_old_address() {
   local address=$1 answer
   connects "$address:$TALOS_PORT" || return 0
-  answer=$(talos "$address" get machinetype -o 'jsonpath={.spec}') || answer="a server that does not take the cluster's admin key"
-  [ "$answer" = worker ] || fail "an old control server's address, $address, still answers: $answer"
+  answer=$(talos "$address" get machinetype -o 'jsonpath={.spec}') || answer=""
+  [ "$answer" = worker ] || fail "an old control server's address, $address, still answers: ${answer:-it takes a connection and says nothing to the admin key}"
 }
 
 find_no_old_server() {
@@ -228,6 +228,7 @@ find_no_old_server() {
   config_field kubeconfig client-certificate-data > "$dir/kubernetes-admin.crt"
   config_field kubeconfig client-key-data > "$dir/kubernetes-admin.key"
   ! api_answers || fail "the cluster's API at $api answers, so a control server is alive"
+  say "no API answers at $api, which must be the address the cluster's API had"
   for i in "${!names[@]}"; do
     check_new_server "${names[$i]}" "${addresses[$i]}"
   done
@@ -245,7 +246,7 @@ restore_etcd() {
   cp "$dir/talosconfig" "$dir/bootstrap-talosconfig"
   patiently "$BOOTSTRAP_SECONDS" env TMPDIR="$dir" PATH="$tools:$PATH" bash "$dir/bootstrap.sh" --node "${addresses[0]}" \
     --talosconfig "$dir/bootstrap-talosconfig" --kubeconfig "$dir/kubeconfig" --recover-from "$dir/etcd.snapshot" "${keep[@]}" ||
-    fail "the restore of etcd on ${names[0]} failed or took longer than $BOOTSTRAP_SECONDS seconds"
+    fail "the restore of etcd on ${names[0]} failed, brought no API to $api or took longer than $BOOTSTRAP_SECONDS seconds"
 }
 
 # full_members also asks each server, since the list keeps a member whose etcd stopped.
@@ -364,8 +365,8 @@ load_openbao() {
   [ "$status" -eq 0 ] || fail "openbao-$active did not take the copy"
 }
 
-# copy_is_loaded asks OpenBao for the throwaway token, which only the empty store knows. The answer's own output holds the
-# token, so it is dropped.
+# copy_is_loaded asks OpenBao for the throwaway token, which only the empty store knows, and drops the answer's output,
+# which holds the token.
 copy_is_loaded() {
   local answer
   missing="which store OpenBao holds"

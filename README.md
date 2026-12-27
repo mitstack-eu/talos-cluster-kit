@@ -9845,6 +9845,10 @@ repair the cause and run the command again. After a failure in step 4 or 5 the
 new servers hold data, and the command refuses them. Delete those three, order
 three new ones and run it again. No flag skips a check.
 
+When the connection to the helper server breaks, the program stops what still
+runs there and cannot tell how far the recovery got. Look at both stores before
+you delete a server, since they may be back.
+
 However it ends, also on Ctrl-C or a lost connection, the program deletes the
 keys and copies from the helper server. When it cannot reach that server any
 more, or the recovery there does not stop when asked, it says so and names the

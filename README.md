@@ -2037,7 +2037,8 @@ two sources Traefik reads routes from:
 | The Ingress `traefik/ready` | Ingresses | Gives Traefik the route `/ready` |
 | The Middleware `traefik/ready` | Traefik's own kinds, such as IngressRoute | Answers that route with a redirect to `/ping` |
 
-Traefik answers 404 at `/ready` while either is missing. Each source hands
+The probe follows the redirect, and the success `/ping` answers makes the pod
+ready. Traefik answers 404 at `/ready` while either is missing. Each source hands
 Traefik all its routes and their certificates at once. An object that has
 arrived therefore shows that the apps' routes from the same source have too.
 The answer comes from Traefik itself, so an app that is down, or a cluster

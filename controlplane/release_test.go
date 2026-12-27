@@ -535,15 +535,22 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 	}
 }
 
-func TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation(t *testing.T) {
+func TestRelease_RunsCoreDNSInEachLocationAndOnASecondServerWhereASteadyWorkerRuns(t *testing.T) {
 	require.Equal(t, []string{"fsn1", "nbg1", "hel1"}, controlplane.Locations, "the locations a node of the cluster runs in")
-	h := newHarness(t)
+	h := builtHarness(t)
+	placedFor := func(why string, workers ...string) {
+		t.Helper()
+		want, err := components.CoreDNS(controlplane.Locations, workers)
+		require.NoError(t, err)
+		assert.Equal(t, testutil.Pausing(t, want), []components.Manifest{testutil.Manifest(t, "coredns", h.release().Components)}, why)
+	}
 
-	release := h.release()
-
-	want, err := components.CoreDNS(controlplane.Locations)
-	require.NoError(t, err)
-	assert.Equal(t, want, []components.Manifest{testutil.Manifest(t, "coredns", release.Components)}, "the Deployment the golden coredns-3-locations.yaml pins")
+	placedFor("a cluster of control-plane nodes alone")
+	appsOnWorkers(h)
+	workerIn("hel1")(h)
+	placedFor("a cluster whose only worker is a dedicated server in hel1", "hel1")
+	steadyAndBurst(h)
+	placedFor("the same cluster with a steady pool member in fsn1 and a burst member in nbg1", "hel1", "fsn1")
 }
 
 // steadyAndBurst grows h's Cloud pool to one steady member and one burst member.

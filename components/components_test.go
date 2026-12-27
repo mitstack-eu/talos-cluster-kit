@@ -181,17 +181,29 @@ func TestImages_KeepsOneSlotForAManifestWhateverBytesItHasHad(t *testing.T) {
 	assert.Equal(t, before, components.ManifestImageSlots())
 }
 
-func TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClusterInOneLocationToTalos(t *testing.T) {
+func TestDefault_TurnsCiliumsServiceTopologyOnAndStatesAChecksumOfItsSettingsOnTheAgentsPods(t *testing.T) {
+	cilium := manifest(t, "cilium")
+
+	assert.Equal(t, "true", testutil.Field(t, namedDocument(t, cilium, "ConfigMap", "cilium-config"), "data", "enable-service-topology"))
+	assert.Contains(t, testutil.Field(t, namedDocument(t, cilium, "DaemonSet", "cilium"), "spec", "template", "metadata", "annotations"),
+		"cilium.io/cilium-configmap-checksum", "the pod annotation that changes with the settings")
+}
+
+func TestCoreDNS_RunsOnAControlPlaneNodeAndAWorkerOfEachLocationAndLeavesAClusterInOneLocationToTalos(t *testing.T) {
 	for _, tc := range []struct {
-		name, golden string
-		locations    []string
+		name, golden       string
+		locations, workers []string
+		spread             []components.ZoneSpread
 	}{
-		{"a cluster in one location keeps the replicas Talos sets", "", []string{"fsn1"}},
-		{"a cluster in two locations runs two replicas", "coredns-2-locations.yaml", []string{"fsn1", "nbg1"}},
-		{"a cluster whose nodes name three locations, one twice, runs one in each, replaced one at a time", "coredns-3-locations.yaml", []string{"hel1", "fsn1", "nbg1", "fsn1"}},
+		{"a cluster in one location keeps the replicas Talos sets", "", []string{"fsn1"}, []string{"fsn1"}, nil},
+		{"a cluster in two locations whose workers sit in one, one of them naming none, runs two replicas and one", "coredns-2-locations.yaml",
+			[]string{"fsn1", "nbg1"}, []string{"nbg1", ""}, nil},
+		{"a cluster whose nodes name three locations, one twice, runs one of each kind in each, replaced one at a time", "coredns-3-locations.yaml",
+			[]string{"hel1", "fsn1", "nbg1", "fsn1"}, []string{"nbg1", "hel1", "fsn1", "nbg1"},
+			[]components.ZoneSpread{{Namespace: "kube-system", Deployment: "coredns-workers", Zones: threeZones}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			manifests, err := components.CoreDNS(tc.locations)
+			manifests, err := components.CoreDNS(tc.locations, tc.workers)
 
 			require.NoError(t, err)
 			if tc.golden == "" {
@@ -200,6 +212,7 @@ func TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClust
 			}
 			require.Len(t, manifests, 1, "the CoreDNS of a cluster in %v", tc.locations)
 			testutil.Golden(t, filepath.Join("testdata", "golden", tc.golden), manifests[0].Bytes)
+			assert.Equal(t, tc.spread, manifests[0].Spread, "the instances the node rollout may find waiting for a location without a worker")
 		})
 	}
 }

@@ -1718,7 +1718,7 @@ func TestManifests_OnlyThePartsNoWorkerServesWithoutMayPushAnAppsPodOffAWorker(t
 		}
 	}
 
-	assert.ElementsMatch(t, []string{"cilium", "cilium-envoy", "cilium-operator", "istio-cni-node", "ztunnel", "coredns", "mitstack-telemetry-node",
+	assert.ElementsMatch(t, []string{"cilium", "cilium-envoy", "cilium-operator", "istio-cni-node", "ztunnel", "coredns", "coredns-workers", "mitstack-telemetry-node",
 		"default/local-path-provisioner helperPod.yaml", "hosting/local-path-provisioner helperPod.yaml"}, slices.Collect(maps.Keys(pushes)),
 		"the network, the names, the node's logs and the pod that makes a volume's directory")
 }

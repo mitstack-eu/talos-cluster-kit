@@ -1,7 +1,7 @@
 //go:build apiserver
 
-// Harbor's parts, its database and CoreDNS run one instance in each of three zones, and the instance of a lost zone waits
-// for that zone, under the scheduler and controllers of the Kubernetes release the kit pins.
+// Harbor's parts, its database and CoreDNS run one instance in each of three zones, CoreDNS a second one on a worker, and
+// the instance of a lost zone waits for that zone, under the scheduler and controllers of the Kubernetes release the kit pins.
 package talosclusterkit
 
 import (
@@ -101,7 +101,7 @@ func TestAPIServer_TheThirdInstanceOfEachPartOfHarborAndOfCoreDNSWaitsForALostZo
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			m := startMeshNodes(t, nodeZones...)
-			dns, err := components.CoreDNS(nodeZones)
+			dns, err := components.CoreDNS(nodeZones, nil)
 			require.NoError(t, err)
 			parts := m.applyParts(t, append(harborOverZones(t), testutil.Documents(t, dns[0].Bytes)...))
 			require.Len(t, parts, 7, "Harbor's five parts, its Redis and CoreDNS")
@@ -135,6 +135,36 @@ func TestAPIServer_TheThirdInstanceOfEachPartOfHarborAndOfCoreDNSWaitsForALostZo
 			}
 		})
 	}
+}
+
+func TestAPIServer_CoreDNSRunsOnTwoServersOfEachLocationWithAWorkerAfterEachServerDrainsAndAfterARollout(t *testing.T) {
+	m := startMeshNodes(t, "fsn1", "nbg1")
+	dns, err := components.CoreDNS(nodeZones, []string{"fsn1", "nbg1"})
+	require.NoError(t, err)
+	account := map[string]any{"apiVersion": "v1", "kind": "ServiceAccount", "metadata": map[string]any{"name": "coredns", "namespace": "kube-system"}}
+	m.applyPods(t, append(testutil.Documents(t, dns[0].Bytes), account))
+	serving := func() map[string]string { return servingOn(m.pods(t, "-n", "kube-system", "-l", "k8s-app=kube-dns")) }
+	runsOn := func(when string, servers ...string) {
+		t.Helper()
+		m.await(t, func() bool { return slices.Equal(slices.Sorted(maps.Values(serving())), servers) }, "one instance of CoreDNS on each server "+when)
+	}
+	all := []string{"cp-1", "cp-2", "cp-3", "worker-1", "worker-2"}
+	runsOn("at first", all...)
+
+	for _, server := range []string{"cp-1", "worker-1", "cp-3"} {
+		out, err := m.drain(t, server)
+		require.NoError(t, err, "the drain of %s printed:\n%s", server, out)
+		runsOn("left once "+server+" is drained", slices.DeleteFunc(slices.Clone(all), func(s string) bool { return s == server })...)
+		m.admin(t, nil, "uncordon", server)
+		runsOn("once "+server+" takes pods again", all...)
+	}
+
+	old := serving()
+	m.admin(t, nil, "rollout", "restart", "deployment", "-n", "kube-system")
+	m.await(t, func() bool {
+		return !slices.ContainsFunc(slices.Collect(maps.Keys(serving())), func(name string) bool { return old[name] != "" })
+	}, "no instance of CoreDNS from before the rollout")
+	runsOn("after the rollout", all...)
 }
 
 func TestAPIServer_ARolloutOfHarborWhileAZoneIsLostReplacesTheTwoInstancesThatServeAndLeavesTheThirdWaiting(t *testing.T) {

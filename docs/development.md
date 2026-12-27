@@ -522,10 +522,11 @@ in the container of the rendered DaemonSet and under its rendered rights. No
 kubelet runs, so the test sends the pod's probes itself and reads the pod as
 ready when a kubelet would. It holds Traefik back in three ways. It pauses the
 API server's container, it takes one API group out of Traefik's ClusterRole, or
-it starts Traefik without the Ingress or the Middleware `ready`. Traefik must
-stay unready for as long as any of these lasts. One test also gives the cluster
-an example app with a certificate of its own. It then visits the app and trusts
-that certificate alone, so the visit succeeds only when Traefik serves it.
+it starts Traefik without the Ingress or the Middleware `ready`. A Traefik that
+starts must stay unready for as long as any of these lasts, while one that was
+ready before must stay ready. One test also gives the cluster an example app
+with a certificate of its own. It then visits the app and trusts that
+certificate alone, so the visit succeeds only when Traefik serves it.
 
 To run the API server tests on a workstation, build the image first:
 

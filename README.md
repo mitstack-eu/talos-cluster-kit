@@ -11899,7 +11899,8 @@ before it done, and none waits on a timer:
    Robot held none with the cluster's name. Two instances of the operator that
    take the first subscribe at once may therefore each create one of that name.
    The cluster then uses the oldest, and a later subscribe cancels the other.
-   It refuses with class `ambiguous-vswitch` when the other is in use.
+   While the other holds a server, a subnet or a Cloud network, that subscribe
+   cancels nothing and refuses with class `ambiguous-vswitch`.
 3. Once the gateway in `fsn1` holds its address on the cluster's network,
    the subscribe commits a Job to the cluster repository. The gateway comes
    first because the image server joins the same network and would otherwise

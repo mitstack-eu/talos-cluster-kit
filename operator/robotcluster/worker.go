@@ -944,7 +944,7 @@ func (t robotTarget) sparesStep(network controlplane.Network, oldest int64) (con
 	for id, subnet := range network.VSwitchSubnets {
 		if subnet == workerSubnet {
 			return controlplane.Step{}, false, handler.Refuse("ambiguous-vswitch",
-				"the cluster network's subnet %s is on vSwitch %d, not on vSwitch %d, the oldest of those named %s, so nothing was changed; cancel in Robot the ones dedicated server %d does not use and retry",
+				"the cluster network's subnet %s is on vSwitch %d, not on vSwitch %d, the oldest of those named %s, so nothing was changed; leave in Robot only the vSwitch that carries both that subnet and dedicated server %d, and retry",
 				subnet, id, oldest, t.name, t.server)
 		}
 	}

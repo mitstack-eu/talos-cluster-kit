@@ -55,12 +55,11 @@ func TestRun_BringsBothStoresBackPrintsEachStepsTimeAndLeavesNothingOpenedOrSecr
 
 func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 	for name, tc := range map[string]struct {
-		state, value string
-		step         string
-		names        string
+		state, value, step, names string
 	}{
 		"an old control server that still runs etcd":       {"etcd-10.0.0.98", "Running", "look for an old control server", `cp-2 \(10\.0\.0\.98\).*Running`},
-		"an old control server that holds etcd's files":    {"etcd-data-10.0.0.99", "member\n", "look for an old control server", `cp-3 \(10\.0\.0\.99\).*data`},
+		"an old control server that holds etcd's files":    {"etcd-data-10.0.0.99", ".\nmember\n", "look for an old control server", `cp-3 \(10\.0\.0\.99\).*holds etcd data`},
+		"a server that lists nothing of etcd's folder":     {"etcd-data-10.0.0.99", "", "look for an old control server", `could not list the etcd data of cp-3 \(10\.0\.0\.99\)`},
 		"a cluster whose API still answers":                {"curl-10.0.0.3:6443", "0", "look for an old control server", `10\.0\.0\.3:6443 answers`},
 		"an API that answers with another authority":       {"curl-10.0.0.3:6443", "60", "look for an old control server", `10\.0\.0\.3:6443 answers`},
 		"a server whose Talos port does not answer":        {"curl-10.0.0.98:50000", "28", "look for an old control server", `port 50000 of cp-2 \(10\.0\.0\.98\) did not answer`},
@@ -85,44 +84,31 @@ func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 	}
 }
 
-func TestRun_RefusesWhileAnAddressTheEtcdCopyNamesStillAnswers(t *testing.T) {
-	h := newHelper(t)
-	r := h.recovery(t)
-	r.EtcdSnapshot = h.input(t, "etcd.snapshot", etcdSnapshot("10.0.0.97", "10.0.0.41"))
-	h.set(t, "curl-10.0.0.41:50000", "60")
+func TestRun_RefusesWhileAnAddressTheEtcdCopyNamesMayBeAnOldControlServers(t *testing.T) {
+	for name, tc := range map[string]struct {
+		answer, machine string
+		changes         []string
+	}{
+		"an old control server answers":                             {"60", "controlplane", []string{}},
+		"an old control server takes a connection and stays silent": {"stalls", "", []string{}},
+		"the check of the address fails itself":                     {"broken", "", []string{}},
+		"a worker holds the address now, and the recovery goes on":  {"60", "worker", append(etcdChanges, openBaoChanges...)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHelper(t)
+			r := h.recovery(t)
+			r.EtcdSnapshot = h.input(t, "etcd.snapshot", etcdSnapshot("10.0.0.97", "10.0.0.41"))
+			h.set(t, "curl-10.0.0.41:50000", tc.answer)
+			h.set(t, "machinetype-10.0.0.41", tc.machine)
 
-	printed, err := run(t.Context(), r)
+			printed, err := run(t.Context(), r)
 
-	require.Error(t, err, printed)
-	assert.Contains(t, printed, "10.0.0.41")
-	assert.Empty(t, h.changes(t), "what the recovery changed:\n%s", printed)
-	h.checkClean(t)
-}
-
-func TestRun_RefusesWhileAnOldControlServerTakesAConnectionAndStaysSilent(t *testing.T) {
-	h := newHelper(t)
-	r := h.recovery(t)
-	r.EtcdSnapshot = h.input(t, "etcd.snapshot", etcdSnapshot("10.0.0.97", "10.0.0.41"))
-	h.set(t, "curl-10.0.0.41:50000", "stalls")
-	h.set(t, "machinetype-10.0.0.41", "")
-
-	printed, err := run(t.Context(), r)
-
-	require.Error(t, err, printed)
-	assert.Contains(t, printed, "10.0.0.41, still answers")
-	assert.Empty(t, h.changes(t), "what the recovery changed:\n%s", printed)
-}
-
-func TestRun_TakesAWorkerThatHoldsAnOldControlServersAddressNow(t *testing.T) {
-	h := newHelper(t)
-	r := h.recovery(t)
-	r.EtcdSnapshot = h.input(t, "etcd.snapshot", etcdSnapshot("10.0.0.97", "10.0.0.41"))
-	h.set(t, "curl-10.0.0.41:50000", "60")
-	h.set(t, "machinetype-10.0.0.41", "worker")
-
-	printed, err := run(t.Context(), r)
-
-	require.NoError(t, err, printed)
+			assert.Equal(t, tc.changes, h.changes(t), "what the recovery changed:\n%s", printed)
+			assert.Equal(t, len(tc.changes) == 0, err != nil, "the recovery refused: %v\n%s", err, printed)
+			assert.Equal(t, err != nil, strings.Contains(printed, "10.0.0.41, still answers"), printed)
+			h.checkClean(t)
+		})
+	}
 }
 
 func TestRun_RefusesAnAdminKeyThatIsValidForLongerThanEightHours(t *testing.T) {
@@ -141,28 +127,21 @@ func TestRun_RefusesAnAdminKeyThatIsValidForLongerThanEightHours(t *testing.T) {
 
 func TestRun_RefusesInputsItCannotRestoreFromBeforeItReachesTheHelperServer(t *testing.T) {
 	whole := etcdSnapshot("10.0.0.97")
+	altered := append([]byte("X"), whole[1:]...)
+	packed := openBaoSnapshot(t)
+	half, allButTheEnd := packed[:len(packed)/2], packed[:len(packed)-4]
 	for name, tc := range map[string]struct {
 		change func(t *testing.T, h *helper, r *recovery.Recovery)
 		want   string
 	}{
-		"an etcd copy that is not there": {func(t *testing.T, h *helper, r *recovery.Recovery) { r.EtcdSnapshot += ".gone" }, "etcd"},
-		"an empty etcd copy":             {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", nil) }, "etcd.*empty"},
-		"an etcd copy cut short":         {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", whole[:3000]) }, "etcd.*incomplete"},
-		"an etcd copy with a changed byte": {func(t *testing.T, h *helper, r *recovery.Recovery) {
-			h.input(t, "etcd.snapshot", append([]byte("X"), whole[1:]...))
-		}, "etcd.*incomplete"},
-		"an etcd copy that names no control server": {func(t *testing.T, h *helper, r *recovery.Recovery) {
-			h.input(t, "etcd.snapshot", etcdSnapshot())
-		}, "names no control server"},
-		"an empty OpenBao copy": {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "openbao.snapshot", nil) }, "OpenBao.*empty"},
-		"an OpenBao copy cut short": {func(t *testing.T, h *helper, r *recovery.Recovery) {
-			packed := openBaoSnapshot(t)
-			h.input(t, "openbao.snapshot", packed[:len(packed)/2])
-		}, "OpenBao.*incomplete"},
-		"an OpenBao copy that lost its last bytes": {func(t *testing.T, h *helper, r *recovery.Recovery) {
-			packed := openBaoSnapshot(t)
-			h.input(t, "openbao.snapshot", packed[:len(packed)-4])
-		}, "OpenBao.*incomplete"},
+		"an etcd copy that is not there":              {func(t *testing.T, h *helper, r *recovery.Recovery) { r.EtcdSnapshot += ".gone" }, "etcd"},
+		"an empty etcd copy":                          {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", nil) }, "etcd.*empty"},
+		"an etcd copy cut short":                      {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", whole[:3000]) }, "etcd.*incomplete"},
+		"an etcd copy with a changed byte":            {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", altered) }, "etcd.*incomplete"},
+		"an etcd copy that names no control server":   {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "etcd.snapshot", etcdSnapshot()) }, "names no control server"},
+		"an empty OpenBao copy":                       {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "openbao.snapshot", nil) }, "OpenBao.*empty"},
+		"an OpenBao copy cut short":                   {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "openbao.snapshot", half) }, "OpenBao.*incomplete"},
+		"an OpenBao copy that lost its last bytes":    {func(t *testing.T, h *helper, r *recovery.Recovery) { h.input(t, "openbao.snapshot", allButTheEnd) }, "OpenBao.*incomplete"},
 		"two control servers":                         {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Controls = r.Controls[:2] }, "three.*2"},
 		"one address given twice":                     {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Controls[1].Address = r.Controls[0].Address }, "10.0.0.97.*twice"},
 		"one name given twice":                        {func(t *testing.T, h *helper, r *recovery.Recovery) { r.Workers = []string{"cp-3"} }, "cp-3.*twice"},
@@ -214,9 +193,8 @@ func TestRun_WaitsForItsWholeBoundWhenEachWatchEndsAtOnce(t *testing.T) {
 
 func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) {
 	for name, tc := range map[string]struct {
-		state, value string
-		step, names  string
-		changes      []string
+		state, value, step, names string
+		changes                   []string
 	}{
 		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", "", etcdChanges[:1]},
 		"a member of etcd stays a learner":          {"members", "10.0.0.97 1 cp-1 https://10.0.0.97:2380 https://10.0.0.97:2379 true\n", "wait for every etcd member and node", "10.0.0.97", etcdChanges},
@@ -230,6 +208,8 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 		"an OpenBao member stays sealed":            {"sealed-1", "true", "start an empty OpenBao", "openbao-1", append(etcdChanges, "operator init")},
 		"OpenBao refuses the copy":                  {"restore", "2", "load the OpenBao copy", "", append(etcdChanges, openBaoChanges[:2]...)},
 		"an OpenBao member does not come back up":   {"restarted-1", "down", "restart the OpenBao members", "openbao-1", append(etcdChanges, openBaoChanges[:4]...)},
+		"OpenBao keeps the empty store":             {"throwaway", "known", "restart the OpenBao members", "still holds the empty store", append(etcdChanges, openBaoChanges...)},
+		"OpenBao does not tell which store it has":  {"throwaway", "unread", "restart the OpenBao members", "the pod refused", append(etcdChanges, openBaoChanges...)},
 		"the second OpenBao member is not made yet": {"pods", "pod/openbao-0\n", "", "", append(etcdChanges, openBaoChanges...)},
 		"an OpenBao member is up a heartbeat later": {"restarted-2", "down", "", "", append(etcdChanges, openBaoChanges...)},
 	} {
@@ -252,7 +232,6 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 
 func TestRun_DeletesWhatItOpenedWhenItIsInterruptedHalfWay(t *testing.T) {
 	h := newHelper(t)
-	r := h.recovery(t)
 	h.set(t, "bootstrap", "hangs")
 	begun, err := os.OpenFile(filepath.Join(h.Dir, "begun"), os.O_RDWR, 0)
 	require.NoError(t, err)
@@ -264,7 +243,7 @@ func TestRun_DeletesWhatItOpenedWhenItIsInterruptedHalfWay(t *testing.T) {
 		interrupt()
 	}()
 
-	printed, err := run(ctx, r)
+	printed, err := run(ctx, h.recovery(t))
 
 	require.ErrorIs(t, err, context.Canceled, printed)
 	assert.Contains(t, printed, `recovery: stopped at "restore etcd"`)
@@ -273,41 +252,56 @@ func TestRun_DeletesWhatItOpenedWhenItIsInterruptedHalfWay(t *testing.T) {
 	h.checkSecret(t, printed)
 }
 
-func TestRun_DeletesWhatALostConnectionLeftOrSaysWhereItIs(t *testing.T) {
-	left := regexp.MustCompile(`/dev/shm/[A-Za-z0-9-]+`)
-	t.Run("the helper server answers again", func(t *testing.T) {
-		h := newHelper(t)
-		h.set(t, "ssh", "lost")
+var openedFolder = regexp.MustCompile(`/dev/shm/[A-Za-z0-9-]+`)
 
-		_, err := run(t.Context(), h.recovery(t))
+func TestRun_StopsAndDeletesWhatALostConnectionLeftAndNamesItWhenItHadToKillIt(t *testing.T) {
+	for connection, tc := range map[string]struct {
+		stopSeconds string
+		named       bool
+		changes     []string
+	}{
+		"lost":          {"30", false, []string{}},
+		"lost half way": {"30", false, etcdChanges[:1]},
+		"lost and deaf": {"1", true, []string{}},
+	} {
+		t.Run(connection, func(t *testing.T) {
+			h := newHelper(t)
+			h.set(t, "ssh", connection)
+			h.set(t, "bootstrap", "hangs")
+			t.Setenv("RECOVERY_STOP_SECONDS", tc.stopSeconds)
 
-		require.Error(t, err)
-		assert.NotRegexp(t, left, err.Error(), "a folder it says is left")
-		h.checkClean(t)
-	})
-	t.Run("the helper server stays away", func(t *testing.T) {
-		h := newHelper(t)
-		h.set(t, "ssh", "lost for good")
+			_, err := run(t.Context(), h.recovery(t))
 
-		_, err := run(t.Context(), h.recovery(t))
-
-		require.Error(t, err)
-		folder := left.FindString(err.Error())
-		require.DirExists(t, folder, "the folder the error names: %v", err)
-		require.NoError(t, os.RemoveAll(folder))
-	})
+			require.Error(t, err)
+			assert.Equal(t, tc.named, openedFolder.MatchString(err.Error()), "it names the folder: %v", err)
+			running, _ := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(h.read(t, "left-running")), "cmdline"))
+			assert.Empty(t, running, "the script still runs")
+			assert.Equal(t, tc.changes, h.changes(t))
+			h.checkClean(t)
+		})
+	}
 }
 
-func TestRun_StopsTheRecoveryThatALostConnectionLeftRunning(t *testing.T) {
+func TestRun_NamesTheFolderOnAHelperServerThatStaysAway(t *testing.T) {
 	h := newHelper(t)
-	h.set(t, "ssh", "lost half way")
-	h.set(t, "bootstrap", "hangs")
+	h.set(t, "ssh", "lost for good")
 
 	_, err := run(t.Context(), h.recovery(t))
 
 	require.Error(t, err)
-	running, _ := os.ReadFile(filepath.Join("/proc", strings.TrimSpace(h.read(t, "left-running")), "cmdline"))
-	assert.Empty(t, running, "the script still runs")
-	assert.Equal(t, etcdChanges[:1], h.changes(t))
-	h.checkClean(t)
+	folder := openedFolder.FindString(err.Error())
+	require.DirExists(t, folder, "the folder the error names: %v", err)
+	require.NoError(t, os.RemoveAll(folder))
+}
+
+func TestRun_NamesTheFolderItCouldNotDelete(t *testing.T) {
+	h := newHelper(t)
+	h.set(t, "undeletable", "yes")
+
+	printed, err := run(t.Context(), h.recovery(t))
+
+	require.Error(t, err)
+	named := regexp.MustCompile(`could not delete (\S+)`).FindStringSubmatch(printed)
+	require.Len(t, named, 2, printed)
+	require.NoError(t, os.Chmod(named[1], 0o700), "the folder it names")
 }

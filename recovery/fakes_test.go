@@ -40,6 +40,12 @@ opened=$(grep -o -m1 '/dev/shm/[A-Za-z0-9-]*' <<<"$remote" | head -n 1 || true)
 case "$(state ssh "") $remote" in
   "refused "*) echo "Permission denied (publickey)." >&2; exit 255 ;;
   *" true") exit 0 ;;
+  "lost and deaf "*"--control"*)
+    mkdir -m 700 "$opened"
+    bash -c 'trap "" TERM; echo $$ > "$1/pid"; echo begun > "$HOME/begun"; exec tail -f /dev/null' deaf "$opened" > /dev/null 2>&1 &
+    echo $! > "$HOME/left-running"
+    read -r _ < "$HOME/begun"
+    exit 255 ;;
   "lost half way "*"--control"*)
     mkfifo "$HOME/open"
     exec 8<> "$HOME/open"
@@ -50,7 +56,7 @@ case "$(state ssh "") $remote" in
     exit 255 ;;
   "cut short "*"/bootstrap.sh"*) head -c 6000 | bash -c "$remote"; exit ;;
   "lost for good "*) [ -d "$opened" ] || mkdir -m 700 "$opened"; exit 255 ;;
-  "lost "*"--control"*) mkdir -m 700 "$opened"; exit 255 ;;
+  "lost "*"--control"*) mkdir -m 700 "$opened"; echo none > "$HOME/left-running"; exit 255 ;;
 esac
 exec bash -c "$remote"
 `
@@ -65,7 +71,7 @@ case $url in
   *)
     host=${url#*://}
     code=$(state "curl-${host%%/*}" 7)
-    case $code in 7 | 28) opened=0.000000 ;; stalls) [[ $url == http://* ]] && opened=0.000212 || opened=0.000000; code=28 ;; *) opened=0.000212 ;; esac
+    case $code in 7 | 28) opened=0.000000 ;; stalls) [[ $url == http://* ]] && opened=0.000212 || opened=0.000000; code=28 ;; broken) opened="" code=2 ;; *) opened=0.000212 ;; esac
     [[ $asked != *time_connect* ]] || printf %s "$opened"
     exit "$code" ;;
 esac
@@ -75,13 +81,13 @@ const fakeTalosctl = fakeState + `
 cat "$2" >> "$HOME/keys-used"
 for arg; do [ "${previous:-}" != -n ] || node=$arg; previous=$arg; done
 case "$*" in
-  *" version"*) exit "$(state "talos-$node" 0)" ;;
+  *" version"*) [ -z "$(state undeletable "")" ] || chmod 0500 "${0%/*}"; exit "$(state "talos-$node" 0)" ;;
   *" get machinetype"*) state "machinetype-$node" controlplane ;;
   *" get nodename"*) state "nodename-$node" "cp-$((${node##*.} - 96))" ;;
   *" service etcd"*)
     [ -e "$HOME/restored" ] && now=Running health=OK || now=Preparing health=?
     printf 'NODE     %s\nID       etcd\nSTATE    %s\nHEALTH   %s\n' "$node" "$(state "etcd-$node" $now)" "$(state "health-$node" $health)" ;;
-  *" ls /var/lib/etcd"*) printf '.\n'; state "etcd-data-$node" "" ;;
+  *" ls /var/lib/etcd"*) state "etcd-data-$node" $'.\n' ;;
   *" bootstrap "*)
     if [ "$(state bootstrap 0)" = hangs ]; then echo begun > "$HOME/begun"; read -r _ < "$HOME/never"; fi
     touch "$HOME/restored"
@@ -109,6 +115,9 @@ case "$*" in
     touch "$HOME/initialised"
     printf '{\n  "recovery_keys_b64": [\n    "cmVjb3Zlcnk="\n  ],\n  "root_token": "%s"\n}\n' ` + throwawayToken + ` ;;
   *"snapshot restore"*) cat > "$HOME/loaded"; exit "$(state restore 0)" ;;
+  *"token lookup"*)
+    [ "$(cat)" = ` + throwawayToken + ` ] || exit 1
+    case $(state throwaway unknown) in unknown) echo "Code: 403. Errors:" >&2; exit 2 ;; unread) echo "error: the pod refused" >&2; exit 1 ;; esac ;;
   *"delete pod"*) touch "$HOME/restarted-$member" ;;
   *"bao status"*)
     [ "$(state "status-$member" read)" = read ] || { echo "error: the pod refused" >&2; exit 1; }
@@ -197,7 +206,7 @@ func (h *helper) changes(t *testing.T) []string {
 // checkClean checks that no opened file is left on either machine and that the caller's own files are.
 func (h *helper) checkClean(t *testing.T) {
 	t.Helper()
-	for _, opened := range regexp.MustCompile(`/dev/shm/[A-Za-z0-9-]+`).FindAllString(strings.Join(h.Calls(t), "\n"), -1) {
+	for _, opened := range openedFolder.FindAllString(strings.Join(h.Calls(t), "\n"), -1) {
 		assert.NoDirExists(t, opened, "the folder of opened files on the helper server")
 	}
 	left, err := os.ReadDir(h.temporary)

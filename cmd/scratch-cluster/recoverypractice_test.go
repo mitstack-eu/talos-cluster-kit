@@ -46,7 +46,7 @@ esac
 func newPractice(t *testing.T) *testutil.Tools {
 	t.Helper()
 	tools := testutil.NewTools(t, map[string]string{
-		"ssh": `exec bash -c "${!#}"`, "kubectl": practiceKubectl, "sha256sum": "cat > /dev/null",
+		"ssh": practiceState + `[ -z "$(state ssh "")" ] || exit 255; exec bash -c "${!#}"`, "kubectl": practiceKubectl, "sha256sum": "cat > /dev/null",
 		"talosctl": `[[ "$*" != *"etcd snapshot"* ]] || printf 'etcd copy' | tee "$HOME/etcd-copy" > "${!#}"`,
 		"curl": practiceState + `url="${!#}"
 while [ $# -gt 0 ]; do [ "$1" != --output ] || out=$2; shift; done
@@ -130,6 +130,25 @@ func TestPractiseRecovery_NamesTheServerWhoseTalosPortDoesNotAnswerAndMarksNothi
 
 	require.ErrorContains(t, err, "port 50000 of cp-8 (10.0.0.98) does not answer")
 	assert.NoFileExists(t, filepath.Join(tools.Dir, "etcd-recovery-practice-before"))
+}
+
+func TestPractiseRecovery_SaysThatALostConnectionMayLeaveTheScriptRunning(t *testing.T) {
+	tools := newPractice(t)
+	setState(t, tools, "ssh", "lost")
+
+	err := practise(t, practicePrepare)
+
+	require.ErrorContains(t, err, "/dev/shm/recovery-practice-")
+}
+
+func TestPractiseRecovery_KeepsTheContentOfASecretsFileItCannotReadOutOfItsError(t *testing.T) {
+	newPractice(t)
+	require.NoError(t, os.WriteFile(filepath.Join(stateDir(label), "talos-secrets.yaml"), []byte("cluster: value-3b9d"), 0o600))
+
+	err := practise(t, practicePrepare)
+
+	require.ErrorContains(t, err, "Talos secrets")
+	assert.NotContains(t, err.Error(), "value-3b9d")
 }
 
 func TestPractiseRecovery_IsNotPreparedWhenTheCopyOfOpenBaoComesOutCutShort(t *testing.T) {

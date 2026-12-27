@@ -14,7 +14,7 @@ spec:
       type: RuntimeDefault
   containers:
   - name: pgbouncer
-    image: ghcr.io/cloudnative-pg/pgbouncer:1.25.2@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
+    image: ghcr.io/cloudnative-pg/pgbouncer:1.26.2@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
     ports:
     - containerPort: 5432
       name: pgbouncer

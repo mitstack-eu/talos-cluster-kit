@@ -16,7 +16,7 @@ spec:
       type: RuntimeDefault
   initContainers:
   - name: bootstrap-controller
-    image: ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07
+    image: ghcr.io/cloudnative-pg/cloudnative-pg:1.30.3@sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357
     command: [/manager, bootstrap, /controller/manager]
     securityContext:
       allowPrivilegeEscalation: false
@@ -31,7 +31,7 @@ spec:
       mountPath: /controller
   containers:
   - name: postgres
-    image: ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea
+    image: ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d
     command: [/controller/manager, instance, run]
     ports:
     - containerPort: 5432

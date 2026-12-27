@@ -1472,7 +1472,12 @@ func TestManifests_RestrictImageRegistriesNamesExactlyTheImagesTheKitPinsForPods
 	require.NoError(t, err)
 	copyOfCluster := testutil.Named(t, testutil.Documents(t, telemetry[0].Bytes), "DaemonSet", "mitstack-telemetry-cluster")
 	collector := testutil.Field(t, copyOfCluster, "spec", "template", "spec", "containers", "0", "image").(string)
-	want = append(want, solver[1], sidecar[1], pinnedBusybox(t), collector)
+	runningPodsStillName := []string{
+		"ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07",
+		"ghcr.io/cloudnative-pg/pgbouncer:1.25.2@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5",
+		"ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea",
+	}
+	want = append(append(want, solver[1], sidecar[1], pinnedBusybox(t), collector), runningPodsStillName...)
 
 	got := quoted(t, podPolicy(t, "mitstack-restrict-image-registries"), "pinnedImages")
 
@@ -1560,14 +1565,17 @@ func TestManifests_PodPoliciesJudgeWhatAPodMountsSetsAndPulls(t *testing.T) {
 		{"an init container from another registry is refused", "mitstack-restrict-image-registries", with(pod(container(mitstack, limits)), "initContainers", []any{container("quay.io/x/y:1", limits)}), false},
 		{"an ephemeral container from another registry is refused", "mitstack-restrict-image-registries", with(pod(container(mitstack, limits)), "ephemeralContainers", []any{container("quay.io/x/y:1", limits)}), false},
 		{"the Postgres image CloudNativePG starts, by its pinned digest, is admitted", "mitstack-restrict-image-registries", pod(container(postgres, limits)), true},
-		{"the same Postgres image by tag alone is refused", "mitstack-restrict-image-registries", pod(container("ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie", limits)), false},
+		{"a database pod an earlier release started, with that release's operator in its init container, is admitted", "mitstack-restrict-image-registries",
+			with(pod(container("ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea", limits)), "initContainers",
+				[]any{container("ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07", limits)}), true},
+		{"the same Postgres image by tag alone is refused", "mitstack-restrict-image-registries", pod(container("ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie", limits)), false},
 		{"the busybox image the kit pins, by its tag and digest, is admitted", "mitstack-restrict-image-registries", pod(container(busybox, limits)), true},
 		{"the same busybox image by tag alone is refused", "mitstack-restrict-image-registries", pod(container(busyboxTag, limits)), false},
 		{"the same busybox tag at another digest is refused", "mitstack-restrict-image-registries", pod(container(busyboxTag+zero, limits)), false},
 		{"the same busybox digest under another tag is refused", "mitstack-restrict-image-registries", pod(container("docker.io/library/busybox:1.36.1@"+busyboxDigest, limits)), false},
 		{"another Docker Hub image at the busybox digest is refused", "mitstack-restrict-image-registries", pod(container("docker.io/library/alpine:3.22.0@"+busyboxDigest, limits)), false},
 		{"the pinned busybox image in an init container is admitted", "mitstack-restrict-image-registries", with(pod(container(mitstack, limits)), "initContainers", []any{container(busybox, limits)}), true},
-		{"the same Postgres image at another digest is refused", "mitstack-restrict-image-registries", pod(container("ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie"+zero, limits)), false},
+		{"the same Postgres image at another digest is refused", "mitstack-restrict-image-registries", pod(container("ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie"+zero, limits)), false},
 		{"the Barman Cloud sidecar the plugin adds to a Postgres pod as an init container, by its pinned digest, is admitted", "mitstack-restrict-image-registries", with(pod(container(postgres, limits)), "initContainers", []any{container(sidecar, limits)}), true},
 		{"the same sidecar by tag alone is refused", "mitstack-restrict-image-registries", with(pod(container(postgres, limits)), "initContainers", []any{container(sidecarTag, limits)}), false},
 		{"the same sidecar at another digest is refused", "mitstack-restrict-image-registries", with(pod(container(postgres, limits)), "initContainers", []any{container(sidecarTag+zero, limits)}), false},

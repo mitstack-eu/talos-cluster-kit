@@ -87,8 +87,10 @@ func TestSubscribe_TheGatewayMirrorsPostgres16AndTheKitsRebuiltBackgroundControl
 	assert.Regexp(t, `^ghcr\.io/mitstack-eu/talos-cluster-kit-kyverno-background-controller:\S+@sha256:[0-9a-f]{64}$`, image, "the background controller's image")
 	assert.Contains(t, gateway, kyverno.TalosName()+".yaml "+kyverno.SHA256()+" ", "the Kyverno the gateway serves")
 	assert.Contains(t, gateway, image+"\n", "the gateway's mirror list")
+	assert.Contains(t, gateway, "ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d\n",
+		"the gateway's mirror list lacks the Postgres image a new database starts from")
 	assert.Contains(t, gateway, "ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea\n",
-		"the gateway's mirror list lacks the Postgres 16.15 image")
+		"the gateway's mirror list lacks the Postgres 16.15 image that databases name themselves")
 	assert.NotContains(t, gateway, "postgresql:18.6", "the gateway's mirror list holds a Postgres 18.6 image")
 }
 

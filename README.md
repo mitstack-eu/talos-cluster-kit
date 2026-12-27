@@ -2337,10 +2337,11 @@ answers, in location order:
   |---|---|---|
   | One through the gateway it wanted | The move is done | The same |
   | One through another gateway | It leaves the route, and its next call judges that route before it deletes any gateway | It leaves the route, and moves it only once that gateway fails three checks in a row |
-  | None, although Hetzner refused the add because of another route, as while Hetzner still runs the other add | It leaves the route to its next call | The same as for another gateway |
+  | None, although Hetzner refused the add because of another route, as while Hetzner still runs the other add | It leaves the route to its next call | It leaves the route, and adds one only once three checks in a row find none |
 
-  An add that fails for another reason fails the call, which says that the
-  network has no route.
+  An add that fails for another reason fails the call. When the old route is
+  already deleted, the error also says that the network has none until the next
+  call adds it.
 
 Four cases add to the keeper's minute:
 
@@ -2974,6 +2975,11 @@ such a replica only when both of these hold, and an Update waits otherwise:
 - The location that lost its steady worker has no Ready burst member either.
   The gate takes a location with any Ready worker as able to run every part,
   and this Deployment runs on no burst member.
+
+When a location loses only its control-plane node, the replica of `coredns`
+there waits as Pending until that node runs again, since it runs on no worker.
+The replica on the worker answers alone, and Argo CD reads the component as
+Progressing meanwhile.
 
 When a location's nodes all go down, the replacements for its replicas wait as
 Pending, the replicas of the other two locations answer, and they start there

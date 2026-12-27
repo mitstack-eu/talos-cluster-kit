@@ -6,23 +6,42 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/internal/tmpl"
 )
 
-const coreDNSName = "coredns"
+const (
+	coreDNSName        = "coredns"
+	coreDNSWorkersName = "coredns-workers"
+)
 
 //go:embed coredns/coredns.yaml
 var coreDNSTemplate string
 
-var coreDNSDeployment = tmpl.Must("the CoreDNS Deployment", coreDNSTemplate)
+var coreDNSManifest = tmpl.Must("CoreDNS", coreDNSTemplate)
 
-// CoreDNS renders the Deployment Talos creates for CoreDNS with one replica in each distinct location of locations,
-// or nothing for a cluster in one location, which keeps the Deployment as Talos created it.
-func CoreDNS(locations []string) ([]Manifest, error) {
-	distinct := distinctZones(locations)
-	if len(distinct) < 2 {
+// coreDNSDeployment runs one replica in each of Replicas locations, on workers or else on control-plane nodes.
+type coreDNSDeployment struct {
+	Name     string
+	Workers  bool
+	Replicas int
+}
+
+// CoreDNS renders Talos's CoreDNS with one replica on a control-plane node of each distinct location of locations and
+// one on a worker of each distinct location of workers, behind a Service that prefers a pod's own location, or nothing
+// for a cluster in one location, which keeps CoreDNS as Talos created it.
+func CoreDNS(locations, workers []string) ([]Manifest, error) {
+	distinct, staffed := distinctZones(locations), distinctZones(workers)
+	if len(distinct) < fewestSpreadZones {
 		return nil, nil
 	}
-	data, err := tmpl.Execute(coreDNSDeployment, map[string]any{"Replicas": len(distinct), "Image": coreDNSImage.Ref()})
+	deployments := []coreDNSDeployment{{Name: coreDNSName, Replicas: len(distinct)}}
+	if len(staffed) > 0 {
+		deployments = append(deployments, coreDNSDeployment{Name: coreDNSWorkersName, Workers: true, Replicas: len(staffed)})
+	}
+	data, err := tmpl.Execute(coreDNSManifest, map[string]any{"Deployments": deployments, "Image": coreDNSImage.Ref()})
 	if err != nil {
 		return nil, err
 	}
-	return []Manifest{{Name: coreDNSName, Path: "components/coredns/coredns.yaml", Bytes: data}}, nil
+	m := Manifest{Name: coreDNSName, Path: "components/coredns/coredns.yaml", Bytes: data}
+	if len(staffed) == mostCopies {
+		m.Spread = []ZoneSpread{{Namespace: "kube-system", Deployment: coreDNSWorkersName, Zones: staffed}}
+	}
+	return []Manifest{m}, nil
 }

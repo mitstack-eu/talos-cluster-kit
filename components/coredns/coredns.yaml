@@ -1,17 +1,23 @@
-# Talos v1.14.4's CoreDNS Deployment with no field of Talos's left out, since the handover drops a field only Talos set.
+# Talos v1.14.4's CoreDNS with no field of Talos's left out, since the handover drops a field only Talos set.
 # maxSurge 0 starts a replica only while fewer run than replicas, and the zone spread puts it in a location with none.
+# The control-plane nodes and the workers each have their own Deployment, since one Deployment of two replicas a location
+# keeps both on one server after a drain of the other.
+{{- range .Deployments }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   labels:
     k8s-app: kube-dns
     kubernetes.io/name: CoreDNS
-  name: coredns
+  name: {{ .Name }}
   namespace: kube-system
 spec:
   replicas: {{ .Replicas }}
   selector:
     matchLabels:
+{{- if .Workers }}
+      app.kubernetes.io/component: workers
+{{- end }}
       k8s-app: kube-dns
   strategy:
     rollingUpdate:
@@ -21,6 +27,9 @@ spec:
   template:
     metadata:
       labels:
+{{- if .Workers }}
+        app.kubernetes.io/component: workers
+{{- end }}
         k8s-app: kube-dns
     spec:
       affinity:
@@ -39,6 +48,8 @@ spec:
                 - arm64
               - key: mitstack.dev/burst
                 operator: DoesNotExist
+              - key: node-role.kubernetes.io/control-plane
+                operator: {{ if .Workers }}DoesNotExist{{ else }}Exists{{ end }}
         podAntiAffinity:
           preferredDuringSchedulingIgnoredDuringExecution:
           - podAffinityTerm:
@@ -57,7 +68,7 @@ spec:
         env:
         - name: GOMEMLIMIT
           value: 161MiB
-        image: {{ .Image }}
+        image: {{ $.Image }}
         imagePullPolicy: IfNotPresent
         livenessProbe:
           failureThreshold: 5
@@ -110,15 +121,24 @@ spec:
         runAsNonRoot: true
       serviceAccountName: coredns
       tolerations:
+{{- if .Workers }}
+      - effect: NoSchedule
+        key: mitstack.dev/job-isolation-unproven
+        operator: Exists
+{{- else }}
       - effect: NoSchedule
         key: node-role.kubernetes.io/control-plane
         operator: Exists
+{{- end }}
       - effect: NoSchedule
         key: node.cloudprovider.kubernetes.io/uninitialized
         operator: Exists
       topologySpreadConstraints:
       - labelSelector:
           matchLabels:
+{{- if .Workers }}
+            app.kubernetes.io/component: workers
+{{- end }}
             k8s-app: kube-dns
         matchLabelKeys:
         - pod-template-hash
@@ -135,3 +155,36 @@ spec:
             path: Corefile
           name: coredns
         name: config-volume
+---
+{{- end }}
+# The cluster's address and address families stay out, since applying one the cluster was not built with fails.
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    prometheus.io/port: "9153"
+    prometheus.io/scrape: "true"
+  labels:
+    k8s-app: kube-dns
+    kubernetes.io/cluster-service: "true"
+    kubernetes.io/name: CoreDNS
+  name: kube-dns
+  namespace: kube-system
+spec:
+  ports:
+  - name: dns
+    port: 53
+    protocol: UDP
+    targetPort: 53
+  - name: dns-tcp
+    port: 53
+    protocol: TCP
+    targetPort: 53
+  - name: metrics
+    port: 9153
+    protocol: TCP
+    targetPort: 9153
+  selector:
+    k8s-app: kube-dns
+  # A pod asks an instance of its own location while one is ready, so none of its lookups wait on another location.
+  trafficDistribution: PreferClose

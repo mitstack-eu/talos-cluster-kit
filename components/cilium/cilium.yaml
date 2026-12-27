@@ -195,7 +195,7 @@ data:
   node-port-bind-protection: "true"
   enable-auto-protect-node-port-range: "true"
   bpf-lb-acceleration: "disabled"
-  enable-service-topology: "false"
+  enable-service-topology: "true"
   enable-l2-neigh-discovery: "false"
   k8s-require-ipv4-pod-cidr: "false"
   k8s-require-ipv6-pod-cidr: "false"
@@ -849,6 +849,8 @@ spec:
   template:
     metadata:
       annotations:
+        # ensure pods roll when configmap updates
+        cilium.io/cilium-configmap-checksum: "b415c923e7f704c09c45bc14344768f0fc4773a54880302372686ae91e4d6914"
         kubectl.kubernetes.io/default-container: cilium-agent
       labels:
         k8s-app: cilium

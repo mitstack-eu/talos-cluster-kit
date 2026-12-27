@@ -52,7 +52,7 @@ The table names the parts in the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -2755,15 +2755,20 @@ nodes could pull no newer tools image either.
 CoreDNS is the cluster's DNS server, which every pod asks to find a Service by
 name. This section is for an engineer who changes where a cluster's system
 pods run. A cluster whose nodes span more than one Hetzner location, such as
-`fsn1`, `nbg1` and `hel1`, runs one CoreDNS replica in each, so the pods left
-running keep resolving names while one location is down.
+`fsn1`, `nbg1` and `hel1`, runs one CoreDNS replica on a control-plane node of
+each location. It runs a second one on a worker of each location that has a
+steady worker, which is any worker but a
+[burst member](#steady-and-burst-members) of a Cloud pool. A pod asks the
+replicas of its own location, so that the loss of another location leaves its
+lookups alone.
 
 Talos creates CoreDNS itself at a cluster's first build, as a Deployment of
-two replicas that prefers two different nodes. A Talos v1.14.4 machine
+two replicas that prefers two different nodes, with a Service named `kube-dns`
+that holds the address every pod asks. A Talos v1.14.4 machine
 configuration can turn that Deployment on or off and choose its image, and
 nothing else, as
 [`KubeCoreDNSConfig`](https://github.com/siderolabs/talos/blob/v1.14.4/website/content/v1.14/reference/configuration/kubernetes/kubecorednsconfig.md)
-says. Talos never applies the Deployment again, as
+says. Talos never applies the Deployment or the Service again, as
 [the section on a running cluster](#how-a-running-cluster-takes-a-releases-components)
 explains, and a running node never takes a new machine configuration.
 
@@ -2776,45 +2781,136 @@ through an Application of its own, here `component-coredns`.
 [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
 describes that path.
 
-`components.CoreDNS` renders the Deployment that `CoreDNSDeployment` in
-Talos's
+`components.CoreDNS` renders three objects. The Deployment `coredns` runs on
+the control-plane nodes, and the Deployment `coredns-workers` runs on the
+workers. The Service `kube-dns` sends lookups to the replicas of both. The
+Deployment `coredns` is the one that `CoreDNSDeployment` in Talos's
 [`coredns.go`](https://github.com/siderolabs/talos/blob/v1.14.4/internal/app/machined/pkg/controllers/k8s/internal/k8stemplates/coredns.go)
-renders, with five fields changed:
+renders, with these fields changed:
 
 | Field | Talos | The kit | Why |
 |---|---|---|---|
-| `replicas` | 2 | One for each distinct location it is given | Each location holds one replica |
+| `replicas` | 2 | One for each distinct location of the control-plane nodes | Each location holds one replica |
+| `nodeAffinity` | A Linux node that is no burst member | Also a control-plane node | The replica of `coredns-workers` in the same location then always runs on another server |
 | `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | The scheduler places no second replica of a release in a location while another location has none, also while that other location has no node left |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout never runs more replicas than locations, and the spread puts each new one in a location that has no new one yet |
 | `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
 | `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
 
-`Plane.Release` adds the component for `controlplane.Locations`, the three
-locations the control-plane nodes run in. A Cloud pool may list only those
-locations, so every cluster the `controlplane` package builds runs three
-replicas. `components.CoreDNS` renders nothing for a cluster in one location,
-which keeps the Deployment Talos created. The build applies none of this.
-Talos's own CoreDNS manifest applies before every manifest of the kit and
-creates the Deployment first, so Talos would skip a copy of the kit's. A new
-cluster runs Talos's two replicas until the block commits its first release.
+The Deployment `coredns-workers` differs from `coredns` in these fields:
 
-Every location holds a control-plane node, and CoreDNS tolerates the taint a
-cluster that runs its apps on workers keeps on those nodes. Each location
-therefore always has a node that can take its replica, and the kit pins no
-replica to a control-plane node.
+| Field | Its value | Why |
+|---|---|---|
+| `replicas` | One for each distinct location with a steady worker. A dedicated server is one, in the location `Plane.WorkerLocations` names. A cluster without a steady worker gets no `coredns-workers` | A location without one has no second server that stays |
+| `nodeAffinity` | No control-plane node | See `coredns` |
+| `selector` and the pod's labels | `app.kubernetes.io/component: workers` beside `k8s-app: kube-dns` | The spread and the rollout count its own pods alone, and the Service finds the pods of both |
+| `tolerations` | The taint `mitstack.dev/job-isolation-unproven` in place of the control plane's | A worker that has yet to prove it isolates runner jobs answers lookups too |
+| `minDomains` | 3 when workers stand in three locations | As for `coredns` |
+
+The selector of `coredns` stays Talos's, which also matches the pods of
+`coredns-workers`, so read logs by a pod's name and not by
+`deployment/coredns`.
+
+`Plane.Release` adds the component with the three locations of
+`controlplane.Locations`, in which the control-plane nodes run, and with the
+locations of the plane's steady workers. `components.CoreDNS` renders nothing
+for a cluster in one location, which keeps CoreDNS as Talos created it. The
+build applies none of this. Talos's own CoreDNS manifests apply before every
+manifest of the kit and create the objects first, so Talos would skip a copy of
+the kit's. A new cluster runs Talos's two replicas until the block commits its
+first release.
+
+### Why each location has two replicas on two servers
+
+A pod asks only its own location, so a location with one replica would lose
+every lookup while the server of that replica is down. The control-plane nodes
+and the workers therefore each have a Deployment. One Deployment with two
+replicas for each location would not keep them apart. A drain of one server
+moves its replica to the other, and nothing moves it back. A rule that forbids
+two replicas on one server leaves a replica Pending in a location with one
+server.
+
+A location whose only workers are burst members keeps one replica, on its
+control-plane node. Burst members come and go between two releases, so a replica
+counted for one would wait as Pending once the last of them left. A DaemonSet
+would not wait, but it would take its share of processor time and memory on
+every worker of the cluster. A dedicated server whose location the plane does
+not name [counts toward no location](#how-the-controllers-run-one-replica-in-each-zone)
+either.
+
+Each replica asks for 100m of processor time and 70 MiB of memory, and may use
+170 MiB. Both Deployments keep the priority `system-cluster-critical` of
+Talos's, so on a worker without that room Kubernetes stops an app's pod to make
+it.
+
+### How a lookup stays in its location
+
+Two settings work together:
+
+- The Service carries `trafficDistribution: PreferClose`. Kubernetes then notes
+  at each replica that it serves the pods of its own zone, and a node's zone is
+  its Hetzner location.
+- Cilium, the cluster's network, follows that note once
+  `loadBalancer.serviceTopology` is on in
+  `components/render/cilium-values.yaml`. Without it Cilium sends each lookup
+  to any replica of the cluster. Cilium v1.19.12 knows `PreferClose` and not
+  the newer value `PreferSameZone`.
+
+The release states the whole Service, since
+[the handover](#how-a-running-cluster-takes-a-releases-components) takes away
+each field of an object that only Talos set. It leaves out the Service's
+address and address families, which the API server keeps as Talos set them.
+
+While no replica of a location is ready, its pods ask the replicas of every
+location, as `DefaultSelectBackends` in
+[Cilium's `writer.go`](https://github.com/cilium/cilium/blob/v1.19.12/pkg/loadbalancer/writer/writer.go#L453-L481)
+decides. A node whose zone label arrives late starts the same way. Cilium
+[watches the label](https://github.com/cilium/cilium/blob/v1.19.12/pkg/loadbalancer/writer/zones.go#L38)
+and picks again once it is there, with no restart.
+
+The setting holds for every Service of the cluster. An app's own Service with
+`trafficDistribution: PreferClose` therefore keeps its calls in one location
+too.
+
+### What a lookup does while a server or a location is down
+
+A replica on a lost server stays in the Service's list until Kubernetes marks
+the node as not ready, and a question sent to it meanwhile gets no answer. A
+lookup often asks several questions, one for each kind of address and each
+search domain, and it can fail when one of them goes unanswered. A larger
+share of lookups than of questions can therefore fail. The table is worked out
+from how Cilium picks a replica, and is not measured:
+
+| What is lost | The pods left in the lost server's location | The pods of the other locations |
+|---|---|---|
+| A whole location, or its only server | No pod is left there | Every question goes to a replica that runs |
+| One of the two servers that carry a location's replicas | About half of the questions go unanswered until the replica leaves the list | Every question goes to a replica that runs |
+| The control-plane node of a location that has no steady worker, while a burst member there runs on | Every question goes unanswered until the replica leaves the list, and then the other locations answer | Every question goes to a replica that runs |
+| A server without a replica | Nothing changes | Nothing changes |
+
+A pod's own repeat of a lookup often cannot help. The C libraries glibc and
+musl repeat an unanswered question from the port they first sent it from.
+Cilium keeps the packets of one port on the same replica until that replica
+leaves the list, as `lb4_local` in
+[its `lb.h`](https://github.com/cilium/cilium/blob/v1.19.12/bpf/lib/lb.h#L2114-L2148)
+does. A new lookup, and each repeat by Go's own resolver, uses a new port, so
+it can reach the other replica.
+
+### How a running cluster takes the kit's CoreDNS
 
 When a block commits the first release that carries the component, a running
 cluster in three locations changes in these steps:
 
-1. Argo CD's `component-coredns` Application applies the Deployment over the
-   one Talos created. It applies by server-side apply, where the API server
+1. Argo CD's `component-coredns` Application applies the Deployment `coredns`
+   and the Service over the ones Talos created, and creates `coredns-workers`.
+   It applies by server-side apply, where the API server
    records which writer, its field manager, set each field. Argo CD v3.5.5
    forces conflicts on such an apply, as line 486 of gitops-engine's
    [`resource_ops.go`](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/utils/kube/resource_ops.go#L486)
    sets, so it takes `replicas` and the image over from Talos's field
    manager. The component's handover Job then removes Talos's field manager
-   from the Deployment, so Talos owns no field of it and Argo CD owns the
-   Deployment from then on.
+   from both objects, so Talos owns no field of them and Argo CD owns them
+   from then on.
 2. The pod template is the part of a Deployment that says how each pod runs.
    The kit's template adds the spread and names the image by digest, so the
    Deployment rolls, replacing its pods with pods built from the new template.
@@ -2826,27 +2922,38 @@ cluster in three locations changes in these steps:
 3. Once that replica is Ready, the Deployment stops one of Talos's replicas
    and starts the next new one in a location that has no new one yet. It does
    the same for the last.
-4. At least two replicas answer throughout. A replica that stops waits five
-   seconds before it shuts down, the `lameduck 5s` of the Corefile Talos
-   created, and reads not ready meanwhile, as
-   [CoreDNS's health plugin](https://github.com/coredns/coredns/blob/v1.14.7/plugin/health/README.md)
-   says. The Service then sends it no new lookup while it still runs.
+4. At least two replicas of `coredns` answer throughout, and those of
+   `coredns-workers` start beside them. A replica that stops answers on for 10
+   seconds first, as every
+   [part with a Service](#how-a-stopping-pod-takes-its-last-requests) does.
+   CoreDNS then waits five seconds more, the `lameduck 5s` of the Corefile
+   Talos created, as
+   [its health plugin](https://github.com/coredns/coredns/blob/v1.14.7/plugin/health/README.md)
+   says. The Service sends it no new lookup meanwhile.
 
-No other workload restarts. A later release that renders the same Deployment
-restarts no CoreDNS pod.
+A later release that renders the same component restarts no CoreDNS pod. One
+that changes a pod template rolls both Deployments, each one replica at a time.
+Cilium's agents roll as well when a release changes their settings, as
+[the section on Cilium](#how-a-changed-cilium-setting-reaches-the-nodes) says.
 
 The scheduler counts a location while a node in it carries the zone label,
 even while that node is down or cordoned. A node without the zone label yet,
 such as a new pool worker before the labeller's next run, takes no replica.
 `minDomains: 3` tells the scheduler that three locations exist, so a location
 whose last Node object is gone still counts. Its replica waits for a node there
-and never starts beside another one, where it would stay. For two locations the
-kit sets no `minDomains`, so there the replica of a location without a Node
-object starts beside the other one.
+and never starts beside another one, where it would stay. A Deployment over two
+locations has no `minDomains`, so there the replica of a location without a
+Node object starts beside the other one.
 
-When a location's nodes all go down, the replacement for its replica waits as
-Pending, the replicas of the other two locations answer, and it starts there
-once a node is Ready again. The Deployment meanwhile keeps `Progressing` with
+When the only worker of a location goes down, the replica of `coredns-workers`
+there waits as Pending until a worker runs again, and the control-plane node's
+replica answers alone. Argo CD reads the component as Progressing meanwhile.
+[The gate of a node rollout](#when-the-gate-passes-a-waiting-instance) passes
+such a replica only when the workers stand in three locations.
+
+When a location's nodes all go down, the replacements for its replicas wait as
+Pending, the replicas of the other two locations answer, and they start there
+once their nodes are Ready again. Each Deployment meanwhile keeps `Progressing` with
 reason `NewReplicaSetAvailable`, which Kubernetes never times out, as line 794
 of
 [`deployment_util.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/deployment/util/deployment_util.go#L794)
@@ -2854,9 +2961,9 @@ shows. Argo CD reads it as `Progressing` while fewer replicas are available
 than updated.
 
 When a release changes the pod template while one location takes no new pod,
-the rollout stops that location's replica too, and its replacement waits as
-Pending. The other two replicas answer throughout, and a cluster reads as
-follows:
+the rollout stops that location's replicas too, and their replacements wait as
+Pending. The replicas of the other two locations answer throughout, and each
+Deployment reads as follows:
 
 | When | The Deployment reads | Argo CD reads |
 |---|---|---|
@@ -2867,22 +2974,30 @@ The block's read-back checks from
 [the node report](#what-the-node-report-carries), which the cluster posts to
 the platform, that the cluster runs each component as the release states it. `ReadBack` in `rollout/rollout.go` wants
 every Application Healthy, so it keeps reporting `component-coredns` with
-that health. Once a node of that location is Ready again, the replica starts
+that health. Once the location's nodes are Ready again, the replicas start
 there and the rollout finishes, and the read-back then succeeds.
 
 No release may drop the component from a cluster that carries it. Argo CD's
 resources finalizer, the marker that has Argo CD delete every object an
 Application applied before the Application itself goes, would delete the
-Deployment, and Talos would not create it again.
+Deployments and the Service, and Talos would not create its own again.
 
 Two tests check the render against golden files, the recordings of the
 expected render in `components/testdata/golden/`.
-`TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation`
-in `controlplane/release_test.go` finds in a release the Deployment that
-`coredns-3-locations.yaml` records, with its spread and its `maxSurge: 0`.
-`TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClusterInOneLocationToTalos`
+`TestCoreDNS_RunsOnAControlPlaneNodeAndAWorkerOfEachLocationAndLeavesAClusterInOneLocationToTalos`
 in `components/components_test.go` compares the render for two and three
 locations with those recordings byte for byte, and finds none for one.
+`TestRelease_RunsCoreDNSInEachLocationAndOnASecondServerWhereASteadyWorkerRuns`
+in `controlplane/release_test.go` finds in a release the render for the
+locations of the plane's control-plane nodes and steady workers.
+
+Two more tests run it on a real API server.
+`TestAPIServer_TheDNSServiceTalosCreatedKeepsItsAddressAndPortsAndPrefersAPodsOwnLocationOnceArgoCDTakesItOver`
+in `apiserver_handover_test.go` reads the Service after Argo CD and the
+handover took it over from Talos.
+`TestAPIServer_CoreDNSRunsOnTwoServersOfEachLocationWithAWorkerAfterEachServerDrainsAndAfterARollout`
+in `apiserver_harbor_test.go` drains servers in turn, one of them the only
+server of its location, and rolls CoreDNS out once.
 
 ## How the controllers run one replica in each zone
 
@@ -3217,8 +3332,9 @@ Service in the same manifest selects. These parts need none of it:
 
 - OpenBao has a `preStop` hook of its own, which waits 5 seconds. The release
   leaves a pod with such a hook as it is.
-- CoreDNS waits by itself, as
-  [its own chapter](#how-coredns-keeps-a-replica-in-each-location) says.
+- The CoreDNS of a cluster in one location, which Talos keeps, waits five
+  seconds by itself. The kit's own CoreDNS follows the rule, as
+  [its chapter](#how-coredns-keeps-a-replica-in-each-location) says.
 - A part no Service selects, such as Cilium's operator, takes no request this
   way.
 - Traefik runs as a DaemonSet, which the rule leaves out.
@@ -3465,6 +3581,22 @@ chart's templates fix `hostNetwork: true` for the agent and for envoy, and its
 agent's pod runs with no seccomp and no AppArmor profile, the chart's
 `podSecurityContext` default. The agent and envoy mount the host paths that
 `components/cilium/cilium.yaml` lists under each DaemonSet's `volumes`.
+
+### How a changed Cilium setting reaches the nodes
+
+Cilium's agent reads its settings from the ConfigMap `cilium-config` once, as
+it starts. With `rollOutCiliumPods: true` the chart writes a checksum of that
+ConfigMap into the agent's pod template, so a release that changes a setting
+restarts the agents, on up to two nodes at a time. A release that changes none
+restarts no agent for it.
+
+While an agent restarts, the connections of its node go on, since the kernel
+holds Cilium's programs and maps. Lookups under a network policy with DNS rules
+are the exception. They pass
+[the DNS proxy inside the agent](https://docs.cilium.io/en/v1.19/security/dns/),
+so such a pod gets no answer until its node's agent is back.
+
+### How a test checks what Cilium holds
 
 `TestManifests_NoCiliumContainerRunsPrivilegedOrAddsACapabilityBeyondTheReadmesList`
 in `rendered_set_test.go` reads the table above. It fails when a Cilium
@@ -7593,7 +7725,7 @@ everything a control-plane node boots with.
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The push listener | From the cluster repository, since only a release carries it |
-| The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
+| The CoreDNS Deployments and DNS Service of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
 
 A node configuration carries each inline manifest without its YAML comments,
 because no node and no API server reads a comment. The manifest files keep
@@ -8380,7 +8512,7 @@ manifests, since only an install's keys render them, and it leaves out the
 also holds three manifests the build never applies. One is the telemetry
 Collector, `mitstack-telemetry`, of a plane whose `Telemetry` names an OTLP
 backend. A builder's user data has no room for it, so a new cluster runs it
-from its first release. The second is `coredns`, the CoreDNS Deployment that
+from its first release. The second is `coredns`, the CoreDNS that
 [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location).
 The third is `mitstack-talos-secrets`, the CronJobs of a plane whose `Hosting`
 is set, which
@@ -8758,6 +8890,11 @@ MiB. It now runs one on every node, and each asks for 25m and 128 MiB. That is
 50m and 384 MiB more on a cluster of four nodes, and 100m and 640 MiB more on
 one of six. The last row of the table already counts it for six nodes, and the
 other rows leave it out.
+
+No row counts
+[the second CoreDNS replica](#how-coredns-keeps-a-replica-in-each-location) of
+each location that has a steady worker. Each asks for 100m and 70 MiB on a
+worker, so steady workers in three locations give 300m and 210 MiB more.
 
 The largest single request is that of istiod's third instance, 500m and 2,048
 MiB, which one node must have free. The autoscaler's three instances, the route

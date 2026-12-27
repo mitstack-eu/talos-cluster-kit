@@ -21,12 +21,12 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // Application, through which the carriage runs, with the credentials rendered without the enrolment token, Traefik
 // publishing the address st holds for the first ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
-// spread over the plane's node locations, the controllers spread over the zones their pods may run in, Argo CD and
-// istiod kept off the control plane of a plane with workers of its own, every reader of each namespace's Secrets on
-// the control plane of a plane that isolates jobs, istiod's copies over the nodes it may run on, the Talos secrets
-// CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, the Job keeping
-// a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads, and the
-// push listener, which a builder's user data has no room for.
+// on a control-plane node and a steady worker of each location, the controllers spread over the zones their pods may run
+// in, Argo CD and istiod kept off the control plane of a plane with workers of its own, every reader of each namespace's
+// Secrets on the control plane of a plane that isolates jobs, istiod's copies over the nodes it may run on, the Talos
+// secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, the Job
+// keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads, and
+// the push listener, which a builder's user data has no room for.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -97,7 +97,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
-	coreDNS, err := components.CoreDNS(p.NodeLocations())
+	coreDNS, err := components.CoreDNS(p.NodeLocations(), p.steadyWorkers(poolWorkers))
 	if err != nil {
 		return rollout.Release{}, err
 	}
@@ -176,13 +176,20 @@ func (p Plane) istiodNodes(nodes []string) []string {
 }
 
 // podNodes holds the location of each node a kit pod without a toleration may run on, empty where the plane names none:
-// the control-plane nodes unless AppsOnWorkers taints them, each worker outside Hetzner Cloud, and each one of poolWorkers
-// but a burst member, which such a pod may never use, counting one that is off so an outage restarts no serving instance.
+// the control-plane nodes unless AppsOnWorkers taints them, and each worker steadyWorkers holds.
 func (p Plane) podNodes(poolWorkers []Server) []string {
-	var nodes []string
-	if !p.AppsOnWorkers {
-		nodes = p.NodeLocations()
+	workers := p.steadyWorkers(poolWorkers)
+	if p.AppsOnWorkers {
+		return workers
 	}
+	return append(p.NodeLocations(), workers...)
+}
+
+// steadyWorkers holds the location of each worker outside Hetzner Cloud, empty where the plane names none, and of each
+// one of poolWorkers but a burst member, which such a pod may never use, counting one that is off so an outage restarts
+// no serving instance.
+func (p Plane) steadyWorkers(poolWorkers []Server) []string {
+	var nodes []string
 	for _, address := range p.WorkerAddresses {
 		nodes = append(nodes, p.WorkerLocations[address])
 	}

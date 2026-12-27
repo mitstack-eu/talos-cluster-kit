@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -120,6 +121,10 @@ func DialApp(d contract.Desired, blockID string, newClient func(base, token stri
 
 func (a *Access) SubscriptionID() string { return a.subID }
 
+func (a *Access) creator() ghapi.Creator {
+	return ghapi.Creator{Client: a.Client, SubscriptionID: a.subID}
+}
+
 // SubscriptionTopic lowercases first, since GitHub takes only lowercase topics and block-kit's helper keeps case.
 func SubscriptionTopic(subID string) string {
 	return observe.GitHubSubscriptionTopic(strings.ToLower(subID))
@@ -130,7 +135,7 @@ func Mark(blockID, subID string) []string {
 	return []string{"mitstack-" + blockID, SubscriptionTopic(subID)}
 }
 
-// CarriesMark requires both topics, since Ensure adopts, Observe counts and an unsubscribe deletes only a whole mark.
+// CarriesMark requires both topics, since half a mark proves no repository the subscription's.
 func CarriesMark(topics []string, blockID, subID string) bool {
 	for _, want := range Mark(blockID, subID) {
 		if !slices.Contains(topics, want) {
@@ -140,16 +145,33 @@ func CarriesMark(topics []string, blockID, subID string) bool {
 	return true
 }
 
+// Read is what the repository's name leads to; Renamed is the subscription's own unfinished one under another name.
 type Read struct {
-	Exists, Marked bool
+	Exists, Marked, Unfinished, Renamed bool
 }
 
-// Read reads the topics from their own endpoint, since GitHub leaves them out of the repository.
+// Read answers an unmarked repository Marked and Unfinished while it still is as the subscription's create left it.
 func (a *Access) Read(ctx context.Context) (Read, error) {
-	_, found, err := a.GetIfFound(ctx, "/repos/"+a.Repo.FullName(), a.Repo.FullName())
+	raw, found, err := a.GetIfFound(ctx, "/repos/"+a.Repo.FullName(), a.Repo.FullName())
 	if err != nil || !found {
 		return Read{}, err
 	}
+	var about struct {
+		FullName    string `json:"full_name"`
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal(raw, &about); err != nil {
+		return Read{}, fmt.Errorf("reading %s: %w", a.Repo.FullName(), err)
+	}
+	read, err := a.readMark(ctx)
+	if err != nil || read.Marked || about.Description != ghapi.CreationDescription(a.subID) {
+		return read, err
+	}
+	return a.readCreated(ctx, about.FullName)
+}
+
+// readMark reads the topics from their own endpoint, since GitHub leaves them out of the repository.
+func (a *Access) readMark(ctx context.Context) (Read, error) {
 	topics, found, err := a.readTopics(ctx)
 	if err != nil || !found {
 		return Read{}, err
@@ -157,8 +179,36 @@ func (a *Access) Read(ctx context.Context) (Read, error) {
 	return Read{Exists: true, Marked: CarriesMark(topics, a.blockID, a.subID)}, nil
 }
 
-// RefuseUnmarked refuses a repository that exists without the subscription's mark, which is not the cluster's to take.
+// readCreated judges the repository by nameNow, the name GitHub answers it with.
+func (a *Access) readCreated(ctx context.Context, nameNow string) (Read, error) {
+	renamed := !strings.EqualFold(nameNow, a.Repo.FullName())
+	untouched, err := a.creator().AsCreated(ctx, nameNow)
+	switch {
+	case errors.Is(err, ghapi.ErrRepoNotFound):
+		return Read{}, nil
+	case err != nil:
+		return Read{}, err
+	case untouched && renamed:
+		return Read{Exists: true, Renamed: true}, nil
+	case untouched:
+		return Read{Exists: true, Marked: true, Unfinished: true}, nil
+	}
+	// Another call may have marked and seeded it since the topics were read, and the mark comes before the seed.
+	read, err := a.readMark(ctx)
+	if renamed && !read.Marked {
+		// It is a person's work moved out of the way, and GitHub gives its old name to the next repository created.
+		return Read{}, err
+	}
+	return read, err
+}
+
+// RefuseUnmarked refuses a repository that exists and neither carries the subscription's mark nor is its unfinished one.
 func (a *Access) RefuseUnmarked(read Read) error {
+	if read.Renamed {
+		return handler.Refuse("repository-renamed",
+			"the repository %[1]s was created for this subscription and goes by another name now; give it the name %[1]s again, or delete it, and retry",
+			a.Repo.FullName())
+	}
 	if read.Exists && !read.Marked {
 		return handler.Refuse("repository-not-marked",
 			"the repository %s exists but does not carry this subscription's mark, the topics %s, so nothing was changed. Add both topics if it is this cluster's repository, or move it out of the way, and retry",
@@ -167,13 +217,15 @@ func (a *Access) RefuseUnmarked(read Read) error {
 	return nil
 }
 
-// Ensure creates and marks the cluster repository only when none exists, since the caller has already refused an
-// unmarked one, seeds whatever of the seed is missing and deletes a .snyk it holds.
+// Ensure expects RefuseUnmarked to have passed, so the only unmarked repository it marks is the subscription's own.
 func (a *Access) Ensure(ctx context.Context, read Read) error {
 	if !read.Exists {
 		if err := a.create(ctx); err != nil {
 			return err
 		}
+	}
+	// The mark comes before the seed, whose first commit ends the proof that the repository is as its create left it.
+	if !read.Exists || read.Unfinished {
 		if err := a.mark(ctx); err != nil {
 			return err
 		}
@@ -219,17 +271,9 @@ func foundAnswer(status int, raw []byte, what string) ([]byte, bool, error) {
 	}
 }
 
-// create skips a read, so GitHub's 422 stops a repository that appeared after Read being marked.
 func (a *Access) create(ctx context.Context) error {
-	status, raw, err := a.Call(ctx, http.MethodPost, "/orgs/"+url.PathEscape(a.Repo.Owner)+"/repos", map[string]any{
-		"name": a.Repo.Name, "private": true, "auto_init": true,
-	})
-	if err != nil {
-		return err
-	}
-	if status != http.StatusCreated {
-		return fmt.Errorf("creating the cluster repository %s: github returned %d: %s",
-			a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
+	if err := a.creator().CreateRepo(ctx, a.Repo.Owner, a.Repo.Name); err != nil {
+		return fmt.Errorf("creating the cluster repository %s: %w", a.Repo.FullName(), err)
 	}
 	return nil
 }
@@ -358,6 +402,22 @@ func (a *Access) write(ctx context.Context, f fileWrite) error {
 			f.path, a.Repo.FullName(), status, safe.LogSafe(string(raw), a.Client.Token))
 	}
 	return nil
+}
+
+// DeleteOwn keeps every repository but the subscription's own, and tells narrate what it does before it does it.
+func (a *Access) DeleteOwn(ctx context.Context, narrate func(step string)) error {
+	read, err := a.Read(ctx)
+	switch {
+	case err != nil:
+		return err
+	case !read.Exists:
+		return nil
+	case !read.Marked:
+		narrate(fmt.Sprintf("keeping the repository %s, which does not carry this subscription's mark", a.Repo.FullName()))
+		return nil
+	}
+	narrate("deleting the cluster repository")
+	return a.Delete(ctx)
 }
 
 // Delete deletes the cluster repository; the caller reads its mark first.

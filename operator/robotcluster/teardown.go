@@ -64,7 +64,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	if ghErr != nil {
 		return nil, handler.Refuse("repository-left-in-place", "%s, but the cluster repository was left in place: %s", deleted, operator.RefusalDetail(ghErr))
 	}
-	return nil, k.deleteMarkedRepository(ctx, gh, d)
+	return nil, gh.DeleteOwn(ctx, func(step string) { k.narrate(ctx, d, step) })
 }
 
 // abandonHelper ends the step the cluster network records a helper running, returning the server's boot, closing its
@@ -108,21 +108,4 @@ func (k *Cluster) cancelDedicatedVSwitch(ctx context.Context, d contract.Desired
 	}
 	k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
 	return t.cancelVSwitches(ctx, own)
-}
-
-// deleteMarkedRepository reads the mark just before the delete, and keeps a repository without it untouched.
-func (k *Cluster) deleteMarkedRepository(ctx context.Context, gh *clusterrepo.Access, d contract.Desired) error {
-	repo, err := gh.Read(ctx)
-	if err != nil {
-		return err
-	}
-	switch {
-	case !repo.Exists:
-		return nil
-	case !repo.Marked:
-		k.narrate(ctx, d, fmt.Sprintf("keeping the repository %s, which does not carry this subscription's mark", gh.Repo.FullName()))
-		return nil
-	}
-	k.narrate(ctx, d, "deleting the cluster repository")
-	return gh.Delete(ctx)
 }

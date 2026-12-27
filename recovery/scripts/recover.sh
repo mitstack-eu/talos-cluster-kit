@@ -8,6 +8,7 @@
 #          --talosctl <url> <sha256> --kubectl <url> <sha256>
 #   Stdin carries each file as a line "<name> <bytes>" and its content, then the
 #   line "end", and stays open. Its end stops the recovery.
+#   RECOVERY_WAIT_SECONDS bounds each wait for the cluster, 600 by default.
 # It exists because a cluster that lost every control server cannot repair
 # itself, and typed commands would leave the order and the refusals to memory.
 set -euo pipefail
@@ -15,8 +16,8 @@ export LC_ALL=C
 
 readonly TALOS_PORT=50000 ETCD_PEER_PORT=2380 MEMBERS=3
 readonly LONGEST_KEY_SECONDS=$((8 * 3600)) LONGEST_KEY_HOURS=8
-# A wait follows the nodes' heartbeats through at most WATCHES watches of WATCH_SECONDS each.
-readonly WATCHES=10 WATCH_SECONDS=60
+# A wait follows the nodes' heartbeats through watches of at most WATCH_SECONDS each.
+readonly WAIT_SECONDS=${RECOVERY_WAIT_SECONDS:-600} WATCH_SECONDS=60
 readonly CALL_SECONDS=30 FETCH_SECONDS=300 BOOTSTRAP_SECONDS=1200 OPENBAO_SECONDS=300
 
 dir="" api="" names=() addresses=() workers=() olds=()
@@ -110,13 +111,11 @@ wait_for_api() {
 }
 
 wait_until() {
-  local watch
-  for ((watch = 1; watch <= WATCHES; watch++)); do
-    ! "$@" || return 0
-    ! holds_at_a_heartbeat "$@" || return 0
+  local until=$((SECONDS + WAIT_SECONDS))
+  while ! "$@" && ! holds_at_a_heartbeat "$@"; do
+    [ "$SECONDS" -lt "$until" ] || return 1
     wait_for_api
   done
-  return 1
 }
 
 receive_files() {
@@ -172,16 +171,15 @@ check_admin_key() {
   fi
 }
 
-# connects succeeds once a connection opens, whatever comes after it, since a server that hangs is still alive. It speaks
-# plain HTTP, over which curl tells of a connection that stays silent, as it does not over TLS.
+# connects speaks plain HTTP, over which curl tells of an open connection that stays silent, as it does not over TLS.
 connects() {
   local opened
   opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || true
   [[ $opened == *[1-9]* ]]
 }
 
-# api_answers leaves out a connection that closes or stays silent, since a load balancer without a server behind it may
-# take one. A certificate it cannot check counts as an answer.
+# api_answers leaves out a connection that closes or stays silent, since a load balancer with no server behind it may
+# take one, but counts a certificate it cannot check.
 api_answers() {
   local status=0
   curl --silent --output /dev/null --connect-timeout 5 --max-time 20 --cacert "$dir/kubernetes-ca.crt" "https://$api/version" || status=$?
@@ -238,7 +236,7 @@ restore_etcd() {
   # The bootstrap script deletes the talosconfig it is given.
   cp "$dir/talosconfig" "$dir/bootstrap-talosconfig"
   patiently "$BOOTSTRAP_SECONDS" env TMPDIR="$dir" PATH="$tools:$PATH" bash "$dir/bootstrap.sh" --node "${addresses[0]}" \
-    --talosconfig "$dir/bootstrap-talosconfig" --recover-from "$dir/etcd.snapshot" "${keep[@]}" ||
+    --talosconfig "$dir/bootstrap-talosconfig" --kubeconfig "$dir/kubeconfig" --recover-from "$dir/etcd.snapshot" "${keep[@]}" ||
     fail "the restore of etcd on ${names[0]} failed or took longer than $BOOTSTRAP_SECONDS seconds"
 }
 
@@ -293,8 +291,8 @@ why_unread() { tail -n 1 "$dir/status-error"; }
 
 field() { sed -n "s/^ *\"$1\": \"\{0,1\}\([^\",]*\)\"\{0,1\},\{0,1\}$/\1/p"; }
 
-# members_answer lets a member that has no pod yet pass, since Kubernetes makes a later member only once the earlier ones
-# are ready, and none is ready before OpenBao starts. It sets initialised to what each member with a pod says.
+# members_answer sets initialised to what each member with a pod says, and lets a later member have none yet, since
+# Kubernetes makes it only once the earlier ones are ready.
 members_answer() {
   local pods member
   initialised=()

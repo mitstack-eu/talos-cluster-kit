@@ -48,7 +48,8 @@ type practiceMarks struct {
 
 type practiceControl struct{ name, address string }
 
-// practiceScript runs on the jump host. Keys and marks come as a tar on stdin, and what it answers goes out on stdout.
+// practiceScript runs on the jump host, with keys and marks as a tar on stdin, and shares no code with package recovery,
+// since copyCommand puts this file into releases that predate it.
 // Usage: <stage> <talosctl url> <sha256> <kubectl url> <sha256> <name>=<address>...
 const practiceScript = `
 set -euo pipefail

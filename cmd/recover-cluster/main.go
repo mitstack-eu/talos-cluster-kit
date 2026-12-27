@@ -32,15 +32,17 @@ const (
 )
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr, recoverUntilStopped))
+	os.Exit(run(os.Args[1:], os.Stderr, func(r recovery.Recovery) error {
+		return untilStopped(func(ctx context.Context) error { return r.Run(ctx, os.Stdout) })
+	}))
 }
 
-// recoverUntilStopped also takes SIGPIPE, which would else end this program without its clean-up when its reader goes.
-func recoverUntilStopped(r recovery.Recovery) error {
+// untilStopped also takes SIGPIPE, which would else end this program without its clean-up when its reader goes.
+func untilStopped(run func(context.Context) error) error {
 	signal.Ignore(syscall.SIGPIPE)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer stop()
-	return r.Run(ctx, os.Stdout)
+	return run(ctx)
 }
 
 func run(args []string, stderr io.Writer, recover func(recovery.Recovery) error) int {

@@ -76,8 +76,8 @@ type file struct {
 	content []byte
 }
 
-// Run checks the inputs, runs the recovery and writes what it does and each step's time to out. It deletes the keys
-// and copies it put on the helper server however it ends, or names the folder it could not delete.
+// Run runs the recovery, writes each step's time to out, and however it ends deletes what it put on the helper server or
+// names the folder it could not delete.
 func (r Recovery) Run(ctx context.Context, out io.Writer) error {
 	began := time.Now()
 	in, err := r.readInputs()
@@ -85,6 +85,9 @@ func (r Recovery) Run(ctx context.Context, out io.Writer) error {
 		return fmt.Errorf("stopped at %q, before anything changed: %w", stepInputs, err)
 	}
 	printTime(out, stepInputs, began)
+	if err := r.Helper.command(ctx, out, "true").Run(); err != nil {
+		return fmt.Errorf("could not log in to the helper server, so nothing was sent there and nothing changed: %w", errors.Join(err, ctx.Err()))
+	}
 	keys, err := r.mintKeys(in)
 	if err != nil {
 		return fmt.Errorf("sign the admin keys, before anything changed: %w", err)

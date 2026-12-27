@@ -9753,7 +9753,9 @@ describes.
 ### What you prepare before a recovery
 
 You order and delete servers yourself, in Hetzner's console. The command never
-does. Take the steps in this order:
+does. Until the cluster is back, start no install or update of it on mitstack,
+since each can order a missing control server too. Take the steps in this
+order:
 
 1. Write down what the lost control servers had, before you delete one. The
    table below lists it. For a server that is gone already, the last column
@@ -9762,7 +9764,8 @@ does. Take the steps in this order:
    name is its node name too, and a dedicated server has the name its order
    gave it. The restore deletes any worker you leave out from Kubernetes.
 3. Write down the private address of the load balancer whose label
-   `mitstack.dev/role` is `api`. That is the address of the cluster's API.
+   `mitstack.dev/role` is `api`. That is the address of the cluster's API. Check
+   it twice, since the command takes a wrong address for an API that is gone.
 4. Delete every control server that is left. An old one that comes back later
    would run a second version of the cluster's state beside the new one.
 5. Order three new control servers with what you wrote down, each switched
@@ -9773,22 +9776,39 @@ does. Take the steps in this order:
    Give it a public address and an SSH key of its own. Write its host key to a
    file with `ssh-keyscan <its public address> > known_hosts`.
 7. Decrypt the cluster's Talos secrets, the file `talos-secrets.asc` in the
-   cluster repository. The recovery key opens it, the private half of the key
-   that [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner)
+   cluster repository, the Git repository Argo CD installs the cluster's
+   components from. The recovery key opens it, the private half of the key that
+   [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner)
    calls the recipient key. The command is
    `gpg --decrypt talos-secrets.asc > talos-secrets.yaml`.
-8. Download the newest copy of each store from the backup bucket. etcd's is
-   under `etcd/<subscription>/` and OpenBao's under `openbao/<subscription>/`,
-   and the name of each file is the time it was taken. They need no opening.
+8. Download the newest copy of each store from the backup bucket, whose name,
+   endpoint and region are in the block's `Plane.Snapshots`, as
+   [How a cluster saves its etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots)
+   shows. etcd's is under `etcd/<subscription>/` and OpenBao's under
+   `openbao/<subscription>/`. `<subscription>` is the value of the label
+   `mitstack.dev/subscription` on the cluster's servers, and the name of each
+   file is the time it was taken. The
+   cluster's own key to the bucket went with it, so make one that may read the
+   bucket in the account that owns it. Any S3 client then downloads the files.
+   This one reads the key from `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`:
+
+   ```bash
+   aws s3 ls s3://<bucket>/etcd/<subscription>/ --endpoint-url <endpoint> --region <region>
+   aws s3 cp s3://<bucket>/etcd/<subscription>/<time>.snapshot etcd.snapshot --endpoint-url <endpoint> --region <region>
+   aws s3 cp s3://<bucket>/openbao/<subscription>/<time>.snapshot openbao.snapshot --endpoint-url <endpoint> --region <region>
+   ```
+
+   Hand both files to the command as they are, with nothing unpacked.
 
 | What a new control server gets | Where to find it when the old server is gone |
 |---|---|
 | Its name, which is also its node name | It ends in `-node-` and the location, and the cluster's other servers show how it begins |
 | Its location | One server in each of the cluster's three locations |
-| Its private address | `NodeAddresses` in `controlplane/plane.go` holds the fixed address of each location |
-| Its image | The snapshot in Hetzner's console whose label `mitstack.dev/role` is `image` |
+| Its image | The disk image under Snapshots in Hetzner's console whose label `mitstack.dev/role` is `image` |
+| Its server type | The first type in the block's `Plane.ServerTypes` that Hetzner sells in the location and whose disk is at least as large as the image's |
+| Its private address | `NodeAddresses` in `controlplane/plane.go` holds the fixed address of each location. The example below names the three |
 | Its firewall, and no public address | The cluster's one firewall, which carries the cluster's labels |
-| Its labels | `mitstack.dev/role` is `node`. Copy `mitstack.dev/block`, `mitstack.dev/subscription` and `mitstack.dev/image-release` from the snapshot |
+| Its labels | `mitstack.dev/role` is `node`. Copy `mitstack.dev/block`, `mitstack.dev/subscription` and `mitstack.dev/image-release` from the image |
 
 ### How you run the recovery
 
@@ -9835,10 +9855,10 @@ fails and names it. The steps run in this order:
    ready.
 5. It starts OpenBao empty, which gives it a root token for that empty store
    alone. With it, it loads the copy into the member that leads and restarts
-   the members one after another. The keys of the copy then count again. All
-   three members must have opened their store and name one leader. Last,
-   OpenBao must refuse the empty store's root token, which proves that the
-   copy took the empty store's place.
+   the members one after another. From then on OpenBao holds the lost cluster's
+   secrets, policies and tokens. All three members must have opened their store
+   and name one leader. Last, OpenBao must refuse the empty store's root token,
+   which proves that the copy took the empty store's place.
 
 A refusal in the first three steps changed nothing on the cluster, so you
 repair the cause and run the command again. After a failure in step 4 or 5 the
@@ -9846,8 +9866,13 @@ new servers hold data, and the command refuses them. Delete those three, order
 three new ones and run it again. No flag skips a check.
 
 When the connection to the helper server breaks, the program stops what still
-runs there and cannot tell how far the recovery got. Look at both stores before
-you delete a server, since they may be back.
+runs there and cannot tell how far the recovery got. Both stores may be back,
+and nothing is left on your side to look with, since the program deleted its
+keys. Start over as after a failure in step 4 or 5. That loses only what the
+cluster wrote after the two copies were taken.
+
+When the program says that both stores are back but a folder is left, the
+recovery is done. Keep the three servers, and delete the helper server alone.
 
 However it ends, also on Ctrl-C or a lost connection, the program deletes the
 keys and copies from the helper server. When it cannot reach that server any
@@ -9879,7 +9904,8 @@ server. Run both in `cmd/scratch-cluster`.
 3. `go run . -label <label> -recovery-practice judge` reads both marks through
    the API server of each control server and through each OpenBao member. It
    fails and names each member that lost the first mark, still holds the later
-   one, or gives no answer.
+   one, or gives no answer. A member of OpenBao that is sealed or tells no
+   status ends it at once, before it reads the other members.
 
 ## How a control-plane node is replaced
 

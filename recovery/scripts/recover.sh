@@ -9,6 +9,7 @@
 #   Stdin carries each file as a line "<name> <bytes>" and its content, then the
 #   line "end", and stays open. Its end stops the recovery.
 #   RECOVERY_WAIT_SECONDS bounds each wait for the cluster, 600 by default.
+#   It exits with 3 when both stores are back but it could not delete a folder.
 # It exists because a cluster that lost every control server cannot repair
 # itself, and typed commands would leave the order and the refusals to memory.
 set -euo pipefail
@@ -19,6 +20,7 @@ readonly LONGEST_KEY_SECONDS=$((8 * 3600)) LONGEST_KEY_HOURS=8
 # A wait follows the nodes' heartbeats through watches of at most WATCH_SECONDS each.
 readonly WAIT_SECONDS=${RECOVERY_WAIT_SECONDS:-600} WATCH_SECONDS=60
 readonly CALL_SECONDS=30 FETCH_SECONDS=300 BOOTSTRAP_SECONDS=1200 OPENBAO_SECONDS=300
+readonly NOT_DELETED=3
 
 dir="" api="" names=() addresses=() workers=() olds=()
 talosctl_url="" talosctl_sum="" kubectl_url="" kubectl_sum=""
@@ -56,7 +58,8 @@ start_step() {
   step=$1 began=$SECONDS
 }
 
-# clean_up deletes first and speaks last, since the connection that carries its words may be gone.
+# clean_up deletes first and speaks last, since the connection that carries its words may be gone. A failure ends with 1,
+# so that no command's own exit code reads as NOT_DELETED or as ssh's 255.
 clean_up() {
   local status=$?
   trap '' INT TERM HUP PIPE
@@ -64,15 +67,16 @@ clean_up() {
   [ -z "$lifeline" ] || kill "$lifeline" 2> /dev/null || true
   rm -rf -- "$dir" ${tools:+"$tools"} || true
   if [ "$status" -ne 0 ]; then
+    status=1
     [ -z "$step" ] || say "stopped at \"$step\" after $((SECONDS - began)) s" || true
   fi
   if [ -e "$dir" ]; then
     say "could not delete $dir and this recovery's keys and copies in it" || true
-    status=1
+    [ "$status" -ne 0 ] || status=$NOT_DELETED
   fi
   if [ -n "$tools" ] && [ -e "$tools" ]; then
     say "could not delete $tools and the tools in it, which are no secret" || true
-    status=1
+    [ "$status" -ne 0 ] || status=$NOT_DELETED
   fi
   exit "$status"
 }
@@ -189,7 +193,9 @@ api_answers() {
   local status=0
   curl --silent --output /dev/null --connect-timeout 5 --max-time 20 --cacert "$dir/kubernetes-ca.crt" "https://$api/version" || status=$?
   case $status in
+    0) ;;
     7 | 28 | 35 | 52 | 56) return 1 ;;
+    *) say "the check of the API at $api ended with curl's exit code $status, which counts as an answer" ;;
   esac
 }
 
@@ -246,7 +252,7 @@ restore_etcd() {
   cp "$dir/talosconfig" "$dir/bootstrap-talosconfig"
   patiently "$BOOTSTRAP_SECONDS" env TMPDIR="$dir" PATH="$tools:$PATH" bash "$dir/bootstrap.sh" --node "${addresses[0]}" \
     --talosconfig "$dir/bootstrap-talosconfig" --kubeconfig "$dir/kubeconfig" --recover-from "$dir/etcd.snapshot" "${keep[@]}" ||
-    fail "the restore of etcd on ${names[0]} failed, brought no API to $api or took longer than $BOOTSTRAP_SECONDS seconds"
+    fail "the restore of etcd on ${names[0]} failed, brought no API to $api, left an old Node in place or took longer than $BOOTSTRAP_SECONDS seconds"
 }
 
 # full_members also asks each server, since the list keeps a member whose etcd stopped.
@@ -347,7 +353,7 @@ start_empty_openbao() {
   for ((member = 0; member < MEMBERS; member++)); do
     [ "${initialised[$member]:-false}" = false ] || fail "openbao-$member is initialised already, so it may hold data"
   done
-  answer=$(bao 0 operator init -recovery-shares=1 -recovery-threshold=1 -format=json) || fail "OpenBao did not start on openbao-0"
+  answer=$(bao 0 operator init -recovery-shares=1 -recovery-threshold=1 -format=json) || fail "openbao-0 did not confirm that it started an empty store, so it may hold one"
   [[ $answer =~ $pattern ]] || fail "OpenBao started without naming its throwaway token"
   token=${BASH_REMATCH[1]}
   wait_for_openbao

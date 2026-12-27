@@ -336,7 +336,7 @@ func runPractice(ctx context.Context, in inputs, host string, controls []practic
 	if err := cmd.Run(); err != nil {
 		err = fmt.Errorf("the practice's %s: %w: %s", in.recoveryPractice, err, bytes.TrimSpace(stderr.Bytes()))
 		if ended := cmd.ProcessState.ExitCode(); ended == sshLost || ended == killedBySignal {
-			err = fmt.Errorf("%w: its script may still run on %s, with admin keys in /dev/shm/recovery-practice- until it ends", err, host)
+			err = fmt.Errorf("%w: its script may still run on %s, with admin keys and both copies in /dev/shm/recovery-practice- until it ends", err, host)
 		}
 		return nil, err
 	}

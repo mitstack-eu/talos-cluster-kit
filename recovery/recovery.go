@@ -133,9 +133,12 @@ func (r Recovery) runOnHelper(ctx context.Context, out io.Writer, old []netip.Ad
 	if ended == nil {
 		return nil
 	}
-	if connectionBroke(ended) {
-		ended = fmt.Errorf("the connection to the helper server broke, so how far the recovery got is unknown; look at both stores before you delete a control server: %w", ended)
-	} else {
+	switch exitCode(ended) {
+	case notDeleted:
+		return fmt.Errorf("both stores are back, but the helper server still holds what the lines above name, so delete that server: %w", ended)
+	case sshLost, killedBySignal:
+		ended = fmt.Errorf("the connection to the helper server broke or the recovery was killed there, so how far the recovery got is unknown and both stores may be back: %w", ended)
+	default:
 		ended = fmt.Errorf("the recovery did not finish, and the lines above say where it stopped: %w", ended)
 	}
 	if err := r.Helper.stopAndDelete(context.WithoutCancel(ctx), out, dir); err != nil {
@@ -144,10 +147,22 @@ func (r Recovery) runOnHelper(ctx context.Context, out io.Writer, old []netip.Ad
 	return ended
 }
 
-// connectionBroke tells ssh's own end, by its exit code 255 or a signal, from the end of the script it ran.
-func connectionBroke(err error) bool {
+// The exit codes that say more than that the script failed.
+const (
+	// notDeleted is the script's own, for a recovery that finished and left a folder it could not delete.
+	notDeleted = 3
+	// sshLost is ssh's own, and killedBySignal is what os/exec reports for an ssh that a signal ended.
+	sshLost        = 255
+	killedBySignal = -1
+)
+
+// exitCode is the code ssh ended with, or 0 when it never ran.
+func exitCode(err error) int {
 	var ended *exec.ExitError
-	return errors.As(err, &ended) && (ended.ExitCode() == 255 || !ended.Exited())
+	if !errors.As(err, &ended) {
+		return 0
+	}
+	return ended.ExitCode()
 }
 
 func (r Recovery) scriptArgs(dir string, old []netip.Addr) []string {

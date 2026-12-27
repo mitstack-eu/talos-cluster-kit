@@ -57,7 +57,7 @@ func TestAPIServer_ANewTraefikIsReadyOnceItServesAnAppsCertificateAndStaysReadyW
 	_, visit := server.curl("--cacert", "/keys/shop.crt", shopPage)
 	require.NoError(t, visit, "a visit to %s once Traefik is ready", shopPage)
 	for _, page := range []string{"http://127.0.0.1:8000/ready", "https://127.0.0.1:8443/ready"} {
-		status, err := server.curl("--insecure", "--output", "/dev/null", "--write-out", "%{http_code}", page)
+		status, err := server.status(page)
 		require.NoError(t, err, "a visit to %s", page)
 		assert.Equal(t, "404", status, "what a visitor of %s gets", page)
 	}
@@ -95,20 +95,31 @@ func TestAPIServer_ANewTraefikInAClusterWithNoAppIsReadyOnceItHasReadBothIngress
 }
 
 func TestAPIServer_ATraefikThatStartsBeforeItsReadyRouteIsReadyOnceTheRouteArrives(t *testing.T) {
-	for _, late := range []string{"middlewares.traefik.io", "ingress"} {
-		t.Run(late+" comes last", func(t *testing.T) {
+	for _, tc := range []struct{ late, loadedRoute string }{
+		{"middlewares.traefik.io", `{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": "loaded", "namespace": "traefik"}, "spec": {
+  "ingressClassName": "traefik", "rules": [{"http": {"paths": [{"path": "/loaded", "pathType": "Exact",
+    "backend": {"service": {"name": "traefik", "port": {"name": "web"}}}}]}}]}}`},
+		{"ingress", `{"apiVersion": "traefik.io/v1alpha1", "kind": "IngressRoute", "metadata": {"name": "loaded", "namespace": "traefik"}, "spec": {
+  "entryPoints": ["web"], "routes": [{"kind": "Rule", "match": "Path(` + "`/loaded`" + `)", "services": [{"name": "traefik", "port": "web"}]}]}}`},
+	} {
+		t.Run(tc.late+" comes last", func(t *testing.T) {
 			server := startAPIServer(t)
 			server.applyTraefik(t, "")
-			server.admin(t, nil, "delete", late, "ready", "-n", "traefik")
+			server.admin(t, nil, "delete", tc.late, "ready", "-n", "traefik")
+			server.admin(t, []byte(tc.loadedRoute), "apply", "-f", "-")
 			pod := server.startTraefik(t, server.serviceAccount(t, "traefik", "traefik"))
-			require.Eventually(t, func() bool { return pod.passes(t, "livenessProbe") }, time.Minute, time.Second, "Traefik never answered its liveness probe")
+			// The Service holds no pod, so 503 shows that Traefik loaded everything the source of loadedRoute held at its start.
+			require.Eventually(t, func() bool {
+				status, err := server.status("http://127.0.0.1:8000/loaded")
+				return err == nil && status == "503"
+			}, time.Minute, time.Second, "Traefik never loaded the route beside its missing %s", tc.late)
 
 			for range 10 {
-				require.False(t, pod.ready(t), "Traefik is ready before its %s arrives", late)
+				require.False(t, pod.ready(t), "Traefik is ready before its %s arrives", tc.late)
 			}
 
 			server.applyTraefik(t, "")
-			require.Eventually(t, func() bool { return pod.ready(t) }, time.Minute, time.Second, "Traefik never became ready once its %s arrived", late)
+			require.Eventually(t, func() bool { return pod.ready(t) }, time.Minute, time.Second, "Traefik never became ready once its %s arrived", tc.late)
 		})
 	}
 }
@@ -168,6 +179,10 @@ func (p *traefikPod) passes(t *testing.T, probe string) bool {
 	get := testutil.Field(t, p.container, probe, "httpGet")
 	_, err := p.server.curl("--fail", "--location", fmt.Sprintf("http://127.0.0.1:%v%v", testutil.Field(t, get, "port"), testutil.Field(t, get, "path")))
 	return err == nil
+}
+
+func (s *apiServer) status(page string) (string, error) {
+	return s.curl("--insecure", "--output", "/dev/null", "--write-out", "%{http_code}", page)
 }
 
 func (s *apiServer) curl(args ...string) (string, error) {

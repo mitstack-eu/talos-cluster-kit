@@ -223,7 +223,7 @@ func TestManifests_DeclareNoEmptyLabelsOrAnnotationsMap(t *testing.T) {
 	assert.Empty(t, empty, "the API server stores no empty map, so the live object never matches the committed one")
 }
 
-func TestManifests_TraefiksOwnIngressKeepsNoClusterWithoutARunningTraefikFromReadingItsApplicationHealthy(t *testing.T) {
+func TestManifests_TraefiksOwnIngressTellsArgoCDToLeaveItOutOfItsApplicationsHealth(t *testing.T) {
 	docs := testutil.Documents(t, testutil.Manifest(t, "traefik", components.HostingServed().Served).Bytes)
 
 	ready := testutil.Named(t, docs, "Ingress", "ready")

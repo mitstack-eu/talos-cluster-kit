@@ -9762,9 +9762,9 @@ cluster is back, start no install or update of it on mitstack, the platform
 that built it, since each can order a missing control server too.
 
 Your workstation needs a checkout of this repository, the Go release `go.mod`
-names, `ssh`, `ssh-keyscan`, `gpg` and an S3 client such as `aws`. It also
-needs [`hcloud`](https://github.com/hetznercloud/cli), Hetzner's command-line
-tool, in release 1.68.0 or later. `hcloud` reads the token of the cluster's
+names, `ssh`, `ssh-keyscan`, `gpg`, GNU coreutils and an S3 client such as
+`aws`. It also needs [`hcloud`](https://github.com/hetznercloud/cli), Hetzner's
+command-line tool, in release 1.68.0 or later. `hcloud` reads the token of the cluster's
 Hetzner project from the environment. This line in bash asks for the token
 without showing it or keeping it in the shell's history:
 
@@ -9785,8 +9785,10 @@ cluster=mitstack.dev/block=<block>,mitstack.dev/subscription=<subscription>
 ```
 
 One cluster can have several load balancers, and all of them carry the same two
-values. When none carries the app's name, the token most likely belongs to
-another Hetzner project.
+values. A name writes the app's name in small letters, with a `-` for every
+character other than `a` to `z` and `0` to `9`, and holds only the start of a
+long one. When no name fits the app, check that the token belongs to the
+cluster's Hetzner project.
 
 The cluster repository is the Git repository Argo CD installs the cluster's
 components from. For the app `shop` it is `shop-cluster`, in the GitHub account
@@ -9868,6 +9870,8 @@ the check at the end of step 3 and go on with step 4:
    - A name that ends in `-worker`, such as `shop-1a2b3c4d-worker`, is a
      dedicated server's. Look for it in Robot, Hetzner's site for dedicated
      servers, which shows it as `mitstack-<subscription>`.
+   - A name such as `robot-1234567` is a dedicated server's too, and holds its
+     server number in Robot.
    - Every other worker is a Cloud server of the same name, which
      `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"` shows. A
      server that only this second list shows joined after the copy was taken.
@@ -10044,7 +10048,8 @@ repair the cause and run the command again. Stage 4 begins with the step the
 program calls `restore etcd`. After a failure in that step or a later one the
 new servers hold data, and the command refuses them. Delete those three, order
 three new ones and run it again. The same helper server serves each run, unless
-the program tells you to delete it. No flag skips a check.
+the program tells you to delete it or the connection to it broke. No flag skips
+a check.
 
 When the connection to the helper server breaks, the program stops what still
 runs there and cannot tell how far the recovery got. Both stores may be back,

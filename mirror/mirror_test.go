@@ -59,8 +59,8 @@ func TestList_OfAClusterPartWayThroughItsTalosUpgradeHoldsBothEtcdReleasesAndEve
 	require.NoError(t, err)
 	lines := strings.Split(string(mirror.Render(images)), "\n")
 	for _, ref := range []string{
-		"registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3",
 		"registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4",
+		"registry.k8s.io/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b",
 		kittools.Pin("TALOS_HCLOUD_INSTALLER"),
 		kittools.Pin("TALOS_METAL_INSTALLER"),
 	} {

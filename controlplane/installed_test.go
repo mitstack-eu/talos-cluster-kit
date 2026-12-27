@@ -14,6 +14,14 @@ import (
 
 func TestInstalledImages_NameEachOfTheseImagesAtTheseReleasesAlone(t *testing.T) {
 	want := map[string][]string{
+		"factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba": {"v1.14.9@sha256:451f510875d4e3207143cb7944677b6f460cd25534a277d425c42d620c0adadd"},
+		"factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba":  {"v1.14.9@sha256:8345454d2bc6b9973bc4d0fb816b2bb45e8fc263274f1baa2cbe8d8a562d0f2f"},
+		"factory.talos.dev/hcloud-installer/d07e062102f6451f6e43caa6b4544e6b9286ca6f6eda27c0cfe270d9688103ff": {"v1.14.9@sha256:3f393c7c5f06add8aa4df22a867f068de53417722c52a05f00d627e7e85bd4d9"},
+		"factory.talos.dev/metal-installer/d07e062102f6451f6e43caa6b4544e6b9286ca6f6eda27c0cfe270d9688103ff":  {"v1.14.9@sha256:5f26248bda1248a1382a34c59e0d4f31e16d9749ea3ed6638b56b713790586e2"},
+		"registry.k8s.io/etcd": {
+			"v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4",
+			"v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b",
+		},
 		"docker.io/istio/install-cni":           {"1.32.2-distroless@sha256:b0bd3cd19a21eddb8c776d7a7f79d00eec00c71a78e4b996d7f6147f4e01e419"},
 		"docker.io/istio/pilot":                 {"1.32.2-distroless@sha256:7cb5829019fb2deca57842492375d535e8b1167a2885e9de56c63b061f7d1e5c"},
 		"docker.io/istio/ztunnel":               {"1.32.2-distroless@sha256:11bcd50b992c7ef3b446d356b8b0b39259cd7e3c046e21eb3a63f204e2d6c538"},

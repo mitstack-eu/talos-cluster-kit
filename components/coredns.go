@@ -11,8 +11,12 @@ const (
 	coreDNSWorkersName = "coredns-workers"
 )
 
-//go:embed coredns/coredns.yaml
-var coreDNSTemplate string
+var (
+	//go:embed coredns/coredns.yaml
+	coreDNSTemplate string
+	//go:embed coredns/kube-dns.yaml
+	dnsServiceManifest []byte
+)
 
 var coreDNSManifest = tmpl.Must("CoreDNS", coreDNSTemplate)
 
@@ -24,8 +28,9 @@ type coreDNSDeployment struct {
 }
 
 // CoreDNS renders Talos's CoreDNS with one replica on a control-plane node of each distinct location of locations and
-// one on a worker of each distinct location of workers, behind a Service that prefers a pod's own location, or nothing
-// for a cluster in one location, which keeps CoreDNS as Talos created it.
+// one on a worker of each distinct location of workers, and as a component of its own, which a release may drop without
+// deleting it, the Service that prefers a pod's own location, or nothing for a cluster in one location, which keeps
+// CoreDNS as Talos created it.
 func CoreDNS(locations, workers []string) ([]Manifest, error) {
 	distinct, staffed := distinctZones(locations), distinctZones(workers)
 	if len(distinct) < fewestSpreadZones {
@@ -43,5 +48,5 @@ func CoreDNS(locations, workers []string) ([]Manifest, error) {
 	if len(staffed) == mostCopies {
 		m.Spread = []ZoneSpread{{Namespace: "kube-system", Deployment: coreDNSWorkersName, Zones: staffed}}
 	}
-	return []Manifest{m}, nil
+	return []Manifest{m, {Name: "kube-dns", Path: "components/coredns/kube-dns.yaml", Bytes: dnsServiceManifest}}, nil
 }

@@ -2034,7 +2034,7 @@ up the address, one for each of the two sources Traefik reads routes from:
 
 | Object | Source it proves loaded | What it does |
 |---|---|---|
-| The Ingress `traefik/ready` | Ingresses | Gives Traefik the route `/ready` |
+| The Ingress `traefik/ready` | Ingresses | Gives Traefik the route `/ready`, which refers to the Middleware below |
 | The Middleware `traefik/ready` | Traefik's own kinds, such as IngressRoute | Answers that route with a redirect to `/ping` |
 
 The probe follows the redirect, and the pod becomes ready when `/ping` answers

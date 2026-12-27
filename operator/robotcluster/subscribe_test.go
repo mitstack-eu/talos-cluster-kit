@@ -451,17 +451,23 @@ func TestSubscribe_KeepsASecondVSwitchWhileRobotListsNoNetworkOnTheOldestOrTheSe
 	e.Robot.PutVSwitchServer(oldest, hel1Server, "ready")
 
 	read, elsewhere := e.RobotReadings()[robotcluster.ResourceVSwitch], e.Ensure()
-	clear(e.Cloud.Networks[e.Network().ID].VSwitchSubnets)
+	for _, lb := range e.Cloud.LoadBalancers {
+		if slices.Contains(lb.TargetIPs, "10.0.1.2") {
+			require.NoError(t, e.Cloud.RemoveLoadBalancerIPTarget(t.Context(), lb.ID, "10.0.1.2"), "the refusal's first step by hand")
+		}
+	}
+	require.NoError(t, e.Cloud.DeleteSubnet(t.Context(), e.Network().ID, "10.0.1.0/24"), "the refusal's second step by hand")
 	require.NoError(t, e.Ensure(), "the subscribe while the network has no vSwitch subnet")
 	created := e.Created
+	require.NoError(t, e.Ensure(), "the subscribe that targets the worker again")
 	unlisted := e.Ensure()
 	e.Robot.CoupleVSwitch(oldest, e.Network().ID)
 	e.Robot.BookVSwitchSubnet(second, "203.0.113.64")
 	inUse := e.Ensure()
 
 	assert.Equal(t, contract.Unknown, read.State, "the vSwitch while two of its name stand")
-	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it, or refuses while the cluster network's subnet is on another", name, oldest))
-	assert.Contains(t, refusedAs(t, elsewhere, "ambiguous-vswitch").Detail, fmt.Sprintf("otherwise take that subnet off network %d in Hetzner Cloud, and the next subscribe gives it to vSwitch %d", e.Network().ID, oldest))
+	assert.Contains(t, read.StatusDetail, fmt.Sprintf("2 vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it, or refuses while another is in use or holds the cluster network's subnet", name, oldest))
+	assert.Contains(t, refusedAs(t, elsewhere, "ambiguous-vswitch").Detail, fmt.Sprintf("otherwise take target 10.0.1.2 out of each ingress load balancer in Hetzner Cloud and then that subnet off network %d, and the next subscribe gives it to vSwitch %d", e.Network().ID, oldest))
 	assert.Equal(t, map[int64]string{oldest: "10.0.1.0/24"}, e.Network().VSwitchSubnets, "the network's vSwitch subnets")
 	assert.Contains(t, created, contract.CreatedResource{Name: robotcluster.ResourceVSwitch, Type: robotcluster.TypeVSwitch,
 		Identity: map[string]string{"vswitchId": strconv.FormatInt(oldest, 10)}}, "the resources reported while two vSwitches stand")

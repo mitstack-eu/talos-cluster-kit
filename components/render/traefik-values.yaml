@@ -14,6 +14,54 @@ updateStrategy:
     # externalTrafficPolicy Local gives them no other pod.
     maxSurge: 1
     maxUnavailable: 0
+# /ping answers before Traefik has read the cluster, while it still serves visitors its own default certificate. A new
+# Traefik therefore becomes ready only once /ready answers, which takes a route from the Ingress provider and a
+# middleware from the custom resource provider, each loaded together with that provider's certificates. A startup probe
+# stops once it passes, so a running Traefik keeps its visitors when the API server or the route goes away.
+startupProbe:
+  httpGet:
+    path: /ready
+    port: 8080
+  periodSeconds: 1
+  timeoutSeconds: 2
+  # Ten minutes for a slow API server, after which the kubelet starts the container again.
+  failureThreshold: 600
+extraObjects:
+  # The redirect answers in place of the backend, so /ready depends on no pod.
+  - apiVersion: traefik.io/v1alpha1
+    kind: Middleware
+    metadata:
+      name: ready
+      namespace: traefik
+    spec:
+      redirectRegex:
+        regex: .*
+        replacement: /ping
+  - apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: ready
+      namespace: traefik
+      annotations:
+        # The entry point of the probes alone, which the Service does not carry.
+        traefik.ingress.kubernetes.io/router.entrypoints: traefik
+        traefik.ingress.kubernetes.io/router.middlewares: traefik-ready@kubernetescrd
+        # The highest priority Traefik takes, so an app's route on this entry point cannot answer the probe first.
+        traefik.ingress.kubernetes.io/router.priority: "9223372036854774807"
+        # Argo CD reads an Ingress Healthy only once Traefik wrote its status, and a cluster may have no node for Traefik.
+        argocd.argoproj.io/ignore-healthcheck: "true"
+    spec:
+      ingressClassName: traefik
+      rules:
+        - http:
+            paths:
+              - path: /ready
+                pathType: Exact
+                backend:
+                  service:
+                    name: traefik
+                    port:
+                      name: web
 # The one place the ingress load balancers' private addresses are written, in the order of the cluster's locations, the
 # only senders each entry point believes a PROXY header from.
 ports:

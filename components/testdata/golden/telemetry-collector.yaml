@@ -410,6 +410,7 @@ data:
           - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
       batch: {}
     extensions:
+      health_check: {endpoint: "${env:K8S_POD_IP}:13133"}
       bearertokenauth:
         header: "X-TOKEN"
         scheme: ""
@@ -422,7 +423,7 @@ data:
         logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
         auth: {authenticator: bearertokenauth}
     service:
-      extensions: [bearertokenauth]
+      extensions: [health_check, bearertokenauth]
       pipelines:
         logs:
           receivers: [file_log]
@@ -546,6 +547,7 @@ data:
           - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
       batch: {}
     extensions:
+      health_check: {endpoint: "${env:K8S_POD_IP}:13133"}
       bearertokenauth:
         header: "X-TOKEN"
         scheme: ""
@@ -562,7 +564,7 @@ data:
         logs_endpoint: "https://0f1e2d3c.logs.cockpit.fr-par.scw.cloud/otlp/v1/logs"
         auth: {authenticator: bearertokenauth}
     service:
-      extensions: [bearertokenauth, k8s_leader_elector]
+      extensions: [health_check, bearertokenauth, k8s_leader_elector]
       pipelines:
         logs:
           receivers: [k8s_objects]
@@ -589,7 +591,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "25e094ce523243a1770dd4ad87855249914e0698eceb7684983ae316c34e4db4"
+        mitstack.dev/config-sha256: "51947c7101b76aeb21f2bc9b143e8423e9d4ac282982e52df6fce79763632c50"
     spec:
       # The node's own resolver, so the lines still leave while the cluster's DNS is down.
       dnsPolicy: Default
@@ -616,6 +618,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+          # A copy whose metadata wait times out hangs instead of exiting, and a hung holder of the Lease still renews it.
+          startupProbe:
+            httpGet: {path: /, port: 13133}
+            periodSeconds: 5
+            failureThreshold: 12
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
@@ -691,7 +698,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "86643cdd9fde9af5571ded66410404064fc2a7c663cfe395ac93f175cf10c4a6"
+        mitstack.dev/config-sha256: "97f801afac7d6596127acfc7b61ebc024a27b86b851942c81d3d84a0b33bc505"
     spec:
       priorityClassName: mitstack-telemetry-cluster
       tolerations:
@@ -717,6 +724,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+          # A copy whose metadata wait times out hangs instead of exiting, and a hung holder of the Lease still renews it.
+          startupProbe:
+            httpGet: {path: /, port: 13133}
+            periodSeconds: 5
+            failureThreshold: 12
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001

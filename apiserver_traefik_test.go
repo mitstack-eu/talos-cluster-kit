@@ -29,6 +29,11 @@ const (
     "ingressClassName": "traefik", "tls": [{"hosts": ["shop.example"], "secretName": "shop-tls"}],
     "rules": [{"host": "shop.example", "http": {"paths": [{"path": "/", "pathType": "Prefix",
       "backend": {"service": {"name": "shop", "port": {"number": 80}}}}]}}]}}]}`
+	// greedyRoute has the priority one below the highest Traefik takes from a route, and its Service has no endpoints.
+	greedyRoute = `{"apiVersion": "networking.k8s.io/v1", "kind": "Ingress", "metadata": {"name": "greedy", "namespace": "traefik", "annotations": {
+  "traefik.ingress.kubernetes.io/router.entrypoints": "traefik", "traefik.ingress.kubernetes.io/router.priority": "9223372036854774806"}}, "spec": {
+  "ingressClassName": "traefik", "rules": [{"http": {"paths": [{"path": "/", "pathType": "Prefix",
+    "backend": {"service": {"name": "traefik", "port": {"name": "web"}}}}]}}]}}`
 )
 
 type traefikPod struct {
@@ -122,6 +127,20 @@ func TestAPIServer_ATraefikThatStartsBeforeItsReadyRouteIsReadyOnceTheRouteArriv
 			require.Eventually(t, func() bool { return pod.ready(t) }, time.Minute, time.Second, "Traefik never became ready once its %s arrived", tc.late)
 		})
 	}
+}
+
+func TestAPIServer_ANewTraefikIsReadyBesideAnAppThatClaimsEveryPathOnItsHealthPort(t *testing.T) {
+	server := startAPIServer(t)
+	server.applyTraefik(t, "")
+	server.admin(t, []byte(greedyRoute), "apply", "-f", "-")
+	pod := server.startTraefik(t, server.serviceAccount(t, "traefik", "traefik"))
+
+	require.Eventually(t, func() bool {
+		status, err := server.status("http://127.0.0.1:8080/any")
+		return err == nil && status == "503"
+	}, time.Minute, time.Second, "Traefik never loaded the app's route on its health port")
+
+	require.Eventually(t, func() bool { return pod.ready(t) }, 30*time.Second, time.Second, "the app's route answers Traefik's own probe")
 }
 
 // applyTraefik applies the kit's Traefik, whose account may not read the API group unread.

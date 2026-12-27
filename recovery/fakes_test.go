@@ -36,7 +36,7 @@ const fakeState = `state() { if [ -e "$HOME/state/$1" ]; then cat "$HOME/state/$
 // fakeSSH runs the remote command on this machine, unless the login is refused or the connection is set to break.
 const fakeSSH = fakeState + `
 remote="${!#}"
-opened=$(grep -o -m1 '/dev/shm/[A-Za-z0-9-]*' <<<"$remote" | head -n 1)
+opened=$(grep -o -m1 '/dev/shm/[A-Za-z0-9-]*' <<<"$remote" | head -n 1 || true)
 case "$(state ssh "") $remote" in
   "refused "*) echo "Permission denied (publickey)." >&2; exit 255 ;;
   *" true") exit 0 ;;

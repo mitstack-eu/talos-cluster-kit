@@ -27,6 +27,8 @@ const (
 	telemetryClusterCopy = TelemetryName + "-cluster"
 	// telemetryOTLPPort is the Collector's default port for OTLP over HTTP.
 	telemetryOTLPPort = "4318"
+	// telemetryHealthPort is where each Collector copy answers 200 once its pipelines run, and 503 before.
+	telemetryHealthPort = "13133"
 	// TelemetryOTLPEndpoint is the base URL a pod pushes OTLP to, through a Service that keeps each push on the pod's node.
 	TelemetryOTLPEndpoint = "http://" + telemetryOTLPService + ".kube-system.svc.cluster.local:" + telemetryOTLPPort
 )
@@ -189,6 +191,7 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		"DatabaseBackupMetrics": strings.Join(telemetryDatabaseBackupMetrics, "|"),
 		"OTLPService":           telemetryOTLPService,
 		"OTLPPort":              telemetryOTLPPort,
+		"HealthPort":            telemetryHealthPort,
 		"Namespace":             TelemetryNamespace,
 		"ClusterCopy":           telemetryClusterCopy,
 		"Backends":              e.clusterCopyBackends(),

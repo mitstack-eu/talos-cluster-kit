@@ -108,6 +108,7 @@ func TestRun_RefusesWhileAnAddressTheEtcdCopyNamesMayBeAnOldControlServers(t *te
 			assert.Equal(t, tc.changes, h.changes(t), "what the recovery changed:\n%s", printed)
 			assert.Equal(t, len(tc.changes) == 0, err != nil, "the recovery refused: %v\n%s", err, printed)
 			assert.Equal(t, err != nil, strings.Contains(printed, "10.0.0.41, still answers"), printed)
+			assert.Equal(t, tc.answer == "broken", strings.Contains(printed, "10.0.0.41:50000 ended with curl's exit code 2"), printed)
 			h.checkClean(t)
 		})
 	}
@@ -179,6 +180,19 @@ func TestRun_SaysThatNothingWasSentWhenTheHelperServerRefusesTheLogin(t *testing
 
 	require.ErrorContains(t, err, "nothing was sent")
 	assert.Contains(t, printed, "Permission denied")
+	assert.Len(t, h.Calls(t), 1, "the logins")
+}
+
+func TestRun_SaysThatNothingWasSentWhenItIsInterruptedBetweenTheLoginAndTheScript(t *testing.T) {
+	h := newHelper(t)
+	r := h.recovery(t)
+	ctx, interrupt := context.WithCancel(t.Context())
+	r.Now = func() time.Time { interrupt(); return time.Now() }
+
+	_, err := run(ctx, r)
+
+	require.ErrorIs(t, err, context.Canceled)
+	require.ErrorContains(t, err, "nothing was sent")
 	assert.Len(t, h.Calls(t), 1, "the logins")
 }
 

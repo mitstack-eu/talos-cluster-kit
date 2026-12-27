@@ -141,6 +141,15 @@ func TestPractiseRecovery_SaysThatALostConnectionMayLeaveTheScriptRunning(t *tes
 	require.ErrorContains(t, err, "admin keys and both copies in /dev/shm/recovery-practice-")
 }
 
+func TestPractiseRecovery_NamesTheFolderThatMayHoldACopyWhenTheOtherCannotBeKept(t *testing.T) {
+	newPractice(t)
+	require.NoError(t, os.MkdirAll(filepath.Join(stateDir(label), practiceDir, "openbao.snapshot"), 0o700))
+
+	err := practise(t, practicePrepare)
+
+	require.ErrorContains(t, err, filepath.Join(stateDir(label), practiceDir)+" may hold a copy")
+}
+
 func TestPractiseRecovery_KeepsTheContentOfASecretsFileItCannotReadOutOfItsError(t *testing.T) {
 	newPractice(t)
 	require.NoError(t, os.WriteFile(filepath.Join(stateDir(label), "talos-secrets.yaml"), []byte("cluster: value-3b9d"), 0o600))

@@ -2029,13 +2029,15 @@ alone cannot tell when the pod may take visitors.
 The pod's startup probe therefore asks for `/ready` on the same port. The pod
 counts as ready only once that address has answered with success. An Update
 starts a node's new Traefik beside the old one, which keeps the visitors until
-then. Two objects beside Traefik in `components/render/traefik-values.yaml` make
-up the address, one for each of the two sources Traefik reads routes from:
+then. `components/render/traefik-values.yaml` declares two objects that make up
+the address together. One is an Ingress, Kubernetes' own object for a route. The
+other is a Middleware, a rule of Traefik's own that acts on a request before any
+app gets it. There is one for each of the two sources Traefik reads routes from:
 
 | Object | Source it proves loaded | What it does |
 |---|---|---|
-| The Ingress `traefik/ready` | Ingresses | Gives Traefik the route `/ready`, which refers to the Middleware below |
-| The Middleware `traefik/ready` | Traefik's own kinds, such as IngressRoute | Answers that route with a redirect to `/ping` |
+| The Ingress `traefik/ready` | Kubernetes' Ingresses | Gives Traefik the route `/ready`, which refers to the Middleware below |
+| The Middleware `traefik/ready` | The objects of the API group `traefik.io`, such as an IngressRoute, Traefik's own object for a route | Answers that route with a redirect to `/ping` |
 
 The probe follows the redirect, and the pod becomes ready when `/ping` answers
 with success. Traefik answers 404 at `/ready` while either object is missing.

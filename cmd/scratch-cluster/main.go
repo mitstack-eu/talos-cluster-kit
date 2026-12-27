@@ -3,6 +3,7 @@
 // down what carries its label.
 //
 // Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings [-replace cloud-worker/<key>] |-zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// or go run . -label <run> -recovery-practice prepare|judge
 // or go run . -label <run> -teardown [-keep-github]
 //
 // It exists so a change to a component is proven on a real cluster before a release carries it.
@@ -95,6 +96,8 @@ type inputs struct {
 	reachHostsNext string
 	// attack needs reachHosts beside it, since the attack's hosts join the set the run serves.
 	attack bool
+	// recoveryPractice is the stage of the recovery practice to run on a cluster that stands; empty builds one.
+	recoveryPractice string
 }
 
 // untilStopped ends the context on each signal that stops a run, so the run puts back what it switched off and then ends
@@ -160,6 +163,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		})
 	flags.BoolVar(&in.teardown, "teardown", false, "delete everything carrying the label instead of building")
 	flags.BoolVar(&in.keepGitHub, "keep-github", false, "with -teardown, delete nothing at GitHub and name the repository and the image versions a person has to delete")
+	flags.StringVar(&in.recoveryPractice, "recovery-practice", "", "with a cluster that stands, prepare marks and copies both stores before the control "+
+		"servers are deleted, and judge reads the marks once recover-cluster has brought the stores back; neither makes or deletes a server")
 	flags.StringVar(&in.toolsImage, "tools-image", "", "the tools image the kit's CI pushed for the commit under the run's label")
 	flags.BoolVar(&in.inCommitTree, "in-commit-tree", false, "set by the run itself when it builds inside the named commit")
 	flags.StringVar(&in.reachHosts, "reach-hosts", "", `a file of the hosts the stand-in's reach route serves, one "<block> <host> <port>" a line`)
@@ -195,7 +200,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	if in.commit != "" && !commitPattern.MatchString(in.commit) {
 		refusals = append(refusals, "-commit takes a commit's full 40-character lowercase sha")
 	}
-	if !in.teardown && in.toolsImage == "" {
+	refusals = append(refusals, checkRecoveryPracticeFlag(in)...)
+	if !in.teardown && in.recoveryPractice == "" && in.toolsImage == "" {
 		refusals = append(refusals, "-tools-image is unset: dispatch the kit's CI on the commit with the input scratch_label "+
 			"set to the run's label, and pass the image its scratch tools image job prints")
 	}
@@ -250,6 +256,9 @@ func refuse(format string, args ...any) error { return &refusal{fmt.Sprintf(form
 func run(ctx context.Context, in inputs) error {
 	if in.teardown {
 		return teardown(ctx, in)
+	}
+	if in.recoveryPractice != "" {
+		return practiseRecovery(ctx, hetzner(in), in)
 	}
 	if !in.inCommitTree {
 		return buildInCommit(ctx, in)

@@ -9736,6 +9736,97 @@ Node object that `--keep` does not name. The fourth proof's restore stalled
 until the old Node objects went, because Argo CD's controller stayed bound to
 a dead server's Node.
 
+## How a cluster that lost its control servers comes back
+
+`cmd/recover-cluster` brings a cluster back that lost all three control-plane
+nodes, here called its control servers. It restores etcd, which holds the
+state of Kubernetes, and OpenBao, which holds the secrets, each from one
+snapshot. It works for any cluster of the kit that has three control servers
+and OpenBao.
+
+You need it only when two or three control servers are gone for good. One lost
+node is replaced as
+[How a control-plane node is replaced](#how-a-control-plane-node-is-replaced)
+describes.
+
+### What the recovery needs
+
+| Input | Flag | Where it comes from |
+|---|---|---|
+| A helper server | `-helper` | A small Debian 12 server on the cluster's private network that you log in to as root over SSH. It exists only during the recovery |
+| Its SSH key and host key | `-ssh-key`, `-known-hosts` | The key you made the helper server with, and a file that holds its host key |
+| The cluster's Talos secrets | `-secrets` | The file `talosctl gen secrets` would write, opened from the encrypted recovery file in the cluster's repository |
+| Three new control servers | `-control name=address`, three times | Ordered by hand from the cluster's own image. Each carries the node name, private address, firewall and labels of the one it replaces |
+| The workers that are left | `-keep`, once for each | The cluster's nodes that still run. The restore deletes the Node object of any worker you leave out |
+| The API's address | `-api` | The private address and port 6443 of the cluster's API load balancer |
+| Both snapshots | `-etcd-snapshot`, `-openbao-snapshot` | The newest copies in the backup bucket, opened |
+
+The helper server needs `bash`, `curl`, `openssl` and GNU coreutils, which the
+Debian 12 image of Hetzner has. It downloads the kit's own releases of
+`talosctl` and `kubectl` and checks each against the checksum in
+`tools/tools.env`.
+
+### How you run the recovery
+
+The program runs on your workstation and logs in to the helper server itself.
+You open no login of your own there and type no command on it. For example:
+
+```bash
+go run ./cmd/recover-cluster -helper 203.0.113.9 -ssh-key id_ed25519 -known-hosts known_hosts \
+  -secrets talos-secrets.yaml \
+  -control cp-1=10.0.0.11 -control cp-2=10.0.0.12 -control cp-3=10.0.0.13 \
+  -keep worker-1 -keep worker-2 -api 10.0.0.2:6443 \
+  -etcd-snapshot etcd.snapshot -openbao-snapshot openbao.snapshot
+```
+
+It prints the time each step took and stops at the first step that fails,
+naming it. The steps run in this order:
+
+1. It checks the inputs on the workstation. Both copies must be whole, by the
+   digest each carries, and the etcd copy must know every node you name.
+2. It signs a Talos key and a Kubernetes key that are valid for at most eight
+   hours, and sends them with both copies to a folder in the helper server's
+   memory.
+3. It looks for an old control server. It refuses while the cluster's API
+   answers, while a new server already runs etcd or holds etcd's files, and
+   while a control server named in the etcd copy still answers at another
+   address.
+4. It restores etcd on the first server with `etcd/scripts/bootstrap.sh`, and
+   waits until all three servers are full members and every kept node is
+   ready.
+5. It starts OpenBao empty with throwaway keys, loads the copy into the member
+   that leads, and restarts the members one after another. All three must be
+   unsealed and name one leader.
+
+A refusal in the first three steps changed nothing, so you repair the cause
+and run the command again. After a failure in step 4 or 5 the servers hold
+data, and the command refuses them. Delete those three servers, order three
+new ones and run it again. No flag skips a check.
+
+However it ends, also on Ctrl-C or a lost connection, the program deletes the
+keys and copies from the helper server. When it cannot reach the server any
+more, it names the folder that is left. Your own files stay.
+
+### How you practise the recovery
+
+`cmd/scratch-cluster` marks and judges a practice on a test cluster it built,
+which [How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
+describes. The helper server is the run's jump host, `<label>-access`. Neither
+stage makes or deletes a server.
+
+1. `go run . -label <run> -recovery-practice prepare` checks that port 50000
+   of each control server answers from the helper server. It writes a first
+   mark to each store, copies both stores, and writes a later mark. The copies
+   land in `recovery-practice` in the run's directory under
+   `~/.cache/scratch-cluster/<run>`.
+2. You delete the three control servers, order three new ones and run
+   `recover-cluster` with those copies. The run's directory also holds
+   `access_ed25519`, `known_hosts` and `talos-secrets.yaml`.
+3. `go run . -label <run> -recovery-practice judge` reads both marks through
+   the API server of each control server and through each OpenBao member. It
+   fails and names each member that lost the first mark, still holds the later
+   one, or gives no answer.
+
 ## How a control-plane node is replaced
 
 A control-plane node keeps its server and its server type for as long as it

@@ -219,7 +219,7 @@ jobs:
           grep -qF 'pass: 0, fail: 0, warn: 0, error: 0, skip: 0' "$RUNNER_TEMP/system-pods.txt"
 
       - name: shellcheck
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh etcd/scripts/*.sh gateway/scripts/*.sh report/scripts/*.sh topology/scripts/*.sh openbaoinit/scripts/*.sh talossecrets/scripts/*.sh controlplane/scripts/*.sh pools/scripts/*.sh rollout/scripts/*.sh noderollout/scripts/*.sh operator/robotcluster/robotworker/scripts/*.sh workerimage/scripts/*.sh
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh etcd/scripts/*.sh gateway/scripts/*.sh report/scripts/*.sh topology/scripts/*.sh openbaoinit/scripts/*.sh talossecrets/scripts/*.sh controlplane/scripts/*.sh pools/scripts/*.sh recovery/scripts/*.sh rollout/scripts/*.sh noderollout/scripts/*.sh operator/robotcluster/robotworker/scripts/*.sh workerimage/scripts/*.sh
 
   kyverno-background-controller-image:
     name: kyverno background controller image

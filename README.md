@@ -11282,7 +11282,7 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.132.0. That release has the egress
+robot cluster module inherits block-kit v0.134.0. That release has the egress
 forwarder and the fetch loop `Main` starts. It also has three things the logs
 reader uses. One is the log filters a block's manifest declares. Another is the
 log-values operation, a request for the nodes or services whose lines a person
@@ -11920,7 +11920,13 @@ before it done, and none waits on a timer:
    VLAN and the server's location, none of them secret.
 2. The subscribe couples the vSwitch's subnet to the cluster's network. The
    vSwitch is the private Hetzner switch that joins a dedicated server to the
-   cluster's Cloud network.
+   cluster's Cloud network. The subscribe that began the read created it, when
+   Robot held none with the cluster's name. Two instances of the operator that
+   take the first subscribe at once may therefore each create one of that name.
+   The cluster then uses the oldest, and a later subscribe cancels the other.
+   While the other holds a server, a subnet or a Cloud network, that subscribe
+   cancels nothing and refuses with class `ambiguous-vswitch`. The refusal says
+   what to change by hand in Robot or in Hetzner Cloud.
 3. Once the gateway in `fsn1` holds its address on the cluster's network,
    the subscribe commits a Job to the cluster repository. The gateway comes
    first because the image server joins the same network and would otherwise

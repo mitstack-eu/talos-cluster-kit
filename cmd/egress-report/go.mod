@@ -3,7 +3,7 @@ module github.com/mitstack-eu/talos-cluster-kit/cmd/egress-report
 go 1.26.10
 
 require (
-	github.com/mitstack-eu/block-kit v0.132.0
+	github.com/mitstack-eu/block-kit v0.134.0
 	github.com/mitstack-eu/talos-cluster-kit v0.118.0
 	github.com/stretchr/testify v1.12.1
 )

@@ -420,6 +420,7 @@ func (e *Env) SettlePresent() contract.Observation {
 func (e *Env) Progress() {
 	e.Cloud.Advance(10*time.Minute, 3*time.Minute)
 	e.Robot.Settle()
+	e.listNetworksOnVSwitches()
 	if e.WorkerBuildHangs {
 		for _, builder := range e.ByRole(controlplane.RoleWorkerBuilder) {
 			e.Cloud.Servers[builder.ID].Status = controlplane.ServerRunning
@@ -437,6 +438,17 @@ func (e *Env) Progress() {
 	}
 	if !e.Unenrolled && len(e.ByRole(controlplane.RoleNode)) == len(e.Plane().NodeLocations()) {
 		e.reportDue()
+	}
+}
+
+// listNetworksOnVSwitches has Robot list each Cloud network on the vSwitch the network has a subnet for.
+func (e *Env) listNetworksOnVSwitches() {
+	for _, v := range e.VSwitches() {
+		for id, n := range e.Cloud.Networks {
+			if _, coupled := n.VSwitchSubnets[v.ID]; coupled && !slices.Contains(v.CloudNetworks, id) {
+				e.Robot.CoupleVSwitch(v.ID, id)
+			}
+		}
 	}
 }
 
@@ -489,6 +501,18 @@ func (e *Env) PlayHelpers() {
 // Helpers are the helper Cloud servers of the subscription that stand.
 func (e *Env) Helpers() []controlplane.Server {
 	return e.Cloud.Selected(e.T, robotcluster.HelperSelector(e.Config.Block, e.Sub))
+}
+
+// LeaveHelper stands a helper of subscription sub behind its firewall, as a lost call leaves one, and is its server.
+func (e *Env) LeaveHelper(sub string) int64 {
+	e.T.Helper()
+	labels := map[string]string{controlplane.KeyBlock: e.Config.Block, robotcluster.KeyHelperOf: sub, controlplane.KeyRole: string(robotcluster.RoleHelper)}
+	fw, err := e.Cloud.CreateFirewall(context.Background(), controlplane.FirewallSpec{Name: sub + "-helper", Labels: labels})
+	require.NoError(e.T, err)
+	servers, err := e.Cloud.CreateServers(context.Background(), controlplane.ServerSpec{Name: sub + "-helper", ServerType: "cx23", Location: "hel1",
+		Image: robotcluster.HelperImage, FirewallIDs: []int64{fw.ID}, PublicIPv4: true, Labels: labels})
+	require.NoError(e.T, err)
+	return servers[0].ID
 }
 
 // runStep is what the rescue script prints, after its exit status, for args run from helper h.

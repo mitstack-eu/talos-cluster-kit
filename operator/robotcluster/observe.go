@@ -221,7 +221,7 @@ func judgeVSwitch(t robotTarget, st robotState) contract.Observation {
 	case st.vswitches == 0:
 		return contract.Observation{State: contract.Absent, StatusDetail: "no uncancelled vSwitch is named " + t.name}
 	case st.vswitches > 1:
-		return operator.Unknown(fmt.Sprintf("%d vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it, or refuses while the cluster network's subnet is on another",
+		return operator.Unknown(fmt.Sprintf("%d vSwitches are named %s, and a later subscribe keeps vSwitch %d and cancels each unused one beside it, or refuses while another is in use or holds the cluster network's subnet",
 			st.vswitches, t.name, st.vswitch.ID))
 	case !st.onSwitch:
 		return operator.Unknown(fmt.Sprintf("vSwitch %d does not carry dedicated server %d", st.vswitch.ID, t.server))

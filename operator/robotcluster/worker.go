@@ -944,8 +944,8 @@ func (t robotTarget) sparesStep(network controlplane.Network, oldest int64) (con
 	for id, subnet := range network.VSwitchSubnets {
 		if subnet == workerSubnet {
 			return controlplane.Step{}, false, handler.Refuse("ambiguous-vswitch",
-				"the cluster network's subnet %s is on vSwitch %d, not on vSwitch %d, the oldest of those named %s, so nothing was changed; when vSwitch %d carries dedicated server %d too, cancel the others of that name in Robot, and otherwise take that subnet off network %d in Hetzner Cloud, and the next subscribe gives it to vSwitch %d",
-				subnet, id, oldest, t.name, id, t.server, network.ID, oldest)
+				"the cluster network's subnet %s is on vSwitch %d, not on vSwitch %d, the oldest of those named %s, so nothing was changed; when vSwitch %d carries dedicated server %d too, cancel the others of that name in Robot, and otherwise take target %s out of each ingress load balancer in Hetzner Cloud and then that subnet off network %d, and the next subscribe gives it to vSwitch %d",
+				subnet, id, oldest, t.name, id, t.server, workerAddress.Addr(), network.ID, oldest)
 		}
 	}
 	return t.coupleSubnetStep(network.ID), true, nil

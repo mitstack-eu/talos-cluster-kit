@@ -2046,10 +2046,13 @@ object that has arrived therefore shows that the apps' routes from the same
 source have too. The answer comes from Traefik itself, so an app that is down,
 or a cluster without any app, holds up no Traefik. The Ingress binds `/ready` to
 port 8080 alone, which is not part of Traefik's Service, so no visitor reaches
-it through a load balancer. An app's route can name that port too, and may then
-claim every path on it. The Ingress `traefik/ready` therefore has the highest
-priority Traefik accepts from a route, so its answer comes first. Only a route
-that asks for exactly that priority on that port could compete with it.
+it through a load balancer. An app's HTTP route can name that port too, and may
+then claim every path on it. The Ingress `traefik/ready` therefore has the
+highest priority Traefik accepts from a route, so its answer comes first. Only an
+HTTP route that asks for exactly that priority on that port could compete with
+it. An app's TCP route, Traefik's object IngressRouteTCP, has no such order. One
+for every host on that port takes all its connections, those to `/ping`
+included, and Traefik then stops being ready.
 
 A startup probe stops asking once it has passed. A running Traefik therefore
 stays ready while the API server is down or when the two objects are deleted,

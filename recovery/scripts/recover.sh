@@ -58,8 +58,8 @@ start_step() {
   step=$1 began=$SECONDS
 }
 
-# clean_up deletes first and speaks last, since the connection that carries its words may be gone. A failure ends with 1,
-# so that no command's own exit code reads as NOT_DELETED or as ssh's 255.
+# clean_up deletes first, since the connection that carries its words may be gone, and ends a failure with 1, so that no
+# command's own exit code reads as NOT_DELETED or as ssh's 255.
 clean_up() {
   local status=$?
   trap '' INT TERM HUP PIPE

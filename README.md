@@ -9743,10 +9743,13 @@ a dead server's Node.
 nodes, here called its control servers. It restores two stores, each from one
 snapshot. Here a snapshot of a store is called its copy. etcd holds the state
 of Kubernetes, and OpenBao holds the secrets. The command works for any
-cluster of the kit that has three control servers and OpenBao.
+cluster of the kit that has three control servers and OpenBao, once you have a
+copy of each store and the cluster's Talos secrets. Only a cluster that hosts
+the platform saves these three by itself, a copy of each store every hour.
 
-You need it only when two or three control servers are gone for good. One lost
-node is replaced as
+You need it only when two or three control servers are gone for good. What the
+cluster wrote after the copies were taken is lost, also when one control server
+is still alive. One lost node is replaced as
 [How a control-plane node is replaced](#how-a-control-plane-node-is-replaced)
 describes.
 
@@ -9770,8 +9773,9 @@ read -rsp 'Hetzner API token: ' HCLOUD_TOKEN && export HCLOUD_TOKEN
 Everything the cluster has at Hetzner carries two labels.
 `mitstack.dev/block` names the cluster's block, the unit on mitstack whose
 program built the cluster. `mitstack.dev/subscription` holds the id mitstack
-gave this one cluster. The first command below shows both. Put them in the
-second line, since the later commands use it:
+gave this one cluster. The first command below shows both, on servers whose
+names start with the name of the cluster's app. Put them in the second line,
+since the later commands use it:
 
 ```bash
 hcloud server list -o columns=name,status,private_net,labels
@@ -9779,59 +9783,78 @@ cluster=mitstack.dev/block=<block>,mitstack.dev/subscription=<subscription>
 ```
 
 The cluster repository is the Git repository Argo CD installs the cluster's
-components from. For the app `shop` it is `shop-cluster`, in the GitHub
-organisation the app belongs to. You need two of its files below.
+components from. For the app `shop` it is `shop-cluster`, in the GitHub account
+or organisation the cluster was connected to. You need two of its files below.
 
-Take the steps in this order:
+Make a new folder outside every Git checkout, such as `~/recovery`, and work in
+it. It will hold the cluster's keys in plain text.
 
-1. Write down what the lost control servers had, before you delete one. The
-   table below lists it. For a server that is gone already, the last column
-   says where else to find it.
-2. Write down the node name of every worker that still runs. A Cloud server's
-   name is its node name too, and a dedicated server has the name its order
-   gave it. The restore deletes any worker you leave out from Kubernetes.
-3. Write down the private address of the cluster's API, which is its load
-   balancer's. `hcloud load-balancer list -l "$cluster,mitstack.dev/role=api"`
-   names the load balancer, and `hcloud load-balancer describe <name>` shows
-   the address under `Private Net`. Check it twice, since the command takes a
-   wrong address for an API that is gone.
-4. Delete every control server that is left. An old one that comes back later
-   would run a second version of the cluster's state beside the new one.
-5. Order three new control servers with what you wrote down, as
-   [How you order the control servers](#how-you-order-the-control-servers)
-   shows.
-6. Order the helper server, a small server with Debian 12 on the same network.
-   The recovery runs on it, since the control servers have no public address.
-   Give it a public address and an SSH key of its own. Write its host key to a
-   file with `ssh-keyscan <its public address> > known_hosts`.
-7. Decrypt the cluster's Talos secrets, the file `talos-secrets.asc` in the
+Take the steps in this order. You delete the last old server only once you hold
+the secrets and both copies:
+
+1. Decrypt the cluster's Talos secrets, the file `talos-secrets.asc` in the
    cluster repository. The key that opens it is the private half of the one
    [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner)
-   calls the recipient key. The command is
+   calls the recipient key, and the cluster's owner holds it. The command is
    `gpg --decrypt talos-secrets.asc > talos-secrets.yaml`.
-8. Read where the copies are from the cluster repository. The file
+2. Read where the copies are from the cluster repository. The file
    `components/cluster-snapshots/manifest.yaml` gives the backup bucket's name
    as `MITSTACK_BUCKET`, its region as `MITSTACK_BUCKET_REGION` and its endpoint
    as `MITSTACK_BUCKET_ENDPOINT`.
-9. Download the newest copy of each store from that bucket. etcd's is under
+3. Download the newest copy of each store from that bucket. etcd's is under
    `etcd/<subscription>/` and OpenBao's under `openbao/<subscription>/`, and
    the name of each file is the time it was taken. The cluster's own key to the
-   bucket went with it, so make a new one that may read the bucket, in the
-   account at the storage provider that owns it. Any S3 client then downloads
-   the files. This one reads the key from `AWS_ACCESS_KEY_ID` and
-   `AWS_SECRET_ACCESS_KEY`:
+   bucket went with it, so make a new one that may read the bucket. You make it
+   at the storage provider the endpoint names, in the account that owns the
+   bucket. Any S3 client then downloads the files. This one reads the key from
+   the environment, as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`:
 
    ```bash
    aws s3 ls s3://<bucket>/etcd/<subscription>/ --endpoint-url <endpoint> --region <region>
+   aws s3 ls s3://<bucket>/openbao/<subscription>/ --endpoint-url <endpoint> --region <region>
    aws s3 cp s3://<bucket>/etcd/<subscription>/<time>.snapshot etcd.snapshot --endpoint-url <endpoint> --region <region>
    aws s3 cp s3://<bucket>/openbao/<subscription>/<time>.snapshot openbao.snapshot --endpoint-url <endpoint> --region <region>
    ```
 
    Hand both files to the command as they are, with nothing unpacked.
+4. Write down the private address of the cluster's API, which is its load
+   balancer's. `hcloud load-balancer list -l "$cluster,mitstack.dev/role=api"`
+   names the load balancer, and `hcloud load-balancer describe <name>` shows
+   the address under `Private Net`. Check it twice, since the command takes a
+   wrong address for an API that is gone.
+5. Write down the node name of every worker that still runs, since the restore
+   deletes any worker you leave out from Kubernetes. A Cloud server's name is
+   its node name too, and this lists them:
+   `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"`. A
+   dedicated server is not in that list, and Hetzner shows it under another
+   name. Its node name is the load balancer's with `worker` in place of `api`
+   and the location, such as `shop-1a2b3c4d-worker`.
+6. List the control servers that are left with
+   `hcloud server list -l "$cluster,mitstack.dev/role=node"`. Write down what
+   `hcloud server describe <name>` shows of each. The table below says which
+   values you need, and where to find them for a server that is gone.
+7. Delete every server that list still shows, and no other. An old control
+   server that comes back later would run a second version of the cluster's
+   state beside the new one.
+8. Order three new control servers, as
+   [How you order the control servers](#how-you-order-the-control-servers)
+   shows.
+9. Order the helper server, a small x86 server with Debian 12 on the same
+   network. The recovery runs on it, since the control servers have no public
+   address. Use any location of the cluster and an SSH key made for this
+   recovery alone. The network's id comes from step 8:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -f id_ed25519
+   hcloud ssh-key create --name recovery --public-key-from-file id_ed25519.pub
+   hcloud server create --name recovery-helper --type <server type> --image debian-12 \
+     --location <location> --network <network id> --ssh-key recovery
+   ssh-keyscan <its public IPv4 address> > known_hosts
+   ```
 
 | What a new control server gets | Where to find it when the old server is gone |
 |---|---|
-| Its name, which is also its node name | The load balancer's name from step 3, with `node` in place of `api` and the server's own location at the end. `shop-1a2b3c4d-api-fsn1` gives `shop-1a2b3c4d-node-nbg1` for the server in `nbg1` |
+| Its name, which is also its node name | The load balancer's name from step 4, with `node` in place of `api` and the server's own location at the end. `shop-1a2b3c4d-api-fsn1` gives `shop-1a2b3c4d-node-nbg1` for the server in `nbg1` |
 | Its location | One server in each of `nbg1`, `hel1` and `fsn1` |
 | Its server type | `cx33`, unless the cluster's `serverType` setting on mitstack names others. Its disk must be at least as large as the image's |
 | Its private address | The same in every cluster: 10.0.0.97 in `nbg1`, 10.0.0.98 in `hel1` and 10.0.0.99 in `fsn1` |
@@ -9854,8 +9877,9 @@ hcloud firewall list -l "$cluster,mitstack.dev/role=firewall"
 Take the newest image. Then create each server. `hcloud server create` refuses
 a server that has no public address and no network yet, so this sends the
 request [Hetzner's API documents](https://docs.hetzner.cloud/reference/cloud#tag/servers/create_server)
-through `hcloud api`. The two ids are numbers and take no quotes. When the
-image has no label `mitstack.dev/image-release`, leave that label out:
+through `hcloud api`. The two ids are numbers and take no quotes. `<release>` is
+the value of the image's label `mitstack.dev/image-release`. When the image has
+no such label, leave it out:
 
 ```bash
 hcloud api -X POST /servers -d '{
@@ -9873,16 +9897,21 @@ Repeat the next command until it shows every new server as `off`:
 hcloud server list -l "$cluster,mitstack.dev/role=node" -o columns=name,status,private_net,labels
 ```
 
-Then attach each server and read its address back before you switch it on:
+Then attach each server, and list it again to check its name, address and
+labels:
 
 ```bash
 hcloud server attach-to-network --network <network id> --ip <private address> <name>
-hcloud server describe <name>
-hcloud server poweron <name>
+hcloud server list -l "$cluster,mitstack.dev/role=node" -o columns=name,status,private_net,labels
 ```
 
 The error `ip_not_available` means that something else still holds the
-address, such as an old control server.
+address, such as an old control server. When a value is wrong, delete the new
+server and create it again. When all three are right, switch each on:
+
+```bash
+hcloud server poweron <name>
+```
 
 A new server that waits for the recovery looks like any other running server
 at Hetzner. `recover-cluster` checks whether it is ready. While one still
@@ -9896,12 +9925,13 @@ logs in to the helper server itself. You type no command on that server. For
 example:
 
 ```bash
-go run ./cmd/recover-cluster -helper 203.0.113.9 -ssh-key id_ed25519 -known-hosts known_hosts \
-  -secrets talos-secrets.yaml \
+go run ./cmd/recover-cluster -helper 203.0.113.9 \
+  -ssh-key ~/recovery/id_ed25519 -known-hosts ~/recovery/known_hosts \
+  -secrets ~/recovery/talos-secrets.yaml \
   -control shop-1a2b3c4d-node-nbg1=10.0.0.97 -control shop-1a2b3c4d-node-hel1=10.0.0.98 \
   -control shop-1a2b3c4d-node-fsn1=10.0.0.99 \
   -keep worker-1 -keep worker-2 -api 10.0.0.3:6443 \
-  -etcd-snapshot etcd.snapshot -openbao-snapshot openbao.snapshot
+  -etcd-snapshot ~/recovery/etcd.snapshot -openbao-snapshot ~/recovery/openbao.snapshot
 ```
 
 | Flag | What it takes |
@@ -9928,7 +9958,7 @@ recovery: restart the OpenBao members: 61 s
 recovery: the whole recovery: 240 s
 ```
 
-The steps run in this order:
+The program works in five stages:
 
 1. It checks the inputs on the workstation. Both copies must be whole, by the
    digest each carries, and the etcd copy must know every node you name. Then
@@ -9950,16 +9980,18 @@ The steps run in this order:
    and name one leader. Last, OpenBao must refuse the empty store's root token,
    which proves that the copy took the empty store's place.
 
-A refusal in the first three steps changed nothing on the cluster, so you
-repair the cause and run the command again. After a failure in step 4 or 5 the
+A refusal in the first three stages changed nothing on the cluster, so you
+repair the cause and run the command again. Stage 4 begins with the step the
+program calls `restore etcd`. After a failure in that step or a later one the
 new servers hold data, and the command refuses them. Delete those three, order
 three new ones and run it again. No flag skips a check.
 
 When the connection to the helper server breaks, the program stops what still
 runs there and cannot tell how far the recovery got. Both stores may be back,
 and nothing is left on your side to look with, since the program deleted its
-keys. Start over as after a failure in step 4 or 5. That loses only what the
-cluster wrote after the two copies were taken.
+keys. Delete the helper server and the three new control servers, order all four
+again and run the command again. That loses only what the cluster wrote after
+the two copies were taken.
 
 When the program says that both stores are back but a folder is left, the
 recovery is done. Keep the three servers, and delete the helper server alone.
@@ -9970,8 +10002,9 @@ more, or the recovery there does not stop when asked, it says so and names the
 folder that may be left. Part of the recovery may then still run there, so
 delete the helper server.
 
-Your own files stay. Once the cluster is back, delete the helper server, the
-decrypted secrets and both copies.
+Your own files stay. Once the program has ended with exit status 0, delete the
+helper server, its SSH key at Hetzner, the folder `~/recovery` and the key you
+made to the bucket.
 
 ### How you practise the recovery
 
@@ -9985,16 +10018,15 @@ delete no server. Run them in `cmd/scratch-cluster`.
    of each control server answers from the helper server. It writes a value
    called the first mark to each store, copies both stores, and writes a later
    mark.
-2. You take steps 1 to 5 of
+2. You take steps 4 to 8 of
    [What you prepare before a recovery](#what-you-prepare-before-a-recovery) with
    the token of the test's Hetzner project, and run `recover-cluster` from the
    root of this repository with the values in the table below.
 3. `go run . -label <label> -recovery-practice judge` reads both marks through
    the API server of each control server and through each OpenBao member. It
    fails and names each member that lost the first mark, still holds the later
-   one, or gives no answer. A member of OpenBao that is sealed, so has not
-   opened its store, or tells no status ends it at once, before it reads the
-   other members.
+   one, or gives no answer. It stops at the first OpenBao member that has not
+   opened its store or tells no status, and reads no further member.
 
 | Flag of `recover-cluster` | Its value in a practice |
 |---|---|
@@ -10002,7 +10034,7 @@ delete no server. Run them in `cmd/scratch-cluster`.
 | `-ssh-key`, `-known-hosts`, `-secrets` | `access_ed25519`, `known_hosts` and `talos-secrets.yaml` in the run's directory, `~/.cache/scratch-cluster/<label>` |
 | `-control` | The three servers you ordered |
 | `-keep` | Each server whose label `mitstack.dev/role` is `cloud-worker` |
-| `-api` | The load balancer's address from step 3 and port 6443 |
+| `-api` | The load balancer's address from step 4 and port 6443 |
 | `-etcd-snapshot`, `-openbao-snapshot` | `etcd.snapshot` and `openbao.snapshot` in the folder `recovery-practice` of the run's directory |
 
 ## How a control-plane node is replaced

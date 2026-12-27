@@ -76,8 +76,8 @@ var earlierPostgresImage = Image{Name: "ghcr.io/cloudnative-pg/postgresql", Tag:
 var pinnedTalosImages = []Image{
 	{Name: "ghcr.io/siderolabs/kubelet", Tag: "v1.37.4", Digest: "sha256:fd044185da778d850533eb5b5c5ce0fde12c5265efea8b3f9857cc3c301cb87a"},
 	coreDNSImage,
-	{Name: "registry.k8s.io/etcd", Tag: "v3.7.2", Digest: "sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3"},
 	{Name: "registry.k8s.io/etcd", Tag: "v3.7.4", Digest: "sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4"},
+	{Name: "registry.k8s.io/etcd", Tag: "v3.7.5", Digest: "sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b"},
 	{Name: "registry.k8s.io/kube-apiserver", Tag: "v1.37.4", Digest: "sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f"},
 	{Name: "registry.k8s.io/kube-controller-manager", Tag: "v1.37.4", Digest: "sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58"},
 	{Name: "registry.k8s.io/kube-scheduler", Tag: "v1.37.4", Digest: "sha256:30b53ba2fbd7bfc563614875be6d6f7c17816c4203f4fcee4ce6224e26d5566e"},

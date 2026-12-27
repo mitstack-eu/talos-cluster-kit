@@ -1,4 +1,4 @@
-versions v1.14.7 1.37.4
+versions v1.14.9 1.37.4
 served cilium components/cilium/cilium.yaml dedef213a7fae0912f4672f6f3f3a76ddfdf61f999b7063fb553bfcd066f93f1
 served cilium-policy-crd components/cilium/policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3
 served argocd components/argocd/argocd.yaml 41435ad97331af939ffc53042b4ea2d2135949861f8e9884c18fe433fa08eeb5
@@ -44,8 +44,8 @@ mirror docker.io/istio/ztunnel:1.32.2-distroless@sha256:11bcd50b992c7ef3b446d356
 mirror docker.io/library/busybox:1.37.0@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e
 mirror docker.io/otel/opentelemetry-collector-contrib:0.167.0@sha256:f563e1c93442c64c14b6922c9ec92ef611b74af509987e17014e685d64f2b8d0
 mirror docker.io/rancher/local-path-provisioner:v0.0.39@sha256:1032cd465cdc5be1a30ac0516d19faa853effcb8affba6b5a3d9c71779dc54a7
-mirror factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:58b27e80fa4ee063c07fa1e18493632426a985afeab8a99f22477b3f8063ebb0
-mirror factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81
+mirror factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.9@sha256:451f510875d4e3207143cb7944677b6f460cd25534a277d425c42d620c0adadd
+mirror factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.9@sha256:8345454d2bc6b9973bc4d0fb816b2bb45e8fc263274f1baa2cbe8d8a562d0f2f
 mirror ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75
 mirror ghcr.io/cloudnative-pg/cloudnative-pg:1.30.3@sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357
 mirror ghcr.io/cloudnative-pg/pgbouncer:1.26.2@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
@@ -65,16 +65,16 @@ mirror quay.io/cilium/cilium-envoy:v1.39.6-1797429936-be3ad306cce229ce1db92133f2
 mirror quay.io/cilium/cilium:v1.19.12@sha256:399b1b1ce05dd902d6aca409b8eba2d146498d7017963ff7b256f4d33f52687a
 mirror quay.io/cilium/operator-generic:v1.19.12@sha256:2f8022870a042862f734ee604242fc57356fac84dfbe3a1f0753f30330460e7a
 mirror registry.k8s.io/coredns/coredns:v1.14.7@sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286
-mirror registry.k8s.io/etcd:v3.7.2@sha256:7c6c239825d00e3f6328a69caafd54be92063acf0c2ce78b8394699f52b75dc3
 mirror registry.k8s.io/etcd:v3.7.4@sha256:47d217be8ec4ca943954b5f4bf8029ee9bc0ffb05fbe2a44d579a1f640e03ed4
+mirror registry.k8s.io/etcd:v3.7.5@sha256:330f243d2836a7d6af3d0468c64d308b7db17cc932e0836fabb0f2e28518c58b
 mirror registry.k8s.io/kube-apiserver:v1.37.4@sha256:f5047cb8d8f62ba5839d6bdff81857c87674f456f32137c98d7e76265b3ed62f
 mirror registry.k8s.io/kube-controller-manager:v1.37.4@sha256:4346f683d7ae1593d4a256cf6adb18acb80bacc99a147a10c1bab03d591c7c58
 mirror registry.k8s.io/kube-scheduler:v1.37.4@sha256:30b53ba2fbd7bfc563614875be6d6f7c17816c4203f4fcee4ce6224e26d5566e
 mirror registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
-gateway-label vbtctt3iamdakfcpbicvwdebqrxrri27gywxrmwpmmufembalnwq.each-lb
+gateway-label dc7cs4i3ugx2tzli7j3v27lm55kkabxde56ejh2oe6rfkbc7ojta.each-lb
 builder-file /root/mitstack-build/config.yaml 0600 gz+b64
 builder-file /usr/local/bin/mitstack-build-image 0755 gz+b64
-builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/
+builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.9@sha256:33bf42e63ecf9a929b7f953722793e93cee0e000d678adbfc3db3d0083a5d6af /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/
 document v1alpha1
 document DiscoveryIdentityConfig
 document FilesystemTrimConfig

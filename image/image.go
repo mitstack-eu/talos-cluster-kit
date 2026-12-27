@@ -15,7 +15,7 @@ import (
 )
 
 // PinnedImager is the imager release that builds the pinned Talos release, by digest.
-const PinnedImager = "ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7"
+const PinnedImager = "ghcr.io/siderolabs/imager:v1.14.9@sha256:33bf42e63ecf9a929b7f953722793e93cee0e000d678adbfc3db3d0083a5d6af"
 
 // Arch is the CPU architecture of every image the kit builds, so of every node it boots.
 const Arch = "amd64"

@@ -21,6 +21,10 @@ config:
 # The chart lets three controllers read all that Kubernetes' view role reads, where the kit's policies need only the
 # kinds they match, which the reports controller scans, and the NetworkPolicy that mitstack-generate-default-deny writes.
 admissionController:
+  # Kyverno refuses each signed image while a file it fetched from Sigstore is empty, as a power cut leaves one on a disk.
+  sigstoreVolume:
+    emptyDir:
+      medium: Memory
   rbac:
     createViewRoleBinding: false
   initContainer:
@@ -45,6 +49,9 @@ cleanupController:
   image:
     tag: v1.20.0@sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
 reportsController:
+  sigstoreVolume:
+    emptyDir:
+      medium: Memory
   rbac:
     createViewRoleBinding: false
     clusterRole:

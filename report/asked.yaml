@@ -28,3 +28,30 @@ subjects:
   - kind: ServiceAccount
     name: mitstack-node-report
     namespace: {{ .ReportNamespace }}
+{{- if .Release }}
+---
+# The report's own account may get and list Applications already, and the Job that waits on a release watches them too.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-node-report-asked
+  namespace: {{ .ArgoCD }}
+rules:
+  - apiGroups: [argoproj.io]
+    resources: [applications]
+    verbs: [watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-node-report-asked
+  namespace: {{ .ArgoCD }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-node-report-asked
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-node-report
+    namespace: {{ .ReportNamespace }}
+{{- end }}

@@ -171,7 +171,7 @@ func (p Plane) setGatewayGone(network Network, loc string, at *time.Time) Step {
 		// A plane in one location builds its next gateway from the newest report it holds, since none arrives before.
 		if at != nil && !p.oneLocation() {
 			since, _ := gatewayGoneAt(Network{Labels: labels}, loc)
-			p.awaitReport(since, "")
+			p.AwaitReport.send(since, "")
 		}
 		return nil
 	}}

@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
@@ -43,6 +45,56 @@ func (req ensureRequest) askForReports(ctx context.Context) {
 	}
 }
 
+// heldAsk is the ask main holds at head, and an empty one when main holds none or none that can be read back.
+func (g *githubAccess) heldAsk(ctx context.Context, head string) (report.Ask, error) {
+	file, asked, err := g.readFileAt(ctx, report.AskFile, head)
+	if err != nil || !asked {
+		return report.Ask{}, err
+	}
+	held, err := report.ReadAsk([]byte(file))
+	if err != nil {
+		g.logAskAnew(err)
+	}
+	return held, nil
+}
+
+func (g *githubAccess) logAskAnew(err error) {
+	log.Printf("%s: subscription %s: the request for a node report starts anew: %v", g.k.cfg.Block, g.SubscriptionID(), err)
+}
+
+// releaseAsk renders the request for the report that reads c's release back, for the release's own commit, and nothing,
+// without an error, where main at c.head or the release itself holds no node report the request's Jobs could copy.
+func (g *githubAccess) releaseAsk(ctx context.Context, c carriage, files []rollout.File) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, askTimeout)
+	defer cancel()
+	runs, err := g.heldBlobs(ctx, c.head)
+	if err != nil {
+		return nil, err
+	}
+	component := rollout.ComponentFile(nodeReportComponent)
+	i := slices.IndexFunc(files, func(f rollout.File) bool { return f.Path == component })
+	if _, ok := runs[component]; !ok || i < 0 {
+		return nil, nil
+	}
+	markers, err := c.release.Markers()
+	if err != nil {
+		return nil, err
+	}
+	if len(c.held) > 0 {
+		// The next commit of the release waits on istiod alone, and asks for the others itself.
+		maps.DeleteFunc(markers, func(app, _ string) bool { return app != rollout.ApplicationPrefix+istiod })
+	}
+	now := g.k.cfg.Now().UTC()
+	held, err := g.heldAsk(ctx, c.head)
+	if err != nil {
+		g.logAskAnew(err)
+	}
+	// Each gateway reads serving before a release is committed, and its Jobs rendered anew from this release would report again.
+	held.Gateways = nil
+	ask := report.Ask{Release: &report.ReleaseWait{Window: report.Window{From: now, Until: now.Add(report.ReleaseLimit)}, Markers: markers}}
+	return ask.Beside(held, now).Manifests(files[i].Bytes)
+}
+
 // commitAsk writes ask beside what the ask main holds still waits on.
 func (g *githubAccess) commitAsk(ctx context.Context, ask report.Ask) error {
 	repository := g.Repo.FullName()
@@ -60,18 +112,11 @@ func (g *githubAccess) commitAsk(ctx context.Context, ask report.Ask) error {
 	if !found {
 		return fmt.Errorf("main of %s holds no %s", repository, rollout.ComponentFile(nodeReportComponent))
 	}
-	file, asked, err := g.readFileAt(ctx, report.AskFile, head)
+	held, err := g.heldAsk(ctx, head)
 	if err != nil {
 		return err
 	}
-	if asked {
-		held, err := report.ReadAsk([]byte(file))
-		if err != nil {
-			log.Printf("%s: subscription %s: the request for a node report starts anew: %v", g.k.cfg.Block, g.SubscriptionID(), err)
-		}
-		ask = ask.Beside(held, g.k.cfg.Now())
-	}
-	manifests, err := ask.Manifests([]byte(component))
+	manifests, err := ask.Beside(held, g.k.cfg.Now()).Manifests([]byte(component))
 	if err != nil {
 		return err
 	}

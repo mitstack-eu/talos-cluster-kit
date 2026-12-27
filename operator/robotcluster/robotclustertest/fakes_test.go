@@ -21,6 +21,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -70,13 +71,13 @@ func TestGitHub_RecordsEachCommitWithWhatItWroteTheContentItWroteWhatItTookOutAn
 	e.GitHub.OnCommit = func() []string { notes++; return []string{"note", string(rune('0' + notes))} }
 
 	sha, err := github(e).CommitChanges(t.Context(), e.Repo(), e.GitHub.Head(e.Repo()), "the change",
-		map[string]*string{"a.yaml": text("a: 2\n"), "b.yaml": nil, "c.yaml": text("c: 1\n")})
+		map[string]*string{"a.yaml": text("a: 2\n"), "b.yaml": nil, "c.yaml": text("c: 1\n"), report.AskFile: text("asks: 1\n")})
 
 	require.NoError(t, err, "the commit")
 	assert.Equal(t, []robotclustertest.Commit{{Message: "the change", SHA: sha, Written: []string{"a.yaml", "c.yaml"}, TakenOut: []string{"b.yaml"},
-		Content: map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, Noted: []string{"note", "1"}}}, e.GitHub.Commits(e.Repo()))
+		Content: map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, Noted: []string{"note", "1"}, Asks: true}}, e.GitHub.Commits(e.Repo()))
 	assert.Equal(t, [][]string{{"a.yaml", "b.yaml", "c.yaml"}}, e.GitHub.Landed(e.Repo()), "the paths the commit changed")
-	assert.Equal(t, map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n"}, e.GitHub.RepoFiles(e.Repo()), "main after the commit")
+	assert.Equal(t, map[string]string{"a.yaml": "a: 2\n", "c.yaml": "c: 1\n", report.AskFile: "asks: 1\n"}, e.GitHub.RepoFiles(e.Repo()), "main after the commit")
 }
 
 func TestGitHub_RefusesTheMoveOfMainRefuseRefUpdatesCountsLandingTheMeanwhileCommitFirst(t *testing.T) {

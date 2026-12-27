@@ -4,9 +4,7 @@ package robotcluster_test
 // at a time, and refuses one while another member reads unhealthy.
 
 import (
-	"bytes"
 	"fmt"
-	"log"
 	"maps"
 	"net/http"
 	"regexp"
@@ -23,6 +21,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator/clusterrepo"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -159,7 +158,10 @@ func TestUpgrade_AConfirmedReplacementOfAHostingClustersNodeTakesNoHetznerSnapsh
 			require.Len(t, e.Cloud.ServerSpecs, creates+1, "servers the replacement created")
 			assert.Empty(t, e.Cloud.ServerSpecs[creates].UserData, "the successor's user data")
 			assert.Equal(t, snapshots, slices.Sorted(maps.Keys(e.Cloud.Snapshots)), "the Hetzner snapshots after the replacement")
-			assert.Equal(t, files, e.GitHub.RepoFiles(e.Repo()), "the cluster repository, the Sealed Secrets certificate and key among its files")
+			after := e.GitHub.RepoFiles(e.Repo())
+			delete(files, report.AskFile)
+			delete(after, report.AskFile)
+			assert.Equal(t, files, after, "the cluster repository but for the request for a node report, the Sealed Secrets certificate and key among its files")
 			members := e.NewestMembers()
 			assert.Len(t, members, 2*len(controlplane.Locations), "the etcd and OpenBao members the newest report reads")
 			for _, m := range members {
@@ -292,10 +294,7 @@ func TestSubscribe_ARepositoryThatOtherCommitsReachBeforeEachRemovalCommitHoldsT
 func TestUpgrade_CreatesTheSuccessorWithNoUserDataSoItAsksForNoKeyAndNoKeyValueReachesTheLogTheEventsOrAnAnswer(t *testing.T) {
 	e := builtWithFsn1OnCpx22(t)
 	creates := len(e.Cloud.ServerSpecs)
-	var logged bytes.Buffer
-	writer := log.Writer()
-	log.SetOutput(&logged)
-	t.Cleanup(func() { log.SetOutput(writer) })
+	logged := robotclustertest.CaptureSteps(t)
 
 	e.SettledUpgrade()
 

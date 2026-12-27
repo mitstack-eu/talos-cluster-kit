@@ -8,10 +8,8 @@ import (
 	"compress/gzip"
 	"encoding/base64"
 	"io"
-	"log"
 	"maps"
 	"net/http"
-	"os"
 	"os/exec"
 	"regexp"
 	"slices"
@@ -267,9 +265,7 @@ func TestObserve_AHostingClusterIsUnknownUntilOpenBaosInitFileIsCommitted(t *tes
 }
 
 func TestNoSecretLeak_TheDeployKeysPrivateHalvesAppearOnlySealed(t *testing.T) {
-	var logs bytes.Buffer
-	log.SetOutput(&logs)
-	t.Cleanup(func() { log.SetOutput(os.Stderr) })
+	logs := robotclustertest.CaptureSteps(t)
 	e := hostingOnHel1(t)
 	obs := e.Observe()
 

@@ -453,7 +453,7 @@ func (p Plane) beginNodeReplacement(st State, network Network, r nodeReplacement
 		return waitsOn("it begins once the upgrade has replaced every gateway")
 	}
 	return next("begin replacing the node in "+r.loc+", so only a node report read after now judges the other members", func(ctx context.Context) error {
-		if err := p.API.SetServerLabels(ctx, node.ID, BeginRemoval(node, p.now(), r.plan())); err != nil {
+		if _, err := p.MarkRemoval(ctx, node, r.plan()); err != nil {
 			return err
 		}
 		p.notify(ctx, "began replacing node %d in %s, which the upgrade named", node.ID, r.loc)
@@ -467,7 +467,8 @@ func (p Plane) removeOffNode(ctx context.Context, st State, network Network, r n
 	off, marked := RemovalBegan(node, r.offPlan())
 	if !marked {
 		return next("record when the node in "+r.loc+" was found off, so only a node report read after now judges its member's removal", func(ctx context.Context) error {
-			return p.API.SetServerLabels(ctx, node.ID, BeginRemoval(node, p.now(), r.offPlan()))
+			_, err := p.MarkRemoval(ctx, node, r.offPlan())
+			return err
 		})
 	}
 	read, err := p.ReadReport(ctx, off)

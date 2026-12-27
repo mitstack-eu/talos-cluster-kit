@@ -139,16 +139,16 @@ func TestImages_RefusesAManifestImageWithoutADigest(t *testing.T) {
 	assert.Contains(t, err.Error(), "quay.io/cilium/cilium:v1.19.9")
 }
 
+func scannedImages(t *testing.T, name, tag string) []components.Image {
+	t.Helper()
+	body := "spec:\n  image: quay.io/cilium/cilium:" + tag + "@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n"
+	images, err := components.Set{Inline: []components.Manifest{{Name: name, Bytes: []byte(body)}}}.Images()
+	require.NoError(t, err)
+	return images
+}
+
 func TestImages_ScansAManifestOnceAndAnswersTheSameImagesTwice(t *testing.T) {
-	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	set := components.Set{Inline: []components.Manifest{{Name: "repeat", Bytes: []byte("spec:\n  image: quay.io/cilium/cilium:v1.19.9@" + digest + "\n")}}}
-
-	first, err := set.Images()
-	require.NoError(t, err)
-	second, err := set.Images()
-
-	require.NoError(t, err)
-	assert.Equal(t, first, second)
+	assert.Equal(t, scannedImages(t, "repeat", "v1.19.9"), scannedImages(t, "repeat", "v1.19.9"))
 }
 
 func TestImages_DoesNotRememberAScanThatFailed(t *testing.T) {
@@ -164,32 +164,18 @@ func TestImages_DoesNotRememberAScanThatFailed(t *testing.T) {
 }
 
 func TestImages_RescansAManifestWhoseBytesChangedUnderTheSameName(t *testing.T) {
-	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	read := func(tag string) []components.Image {
-		set := components.Set{Inline: []components.Manifest{{Name: "changing", Bytes: []byte("spec:\n  image: quay.io/cilium/cilium:" + tag + "@" + digest + "\n")}}}
-		images, err := set.Images()
-		require.NoError(t, err)
-		return images
-	}
-
-	old, current := read("v1.19.8"), read("v1.19.9")
+	old, current := scannedImages(t, "changing", "v1.19.8"), scannedImages(t, "changing", "v1.19.9")
 
 	assert.NotEqual(t, old, current)
-	assert.Equal(t, old, read("v1.19.8"))
+	assert.Equal(t, old, scannedImages(t, "changing", "v1.19.8"))
 }
 
 func TestImages_KeepsOneSlotForAManifestWhateverBytesItHasHad(t *testing.T) {
-	const digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
-	scan := func(token string) {
-		set := components.Set{Inline: []components.Manifest{{Name: "tokens", Bytes: []byte("data:\n  token: " + token + "\nspec:\n  image: quay.io/cilium/cilium:v1.19.9@" + digest + "\n")}}}
-		_, err := set.Images()
-		require.NoError(t, err)
-	}
-	scan("first")
+	scannedImages(t, "slots", "first")
 	before := components.ManifestImageSlots()
 
 	for i := range 50 {
-		scan(fmt.Sprintf("install-%d", i))
+		scannedImages(t, "slots", fmt.Sprintf("install-%d", i))
 	}
 
 	assert.Equal(t, before, components.ManifestImageSlots())

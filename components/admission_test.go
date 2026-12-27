@@ -142,6 +142,19 @@ var sliceEndpoints = map[string]testutil.CiliumEndpoint{
 	"the collector's node copy":                testutil.Endpoint("kube-system", nil, map[string]string{"app.kubernetes.io/name": "mitstack-telemetry-node"}),
 }
 
+// A power cut leaves empty the files Kyverno had just written to a node's disk, and Kyverno refuses each signed image
+// while it holds such a file, so what it fetched from Sigstore must not outlive the node's start.
+func TestAdmission_KyvernoKeepsWhatItFetchesFromSigstoreInMemory(t *testing.T) {
+	inMemory := map[string]any{"name": "sigstore", "emptyDir": map[string]any{"medium": "Memory"}}
+	for _, controller := range []string{"kyverno-admission-controller", "kyverno-reports-controller"} {
+		pod := testutil.Field(t, namedDocument(t, manifest(t, "kyverno"), "Deployment", controller), "spec", "template", "spec")
+		assert.Contains(t, testutil.Field(t, pod, "volumes"), inMemory, "the volumes of %s", controller)
+		assert.Contains(t, testutil.Field(t, pod, "containers", "0", "volumeMounts"), map[string]any{"name": "sigstore", "mountPath": "/.sigstore"},
+			"where %s keeps Sigstore's files", controller)
+	}
+	assert.Equal(t, 2, strings.Count(string(manifest(t, "kyverno").Bytes), "mountPath: /.sigstore"), "the containers that keep Sigstore's files")
+}
+
 func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {
 	policy := namedDocument(t, manifest(t, "mitstack-database-slices"), "CiliumClusterwideNetworkPolicy", "mitstack-database-slices")
 	for pod, want := range map[string][]string{

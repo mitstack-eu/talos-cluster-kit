@@ -61,7 +61,7 @@ func askCommits(e *robotclustertest.Env) []robotclustertest.Commit {
 }
 
 func asksForAReport(c robotclustertest.Commit) bool {
-	return slices.Equal(c.Written, []string{report.AskFile}) && len(c.TakenOut) == 0
+	return c.Asks && len(c.Written)+len(c.TakenOut) == 0
 }
 
 func writes(path string) func(robotclustertest.Commit) bool {
@@ -94,8 +94,11 @@ func builtHoldingLegacyFiles(t *testing.T, opts ...robotclustertest.Option) *rob
 	return e
 }
 
-// builtOnCarriedTools holds each release file that names the tools image naming carriedTools instead, and returns
-// their paths.
+// markerPattern matches the marker ConfigMap that ends a component's file, up to the digest it is named for.
+var markerPattern = regexp.MustCompile(`(\n  name: component-[a-z0-9-]+-)[0-9a-f]{12}(\n  namespace: argocd\n)`)
+
+// builtOnCarriedTools holds each release file that names the tools image naming carriedTools and a marker of its own
+// instead, and returns their paths.
 func builtOnCarriedTools(t *testing.T) (*robotclustertest.Env, []string) {
 	t.Helper()
 	e := subscribedOnHel1(t)
@@ -103,7 +106,8 @@ func builtOnCarriedTools(t *testing.T) (*robotclustertest.Env, []string) {
 	var changed []string
 	for _, path := range releasePaths(e) {
 		if before := toolsImagePattern.ReplaceAllString(held[path], carriedTools); before != held[path] {
-			e.GitHub.Plant(e.Repo(), path, before)
+			require.Regexp(t, markerPattern, before, "the marker of %s", path)
+			e.GitHub.Plant(e.Repo(), path, markerPattern.ReplaceAllString(before, "${1}0123456789ab${2}"))
 			changed = append(changed, path)
 		}
 	}
@@ -234,6 +238,7 @@ func TestUpgrade_CarriesTheWholeComponentSetArgoCDsOneHourSyncLimitAmongItToAClu
 	assert.Equal(t, sortedReleasePaths(e), commit.Written, "what the commit wrote")
 	assert.Subset(t, commit.Written, []string{"components/mitstack-node-report/manifest.yaml", "cluster/component-mitstack-node-report.yaml",
 		"components/mitstack-cluster-tokens/manifest.yaml"}, "the node report's and the credentials' manifests among them")
+	assert.False(t, commit.Asks, "the commit asks a cluster for a node report that runs none yet")
 	assert.Contains(t, commit.Message, observe.GitHubSubscriptionTrailer(hel1Sub), "the commit's trailer")
 	assert.NotNil(t, e.Argo.Object(reportCronJob), "the node report's CronJob the cluster's API serves")
 	assert.NotNil(t, e.Argo.Object(reportRole), "the node report's ClusterRole the cluster's API serves")

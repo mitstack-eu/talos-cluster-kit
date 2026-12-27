@@ -477,6 +477,7 @@ func TestCollector_ReadsTheLevelAKlogLineOpensWithAndLeavesEachLineWholeAndEvery
 type eventsRig struct {
 	server                   *apiServer
 	backend                  otlpBackend
+	docs                     []map[string]any
 	apiServer, first, second *followedContainer
 }
 
@@ -492,14 +493,16 @@ func startEventsRig(t *testing.T) eventsRig {
 	rendered := renderedCollector(t, components.Default(), export)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
-	start := func() *followedContainer {
-		// The copies share one network here, where a second could not serve its own metrics page.
-		collector := startCollector(t, server, testutil.Documents(t, rendered), "cluster", map[string]string{}, backend.caDir, rand.Text(),
-			"--set=service.telemetry.metrics.level=none")
+	docs := testutil.Documents(t, rendered)
+	// The copies share one address here, so neither serves its metrics page and the first moves its health page.
+	start := func(args ...string) *followedContainer {
+		collector := startCollector(t, server, docs, "cluster", map[string]string{}, backend.caDir, rand.Text(),
+			append(args, "--set=service.telemetry.metrics.level=none")...)
 		collector.await(t, time.Minute, "Everything is ready")
 		return collector
 	}
-	rig := eventsRig{server: server, backend: backend, apiServer: followLogs(t, server.etcd+"-apiserver"), first: start()}
+	rig := eventsRig{server: server, backend: backend, docs: docs, apiServer: followLogs(t, server.etcd+"-apiserver"),
+		first: start("--set=extensions.health_check.endpoint=127.0.0.1:0")}
 	rig.awaitAnEvent(t, rig.first, 1)
 	rig.second = start()
 	return rig
@@ -523,6 +526,21 @@ func TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemI
 	opened := rig.apiServer.printedLines(openedEventsWatch)
 
 	rig.awaitAnEvent(t, rig.second, opened+1)
+}
+
+func TestCollector_AClusterCopyThatWaitsWhileAnotherReadsTheEventsAnswersItsStartupProbeWith200(t *testing.T) {
+	rig := startEventsRig(t)
+
+	waiting, _ := get(t, http.DefaultClient, startupProbePage(t, rig.server, rig.docs, "cluster"))
+
+	assert.Equal(t, http.StatusOK, waiting, "the second copy's page, while the first holds the Lease")
+}
+
+// startupProbePage is the address the startup probe of the which copy asks, for a copy on server's network.
+func startupProbePage(t *testing.T, server *apiServer, docs []map[string]any, which string) string {
+	t.Helper()
+	probe := testutil.Field(t, collectorPod(t, docs, which), "containers", "0", "startupProbe", "httpGet")
+	return fmt.Sprintf("http://%s:%d%s", networkAddress(t, server.etcd, "IPAddress"), testutil.Field(t, probe, "port"), testutil.Field(t, probe, "path"))
 }
 
 func TestCollector_OfTwoClusterCopiesOneShipsEachEventOnceUnderTheEventsServiceNameAtTheLevelItsTypeNames(t *testing.T) {
@@ -607,6 +625,35 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 				require.NoError(t, err, "the %s set's %s copy's configuration:\n%s", name, which, out)
 			})
 		}
+	}
+}
+
+// A copy that starts while the API server is away can hang for good, and still renew the Lease of the events.
+func TestCollector_EachCopyAnswersItsStartupProbeWith200OnceItRunsAndWith503WhenItStartsWithoutAnAPIServer(t *testing.T) {
+	for which, standIns := range map[string]map[string]string{"cluster": {}, "node": {"logs": sharedDir(t)}} {
+		t.Run(which, func(t *testing.T) {
+			server := startAPIServer(t)
+			export := testutil.TelemetryExport()
+			export.MetricsEndpoint, export.LogsEndpoint = "https://127.0.0.1:9/otlp/v1/metrics", "https://127.0.0.1:9/otlp/v1/logs"
+			rendered := renderedCollector(t, components.Default(), export)
+			server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+			docs := testutil.Documents(t, rendered)
+			page := startupProbePage(t, server, docs, which)
+
+			collector := startCollector(t, server, docs, which, standIns, sharedDir(t), rand.Text())
+			collector.await(t, time.Minute, "Everything is ready")
+			running, _ := get(t, http.DefaultClient, page)
+			testutil.Docker(t, "kill", server.etcd+"-apiserver")
+			testutil.Docker(t, "kill", collector.name)
+			<-collector.stopped
+			testutil.Docker(t, "start", collector.name)
+			again := followLogs(t, collector.name)
+			again.awaitLines(t, time.Minute, 2, "Extension started.", `"health_check"`)
+			require.Never(t, func() bool { return again.printedLines([]string{"Everything is ready"}) > 1 }, 15*time.Second, time.Second, "it runs without an API server")
+			starting, _ := get(t, http.DefaultClient, page)
+
+			assert.Equal(t, []int{http.StatusOK, http.StatusServiceUnavailable}, []int{running, starting}, "with the API server, and without it")
+		})
 	}
 }
 

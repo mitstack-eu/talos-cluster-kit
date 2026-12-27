@@ -152,6 +152,7 @@ func TestAdmission_KyvernoKeepsWhatItFetchesFromSigstoreInMemory(t *testing.T) {
 		assert.Contains(t, testutil.Field(t, pod, "containers", "0", "volumeMounts"), map[string]any{"name": "sigstore", "mountPath": "/.sigstore"},
 			"where %s keeps Sigstore's files", controller)
 	}
+	assert.Equal(t, 2, strings.Count(string(manifest(t, "kyverno").Bytes), "mountPath: /.sigstore"), "the containers that keep Sigstore's files")
 }
 
 func TestDatabaseSlicesPolicy_GrantsEachPodExactlyItsAllows(t *testing.T) {

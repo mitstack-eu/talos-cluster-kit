@@ -34,7 +34,7 @@ import (
 
 // HostingImages are the images the hosting set's charts pull, each by the digest its registry serves for the tag.
 var HostingImages = []string{
-	"quay.io/openbao/openbao:2.7.3@sha256:ba4b133eb9586630024e71a617e66f37f29cc3534cdd46a6233e098ceded8dc9",
+	"quay.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908",
 	"quay.io/jetstack/cert-manager-controller:v1.21.4@sha256:797e6681925f16de9db1661c1aa59404ee47588e0a0a2ab2223a5747bc81a287",
 	"quay.io/jetstack/cert-manager-webhook:v1.21.4@sha256:28d1af89de94754473c10924624a9089cf6eaaf5881e119ec2ea89a53ce71924",
 	"quay.io/jetstack/cert-manager-cainjector:v1.21.4@sha256:453ca3e493397081a3331ae22109eda02c37cda0f6798d6117c2645f3127f520",

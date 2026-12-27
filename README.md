@@ -2018,6 +2018,51 @@ while the block leaves one out. A block whose clusters have one control-plane
 node declares `ingress-load-balancer-fsn1` alone, since the other two never
 exist there.
 
+### When a new Traefik starts to take visitors
+
+A Traefik that has only just started knows no app and holds no certificate. It
+shows a visitor a certificate it made itself, which a browser refuses, until it
+has read the cluster's routes and certificates from the API server. Its own
+health address, `/ping` on port 8080, already answers by then, so that answer
+alone cannot tell when the pod may take visitors.
+
+The pod's startup probe therefore asks for `/ready` on the same port. The pod
+counts as ready only once that address has answered with success. An Update
+starts a node's new Traefik beside the old one, which keeps the visitors until
+then. `components/render/traefik-values.yaml` declares two objects that make up
+the address together. One is an Ingress, Kubernetes' own object for a route. The
+other is a Middleware, a rule of Traefik's own that acts on a request before any
+app gets it. There is one for each of the two sources Traefik reads routes from:
+
+| Object | Source it proves loaded | What it does |
+|---|---|---|
+| The Ingress `traefik/ready` | Kubernetes' Ingresses | Gives Traefik the route `/ready`, which refers to the Middleware below |
+| The Middleware `traefik/ready` | The objects of the API group `traefik.io`, such as an IngressRoute, Traefik's own object for a route | Answers that route with a redirect to `/ping` |
+
+The probe follows the redirect, and the pod becomes ready when `/ping` answers
+with success. Traefik answers 404 at `/ready` while either object is missing.
+Each source hands Traefik all its routes and their certificates at once. An
+object that has arrived therefore shows that the apps' routes from the same
+source have too. The answer comes from Traefik itself, so an app that is down,
+or a cluster without any app, holds up no Traefik. The Ingress binds `/ready` to
+port 8080 alone, which is not part of Traefik's Service, so no visitor reaches
+it through a load balancer. An app's HTTP route can name that port too, and may
+then claim every path on it. The Ingress `traefik/ready` therefore has the
+highest priority Traefik accepts from a route, so its answer comes first. Only an
+HTTP route that asks for exactly that priority on that port could compete with
+it. An app's TCP route, Traefik's object IngressRouteTCP, has no such order. One
+for every host on that port takes all its connections. The pod's readiness and
+liveness probes ask `/ping` on the same port. Unless the app answers them with
+success, a running Traefik then stops being ready and is restarted.
+
+A startup probe stops asking once it has passed, and `/ping` needs neither the
+API server nor the two objects. A running Traefik therefore stays ready while
+the API server is down or when the two objects are deleted, and it goes on
+serving the routes it has read. A new or restarted Traefik needs
+the API server and both objects. One whose `/ready` has not answered with
+success after ten minutes is started again, and its pod's events name the failed
+startup probe.
+
 ### How long Traefik lets a request take to arrive
 
 Traefik also limits how long one request may take to arrive, its whole body
@@ -5529,8 +5574,31 @@ While a release replaces the instances one after another, an event may arrive
 twice. The cluster's metrics come once a minute, so a takeover leaves at most
 one reading out.
 
-The project marks the
-[extension](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.163.0/extension/k8sleaderelector)
+### How a Collector that hangs at its start is restarted
+
+At its start, each instance of both copies waits up to ten seconds for the pods'
+metadata, which its processor `k8s_attributes` reads from the API server to name
+the app of each record. When the API server stays away longer, the Collector
+0.167.0 hangs instead of exiting, and reads nothing:
+
+- A hung instance of the node copy sends none of its node's logs and metrics, and
+  takes nothing an app pushes.
+- A hung instance of the cluster copy can still take the Lease once the API server
+  is back, and then renews it. While it holds the Lease, **the cluster sends no
+  events and no cluster metrics.**
+
+Each instance therefore serves the Collector's health page on port 13133, which
+answers 503 until every part of the Collector runs. An instance that only waits
+for the Lease answers 200. A startup probe asks the page every five seconds, and
+Kubernetes restarts an instance that has not answered 200 within a minute.
+Kubernetes waits longer before each further restart, up to five minutes, so
+after a long outage an instance can come back that much later than the API
+server.
+
+### The maturity of `k8s_leader_elector`
+
+The OpenTelemetry project marks the extension
+[`k8s_leader_elector`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/v0.167.0/extension/k8sleaderelector)
 as an early version, for which it promises no stable settings. The kit pins
 the Collector by digest, so a change there reaches a cluster only with a kit
 release.
@@ -5752,6 +5820,8 @@ count each time a process touched memory the kernel had to fetch.
 | `TestTelemetryCollector_TheClusterCopyRunsOnEveryNodeSoALostLocationTakesNoOtherNodesScrapesAway` | The cluster copy runs on every node, whatever taint the node carries |
 | `TestTelemetryCollector_OneClusterCopyAtATimeReadsTheEventsAndTheClustersMetricsUnderALeaseOfItsOwn` | Both cluster-wide receivers wait for the Lease `mitstack-telemetry-cluster`, and the account may change that Lease alone |
 | `TestCollector_AnotherNodesClusterCopyReadsTheEventsOnceTheCopyThatReadThemIsLost` | Two pinned Collectors run against a local Kubernetes API server. Once the one that reads the events is gone, the other reads them |
+| `TestCollector_EachCopyAnswersItsStartupProbeWith200OnceItRunsAndWith503WhenItStartsWithoutAnAPIServer` | The page the startup probe asks tells a running copy, 200, from one that started without an API server, 503. No test shows the restart itself |
+| `TestCollector_AClusterCopyThatWaitsWhileAnotherReadsTheEventsAnswersItsStartupProbeWith200` | The startup probe leaves alone a cluster copy that only waits for the Lease |
 | `TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse` | The rights of each copy's account, no more than its receivers use |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |

@@ -246,6 +246,7 @@ spec:
           - set(datapoint.attributes["mitstack.subscription.id"], resource.attributes["mitstack.subscription.id"])
       batch: {}
     extensions:
+      health_check: {endpoint: "${env:K8S_POD_IP}:{{ .HealthPort }}"}
       bearertokenauth:
         header: {{ printf "%q" .TokenHeader }}
         scheme: ""
@@ -278,6 +279,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: status.podIP
+          # A copy whose metadata wait times out hangs instead of exiting, and a hung holder of the Lease still renews it.
+          startupProbe:
+            httpGet: {path: /, port: {{ .HealthPort }}}
+            periodSeconds: 5
+            failureThreshold: 12
           securityContext:
             runAsNonRoot: true
             runAsUser: 10001
@@ -489,7 +495,7 @@ spec:
         auth: {authenticator: bearertokenauth}
 {{- end }}
     service:
-      extensions: [bearertokenauth]
+      extensions: [health_check, bearertokenauth]
       pipelines:
         logs:
           receivers: [file_log]
@@ -625,7 +631,7 @@ spec:
         lease_namespace: {{ .Namespace }}
 {{- template "exporters" . }}
     service:
-      extensions: [bearertokenauth, k8s_leader_elector]
+      extensions: [health_check, bearertokenauth, k8s_leader_elector]
       pipelines:
         logs:
           receivers: [k8s_objects]

@@ -10047,10 +10047,10 @@ hcloud server poweron <name>
 ```
 
 A new server that waits for the recovery looks like any other running server
-at Hetzner. `recover-cluster` checks whether it is ready. While one still
-starts, the command says that port 50000 of that server did not answer, or that
-it could not read the state of etcd there, and changes nothing. Run it again a
-few minutes later.
+at Hetzner. The recovery command of the next section checks first whether each
+one is ready. When it says that port 50000 of a server did not answer, or that
+it could not read the state of etcd there, that server may still be starting.
+The command has changed nothing then, so run it again a few minutes later.
 
 ### How you run the recovery
 
@@ -10138,14 +10138,22 @@ more, or the recovery there does not stop when asked, it says so and names the
 folder that may be left. Part of the recovery may then still run there, so
 delete the helper server.
 
-The new servers still miss the settings that the kit gives a node only while it
-runs, such as the check of each node's certificate by the API server. Once the
-program has ended with exit status 0, start an update of the cluster on
-mitstack, which gives each server these settings, one location after the other.
+Your own files stay. Once both stores are back, delete the helper server, its
+firewall and its SSH key at Hetzner, the folder `~/recovery` and the key you
+made to the bucket.
 
-Your own files stay. Once the program has ended with exit status 0, delete the
-helper server, its firewall and its SSH key at Hetzner, the folder `~/recovery`
-and the key you made to the bucket.
+The new servers still miss the settings that the kit gives a node only while it
+runs, such as the check of each node's certificate by the API server. Once both
+stores are back and mitstack answers, start an update of the cluster on
+mitstack. The update gives each server these settings, one location after the
+other, and needs none of the files and servers you deleted.
+
+mitstack's console offers an update only to a newer version. When the cluster
+already runs the newest one, ask mitstack's API for an update to that same
+version. Send `POST /v1/subscriptions/<subscription>/upgrade` with the version
+the cluster runs as `targetVersion`. The update is done when mitstack shows the
+cluster as healthy. When it fails, mitstack shows the reason beside the
+cluster, so repair that cause and ask again.
 
 ### How you practise the recovery
 

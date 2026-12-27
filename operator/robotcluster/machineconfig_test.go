@@ -1190,6 +1190,23 @@ func TestUpgrade_HoldsTheNextZoneNamingTheZoneAndTheCheckWhileAnAppApplicationHe
 	heldAfterTheFirstZone(t, e, last, "the Application shop (Degraded) read Healthy as the zone started and does not now")
 }
 
+func TestUpgrade_ToAReleaseWithoutAComponentGivesEveryZoneTheReleaseOnceArgoCDPrunesTheComponentsApplicationAfterTheFirstZoneStarted(t *testing.T) {
+	t.Parallel()
+	const dropped = "component-of-an-earlier-release"
+	e := zoneUpgrade(t, map[string]robotclustertest.AppState{dropped: {Health: "Healthy", Sync: "Synced"}}, func(e *robotclustertest.Env, zone string) {
+		if zone == first {
+			delete(e.Apps, dropped)
+		}
+	})
+
+	_, last := e.Driven("upgrade")
+
+	require.NoError(t, last.Err(), "the upgrade drive's last answer")
+	assert.False(t, last.Pending, "the upgrade drive's last answer: %s", last.Detail)
+	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
+	assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
+}
+
 func TestUpgrade_SentAgainAfterItStoppedAtTheSecondZoneGivesTheOtherZonesTheReleaseAndRunsTheFirstZonesJobNoSecondTime(t *testing.T) {
 	t.Parallel()
 	e := zoneUpgrade(t, map[string]robotclustertest.AppState{}, func(e *robotclustertest.Env, zone string) {

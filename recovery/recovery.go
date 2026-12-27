@@ -87,7 +87,7 @@ func (r Recovery) Run(ctx context.Context, out io.Writer) error {
 	printTime(out, stepInputs, began)
 	keys, err := r.mintKeys(in)
 	if err != nil {
-		return err
+		return fmt.Errorf("sign the admin keys, before anything changed: %w", err)
 	}
 	if err := r.runOnHelper(ctx, out, in.old, append(keys,
 		file{"bootstrap.sh", etcd.BootstrapScript()},
@@ -131,9 +131,8 @@ func (r Recovery) runOnHelper(ctx context.Context, out io.Writer, old []netip.Ad
 		return nil
 	}
 	ended = fmt.Errorf("the recovery did not finish, and the lines above say where it stopped: %w", ended)
-	// The script deletes the folder itself, unless its connection broke or it was killed.
-	if err := r.Helper.deleteFolder(context.WithoutCancel(ctx), out, dir); err != nil {
-		return errors.Join(ended, fmt.Errorf("delete %s on the helper server by hand, since it may hold admin keys and both copies: %w", dir, err))
+	if err := r.Helper.stopAndDelete(context.WithoutCancel(ctx), out, dir); err != nil {
+		return errors.Join(ended, fmt.Errorf("delete the helper server, since the recovery may still run there and %s may hold admin keys and both copies: %w", dir, err))
 	}
 	return ended
 }
@@ -187,10 +186,18 @@ func send(to io.Writer, files []file) error {
 	return err
 }
 
-func (h Helper) deleteFolder(ctx context.Context, out io.Writer, dir string) error {
+// stopScript waits half a minute for the script to clean up after itself, and then deletes what is left.
+const stopScript = `
+if pid=$(cat "$1/pid" 2> /dev/null) && kill "$pid" 2> /dev/null; then
+  timeout 30 tail --pid="$pid" -f /dev/null
+fi
+rm -rf -- "$1"`
+
+// stopAndDelete ends a script that did not see its connection break, and deletes the folder of one that could not.
+func (h Helper) stopAndDelete(ctx context.Context, out io.Writer, dir string) error {
 	ctx, cancel := context.WithTimeout(ctx, cleanUpTime)
 	defer cancel()
-	return h.command(ctx, out, "rm", "-rf", "--", dir).Run()
+	return h.command(ctx, out, "bash", "-c", stopScript, "stop-recovery", dir).Run()
 }
 
 // command runs program with args on the helper server in a process group of its own, so that Ctrl-C in the terminal

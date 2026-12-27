@@ -102,10 +102,11 @@ holds_at_a_heartbeat() {
   return "$status"
 }
 
-# wait_for_api returns once the API reports itself ready or a minute is over, since a watch ends when the API restarts.
+# wait_for_api returns once the API reports itself ready or its retries are spent, since a watch ends when the API
+# restarts.
 wait_for_api() {
-  curl --fail --silent --output /dev/null --cacert "$dir/kubernetes-ca.crt" --cert "$dir/kubernetes-admin.crt" --key "$dir/kubernetes-admin.key" \
-    --max-time 10 --retry 10 --retry-delay 5 --retry-max-time "$WATCH_SECONDS" --retry-all-errors "https://$api/readyz" || true
+  patiently "$WATCH_SECONDS" curl --fail --silent --output /dev/null --cacert "$dir/kubernetes-ca.crt" --cert "$dir/kubernetes-admin.crt" --key "$dir/kubernetes-admin.key" \
+    --max-time 10 --retry 10 --retry-delay 5 --retry-all-errors "https://$api/readyz" || true
 }
 
 wait_until() {
@@ -171,11 +172,11 @@ check_admin_key() {
   fi
 }
 
-# connects succeeds once a connection opens, whatever comes after it.
+# connects succeeds once a connection opens, whatever comes after it, since a server that hangs is still alive.
 connects() {
-  local status=0
-  curl --silent --output /dev/null --connect-timeout 5 --max-time 10 "https://$1" || status=$?
-  [ "$status" -ne 7 ] && [ "$status" -ne 28 ]
+  local opened
+  opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "https://$1") || true
+  [[ $opened == *[1-9]* ]]
 }
 
 # api_answers leaves out a connection that closes or stays silent, since a load balancer without a server behind it may
@@ -240,32 +241,41 @@ restore_etcd() {
     fail "the restore of etcd on ${names[0]} failed or took longer than $BOOTSTRAP_SECONDS seconds"
 }
 
+# full_members also asks each server, since the list keeps a member whose etcd stopped.
 full_members() {
   local listed address
   listed=$(talos "${addresses[0]}" etcd members) || { missing="the list of etcd members"; return 1; }
   for address in "${addresses[@]}"; do
     grep -qE "https://${address//./\\.}:$ETCD_PEER_PORT .*false *$" <<< "$listed" || { missing="etcd on $address"; return 1; }
+    [ "$(talos "$address" service etcd | sed -n 's/^HEALTH *//p')" = OK ] || { missing="etcd on $address"; return 1; }
   done
 }
 
-# nodes_ready takes a node for ready only once its kubelet has written since the restore, since the restored copy still
-# says how each node was when it was taken.
+beat_of() { sed -n "s/^$1 //p"; }
+
+# nodes_ready takes a node for ready only once its heartbeat has moved from the first one read, since the restored copy
+# still says how each node was when it was taken.
 nodes_ready() {
-  local since=$1 ready heard name
+  local ready heard name beat
   missing="the list of nodes"
   ready=$(kube get nodes -o 'jsonpath={range .items[*]}{.metadata.name} {.status.conditions[?(@.type=="Ready")].status}{"\n"}{end}') || return 1
   heard=$(kube -n kube-node-lease get leases -o 'jsonpath={range .items[*]}{.metadata.name} {.spec.renewTime}{"\n"}{end}') || return 1
+  if [ -z "$first_heard" ]; then
+    first_heard=$heard
+    return 1
+  fi
   for name in "${names[@]}" "${workers[@]}"; do
     missing="the node $name"
     grep -qxF "$name True" <<< "$ready" || return 1
-    [[ $(sed -n "s/^$name //p" <<< "$heard") > $since ]] || return 1
+    beat=$(beat_of "$name" <<< "$heard")
+    [ -n "$beat" ] && [ "$beat" != "$(beat_of "$name" <<< "$first_heard")" ] || return 1
   done
 }
 
 wait_for_cluster() {
-  local since=$1 missing=""
-  wait_until full_members || fail "$missing is no full member of etcd after $((SECONDS - began)) seconds"
-  wait_until nodes_ready "$since" || fail "$missing is not ready after $((SECONDS - began)) seconds"
+  local missing="" first_heard=""
+  wait_until full_members || fail "$missing is no healthy, full member of etcd after $((SECONDS - began)) seconds"
+  wait_until nodes_ready || fail "$missing is not ready after $((SECONDS - began)) seconds"
 }
 
 # bao runs one bao command in a member's pod, which trusts its own certificate through its environment.
@@ -276,18 +286,22 @@ bao() {
 }
 
 # status_of prints a member's status, which bao reports with exit code 2 while the member is sealed.
-status_of() { bao "$1" status -format=json 2> /dev/null || [ "$?" -eq 2 ]; }
+status_of() { bao "$1" status -format=json 2> "$dir/status-error" || [ "$?" -eq 2 ]; }
+
+why_unread() { tail -n 1 "$dir/status-error"; }
 
 field() { sed -n "s/^ *\"$1\": \"\{0,1\}\([^\",]*\)\"\{0,1\},\{0,1\}$/\1/p"; }
 
 # members_answer lets a member that has no pod yet pass, since Kubernetes makes a later member only once the earlier ones
-# are ready, and none is ready before OpenBao starts.
+# are ready, and none is ready before OpenBao starts. It sets initialised to what each member with a pod says.
 members_answer() {
   local pods member
+  initialised=()
   pods=$(kube -n openbao get pods -o name) || { missing="the list of OpenBao's pods"; return 1; }
   for ((member = 0; member < MEMBERS; member++)); do
     if grep -qxF "pod/openbao-$member" <<< "$pods"; then
-      [ -n "$(status_of "$member" | field initialized)" ] || { missing="openbao-$member"; return 1; }
+      initialised[member]=$(status_of "$member" | field initialized) || true
+      [ -n "${initialised[$member]}" ] || { missing="openbao-$member ($(why_unread))"; return 1; }
     elif [ "$member" -eq 0 ]; then
       missing=openbao-0
       return 1
@@ -300,7 +314,7 @@ members_serve() {
   local member status leader="" named leaders=0
   for ((member = 0; member < MEMBERS; member++)); do
     missing="openbao-$member"
-    status=$(status_of "$member") || return 1
+    status=$(status_of "$member") || { missing+=" ($(why_unread))"; return 1; }
     named=$(field leader_address <<< "$status")
     [ "$(field initialized <<< "$status")" = true ] && [ "$(field sealed <<< "$status")" = false ] && [ -n "$named" ] || return 1
     [ "$member" -gt 0 ] || leader=$named
@@ -320,10 +334,10 @@ wait_for_openbao() {
 
 # start_empty_openbao sets token to the root token of the empty store, which the restore replaces with the old store's.
 start_empty_openbao() {
-  local member missing="" answer pattern='"root_token": *"([^"]+)"'
+  local member missing="" initialised=() answer pattern='"root_token": *"([^"]+)"'
   wait_until members_answer || fail "$missing does not answer after $((SECONDS - began)) seconds"
   for ((member = 0; member < MEMBERS; member++)); do
-    [ "$(status_of "$member" | field initialized)" != true ] || fail "openbao-$member is initialised already, so it may hold data"
+    [ "${initialised[$member]:-false}" = false ] || fail "openbao-$member is initialised already, so it may hold data"
   done
   answer=$(bao 0 operator init -recovery-shares=1 -recovery-threshold=1 -format=json) || fail "OpenBao did not start on openbao-0"
   [[ $answer =~ $pattern ]] || fail "OpenBao started without naming its throwaway token"
@@ -357,7 +371,7 @@ restart_openbao() {
 }
 
 main() {
-  local since token="" active=0 tool
+  local token="" active=0 tool
   parse_args "$@"
   [ -n "$dir" ] && [ "${#names[@]}" -eq "$MEMBERS" ] && [ -n "$api" ] && [ -n "$kubectl_sum" ] && [ -n "$talosctl_sum" ] ||
     fail "it takes the arguments its header names"
@@ -368,6 +382,8 @@ main() {
 
   start_step "receive the keys and the copies"
   mkdir -- "$dir"
+  # A second login reads it to stop a recovery whose connection was lost.
+  echo "$$" > "$dir/pid"
   receive_files
   watch_lifeline
   start_step "fetch the tools"
@@ -380,11 +396,10 @@ main() {
   check_admin_key kubeconfig client-certificate-data
   start_step "look for an old control server"
   find_no_old_server
-  since=$(date -u +%Y-%m-%dT%H:%M:%S)
   start_step "restore etcd"
   restore_etcd
   start_step "wait for every etcd member and node"
-  wait_for_cluster "$since"
+  wait_for_cluster
   start_step "start an empty OpenBao"
   start_empty_openbao
   start_step "load the OpenBao copy"

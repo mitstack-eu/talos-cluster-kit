@@ -9786,7 +9786,8 @@ naming it. The steps run in this order:
    digest each carries, and the etcd copy must know every node you name.
 2. It signs a Talos key and a Kubernetes key that are valid for at most eight
    hours, and sends them with both copies to a folder in the helper server's
-   memory.
+   memory. The restore in step 4 fetches one more Kubernetes key into that
+   folder, which Talos makes valid for a year.
 3. It looks for an old control server. It refuses while the cluster's API
    answers, while a new server already runs etcd or holds etcd's files, and
    while a control server named in the etcd copy still answers at another
@@ -9804,8 +9805,9 @@ data, and the command refuses them. Delete those three servers, order three
 new ones and run it again. No flag skips a check.
 
 However it ends, also on Ctrl-C or a lost connection, the program deletes the
-keys and copies from the helper server. When it cannot reach the server any
-more, it names the folder that is left. Your own files stay.
+keys and copies from the helper server. When it cannot reach that server any
+more, it says so and names the folder that may be left. The recovery may then
+still run there, so delete the helper server. Your own files stay.
 
 ### How you practise the recovery
 

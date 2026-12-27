@@ -96,7 +96,7 @@ type inputs struct {
 	reachHostsNext string
 	// attack needs reachHosts beside it, since the attack's hosts join the set the run serves.
 	attack bool
-	// recoveryPractice is the stage of the recovery practice to run on a cluster that stands; empty builds one.
+	// recoveryPractice is the stage of the recovery practice to run on a cluster that stands, or empty for none.
 	recoveryPractice string
 }
 

@@ -21,11 +21,11 @@ import (
 
 const (
 	controlServers = 3
-	// etcdPage divides the size of an etcd database, to which `etcdctl snapshot save` appends a digest.
+	// etcdPage divides the size of an etcd database, to which a snapshot appends a digest.
 	etcdPage = 512
 )
 
-// An etcd copy holds a member as JSON and names a node by its key, which the field of type 0x10 follows.
+// An etcd copy holds a member as JSON, and a node's key there is followed by 0x10, the tag of the next field.
 var (
 	etcdMember = regexp.MustCompile(`"peerURLs":\["https://([0-9.]+):2380"`)
 	etcdNode   = regexp.MustCompile(`/registry/minions/([a-z0-9.-]+)\x10`)
@@ -148,6 +148,10 @@ func checkOpenBaoSnapshot(content []byte) error {
 		}
 		sums += text.String()
 		digests[header.Name] = hex.EncodeToString(digest.Sum(nil))
+	}
+	// The archive ends before the compressed stream does, whose own digest is read only at its end.
+	if _, err := io.Copy(io.Discard, unpacked); err != nil {
+		return err
 	}
 	if !strings.Contains(sums, "state.bin") {
 		return errors.New("it holds no digest of its state")

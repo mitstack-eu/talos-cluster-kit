@@ -133,6 +133,7 @@ prepare() {
   timeout "$COPY_SECONDS" "$tools/talosctl" --talosconfig "$dir/talosconfig" -e "$first" -n "$first" etcd snapshot "$dir/etcd.snapshot"
   log_in "$active" mitstack-node mitstack-openbao-snapshot cluster-snapshot
   seconds=$COPY_SECONDS with_token "$active" bao operator raft snapshot save /dev/stdout > "$dir/openbao.snapshot"
+  gzip --test "$dir/openbao.snapshot" || fail "the copy of OpenBao is incomplete"
   write_mark after
   tar -cf - -C "$dir" etcd.snapshot openbao.snapshot >&4
 }
@@ -321,9 +322,10 @@ func runPractice(ctx context.Context, in inputs, host string, controls []practic
 	}
 	remote := "bash -c '" + strings.ReplaceAll(practiceScript, "'", `'\''`) + "' practice '" + strings.Join(args, "' '") + "'"
 	dir := stateDir(in.label)
-	cmd := stoppable(ctx, "ssh", append(sshOptions(filepath.Join(dir, "access_ed25519"), filepath.Join(dir, "known_hosts")), "root@"+host, remote)...)
+	cmd := stoppable(ctx, "ssh", append(sshOptions(filepath.Join(dir, "access_ed25519"), filepath.Join(dir, "known_hosts")),
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "root@"+host, remote)...)
 	var answer, stderr bytes.Buffer
-	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(files), &answer, &stderr
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = bytes.NewReader(files), &answer, io.MultiWriter(os.Stderr, &stderr)
 	say("running the practice's %s through %s", in.recoveryPractice, host)
 	if err := cmd.Run(); err != nil {
 		return nil, fmt.Errorf("the practice's %s: %w: %s", in.recoveryPractice, err, bytes.TrimSpace(stderr.Bytes()))

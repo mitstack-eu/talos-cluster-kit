@@ -120,9 +120,10 @@ write_files:
       factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:58b27e80fa4ee063c07fa1e18493632426a985afeab8a99f22477b3f8063ebb0
       factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81
       ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75
-      ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07
-      ghcr.io/cloudnative-pg/pgbouncer:1.25.2@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
+      ghcr.io/cloudnative-pg/cloudnative-pg:1.30.3@sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357
+      ghcr.io/cloudnative-pg/pgbouncer:1.26.2@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
       ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea
+      ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d
       ghcr.io/kyverno/cleanup-controller:v1.20.0@sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
       ghcr.io/kyverno/kyverno:v1.20.0@sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
       ghcr.io/kyverno/kyvernopre:v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
@@ -149,7 +150,7 @@ write_files:
       01-cilium-policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3 /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
       09-argocd.yaml 41435ad97331af939ffc53042b4ea2d2135949861f8e9884c18fe433fa08eeb5 /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 43f181b08c5ae7606d9bcbbb43e713a735832c0667b3447c25d73d18659bcb44 /usr/local/lib/mitstack/components/kyverno/kyverno.yaml
-      11-cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
+      11-cloudnative-pg.yaml 1d6fe481fd9a5fd1fbeb4269ed917bb1c07134527fb75e1b364bcdcdfd9f3693 /usr/local/lib/mitstack/components/cloudnative-pg/cloudnative-pg.yaml
       14-local-path-provisioner.yaml 19f85ed2286cf99241c1ca32d50376d1aa86ba292c551e3e30b8b40703efc4c7 /usr/local/lib/mitstack/components/local-path-provisioner/local-path-provisioner.yaml
       02-istio-base.yaml 06d4fc82dbcf226a53aa8664ea298f6e87cb1c86cceeaf70121958b838642307 /usr/local/lib/mitstack/components/istio/istio-base.yaml
       03-istiod.yaml c039197a983c0aa8d4ff75a0e9a6ba72035fec9012ee688ce3effe77df2ebbdf /usr/local/lib/mitstack/components/istio/istiod.yaml

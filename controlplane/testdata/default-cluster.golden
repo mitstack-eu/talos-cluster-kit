@@ -3,7 +3,7 @@ served cilium components/cilium/cilium.yaml dedef213a7fae0912f4672f6f3f3a76ddfdf
 served cilium-policy-crd components/cilium/policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3
 served argocd components/argocd/argocd.yaml 41435ad97331af939ffc53042b4ea2d2135949861f8e9884c18fe433fa08eeb5
 served kyverno components/kyverno/kyverno.yaml 43f181b08c5ae7606d9bcbbb43e713a735832c0667b3447c25d73d18659bcb44
-served cloudnative-pg components/cloudnative-pg/cloudnative-pg.yaml d63b3695aa3f71ceb92d1b9a1d9f6ff1414e9837c03d9ae2d7f44dd33f52ecfd
+served cloudnative-pg components/cloudnative-pg/cloudnative-pg.yaml 1d6fe481fd9a5fd1fbeb4269ed917bb1c07134527fb75e1b364bcdcdfd9f3693
 served local-path-provisioner components/local-path-provisioner/local-path-provisioner.yaml 19f85ed2286cf99241c1ca32d50376d1aa86ba292c551e3e30b8b40703efc4c7
 served istio-base components/istio/istio-base.yaml 06d4fc82dbcf226a53aa8664ea298f6e87cb1c86cceeaf70121958b838642307
 served istiod components/istio/istiod.yaml c039197a983c0aa8d4ff75a0e9a6ba72035fec9012ee688ce3effe77df2ebbdf
@@ -29,7 +29,7 @@ inline mitstack-require-mesh components/admission/policies/mitstack-require-mesh
 inline mitstack-require-strict-mtls components/admission/policies/mitstack-require-strict-mtls.yaml 92b8b0c38ded03392731a82c724a865192949a0d060a8e345aaaefc666447bea
 inline mitstack-disallow-host-path components/admission/policies/mitstack-disallow-host-path.yaml 80b49874ef29e64bdb286e6518585da6dcfc7bf686f5c8c9b494504bc3f7e764
 inline mitstack-require-resource-limits components/admission/policies/mitstack-require-resource-limits.yaml 00038066fb30b329f561fe71a79010c098c9e14ea9f385c9592760cf16ede81e
-inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml fca0d08bdc459a0b815d6329d551c924e60d6b1cf096b7ac7fc38d74750f0145
+inline mitstack-restrict-image-registries components/admission/policies/mitstack-restrict-image-registries.yaml 4a4edb62bce0c12ee1760309f278dc219e7d5c90ea3935b16d40abdaec5c985e
 inline mitstack-require-image-digest components/admission/policies/mitstack-require-image-digest.yaml f8475e32f46a01e5d3dda358c0a35d1efeb82b0c5908a839573b67027f6e12e8
 inline mitstack-pod-security-labels components/admission/mitstack-pod-security-labels.yaml 1308fbcb9baa43dcbe302c51f181dbb44fa383fa810d5330cced744ae45e2be1
 inline mitstack-disallow-privileged-pods components/admission/policies/mitstack-disallow-privileged-pods.yaml 976333a440a05e764fd6025cd268273a81fb373325e7574e32420f7437b5a37f
@@ -47,9 +47,10 @@ mirror docker.io/rancher/local-path-provisioner:v0.0.39@sha256:1032cd465cdc5be1a
 mirror factory.talos.dev/hcloud-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:58b27e80fa4ee063c07fa1e18493632426a985afeab8a99f22477b3f8063ebb0
 mirror factory.talos.dev/metal-installer/376567988ad370138ad8b2698212367b8edcb69b5fd68c80be1f2ec7d603b4ba:v1.14.7@sha256:c2ea1eb57a282dc4b147a4fca59efa43dc493f463c3f25f893aae2b56cf7aa81
 mirror ghcr.io/alex1989hu/kubelet-serving-cert-approver:0.12.1@sha256:445a8e5584f659701092d2ec8b625da8929dc75fe4d45274333bd9fe6db8fb75
-mirror ghcr.io/cloudnative-pg/cloudnative-pg:1.30.1@sha256:923c267ec29636db3bee20f993d0ec4973fa22998e1adad37da79e4d32b5bc07
-mirror ghcr.io/cloudnative-pg/pgbouncer:1.25.2@sha256:b15c428057d1ffbc19fb70496911a5f1a47066dcc1315bf794f4e85ade29e2e5
+mirror ghcr.io/cloudnative-pg/cloudnative-pg:1.30.3@sha256:9f17767e19b273220953f92a5554da7ed6b4aef8c99eae64340c3f8215136357
+mirror ghcr.io/cloudnative-pg/pgbouncer:1.26.2@sha256:8de393efefa500815547af9008474a8af5ae7b1d50ef2197a027443c345d7b28
 mirror ghcr.io/cloudnative-pg/postgresql:16.15-system-trixie@sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea
+mirror ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d
 mirror ghcr.io/kyverno/cleanup-controller:v1.20.0@sha256:0f9ce0c203561c52499e871a987ff987371f57385fcafe7af1a01dfd6db1feee
 mirror ghcr.io/kyverno/kyverno:v1.20.0@sha256:9de49c5416ea536f00a205527197ac048abdf32c5a75d633cd9afff8928f359d
 mirror ghcr.io/kyverno/kyvernopre:v1.20.0@sha256:339067e083430e0c97007541bef9cfdbac89bee13f7228772c77ae8aead14b8b
@@ -70,7 +71,7 @@ mirror registry.k8s.io/kube-apiserver:v1.37.1@sha256:e190f914a6cc21cab9268485d1a
 mirror registry.k8s.io/kube-controller-manager:v1.37.1@sha256:d470c1b85aebb466e971c06239cc6a31a4ac337a78600cef80375a79a1be1641
 mirror registry.k8s.io/kube-scheduler:v1.37.1@sha256:b6e2474a6c20309f0df1e7337364281fda95c6a0722259ba7f032a1e177d3f29
 mirror registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
-gateway-label rzb7oj25g6wihxf6xuyzdq32fxha25si45yl7dzwqlt4i2jz7ciq.each-lb
+gateway-label cc6ihb3qsjdfa22idqdqfeah7fhtu7hczfcwldu64lwwkkafqfha.each-lb
 builder-file /root/mitstack-build/config.yaml 0600 gz+b64
 builder-file /usr/local/bin/mitstack-build-image 0755 gz+b64
 builder-run /usr/local/bin/mitstack-build-image ghcr.io/siderolabs/imager:v1.14.7@sha256:e95c8bdb8e581fd56fb78284dc44f0bf477329980626ac444d12eb43bedc7bc7 /root/mitstack-build/config.yaml 10.0.0.1 https://10.0.0.2/v2/

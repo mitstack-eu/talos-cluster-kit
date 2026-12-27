@@ -190,7 +190,7 @@ func (m Manifest) Images() ([]Image, error) {
 }
 
 func (s Set) Images() ([]Image, error) {
-	images := append(slices.Clone(s.TalosImages), collectorImage)
+	images := append(slices.Clone(s.TalosImages), collectorImage, earlierPostgresImage)
 	redis := Manifest{Name: argoCDRedis.name, Bytes: argoCDRedisServers}
 	for _, m := range append(slices.Concat(s.Served, s.Inline), redis) {
 		found, err := m.Images()

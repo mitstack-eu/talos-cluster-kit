@@ -68,6 +68,9 @@ func talosInstallers() []Image {
 // digest.
 var coreDNSImage = Image{Name: "registry.k8s.io/coredns/coredns", Tag: "v1.14.7", Digest: "sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286"}
 
+// earlierPostgresImage is the Postgres image a database can still name itself, which no manifest of the set names.
+var earlierPostgresImage = Image{Name: "ghcr.io/cloudnative-pg/postgresql", Tag: "16.15-system-trixie", Digest: "sha256:8ca5699981c25db72e549e9fa69561bac233df15b9b1e3a6282847b0629bb5ea"}
+
 // pinnedTalosImages are the images the pinned Talos release pulls for the Kubernetes release tools.env pins, by digest,
 // with the etcd of the Talos release before it, which a node keeps running until its zone's upgrade reaches it.
 var pinnedTalosImages = []Image{

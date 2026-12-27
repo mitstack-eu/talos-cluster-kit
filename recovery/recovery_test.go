@@ -62,7 +62,7 @@ func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 		"an old control server that holds etcd's files":    {"etcd-data-10.0.0.99", ".\nmember\n", "look for an old control server", `cp-3 \(10\.0\.0\.99\).*holds etcd data`},
 		"a server that lists nothing of etcd's folder":     {"etcd-data-10.0.0.99", "", "look for an old control server", `could not list the etcd data of cp-3 \(10\.0\.0\.99\)`},
 		"a cluster whose API still answers":                {"curl-10.0.0.3:6443", "0", "look for an old control server", `10\.0\.0\.3:6443 answers`},
-		"an API that answers with another authority":       {"curl-10.0.0.3:6443", "60", "look for an old control server", `10\.0\.0\.3:6443 answers`},
+		"an API that answers with another authority":       {"curl-10.0.0.3:6443", "60", "look for an old control server", `(?s)exit code 60.*10\.0\.0\.3:6443 answers`},
 		"a server whose Talos port does not answer":        {"curl-10.0.0.98:50000", "28", "look for an old control server", `port 50000 of cp-2 \(10\.0\.0\.98\) did not answer`},
 		"a server that gives the cluster's key no answer":  {"talos-10.0.0.99", "124", "look for an old control server", `cp-3 \(10\.0\.0\.99\) gave.*no answer.*exit code 124`},
 		"a server that names no machine type":              {"machinetype-10.0.0.97", "", "look for an old control server", `could not read the machine type of cp-1`},
@@ -198,7 +198,7 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 		state, value, step, names string
 		changes                   []string
 	}{
-		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", `restore of etcd on cp-1.*10\.0\.0\.3:6443`, etcdChanges[:1]},
+		"etcd refuses the copy":                     {"bootstrap", "1", "restore etcd", `restore of etcd on cp-1.*10\.0\.0\.3:6443.*old Node`, etcdChanges[:1]},
 		"a member of etcd stays a learner":          {"members", "10.0.0.97 1 cp-1 https://10.0.0.97:2380 https://10.0.0.97:2379 true\n", "wait for every etcd member and node", "10.0.0.97", etcdChanges},
 		"a member of etcd is listed and down":       {"health-10.0.0.99", "Fail", "wait for every etcd member and node", "10.0.0.99", etcdChanges},
 		"a node never gets ready":                   {"ready", "cp-1 True\ncp-2 Unknown\ncp-3 True\nwk-1 True\n", "wait for every etcd member and node", "cp-2", etcdChanges},
@@ -206,7 +206,7 @@ func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) 
 		"an OpenBao member is initialised already":  {"initialised-2", "true", "start an empty OpenBao", "openbao-2 is initialised already", etcdChanges},
 		"an OpenBao member does not tell its state": {"status-2", "refused", "start an empty OpenBao", "openbao-2.*the pod refused", etcdChanges},
 		"the first OpenBao member never starts":     {"pods", "pod/openbao-1\n", "start an empty OpenBao", "openbao-0", etcdChanges},
-		"OpenBao does not start":                    {"init", "2", "start an empty OpenBao", "", append(etcdChanges, "operator init")},
+		"OpenBao does not start":                    {"init", "2", "start an empty OpenBao", "openbao-0 did not confirm", append(etcdChanges, "operator init")},
 		"an OpenBao member stays sealed":            {"sealed-1", "true", "start an empty OpenBao", "openbao-1", append(etcdChanges, "operator init")},
 		"OpenBao refuses the copy":                  {"restore", "2", "load the OpenBao copy", "", append(etcdChanges, openBaoChanges[:2]...)},
 		"an OpenBao member does not come back up":   {"restarted-1", "down", "restart the OpenBao members", "openbao-1", append(etcdChanges, openBaoChanges[:4]...)},
@@ -307,14 +307,19 @@ func TestRun_NamesTheFolderOnAHelperServerThatStaysAway(t *testing.T) {
 	require.NoError(t, os.RemoveAll(folder))
 }
 
-func TestRun_NamesTheFolderItCouldNotDelete(t *testing.T) {
-	h := newHelper(t)
-	h.set(t, "undeletable", "yes")
+func TestRun_NamesTheFolderItCouldNotDeleteAndSaysWhetherBothStoresAreBack(t *testing.T) {
+	for says, bootstrap := range map[string]string{"both stores are back": "0", "the recovery did not finish": "3"} {
+		t.Run(says, func(t *testing.T) {
+			h := newHelper(t)
+			h.set(t, "undeletable", "yes")
+			h.set(t, "bootstrap", bootstrap)
 
-	printed, err := run(t.Context(), h.recovery(t))
+			printed, err := run(t.Context(), h.recovery(t))
 
-	require.Error(t, err)
-	named := regexp.MustCompile(`could not delete (\S+)`).FindStringSubmatch(printed)
-	require.Len(t, named, 2, printed)
-	require.NoError(t, os.Chmod(named[1], 0o700), "the folder it names")
+			require.ErrorContains(t, err, says)
+			named := regexp.MustCompile(`could not delete (\S+)`).FindStringSubmatch(printed)
+			require.Len(t, named, 2, printed)
+			require.NoError(t, os.Chmod(named[1], 0o700), "the folder it names")
+		})
+	}
 }

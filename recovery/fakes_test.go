@@ -244,12 +244,14 @@ func etcdSnapshot(members ...string) []byte {
 	return append(pages.Bytes(), digest[:]...)
 }
 
-// openBaoSnapshot is a copy as OpenBao takes it: a compressed archive holding the digest of each file in it.
+// openBaoSnapshot is a copy as OpenBao takes it, a gzip archive holding the digest of each file in it, but stored
+// uncompressed so that its content is found wherever it shows.
 func openBaoSnapshot(t *testing.T) []byte {
 	t.Helper()
 	files := []struct{ name, content string }{{"meta.json", `{"Index":7}`}, {"state.bin", openBaoContent + strings.Repeat("x", 9000)}}
 	var sums, out bytes.Buffer
-	packed := gzip.NewWriter(&out)
+	packed, err := gzip.NewWriterLevel(&out, gzip.NoCompression)
+	require.NoError(t, err)
 	archive := tar.NewWriter(packed)
 	add := func(name, content string) {
 		require.NoError(t, archive.WriteHeader(&tar.Header{Name: name, Size: int64(len(content)), Mode: 0o600}))
@@ -263,5 +265,6 @@ func openBaoSnapshot(t *testing.T) []byte {
 	add("SHA256SUMS", sums.String())
 	require.NoError(t, archive.Close())
 	require.NoError(t, packed.Close())
+	require.Contains(t, out.String(), openBaoContent, "the content checkSecret looks for")
 	return out.Bytes()
 }

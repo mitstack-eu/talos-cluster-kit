@@ -138,7 +138,7 @@ func TestPractiseRecovery_SaysThatALostConnectionMayLeaveTheScriptRunning(t *tes
 
 	err := practise(t, practicePrepare)
 
-	require.ErrorContains(t, err, "/dev/shm/recovery-practice-")
+	require.ErrorContains(t, err, "admin keys and both copies in /dev/shm/recovery-practice-")
 }
 
 func TestPractiseRecovery_KeepsTheContentOfASecretsFileItCannotReadOutOfItsError(t *testing.T) {

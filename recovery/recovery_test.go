@@ -65,6 +65,7 @@ func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 		"an API that answers with another authority":       {"curl-10.0.0.3:6443", "60", "look for an old control server", `(?s)exit code 60.*10\.0\.0\.3:6443 answers`},
 		"a server whose Talos port does not answer":        {"curl-10.0.0.98:50000", "28", "look for an old control server", `port 50000 of cp-2 \(10\.0\.0\.98\) did not answer`},
 		"a server that gives the cluster's key no answer":  {"talos-10.0.0.99", "124", "look for an old control server", `cp-3 \(10\.0\.0\.99\) gave.*no answer.*exit code 124`},
+		"a server that still starts and has no etcd yet":   {"unregistered-10.0.0.98", "yes", "look for an old control server", `cp-2 \(10\.0\.0\.98\).*may still be starting.*again`},
 		"a server that names no machine type":              {"machinetype-10.0.0.97", "", "look for an old control server", `could not read the machine type of cp-1`},
 		"a server that carries another name":               {"nodename-10.0.0.97", "cp-9", "look for an old control server", `10\.0\.0\.97 is cp-9, not cp-1`},
 		"a server that is a worker":                        {"machinetype-10.0.0.97", "worker", "look for an old control server", `cp-1 \(10\.0\.0\.97\).*worker`},

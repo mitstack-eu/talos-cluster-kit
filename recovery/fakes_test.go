@@ -86,6 +86,7 @@ case "$*" in
   *" get machinetype"*) state "machinetype-$node" controlplane ;;
   *" get nodename"*) state "nodename-$node" "cp-$((${node##*.} - 96))" ;;
   *" service etcd"*)
+    [ -z "$(state "unregistered-$node" "")" ] || { echo 'service "etcd" is not registered on any nodes' >&2; exit 1; }
     [ -e "$HOME/restored" ] && now=Running health=OK || now=Preparing health=?
     printf 'NODE     %s\nID       etcd\nSTATE    %s\nHEALTH   %s\n' "$node" "$(state "etcd-$node" $now)" "$(state "health-$node" $health)" ;;
   *" ls /var/lib/etcd"*) state "etcd-data-$node" $'.\n' ;;

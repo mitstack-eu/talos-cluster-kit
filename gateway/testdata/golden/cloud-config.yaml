@@ -285,7 +285,7 @@ write_files:
       #!/usr/bin/env bash
       set -euo pipefail
 
-      node="" talosconfig="" snapshot="" keep=()
+      node="" talosconfig="" kubeconfig="" snapshot="" keep=()
       work=""
 
       fail() {
@@ -294,7 +294,7 @@ write_files:
       }
 
       usage() {
-        echo "usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]" >&2
+        echo "usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>... [--kubeconfig <file>]]" >&2
         exit 2
       }
 
@@ -308,6 +308,7 @@ write_files:
           case $1 in
             --node) node=${2:?}; shift 2 ;;
             --talosconfig) talosconfig=${2:?}; shift 2 ;;
+            --kubeconfig) kubeconfig=${2:?}; shift 2 ;;
             --recover-from) snapshot=${2:?}; shift 2 ;;
             --keep) keep+=("${2:?}"); shift 2 ;;
             *) usage ;;
@@ -326,7 +327,7 @@ write_files:
       wait_for_api() {
         local attempts=${BOOTSTRAP_WAIT_ATTEMPTS:-60} attempt
         for ((attempt = 1; attempt <= attempts; attempt++)); do
-          if kubectl --kubeconfig "$work/kubeconfig" get nodes -o name > "$work/nodes"; then
+          if kubectl --kubeconfig "$kubeconfig" get nodes -o name > "$work/nodes"; then
             return 0
           fi
           sleep "${BOOTSTRAP_WAIT_SECONDS:-5}"
@@ -349,7 +350,7 @@ write_files:
           if kept "$name"; then
             continue
           fi
-          kubectl --kubeconfig "$work/kubeconfig" delete node "$name"
+          kubectl --kubeconfig "$kubeconfig" delete node "$name"
           echo "bootstrap: deleted the old Node $name"
         done < "$work/nodes"
       }
@@ -369,7 +370,10 @@ write_files:
         talos bootstrap --recover-from="$snapshot"
         echo "bootstrap: restored etcd on $node from $snapshot"
         work=$(mktemp -d)
-        talos kubeconfig "$work/kubeconfig" --force
+        if [ -z "$kubeconfig" ]; then
+          kubeconfig=$work/kubeconfig
+          talos kubeconfig "$kubeconfig" --force
+        fi
         wait_for_api
         delete_old_nodes
       }

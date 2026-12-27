@@ -48,6 +48,7 @@ func TestRun_BringsBothStoresBackPrintsEachStepsTimeAndLeavesNothingOpenedOrSecr
 	copied, err := os.ReadFile(r.OpenBaoSnapshot)
 	require.NoError(t, err)
 	assert.Equal(t, throwawayToken+"\n"+string(copied), h.read(t, "loaded"), "what the active OpenBao member was sent")
+	assert.NotRegexp(t, `(?m)^talosctl .* kubeconfig `, strings.Join(h.Calls(t), "\n"), "a key that Talos makes valid for a year")
 	h.checkClean(t)
 	h.checkSecret(t, printed)
 }
@@ -187,6 +188,28 @@ func TestRun_RefusesInputsItCannotRestoreFromBeforeItReachesTheHelperServer(t *t
 			h.checkClean(t)
 		})
 	}
+}
+
+func TestRun_SaysThatNothingWasSentWhenTheHelperServerRefusesTheLogin(t *testing.T) {
+	h := newHelper(t)
+	h.set(t, "ssh", "refused")
+
+	printed, err := run(t.Context(), h.recovery(t))
+
+	require.ErrorContains(t, err, "nothing was sent")
+	assert.Contains(t, printed, "Permission denied")
+	assert.Len(t, h.Calls(t), 1, "the logins")
+}
+
+func TestRun_WaitsForItsWholeBoundWhenEachWatchEndsAtOnce(t *testing.T) {
+	h := newHelper(t)
+	h.set(t, "restarted-2", "down")
+	h.set(t, "watches-until-up", "20")
+	t.Setenv("RECOVERY_WAIT_SECONDS", "120")
+
+	printed, err := run(t.Context(), h.recovery(t))
+
+	require.NoError(t, err, printed)
 }
 
 func TestRun_StopsAtTheFirstStepThatFailsAndChangesNothingAfterIt(t *testing.T) {

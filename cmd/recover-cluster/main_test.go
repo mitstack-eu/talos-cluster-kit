@@ -3,11 +3,15 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"net/netip"
+	"os"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/recovery"
 )
@@ -73,6 +77,24 @@ func TestRun_RefusesACommandLineItCannotReadBeforeItStartsARecovery(t *testing.T
 			assert.Equal(t, exitUsage, code, "the exit code for %v", tc.args)
 			assert.False(t, started, "a recovery started from %v", tc.args)
 			assert.Contains(t, stderr.String(), tc.want)
+		})
+	}
+}
+
+func TestUntilStopped_EndsTheRecoveryAtASignalSoThatItCleansUp(t *testing.T) {
+	for _, signal := range []syscall.Signal{syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP} {
+		t.Run(signal.String(), func(t *testing.T) {
+			cleaned := false
+
+			err := untilStopped(func(ctx context.Context) error {
+				require.NoError(t, syscall.Kill(os.Getpid(), signal))
+				<-ctx.Done()
+				cleaned = true
+				return ctx.Err()
+			})
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.True(t, cleaned)
 		})
 	}
 }

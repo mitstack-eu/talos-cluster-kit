@@ -33,12 +33,13 @@ const (
 const fakeState = `state() { if [ -e "$HOME/state/$1" ]; then cat "$HOME/state/$1"; else printf '%s' "$2"; fi; }
 `
 
-// fakeSSH runs the remote command on this machine, unless the connection is set to break. A connection lost half way
-// leaves the script running until another connection stops it.
+// fakeSSH runs the remote command on this machine, unless the login is refused or the connection is set to break.
 const fakeSSH = fakeState + `
 remote="${!#}"
 opened=$(grep -o -m1 '/dev/shm/[A-Za-z0-9-]*' <<<"$remote" | head -n 1)
 case "$(state ssh "") $remote" in
+  "refused "*) echo "Permission denied (publickey)." >&2; exit 255 ;;
+  *" true") exit 0 ;;
   "lost half way "*"--control"*)
     mkfifo "$HOME/open"
     exec 8<> "$HOME/open"
@@ -54,9 +55,7 @@ esac
 exec bash -c "$remote"
 `
 
-// fakeCurl hands over the other fakes as the tools it fetches, and else exits as curl does at that host and port. A
-// connection opens except at the codes 7 and 28, and "stalls" opens one that then stays silent, which curl tells of
-// over plain HTTP alone.
+// fakeCurl hands over the other fakes as the tools it fetches, and else exits as curl does at that host and port.
 const fakeCurl = fakeState + `
 asked=$* url="${!#}"
 while [ $# -gt 0 ]; do [ "$1" != --output ] || out=$2; shift; done
@@ -87,7 +86,6 @@ case "$*" in
     if [ "$(state bootstrap 0)" = hangs ]; then echo begun > "$HOME/begun"; read -r _ < "$HOME/never"; fi
     touch "$HOME/restored"
     exit "$(state bootstrap 0)" ;;
-  *" kubeconfig "*) echo made > "${@: -2:1}" ;;
   *" etcd members"*) state members "$(printf 'NODE ID HOSTNAME PEER URLS CLIENT URLS LEARNER\n'
     for i in 1 2 3; do printf '10.0.0.97 %s cp-%s https://10.0.0.%s:2380 https://10.0.0.%s:2379 false\n' $i $i $((96 + i)) $((96 + i)); done)" ;;
 esac
@@ -100,7 +98,10 @@ const fakeKubectl = fakeState + `
 case "$*" in
   *"get nodes -o name"*) state nodes $'node/cp-1\nnode/cp-2\nnode/cp-3\nnode/wk-1\nnode/wk-gone\n' ;;
   *"get nodes -o jsonpath"*) state ready $'cp-1 True\ncp-2 True\ncp-3 True\nwk-1 True\n' ;;
-  *"get leases --watch-only"*) [ ! -e "$HOME/restarted-2" ] || echo heard > "$HOME/state/restarted-2"; echo lease.coordination.k8s.io/cp-1 ;;
+  *"get leases --watch-only"*)
+    echo >> "$HOME/watches"
+    [ ! -e "$HOME/restarted-2" ] || [ "$(wc -l < "$HOME/watches")" -lt "$(state watches-until-up 1)" ] || echo heard > "$HOME/state/restarted-2"
+    echo lease.coordination.k8s.io/cp-1 ;;
   *"get leases"*) for node in cp-1 cp-2 cp-3 wk-1; do printf '%s %s\n' "$node" "$(state "heard-$node" "$(date +%s%N)")"; done ;;
   *"get pods -o name"*) state pods $'pod/openbao-0\npod/openbao-1\npod/openbao-2\npod/openbao-tools\n' ;;
   *"operator init"*)
@@ -142,6 +143,7 @@ func newHelper(t *testing.T) *helper {
 	t.Setenv("PATH", h.Dir+":"+os.Getenv("PATH"))
 	t.Setenv("HOME", h.Dir)
 	t.Setenv("TMPDIR", h.temporary)
+	t.Setenv("RECOVERY_WAIT_SECONDS", "0")
 	return h
 }
 

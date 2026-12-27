@@ -3881,10 +3881,10 @@ log's key from the trust root and calls no log (`getRekor` in its
 [`opts.go`](https://github.com/kyverno/kyverno/blob/v1.20.0/pkg/image/verifiers/ivpol/cosign/opts.go)).
 
 Each Kyverno instance that checks signatures keeps the trust root in memory, in
-the volume `sigstore`, and fetches it again after its node restarts. On the
-node's disk, a power cut could leave those files empty, and the instance would
-then refuse every signed image until its pod is replaced. The files count toward
-the memory limit of the instance's container.
+the volume `sigstore`, and fetches it again after its node restarts. If an
+instance kept the trust root's files on its node's disk, a power cut could leave
+them empty, and the instance would refuse every signed image until its pod is
+replaced. The files count toward the memory limit of the instance's container.
 
 The check reads the issuer and the subject of the certificate and nothing
 else in it. A GitHub Actions certificate also names the repository, the
@@ -7941,10 +7941,9 @@ An Update's other waits still take the five-minute report:
   before the cluster repository held the node report's manifest.
 
 A block that builds its cluster through `operator/robotcluster` has nothing to
-set, and its steps ask from the kit release that brings this on. A block that
-drives `controlplane.Plane` itself has to set `Plane.AwaitReport` and commit
-what `Ask.Manifests` renders. Until it does, its steps wait for the five-minute
-report.
+set. A block that drives `controlplane.Plane` itself has to set
+`Plane.AwaitReport`, and commit what `Manifests` of a `report.Ask`, the request
+for a report, renders. Until it does, its steps wait for the five-minute report.
 
 `pools.PlanCloud` can take a worker out of a pool too, and never asks for a
 report. The drain of such a worker always waits for the five-minute one.
@@ -7956,7 +7955,8 @@ one call ask for. It writes that as `report.AskFile`, one file in the cluster
 repository, in one commit as the call ends. A release's request goes in the
 commit that carries the release.
 
-The file holds these Jobs, a pair for each step and one for a release:
+The file holds these Jobs. A step gets two, a probe and the report that waits on
+it, and a release gets one:
 
 | Job | What it does |
 |---|---|
@@ -7987,7 +7987,7 @@ release keeps the release's Job and these rights. A later one leaves both out.
 | The cluster repository holds no node report yet, or the release carries none | The release is committed without a request, and the five-minute report reads it back. The log does not mention it, since nothing failed |
 | A release cannot read the request the repository already holds | The release is committed with a request of its own, without what the earlier one still waited for, and the log says so |
 | A request moves main's head while a release's node agents wait for istiod | The wait accepts the revision istiod's Application synced when main differs from it by the request alone. Any other difference, or one that cannot be read, still waits |
-| A later step replaces the file while a gateway still starts or a release is still applied | The new file keeps their Jobs. A Job's name carries a digest of its content, so an unchanged one keeps running and a finished one never runs again |
+| A later step replaces the file while a gateway still starts, or while Argo CD has yet to apply a release | The new file keeps their Jobs. A Job's name carries a digest of its content, so an unchanged one keeps running and a finished one never runs again |
 | A release changes the report's pod less than five minutes after a step asked | The step's Jobs are made anew from the release and may send a second report. The step can judge by either, since both are newer than its start |
 | The cluster's only gateway is gone | Argo CD reads the commit once the next gateway serves, since the cluster reaches GitHub only through it |
 

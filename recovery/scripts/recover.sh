@@ -184,6 +184,7 @@ connects() {
   opened=$(curl --silent --output /dev/null --write-out '%{time_connect}' --connect-timeout 5 --max-time 10 "http://$1") || status=$?
   case $status in
     7 | 28) [[ $opened == *[1-9]* ]] ;;
+    *) [[ $opened == *[1-9]* ]] || say "the check of $1 ended with curl's exit code $status, which counts as an answer" ;;
   esac
 }
 

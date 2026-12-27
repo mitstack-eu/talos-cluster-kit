@@ -6,9 +6,9 @@
 //
 // It runs on a workstation and logs in to the helper server itself, so nobody opens a login of their own or types a
 // command there. It refuses while an old control server may be alive, prints each step's time and stops at the first
-// step that fails. It exits 0 once both stores are back, 1 when the recovery stopped and 2 on a command line it cannot
-// read. It exists so a cluster that lost all its control servers comes back by one reviewed command, as the kit's
-// README sets out.
+// step that fails. It exits 0 once both stores are back and nothing of it is left on the helper server, 2 on a command
+// line it cannot read, and else 1 with the reason. It exists so a cluster that lost all its control servers comes back by
+// one reviewed command, as the kit's README sets out.
 package main
 
 import (

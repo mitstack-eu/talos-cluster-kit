@@ -230,7 +230,10 @@ func practiseRecovery(ctx context.Context, hc *hcloud.Client, in inputs) error {
 	if in.recoveryPractice == practiceJudge {
 		return judgePractice(answer, marks, controls)
 	}
-	return keepPractice(dir, answer, marks)
+	if err := keepPractice(dir, answer, marks); err != nil {
+		return fmt.Errorf("the practice is not prepared, and %s may hold a copy of etcd or OpenBao: %w", dir, err)
+	}
+	return nil
 }
 
 func newPracticeMarks() (practiceMarks, error) {

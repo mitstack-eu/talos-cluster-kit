@@ -133,6 +133,9 @@ func (r Recovery) runOnHelper(ctx context.Context, out io.Writer, old []netip.Ad
 	if ended == nil {
 		return nil
 	}
+	if errors.Is(ended, errNeverStarted) {
+		return ended
+	}
 	switch exitCode(ended) {
 	case notDeleted:
 		return fmt.Errorf("both stores are back, but the helper server still holds what the lines above name, so delete that server: %w", ended)
@@ -156,11 +159,13 @@ const (
 	killedBySignal = -1
 )
 
-// exitCode is the code ssh ended with, or 0 when it never ran.
+var errNeverStarted = errors.New("the recovery never started on the helper server, so nothing was sent there and nothing changed")
+
+// exitCode is the code a failed ssh ended with, and killedBySignal when err does not tell.
 func exitCode(err error) int {
 	var ended *exec.ExitError
 	if !errors.As(err, &ended) {
-		return 0
+		return killedBySignal
 	}
 	return ended.ExitCode()
 }
@@ -191,7 +196,7 @@ func (h Helper) runScript(ctx context.Context, out io.Writer, args []string, fil
 	cmd.Cancel = stdin.Close
 	cmd.WaitDelay = cleanUpTime
 	if err := cmd.Start(); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errNeverStarted, err)
 	}
 	// The script counts what arrives, so its own end tells of a send that broke off.
 	go func() { _ = send(stdin, files) }()

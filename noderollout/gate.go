@@ -30,8 +30,8 @@ type Baseline struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
 	// of such a cluster may list members it cannot reach.
 	WithoutOpenBao bool
-	// Components is the release the cluster runs, whose spread components may each wait for a location with no worker, and
-	// without whose others the gate passes; with none given the gate holds for each that waits or is gone.
+	// Components is the release the cluster runs: a spread component in it may wait for a location with no worker, and a kit
+	// component outside it may be gone; with none given the gate holds for each that waits or is gone.
 	Components []components.Manifest
 }
 

@@ -359,6 +359,11 @@ file. The gate, `Baseline.Gate`, passes once each of these holds:
   `noderollout.Baseline` as the field `WithoutOpenBao` below. Without them, the
   gate holds for every Application that is gone.
 
+An Update can also take a cluster back to an earlier release that carries fewer
+components. The gate that judges such an Update is the one of the release the
+cluster goes back to. A release before 0.275.1 waits for the deleted Application
+after the first zone and goes no further, so go back to 0.275.1 or later.
+
 A reading that lists none of a set fails the gate, naming the set, since a set
 judged by no member would pass whatever runs. So does a report that lists no
 etcd member, or on a cluster that runs OpenBao no OpenBao member, and a
@@ -3036,11 +3041,12 @@ Without either, every lookup in the cluster would fail for good. Talos does
 not create the Service again, and a new one gets another address than the one
 each pod asks.
 
-The Update that goes back moves on from zone to zone without
-`component-kube-dns`, even when that Application still read Healthy as the
-first zone started.
-[The gate after each zone](#how-the-rollout-job-gives-each-node-the-release)
-does not wait for a component the release leaves out.
+Go back to 0.275.1, not to an earlier release. The Update that goes back is
+judged by
+[the gate of the release it goes back to](#how-the-rollout-job-gives-each-node-the-release).
+Release 0.275.1 is the first whose gate does not wait for `component-kube-dns`
+once Argo CD has deleted that Application. With an earlier release, the Update
+gives the first zone that release and then stops.
 
 The value `PreferClose` that stays does nothing once Cilium's service topology
 is off again. When the cluster takes a newer release later,

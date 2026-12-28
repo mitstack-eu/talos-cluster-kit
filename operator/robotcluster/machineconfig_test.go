@@ -1141,8 +1141,8 @@ func rolloutsLanded(e *robotclustertest.Env) []string {
 }
 
 // zoneUpgrade is a cluster built through the hooks whose every node reads another Talos patch release than the kit pins,
-// so an upgrade gives each zone in turn the pinned release; after runs once a zone's rollout Job ran.
-func zoneUpgrade(t *testing.T, apps map[string]robotclustertest.AppState, after func(e *robotclustertest.Env, zone string)) *robotclustertest.Env {
+// so an upgrade gives each zone in turn the pinned release; afterFirst runs once the first zone's rollout Job ran.
+func zoneUpgrade(t *testing.T, apps map[string]robotclustertest.AppState, afterFirst func(e *robotclustertest.Env)) *robotclustertest.Env {
 	t.Helper()
 	e := subscribedOnHel1(t)
 	e.Apps, e.EarlierTalos = apps, map[string]string{}
@@ -1151,7 +1151,11 @@ func zoneUpgrade(t *testing.T, apps map[string]robotclustertest.AppState, after 
 			e.EarlierTalos[node] = earlierTalos
 		}
 	}
-	e.OnZoneRan = func(zone string) { after(e, zone) }
+	e.OnZoneRan = func(zone string) {
+		if zone == first {
+			afterFirst(e)
+		}
+	}
 	return e
 }
 
@@ -1168,21 +1172,15 @@ func heldAfterTheFirstZone(t *testing.T, e *robotclustertest.Env, last robotclus
 	assert.Equal(t, []string{noderollout.Path(e.Release(), first)}, rolloutsLanded(e), "the rollouts the upgrade wrote")
 	for zone, nodes := range reportedZones(e) {
 		for _, node := range nodes {
-			if zone == first {
-				assert.NotContains(t, e.EarlierTalos, node, "the Talos of %s in %s, which the upgrade moved first", node, zone)
-				continue
-			}
-			assert.Equal(t, earlierTalos, e.EarlierTalos[node], "the Talos of %s in %s, which the upgrade holds", node, zone)
+			assert.Equal(t, zone != first, e.EarlierTalos[node] == earlierTalos, "%s in %s reads the earlier Talos, as only the first zone moved", node, zone)
 		}
 	}
 }
 
 func TestUpgrade_HoldsTheNextZoneNamingTheZoneAndTheCheckWhileAnAppApplicationHealthyAsTheFirstZoneStartedReadsDegradedAfterIt(t *testing.T) {
 	t.Parallel()
-	e := zoneUpgrade(t, map[string]robotclustertest.AppState{"shop": {Health: "Healthy", Sync: "Synced"}}, func(e *robotclustertest.Env, zone string) {
-		if zone == first {
-			e.Apps["shop"] = robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}
-		}
+	e := zoneUpgrade(t, map[string]robotclustertest.AppState{"shop": {Health: "Healthy", Sync: "Synced"}}, func(e *robotclustertest.Env) {
+		e.Apps["shop"] = robotclustertest.AppState{Health: "Degraded", Sync: "Synced"}
 	})
 
 	_, last := e.Driven("upgrade")
@@ -1190,29 +1188,10 @@ func TestUpgrade_HoldsTheNextZoneNamingTheZoneAndTheCheckWhileAnAppApplicationHe
 	heldAfterTheFirstZone(t, e, last, "the Application shop (Degraded) read Healthy as the zone started and does not now")
 }
 
-func TestUpgrade_ToAReleaseWithoutAComponentGivesEveryZoneTheReleaseOnceArgoCDPrunesTheComponentsApplicationAfterTheFirstZoneStarted(t *testing.T) {
-	t.Parallel()
-	const dropped = "component-of-an-earlier-release"
-	e := zoneUpgrade(t, map[string]robotclustertest.AppState{dropped: {Health: "Healthy", Sync: "Synced"}}, func(e *robotclustertest.Env, zone string) {
-		if zone == first {
-			delete(e.Apps, dropped)
-		}
-	})
-
-	_, last := e.Driven("upgrade")
-
-	require.NoError(t, last.Err(), "the upgrade drive's last answer")
-	assert.False(t, last.Pending, "the upgrade drive's last answer: %s", last.Detail)
-	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
-	assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
-}
-
 func TestUpgrade_SentAgainAfterItStoppedAtTheSecondZoneGivesTheOtherZonesTheReleaseAndRunsTheFirstZonesJobNoSecondTime(t *testing.T) {
 	t.Parallel()
-	e := zoneUpgrade(t, map[string]robotclustertest.AppState{}, func(e *robotclustertest.Env, zone string) {
-		if zone == first {
-			e.Apps["component-cilium"] = robotclustertest.AppState{Health: "Healthy", Sync: "OutOfSync"}
-		}
+	e := zoneUpgrade(t, map[string]robotclustertest.AppState{}, func(e *robotclustertest.Env) {
+		e.Apps["component-cilium"] = robotclustertest.AppState{Health: "Healthy", Sync: "OutOfSync"}
 	})
 	behindNodes(e)
 	_, stopped := e.Driven("upgrade")
@@ -1230,24 +1209,27 @@ func TestUpgrade_SentAgainAfterItStoppedAtTheSecondZoneGivesTheOtherZonesTheRele
 	assert.Empty(t, e.Earlier, "the nodes the newest report reads on an earlier machine configuration")
 }
 
-func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAnOpenBaoMemberReadsSealedOnAClusterThatHostsNoPlatform(t *testing.T) {
-	t.Parallel()
-	e := zoneUpgrade(t, nil, func(e *robotclustertest.Env, zone string) {
-		if zone == first {
+func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAComponentTheReleaseDroppedIsGoneOrAnOpenBaoMemberReadsSealedOnAClusterThatHostsNoPlatform(t *testing.T) {
+	const dropped = "component-of-an-earlier-release"
+	for name, afterFirst := range map[string]func(e *robotclustertest.Env){
+		"Argo CD pruned a component the release dropped": func(e *robotclustertest.Env) { delete(e.Apps, dropped) },
+		"an OpenBao member reads sealed": func(e *robotclustertest.Env) {
 			e.EditReport = func(report map[string]any) {
-				var members []map[string]any
-				for i := range 3 {
-					members = append(members, map[string]any{"name": fmt.Sprintf("openbao-%d", i), "initialized": true, "sealed": i == 1})
-				}
-				report["openbao"] = map[string]any{"members": members}
+				member := func(name string, sealed bool) map[string]any { return map[string]any{"name": name, "initialized": true, "sealed": sealed} }
+				report["openbao"] = map[string]any{"members": []map[string]any{member("openbao-0", false), member("openbao-1", true), member("openbao-2", false)}}
 			}
-		}
-	})
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := zoneUpgrade(t, map[string]robotclustertest.AppState{dropped: {Health: "Healthy", Sync: "Synced"}}, afterFirst)
 
-	e.SettledUpgrade()
+			e.SettledUpgrade()
 
-	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
-	assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
+			assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job ran, in turn")
+			assert.Empty(t, e.EarlierTalos, "the nodes the newest report reads on another Talos release")
+		})
+	}
 }
 
 const selfSigned = "curl: (60) SSL certificate problem: self-signed certificate"

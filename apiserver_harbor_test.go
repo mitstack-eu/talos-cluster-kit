@@ -1,7 +1,7 @@
 //go:build apiserver
 
-// Harbor's parts, its database and CoreDNS run one instance in each of three zones, CoreDNS a second one on a worker, and
-// the instance of a lost zone waits for that zone, under the scheduler and controllers of the Kubernetes release the kit pins.
+// Harbor's parts, its database and CoreDNS run one instance in each of three zones, CoreDNS a second one on
+// the worker of a zone that has one, and the instance of a lost zone waits for that zone, under the scheduler and controllers of the Kubernetes release the kit pins.
 package talosclusterkit
 
 import (

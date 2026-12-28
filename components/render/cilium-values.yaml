@@ -6,7 +6,7 @@ cni:
   exclusive: false
 socketLB:
   hostNamespaceOnly: true
-# A pod's call stays in its own location for a Service that asks for it, as the cluster's DNS Service does.
+# A Service that asks for it, as the cluster's DNS Service does, keeps a pod's call in its location while a backend there is ready.
 loadBalancer:
   serviceTopology: true
 # An agent reads its settings once, as it starts, so a release that changes one has to restart the agents.

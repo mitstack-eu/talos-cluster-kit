@@ -21,12 +21,12 @@ var ErrNoIngressAddress = errors.New("the release's Traefik has no ingress addre
 // Application, through which the carriage runs, with the credentials rendered without the enrolment token, Traefik
 // publishing the address st holds for the first ingress load balancer and the labeller naming each Cloud pool worker st
 // holds, plus what the build cannot apply: the telemetry Collector of a plane that names a backend, Talos's CoreDNS
-// on a control-plane node and a steady worker of each location, the controllers spread over the zones their pods may run
-// in, Argo CD and istiod kept off the control plane of a plane with workers of its own, every reader of each namespace's
-// Secrets on the control plane of a plane that isolates jobs, istiod's copies over the nodes it may run on, the Talos
-// secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that names a backup bucket, the Job
-// keeping a hosting plane's OpenBao at its declared policies and roles with the service probe its node report reads, and
-// the push listener, which a builder's user data has no room for.
+// on a control-plane node of each location and on a steady worker of each location that has one, the controllers spread
+// over the zones their pods may run in, Argo CD and istiod kept off the control plane of a plane with workers of its own,
+// every reader of each namespace's Secrets on the control plane of a plane that isolates jobs, istiod's copies over the
+// nodes it may run on, the Talos secrets CronJobs of a plane that hosts the platform, the snapshot Jobs of a plane that
+// names a backup bucket, the Job keeping a hosting plane's OpenBao at its declared policies and roles with the service
+// probe its node report reads, and the push listener, which a builder's user data has no room for.
 func (p Plane) Release(st State) (rollout.Release, error) {
 	address, _ := p.repositoryAccess()
 	if address == "" {
@@ -186,8 +186,8 @@ func (p Plane) podNodes(poolWorkers []Server) []string {
 }
 
 // steadyWorkers holds the location of each of p's workers outside Hetzner Cloud, empty where p names none, and of each
-// one of poolWorkers but a burst member, which such a pod may never use, counting one that is off so an outage restarts
-// no serving instance.
+// one of poolWorkers but a burst member, which a spread part may never use, counting one that is off so an outage
+// restarts no serving instance.
 func steadyWorkers(p Plane, poolWorkers []Server) []string {
 	var nodes []string
 	for _, address := range p.WorkerAddresses {

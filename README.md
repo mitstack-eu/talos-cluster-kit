@@ -400,7 +400,9 @@ call reads the gate again.
 Most kit components run three instances, one per zone, on the workers. When a
 location has no worker, the instance that belongs there waits, and Argo CD
 reads the component Progressing. A component that may also run on the
-control-plane nodes finds a place there instead. An Update is needed most in
+control-plane nodes finds a place there instead. The Deployment
+`coredns-workers` never does, since each control-plane node's location already
+has an instance of `coredns`. An Update is needed most in
 that state, so the gate goes on while all of these hold in the same report:
 
 - The Application reads Synced, and either Progressing, or Degraded only
@@ -8768,7 +8770,9 @@ applied before the Application itself goes. The effects:
 - The finalizer deletes a component's objects once a release drops the
   component. Those objects include its resource definitions, and Kubernetes
   then deletes every custom resource of those definitions too. Deleting a
-  `component-` Application by hand does the same.
+  `component-` Application by hand does the same. Only an object that carries
+  the annotation `argocd.argoproj.io/sync-options: Delete=false`, as the
+  cluster's DNS Service does, stays.
 
 Argo CD applies over an object Talos created and tracks it from then on. A
 release that changes a field's value changes the live object, and a release

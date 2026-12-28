@@ -1,4 +1,4 @@
-# Talos v1.14.4's CoreDNS with no field of Talos's left out, since the handover drops a field only Talos set.
+# The coredns Deployment leaves out no field of Talos v1.14.4's, since the handover drops a field only Talos set.
 # maxSurge 0 starts a replica only while fewer run than replicas, and the zone spread puts it in a location with none.
 # The control-plane nodes and the workers each have their own Deployment, since one Deployment of two replicas a location
 # keeps both on one server after a drain of the other.

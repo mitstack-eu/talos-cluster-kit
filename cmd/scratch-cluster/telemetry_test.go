@@ -540,7 +540,8 @@ func telemetryCheckOn(t *testing.T, cluster *fakeTelemetryCluster, hostCopyRende
 	for i := range arrivals {
 		arrivals[i].Sender = collectorAgent
 	}
-	sink.serveTelemetry(pushTokenForTest, arrivals, nil)
+	sink.serveTelemetry(pushTokenForTest, nil, nil)
+	sink.addArrivals(arrivals)
 	platform := httptest.NewServer(sink)
 	t.Cleanup(platform.Close)
 	rendered := map[string]collectorCopy{nodeCopyName: {image: fakeCollector, config: "rendered"}}

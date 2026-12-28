@@ -85,6 +85,40 @@ func TestGate_NamesTheCheckAReportAfterTheZoneFails(t *testing.T) {
 	}
 }
 
+func TestGate_PassesAComponentTheReportNoLongerListsOnlyWhileTheReleaseDoesNotStateIt(t *testing.T) {
+	withCilium := []components.Manifest{{Name: "argocd"}, {Name: "cilium"}}
+	withoutCilium := withCilium[:1]
+	const notBack = " read Healthy as the zone started and does not now"
+	for _, tc := range []struct {
+		name      string
+		release   []components.Manifest
+		overrides map[string]string
+		want      string
+	}{
+		{"a component the release dropped is gone", withoutCilium, map[string]string{"component-cilium": "gone"}, ""},
+		{"a component the release states is gone", withCilium, map[string]string{"component-cilium": "gone"}, "the Application component-cilium (not listed)" + notBack},
+		{"a component is gone and no release is given", nil, map[string]string{"component-cilium": "gone"}, "the Application component-cilium (not listed)" + notBack},
+		{"a component the release dropped is still listed and Degraded", withoutCilium, map[string]string{"component-cilium": "Degraded/Synced"},
+			"the kit component Application component-cilium (Degraded, Synced) does not read Healthy and Synced"},
+		{"a component the release states is Degraded", withCilium, map[string]string{"component-cilium": "Degraded/Synced"},
+			"the kit component Application component-cilium (Degraded, Synced) does not read Healthy and Synced"},
+		{"an app is gone beside a component the release dropped", withoutCilium, map[string]string{"component-cilium": "gone", "shop": "gone"},
+			"the Application shop (not listed)" + notBack},
+		{"an app is Degraded beside a component the release dropped", withoutCilium, map[string]string{"component-cilium": "gone", "shop": "Degraded/Synced"},
+			"the Application shop (Degraded)" + notBack},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := started
+			b.Components = tc.release
+
+			failed, err := b.Gate(afterZone(tc.overrides))
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, failed, "the check the gate fails")
+		})
+	}
+}
+
 func TestGate_FailsNamingTheCheckOnAReportListingNoneOfASetOrABaselineThatRecordedNone(t *testing.T) {
 	recordedNone := func(edit func(*noderollout.Baseline)) noderollout.Baseline {
 		b := noderollout.Baseline{Healthy: slices.Clone(started.Healthy), Unsealed: slices.Clone(started.Unsealed), Etcd: slices.Clone(started.Etcd)}

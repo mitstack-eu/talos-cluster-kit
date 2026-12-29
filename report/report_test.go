@@ -498,7 +498,7 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	testutil.Golden(t, filepath.Join("testdata", "golden", "healthy-body.json"), posted.raw)
 	assert.Equal(t, "Bearer report-token-fixture", posted.authorization)
 	assert.Equal(t, "sub_0123456789ab", posted.body["subscriptionId"])
-	assert.Equal(t, readJSON(t, "testdata", "golden", "nodes.json"), posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, and whether the node is unschedulable")
+	assert.Equal(t, readJSON(t, "testdata", "golden", "nodes.json"), posted.body["nodes"], "each node's addresses with their types, the release its machine-config annotation names or null, the time its server-created annotation names or null, its zone and region labels, every manager of its zone label, each taint without the time it was added, whether the node is unschedulable, and the Talos extensions its labels name")
 	assert.Equal(t, []any{}, posted.body["ingresses"], "a cluster with no Ingress reports an empty list")
 	assert.Equal(t, readJSON(t, "testdata", "golden", "argocd.json"), posted.body["argocd"], "each Application names the revision Argo CD compared it against or null and its last sync's phase with the message cut to 256 characters, and a Secret is among the applied objects, each with its identity, sync and health alone, while a Healthy CronJob's message, which says its last run failed, stays")
 	wantCalls := []string{

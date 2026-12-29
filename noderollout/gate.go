@@ -30,8 +30,8 @@ type Baseline struct {
 	// WithoutOpenBao is whether the cluster runs no OpenBao, whose members the gate then judges none of, since a report
 	// of such a cluster may list members it cannot reach.
 	WithoutOpenBao bool
-	// Components is the release the cluster runs, whose spread components may each wait for a location with no worker;
-	// with none given the gate holds for each that waits.
+	// Components is the release the cluster runs: a spread component in it may wait for a location with no worker, and a kit
+	// component outside it may be gone; with none given the gate holds for each that waits or is gone.
 	Components []components.Manifest
 }
 
@@ -123,7 +123,8 @@ func RecordedBaseline(rendered []byte) (Baseline, error) {
 
 // Gate names the first of its etcd, OpenBao and Application checks that read fails after the zone b was recorded for,
 // and is empty once all that served then serves again, but for an instance of a component that does not vote, which may
-// wait for a location with no worker unless this zone's rollout took that worker.
+// wait for a location with no worker unless this zone's rollout took that worker, and for a component the release dropped,
+// whose Application is gone.
 func (b Baseline) Gate(read report.Read) (string, error) {
 	etcd, err := read.EtcdMembers()
 	if err != nil {
@@ -149,7 +150,7 @@ func (b Baseline) Gate(read report.Read) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	failed := applicationsBack(b.Healthy, apps)
+	failed := b.applicationsBack(apps)
 	if failed != "" {
 		failed += why
 	}
@@ -188,8 +189,9 @@ func membersBack(set string, was []string, members []report.Member, state string
 	return ""
 }
 
-// applicationsBack names each kit component Application not Healthy and Synced, or each of healthy no longer Healthy.
-func applicationsBack(healthyAtStart []string, apps []report.Application) string {
+// applicationsBack names each kit component Application not Healthy and Synced, or each of b.Healthy no longer Healthy
+// but a dropped component's that apps no longer lists.
+func (b Baseline) applicationsBack(apps []report.Application) string {
 	health := map[string]string{}
 	kitComponents := 0
 	var off []string
@@ -208,11 +210,14 @@ func applicationsBack(healthyAtStart []string, apps []report.Application) string
 		return "the node report lists no kit component Application"
 	case len(off) > 0:
 		return "the kit component Application " + strings.Join(off, ", ") + " does not read Healthy and Synced"
-	case len(healthyAtStart) == 0:
+	case len(b.Healthy) == 0:
 		return "the zone's rollout recorded no Application Healthy as it started"
 	}
 	var sick []string
-	for _, name := range healthyAtStart {
+	for _, name := range b.Healthy {
+		if _, listed := health[name]; !listed && b.dropped(name) {
+			continue
+		}
 		if health[name] != healthy {
 			sick = append(sick, fmt.Sprintf("%s (%s)", name, cmp.Or(health[name], "not listed")))
 		}
@@ -221,4 +226,15 @@ func applicationsBack(healthyAtStart []string, apps []report.Application) string
 		return "the Application " + strings.Join(sick, ", ") + " read Healthy as the zone started and does not now"
 	}
 	return ""
+}
+
+// dropped is whether app is the Application of a kit component the release does not state, and false with no release
+// given.
+func (b Baseline) dropped(app string) bool {
+	return len(b.Components) > 0 && strings.HasPrefix(app, rollout.ApplicationPrefix) && componentOf(b.Components, app) < 0
+}
+
+// componentOf is the index in release of the component whose Application is named app, and -1 for none.
+func componentOf(release []components.Manifest, app string) int {
+	return slices.IndexFunc(release, func(m components.Manifest) bool { return app == rollout.ApplicationPrefix+m.Name })
 }

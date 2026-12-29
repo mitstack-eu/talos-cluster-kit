@@ -51,6 +51,15 @@ func (e *Env) BeforeVSwitchOrder(meanwhile func()) {
 // InstanceThrough is another instance of the operator beside the Env's own, whose every Robot call goes through rt.
 func (e *Env) InstanceThrough(rt http.RoundTripper) *robotcluster.Cluster {
 	e.T.Helper()
+	front := e.robotFront(rt)
+	cfg := e.Config
+	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.ClientAt(front) }
+	return robotcluster.New(cfg)
+}
+
+// robotFront is the address of a proxy to the Robot fake that sends each call through rt.
+func (e *Env) robotFront(rt http.RoundTripper) string {
+	e.T.Helper()
 	at, err := url.Parse(e.Robot.URL)
 	require.NoError(e.T, err, "the Robot fake's address")
 	proxy := httputil.NewSingleHostReverseProxy(at)
@@ -59,9 +68,7 @@ func (e *Env) InstanceThrough(rt http.RoundTripper) *robotcluster.Cluster {
 	proxy.ErrorHandler = func(http.ResponseWriter, *http.Request, error) { panic(http.ErrAbortHandler) }
 	front := httptest.NewServer(proxy)
 	e.T.Cleanup(front.Close)
-	cfg := e.Config
-	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.ClientAt(front.URL) }
-	return robotcluster.New(cfg)
+	return front.URL
 }
 
 type beforeVSwitchOrder func()

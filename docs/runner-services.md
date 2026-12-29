@@ -889,10 +889,19 @@ the newest node report shows three things of every worker:
 - The worker does not carry the taint `mitstack.dev/job-isolation-unproven`.
 
 A worker known to lack crun makes the answer false, and the answer names each
-such worker. It is false whatever the other workers read. With the switch off,
-or on a cluster with no runners, the answer is false and no report is read. A
-cluster with no worker at the moment answers true, since each later one joins
-from the image or the installer that carries crun.
+such worker. It is false whatever the other workers read, and also while an
+Update is still to give that worker crun, so a block asks again afterwards. With
+the switch off, or on a cluster with no runners, the answer is false and no
+report is read.
+
+The answer covers the workers in the newest report. A worker that joined after
+it counts from the next report on, and a cluster with no worker at the moment
+answers true. No job runs without isolation on a worker the answer has not
+counted. Every job's pod asks for crun, and Kubernetes
+[fails a pod](https://kubernetes.io/docs/concepts/containers/runtime-class/)
+whose runtime the node does not have. A new Cloud worker can lack crun only when
+a kit before 0.168.0 built the cluster's worker image and no Update has rebuilt
+it since.
 
 A worker that is not yet proven, or that nobody has read, proves nothing either
 way. In these cases the call therefore returns block-kit's `handler.Wait`, an

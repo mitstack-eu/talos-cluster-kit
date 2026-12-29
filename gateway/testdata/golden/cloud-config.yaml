@@ -145,7 +145,7 @@ write_files:
       registry.k8s.io/pause:3.10.2@sha256:f548e0e8e3dc1896ca956272154dde3314e8cc4fde0a57577ee9fa1c63f5baf4
   - path: /etc/mitstack-gateway/manifests.txt
     content: |
-      00-cilium.yaml be1af14e75ce9749dee560b9a95748152d5669a593cfb112823bfc0830617eeb /usr/local/lib/mitstack/components/cilium/cilium.yaml
+      00-cilium.yaml dedef213a7fae0912f4672f6f3f3a76ddfdf61f999b7063fb553bfcd066f93f1 /usr/local/lib/mitstack/components/cilium/cilium.yaml
       01-cilium-policy-crd.yaml 2af96bc291a801eef2e88feebc3045779559df08461f93d640867d002dcf52d3 /usr/local/lib/mitstack/components/cilium/policy-crd.yaml
       09-argocd.yaml 8d6f1ebf7c162e9d36abcb703f6330e224e475486cf5cee3039cbbba34799b6d /usr/local/lib/mitstack/components/argocd/argocd.yaml
       13-kyverno.yaml 43f181b08c5ae7606d9bcbbb43e713a735832c0667b3447c25d73d18659bcb44 /usr/local/lib/mitstack/components/kyverno/kyverno.yaml

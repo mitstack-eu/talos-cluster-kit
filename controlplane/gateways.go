@@ -420,39 +420,64 @@ func (p Plane) moveRoute(network Network, from Route, to Server, why string) Ste
 	}}
 }
 
+// routeVia leaves a route another caller set meanwhile to the next call, which judges the network afresh.
 func (p Plane) routeVia(ctx context.Context, network Network, from Route, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := RouteVia(ctx, p.API, network.ID, from, address); err != nil {
+	route, err := RouteVia(ctx, p.API, network.ID, from, address)
+	if errors.Is(err, ErrRouteUnlisted) {
+		p.notify(ctx, "left the network's default route to another caller, since %v", err)
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	if route.Gateway != address {
+		p.notify(ctx, "left the network's default route via %s, which another caller set before this one could route it via gateway %d in %s at %s",
+			route.Gateway, to.ID, to.Location, address)
+		return nil
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
 	return nil
 }
 
-// RouteAPI is the part of Hetzner's Cloud API that changes a network's routes.
+// RouteAPI is the part of Hetzner's Cloud API that reads and changes a network's routes.
 type RouteAPI interface {
+	ListNetworks(ctx context.Context, labelSelector string) ([]Network, error)
 	AddRoute(ctx context.Context, networkID int64, r Route) error
 	DeleteRoute(ctx context.Context, networkID int64, r Route) error
 }
 
-// RouteVia gives the network a default route via gateway and deletes from first, zero when the network has none, since
-// Hetzner refuses a second route to the same destination.
-func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) error {
+// RouteVia replaces from, zero when the network has no default route, by one via gateway, deleting from first since
+// Hetzner refuses a second default route, and returns the route the network then has, which another caller may have set.
+func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) (Route, error) {
 	had := from != Route{}
 	if had {
 		if err := api.DeleteRoute(ctx, networkID, from); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
+			return Route{}, fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
 		}
 	}
-	err := api.AddRoute(ctx, networkID, Route{Destination: DefaultRoute, Gateway: gateway})
-	switch {
-	case err != nil && had:
-		return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: adding the default route via %s: %w",
-			from.Gateway, gateway, err)
-	case err != nil:
-		return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	wanted := Route{Destination: DefaultRoute, Gateway: gateway}
+	err := api.AddRoute(ctx, networkID, wanted)
+	if err == nil {
+		return wanted, nil
 	}
-	return nil
+	err = fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	networks, unread := api.ListNetworks(ctx, "")
+	if unread != nil {
+		return Route{}, fmt.Errorf("%w, and reading whether the network has another: %w", err, unread)
+	}
+	for _, n := range networks {
+		if route, has := DefaultRouteOf(n); has && n.ID == networkID {
+			return route, nil
+		}
+	}
+	if overlapsRoute(err) {
+		return Route{}, fmt.Errorf("%w: %w", ErrRouteUnlisted, err)
+	}
+	if had {
+		return Route{}, fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: %w", from.Gateway, err)
+	}
+	return Route{}, err
 }
 
 func poweredOnAt(gw Server) (time.Time, bool) {

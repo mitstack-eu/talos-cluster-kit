@@ -93,7 +93,7 @@ type standIn struct {
 	mu           sync.Mutex
 	reports      []storedReport
 	reportTokens map[string]bool
-	arrivals     map[arrivalSecond]arrival
+	arrivals     arrivalCounts
 	hosts        reachHosts
 	// reachChanged is closed, and replaced, each time the reach set may have changed.
 	reachChanged chan struct{}

@@ -58,19 +58,19 @@ func TestUpgrade_ThatGrowsTheCloudPoolRunsOneInstanceInTheDedicatedWorkersLocati
 	t.Parallel()
 	e := subscribedOnHel1(t)
 	nodes := labelled(e)
+	require.Equal(t, 1, instances(e, "coredns", "coredns-workers"), "the second instance of CoreDNS in hel1, whose only worker is the dedicated one")
 	withCloudPool("cpx32", "fsn1,nbg1", 2)(e)
 
 	written := carriedInOne(e)
 
 	workers := cloudWorkers(e)
 	require.Len(t, workers, 2, "the Cloud pool's workers")
-	assert.Equal(t, []string{"components/argocd/manifest.yaml", "components/cloudnative-pg/manifest.yaml", "components/istiod/manifest.yaml",
-		"components/kyverno/manifest.yaml", "components/local-path-provisioner/manifest.yaml", "components/mitstack-mesh-probe/manifest.yaml", labellerFile}, written,
-		"what the commit after the pool step wrote, each spread component beside the control plane's own and the labeller")
+	assert.Equal(t, []string{"components/argocd/manifest.yaml", "components/cloudnative-pg/manifest.yaml", "components/coredns/manifest.yaml", "components/istiod/manifest.yaml",
+		"components/kyverno/manifest.yaml", "components/local-path-provisioner/manifest.yaml", "components/mitstack-mesh-probe/manifest.yaml", labellerFile},
+		written, "what the commit after the pool step wrote, each spread component beside the control plane's own and the labeller")
 	assert.ElementsMatch(t, append(nodes, workers[0].Name+"="+workers[0].Location, workers[1].Name+"="+workers[1].Location), labelled(e),
 		"the nodes the cluster's labeller names once the upgrade settled")
-	assert.Equal(t, 3, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server")
-	assert.Equal(t, 3, instances(e, "istiod", "istiod"), "the instances of istiod")
+	assert.Equal(t, []any{3, 3, 3}, []any{instances(e, "argocd", "argocd-server"), instances(e, "istiod", "istiod"), instances(e, "coredns", "coredns-workers")}, "one instance in each location")
 }
 
 // The file written back stands in for a cluster that gained its worker while its labeller named the Cloud nodes alone.

@@ -311,10 +311,10 @@ func TestAPIServer_AnObjectTalosCreatedKeepsAFieldAReleaseDropsUntilItsComponent
 	server.argoCDSyncs(t, ciliumApplication, release)
 	synced := server.ciliumAgent(t)
 
-	t.Run("Argo CD's sync of the release leaves the container Talos still owns, and the agent's pods never roll", func(t *testing.T) {
+	t.Run("Argo CD's sync of the release leaves the container Talos still owns, and rolls the agent's pods onto the changed settings", func(t *testing.T) {
 		assert.Contains(t, synced.initContainers(), droppedContainer, "the agent's init containers after the sync")
 		assert.Equal(t, []string{droppedContainer}, synced.privileged(), "the agent's privileged containers after the sync")
-		assert.Equal(t, 1, synced.Metadata.Generation, "the agent's generation, which a changed pod template raises")
+		assert.Equal(t, 2, synced.Metadata.Generation, "the agent's generation, which a changed pod template raises")
 		assert.True(t, synced.appliedBy(constants.KubernetesFieldManagerName) && synced.appliedBy(rollout.ArgoCDManager),
 			"Talos and Argo CD both own fields of the agent: %v", synced.Metadata.ManagedFields)
 	})
@@ -326,7 +326,7 @@ func TestAPIServer_AnObjectTalosCreatedKeepsAFieldAReleaseDropsUntilItsComponent
 		agent := server.ciliumAgent(t)
 		assert.Equal(t, stated.initContainers(), agent.initContainers(), "the agent's init containers, as the release states them")
 		assert.Empty(t, agent.privileged(), "the agent's privileged containers")
-		assert.Equal(t, 2, agent.Metadata.Generation, "the agent's generation, so its pods roll once")
+		assert.Equal(t, 3, agent.Metadata.Generation, "the agent's generation, so its pods roll once more")
 		assert.Empty(t, namedByTalos(server.live(t, release)), "the component's objects that still name Talos as a field manager")
 	})
 
@@ -384,6 +384,53 @@ func TestAPIServer_AComponentsHandoverGivesUpTalossFieldsOnACustomResourceDefini
 		require.NoError(t, err, "the handover printed:\n%s", out)
 		assert.Equal(t, handedOver.Metadata.ResourceVersion, definition().Metadata.ResourceVersion, "the definition's resource version")
 	})
+}
+
+// talosDNSService is the cluster DNS Service Talos v1.14.4 creates on a cluster of its default service range.
+const talosDNSService = `---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations: {prometheus.io/port: "9153", prometheus.io/scrape: "true"}
+  labels: {k8s-app: kube-dns, kubernetes.io/cluster-service: "true", kubernetes.io/name: CoreDNS}
+  name: kube-dns
+  namespace: kube-system
+spec:
+  clusterIP: 10.96.0.10
+  clusterIPs: [10.96.0.10]
+  ipFamilies: [IPv4]
+  ipFamilyPolicy: SingleStack
+  ports:
+  - {name: dns, port: 53, protocol: UDP, targetPort: 53}
+  - {name: dns-tcp, port: 53, protocol: TCP, targetPort: 53}
+  - {name: metrics, port: 9153, protocol: TCP, targetPort: 9153}
+  selector: {k8s-app: kube-dns}
+`
+
+func TestAPIServer_TheDNSServiceTalosCreatedKeepsItsAddressAndPortsAndPrefersAPodsOwnLocationOnceArgoCDTakesItOver(t *testing.T) {
+	dns, err := components.CoreDNS(nodeZones, nodeZones)
+	require.NoError(t, err)
+	release := carriedFile(t, testutil.Manifest(t, "kube-dns", dns))
+	server := startAPIServer(t)
+	server.admin(t, argoCDIdentity(t), "apply", "-f", "-")
+	server.talosCreates(t, []byte(talosDNSService))
+	service := func() (spec, labels, annotations any) {
+		var read map[string]any
+		require.NoError(t, json.Unmarshal(server.admin(t, nil, "get", "service", "kube-dns", "-n", "kube-system", "-o", "json"), &read))
+		return read["spec"], testutil.Field(t, read, "metadata", "labels"), testutil.Field(t, read, "metadata", "annotations")
+	}
+	spec, labels, _ := service()
+
+	server.argoCDSyncs(t, rollout.ApplicationPrefix+"kube-dns", release)
+	out, err := server.runHandover(t, release)
+
+	require.NoError(t, err, "the handover printed:\n%s", out)
+	handedOver, keptLabels, annotations := service()
+	spec.(map[string]any)["trafficDistribution"] = "PreferClose"
+	assert.Equal(t, spec, handedOver, "the Service's spec, its address and address families among it")
+	assert.Equal(t, labels, keptLabels, "the Service's labels")
+	assert.Subset(t, annotations, map[string]any{"prometheus.io/port": "9153", "prometheus.io/scrape": "true"}, "the annotations a metrics reader follows")
+	assert.Empty(t, namedByTalos(server.live(t, release)), "the component's objects that still name Talos as a field manager")
 }
 
 func TestAPIServer_AComponentsHandoverGivesUpTalossFieldsOnEachObjectOfTheBarmanCloudPluginAfterCertManagersDefinitionsExist(t *testing.T) {

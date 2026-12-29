@@ -78,11 +78,29 @@ type arrival struct {
 	Last     time.Time `json:"last"`
 }
 
-// arrivalSecond counts a source apart by the second a push came in, the unit Kubernetes gives a container's start in, so
-// the run can leave out what came before a copy started.
-type arrivalSecond struct {
-	arrivalSource
-	second int64
+// arrivalCount is an arrival without its source, which a cluster that sends for days would repeat millions of times.
+type arrivalCount struct {
+	records, ownTime, noTime, levelled int
+	last                               time.Time
+}
+
+// arrivalCounts counts each source apart by the second a push came in, the unit Kubernetes gives a container's start in,
+// so the run can leave out what came before a copy started.
+type arrivalCounts map[arrivalSource][]arrivalCount
+
+func (c arrivalCounts) add(pushed []arrival) {
+	for _, a := range pushed {
+		counts := c[a.arrivalSource]
+		if newest := len(counts) - 1; newest >= 0 && counts[newest].last.Unix() == a.Last.Unix() {
+			a = counts[newest].of(a.arrivalSource).plus(a)
+			counts = counts[:newest]
+		}
+		c[a.arrivalSource] = append(counts, arrivalCount{records: a.Records, ownTime: a.OwnTime, noTime: a.NoTime, levelled: a.Levelled, last: a.Last})
+	}
+}
+
+func (n arrivalCount) of(source arrivalSource) arrival {
+	return arrival{arrivalSource: source, Records: n.records, OwnTime: n.ownTime, NoTime: n.noTime, Levelled: n.levelled, Last: n.last}
 }
 
 func (a arrival) plus(b arrival) arrival {
@@ -99,10 +117,11 @@ func (a arrival) plus(b arrival) arrival {
 
 // serveTelemetry leases token to the enrolled cluster and counts each push under it, on from kept, handing each push's
 // counts to keep; a nil keep keeps none.
-func (s *standIn) serveTelemetry(token string, kept []arrival, keep func([]arrival) error) {
-	s.pushToken, s.keepArrivals = token, keep
-	s.arrivals = map[arrivalSecond]arrival{}
-	s.addArrivals(kept)
+func (s *standIn) serveTelemetry(token string, kept arrivalCounts, keep func([]arrival) error) {
+	s.pushToken, s.keepArrivals, s.arrivals = token, keep, kept
+	if kept == nil {
+		s.arrivals = arrivalCounts{}
+	}
 	s.mux.HandleFunc("POST "+logsPushPath, func(w http.ResponseWriter, r *http.Request) {
 		takePush(s, w, r, &logsv1.LogsData{}, countLines)
 	})
@@ -112,20 +131,16 @@ func (s *standIn) serveTelemetry(token string, kept []arrival, keep func([]arriv
 	s.mux.HandleFunc("GET "+arrivalsPath, s.showArrivals)
 }
 
-func (s *standIn) addArrivals(pushed []arrival) {
-	for _, a := range pushed {
-		at := arrivalSecond{arrivalSource: a.arrivalSource, second: a.Last.Unix()}
-		s.arrivals[at] = s.arrivals[at].plus(a)
-	}
-}
+func (s *standIn) addArrivals(pushed []arrival) { s.arrivals.add(pushed) }
 
 // openArrivals reads the counts kept in file, up to a write a stop cut short, and returns what adds each push's counts
 // after them, readable by the stand-in alone.
-func openArrivals(file string) (kept []arrival, keep func([]arrival) error, err error) {
+func openArrivals(file string) (kept arrivalCounts, keep func([]arrival) error, err error) {
 	f, err := os.OpenFile(file, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, nil, err
 	}
+	kept = arrivalCounts{}
 	pushes, whole := json.NewDecoder(f), int64(0)
 	for {
 		var pushed []arrival
@@ -136,7 +151,8 @@ func openArrivals(file string) (kept []arrival, keep func([]arrival) error, err 
 		if err != nil {
 			return nil, nil, errors.Join(fmt.Errorf("%s after byte %d: %w", file, whole, err), f.Close())
 		}
-		kept, whole = append(kept, pushed...), pushes.InputOffset()
+		kept.add(pushed)
+		whole = pushes.InputOffset()
 	}
 	return kept, func(pushed []arrival) error {
 		data, err := json.Marshal(pushed)
@@ -344,9 +360,11 @@ func (s *standIn) showArrivals(w http.ResponseWriter, r *http.Request) {
 	}
 	counted := map[arrivalSource]arrival{}
 	s.mu.Lock()
-	for at, a := range s.arrivals {
-		if at.second >= since.Unix() {
-			counted[a.arrivalSource] = counted[a.arrivalSource].plus(a)
+	for from, counts := range s.arrivals {
+		for _, n := range counts {
+			if n.last.Unix() >= since.Unix() {
+				counted[from] = counted[from].plus(n.of(from))
+			}
 		}
 	}
 	s.mu.Unlock()

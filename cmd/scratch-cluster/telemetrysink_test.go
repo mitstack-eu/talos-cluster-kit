@@ -6,11 +6,13 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +39,8 @@ var sinkNow = time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
 func telemetryStandIn(kept ...arrival) *loggedStandIn {
 	s := newLoggedStandIn()
 	s.now = func() time.Time { return sinkNow }
-	s.serveTelemetry(pushTokenForTest, kept, nil)
+	s.serveTelemetry(pushTokenForTest, nil, nil)
+	s.addArrivals(kept)
 	return s
 }
 
@@ -277,6 +280,42 @@ func TestStandIn_CountsOnFromWhatItKeptAfterARestartEvenWhereAWriteWasCutShort(t
 		_, err = cut.WriteString(`[{"sender":"` + strings.Repeat("longer than the next push ", 100))
 		require.NoError(t, errors.Join(err, cut.Close()))
 	}
+}
+
+func TestStandIn_HoldsTheCountsItKeptInLittleMemorySinceAClusterSendsForDaysBetweenTwoStarts(t *testing.T) {
+	const seconds, sources, mostBytesEach = 10_000, 20, 100
+	file := filepath.Join(t.TempDir(), "arrivals.json")
+	_, keep, err := openArrivals(file)
+	require.NoError(t, err)
+	for second := range seconds {
+		pushed := make([]arrival, sources)
+		for i := range pushed {
+			pushed[i] = arrival{Records: 1, Last: sinkNow.Add(time.Duration(second) * time.Second),
+				arrivalSource: arrivalSource{Sender: collectorAgent, Kind: containerLines, Name: fmt.Sprintf("kube-system/pod-%d", i)}}
+		}
+		require.NoError(t, keep(pushed))
+	}
+	before := heapInUse()
+
+	kept, _, err := openArrivals(file)
+	require.NoError(t, err)
+	s := newLoggedStandIn()
+	s.serveTelemetry(pushTokenForTest, kept, nil)
+
+	each := (heapInUse() - before) / (seconds * sources)
+	shown := s.arrivalsShown(t)
+	require.Len(t, shown, sources)
+	assert.Equal(t, seconds, shown[0].Records)
+	assert.LessOrEqual(t, each, int64(mostBytesEach), "bytes held for one source's count of one second")
+	runtime.KeepAlive(kept)
+}
+
+// heapInUse is the bytes still held once the garbage collector ran.
+func heapInUse() int64 {
+	runtime.GC()
+	var m runtime.MemStats
+	runtime.ReadMemStats(&m)
+	return int64(m.HeapAlloc)
 }
 
 func TestStandIn_AsksForAPushItCannotKeepAgainAndCountsNoneOfIt(t *testing.T) {

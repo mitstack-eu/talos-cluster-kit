@@ -1,0 +1,324 @@
+package robotclustertest
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/events"
+	"github.com/mitstack-eu/block-kit/verify/kittest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Instance is one running instance of an operator, as the platform calls it.
+type Instance interface {
+	EnsureResourcesOwning(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, map[string]string, error)
+	Delete(ctx context.Context, d contract.Desired) (map[string]string, error)
+}
+
+// Order is an operation that two instances of an operator take, on a cluster New makes ready for it for each run.
+type Order struct {
+	// Operation is subscribe, upgrade or unsubscribe.
+	Operation string
+	New       func(t *testing.T) *Env
+	// Instance is an instance whose provider calls go through rt; nil takes the Env's own InstanceSending.
+	Instance func(e *Env, rt http.RoundTripper) Instance
+	// Beside are the resources an instance holds beside the kit's own, which the order must leave right too.
+	Beside func(e *Env) []string
+	// Kinds narrows the calls sent twice to those that make or remove a resource Beside or of these kinds; empty takes every kind.
+	Kinds []string
+}
+
+// VSwitchKind and DiskWriteKind are the kinds of resource a dedicated server adds to a cluster.
+const (
+	VSwitchKind   = "vSwitch"
+	DiskWriteKind = "disk write"
+)
+
+func (o Order) instance(e *Env, rt http.RoundTripper) Instance {
+	if o.Instance != nil {
+		return o.Instance(e, rt)
+	}
+	return e.InstanceSending(rt)
+}
+
+func (o Order) beside(e *Env) []string {
+	if o.Beside == nil {
+		return nil
+	}
+	return o.Beside(e)
+}
+
+func (o Order) left(e *Env) []string { return append(e.Left(), o.beside(e)...) }
+
+func (o Order) resources(e *Env) []string { return append(e.resources(o.Kinds), o.beside(e)...) }
+
+// TakenOverAtAnyChange sends each call that makes or removes a resource to one instance, stops that instance at each
+// change it sends, and requires a second instance to finish the order as one alone does.
+func (o Order) TakenOverAtAnyChange(t *testing.T) {
+	calls, want := o.alone(t)
+	require.NotEmpty(t, calls, "the calls of one instance's %s that make or remove a resource", o.Operation)
+	for _, call := range calls {
+		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
+			t.Parallel()
+			for stop := range kittest.StopAtEachCall(Providers) {
+				t.Run(stop.String(), func(t *testing.T) { o.takenOver(t, stop, call, want) })
+			}
+		})
+	}
+}
+
+// alone is which calls of the order make or remove a resource when one instance takes it, and what that leaves.
+func (o Order) alone(t *testing.T) (calls []int, left []string) {
+	t.Helper()
+	e := o.New(t)
+	own := o.instance(e, Providers)
+	operation, resources := o.Operation, o.resources(e)
+	settled := false
+	for call := 0; !settled; call++ {
+		require.Less(t, call, rounds, "the calls of one instance's %s", o.Operation)
+		var err error
+		operation, settled, err = e.drive(own, operation)
+		require.NotErrorAs(t, err, new(*handler.Refused), "call %d of one instance's %s", call+1, o.Operation)
+		if now := o.resources(e); !slices.Equal(now, resources) {
+			calls, resources = append(calls, call), now
+		}
+	}
+	return calls, o.left(e)
+}
+
+// upTo is a cluster that own has taken through the order's first calls, and the operation of the next one.
+func (o Order) upTo(t *testing.T, calls int) (e *Env, own Instance, operation string) {
+	t.Helper()
+	e = o.New(t)
+	own, operation = o.instance(e, Providers), o.Operation
+	for range calls {
+		operation, _, _ = e.drive(own, operation)
+	}
+	return e, own, operation
+}
+
+func (o Order) takenOver(t *testing.T, stop *kittest.Stop, call int, want []string) {
+	e, second, operation := o.upTo(t, call)
+	stopped := o.instance(e, Changes(stop))
+	var lost, finished error
+	overtaken := false
+	stop.Between(func() {
+		answered, err := e.send(stopped, operation)
+		if lost = err; !overtaken {
+			answered()
+		}
+	}, func() {
+		overtaken = true
+		finished = e.finish(second, operation)
+	})
+
+	assert.NoError(t, finished, "the order sent again to a second instance")
+	assert.NotErrorAs(t, lost, new(*handler.Refused), "the call the stopped instance took")
+	o.requireLeft(t, e, second, want)
+}
+
+// SentToTwoAtOnce sends each call of the order that makes or removes a resource to two instances that change a provider
+// only together, and requires a second instance to finish the order as one alone does.
+func (o Order) SentToTwoAtOnce(t *testing.T) {
+	calls, want := o.alone(t)
+	require.NotEmpty(t, calls, "the calls of one instance's %s that make or remove a resource", o.Operation)
+	for _, call := range calls {
+		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
+			t.Parallel()
+			o.atOnce(t, call, want)
+		})
+	}
+}
+
+func (o Order) atOnce(t *testing.T, call int, want []string) {
+	e, second, operation := o.upTo(t, call)
+	pace := &together{}
+	pace.start()
+	d, before := e.Desired(), e.Changes()
+	var answers [2]func()
+	var errs [2]error
+	var both sync.WaitGroup
+	for i := range errs {
+		instance := o.instance(e, Changes(pace))
+		both.Go(func() {
+			defer pace.end()
+			answers[i], errs[i] = e.sending(instance, operation, d)
+		})
+	}
+	both.Wait()
+	for i, answered := range answers {
+		assert.NotErrorAs(t, errs[i], new(*handler.Refused), "instance %d's answer", i+1)
+		answered()
+	}
+	next, _ := e.after(operation, errors.Join(errs[:]...), before)
+
+	assert.NoError(t, e.finish(second, next), "the order sent again to a second instance")
+	o.requireLeft(t, e, second, want)
+}
+
+// requireLeft reads what the order left once the platform has sent it once more, which must then change nothing.
+func (o Order) requireLeft(t *testing.T, e *Env, c Instance, want []string) {
+	t.Helper()
+	again := "subscribe"
+	if o.Operation == "unsubscribe" {
+		again = o.Operation
+	}
+	assert.NoError(t, e.finish(c, again), "the finished order sent once more")
+	assert.Equal(t, want, o.left(e), "what the two orders leave")
+	before := e.Changes()
+	_, err := e.send(c, again)
+	assert.NoError(t, err, "a last repeat of the order")
+	assert.Equal(t, before, e.Changes(), "the writes of a last repeat of the order")
+}
+
+// finish sends c the operation as the platform does, until the cluster has settled or c refuses it.
+func (e *Env) finish(c Instance, operation string) (err error) {
+	for range rounds {
+		var settled bool
+		if operation, settled, err = e.drive(c, operation); settled || errors.As(err, new(*handler.Refused)) {
+			return err
+		}
+	}
+	return fmt.Errorf("the %s never settled: %s, %w", operation, e.Observe().StatusDetail, err)
+}
+
+// drive sends c one call, and plays a minute of what goes on outside it.
+func (e *Env) drive(c Instance, operation string) (next string, settled bool, err error) {
+	before := e.Changes()
+	answered, err := e.send(c, operation)
+	answered()
+	next, settled = e.after(operation, err, before)
+	return next, settled, err
+}
+
+// after plays the minute after a call of operation answered err, and names the operation the platform sends next.
+func (e *Env) after(operation string, err error, before int) (next string, settled bool) {
+	e.Now = e.Now.Add(time.Minute)
+	if operation == "unsubscribe" {
+		e.Robot.Settle()
+		return operation, err == nil
+	}
+	e.Progress()
+	if operation == "upgrade" && err != nil && !Waiting(err) {
+		return operation, false
+	}
+	return "subscribe", err == nil && e.Changes() == before && e.Observe().State == contract.Present
+}
+
+// send sends c one call; answered keeps what its answer carries, as the platform does once the answer reaches it.
+func (e *Env) send(c Instance, operation string) (answered func(), err error) {
+	return e.sending(c, operation, e.Desired())
+}
+
+func (e *Env) sending(c Instance, operation string, d contract.Desired) (answered func(), err error) {
+	ctx := events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: e.Sub, Operation: operation,
+		IdempotencyKey: e.Sub + ":" + operation + ":job_0a1b2c3d:1"})
+	if operation == "unsubscribe" {
+		_, err := c.Delete(ctx, d)
+		return func() {}, err
+	}
+	created, own, err := c.EnsureResourcesOwning(ctx, d)
+	return func() {
+		if err != nil && !Waiting(err) {
+			return
+		}
+		if e.Own == nil {
+			e.Own = map[string]string{}
+		}
+		maps.Copy(e.Own, own)
+		e.Created = created
+	}, err
+}
+
+// Left is every resource the subscription holds, with what its cluster needs of it and without its id.
+func (e *Env) Left() []string {
+	left := []string{fmt.Sprintf("%d writes of the dedicated server's disk", e.Installed()), fmt.Sprintf("own secrets %v", slices.Sorted(maps.Keys(e.Own)))}
+	add := func(format string, args ...any) { left = append(left, fmt.Sprintf(format, args...)) }
+	for _, s := range e.Cloud.Servers {
+		add("server %s %s %s, %d networks, %d firewalls, public %t", s.Name, s.Location, s.Status, len(s.PrivateIPs), len(s.FirewallIDs), s.PublicIPv4 != "")
+	}
+	for _, n := range e.Cloud.Networks {
+		add("network with %d routes, %d vSwitches, labels %v", len(n.Routes), len(n.VSwitchSubnets), slices.Sorted(maps.Keys(n.Labels)))
+	}
+	for _, f := range e.Cloud.Firewalls {
+		add("firewall %s", f.Name)
+	}
+	for _, lb := range e.Cloud.LoadBalancers {
+		add("load balancer %s, %d networks, public %t, %d services, targets %v %v", lb.Name, len(lb.PrivateIPs), lb.PublicInterface, len(lb.Services), lb.TargetSelectors, lb.TargetIPs)
+	}
+	for _, s := range e.Cloud.Snapshots {
+		add("snapshot %s %s", s.Description, s.Status)
+	}
+	for _, v := range e.VSwitches() {
+		add("vSwitch with %d networks and the servers %v", len(v.CloudNetworks), v.Servers)
+	}
+	if e.GitHub.Exists(e.Repo()) {
+		add("repository marked %v with %d files and %d deploy keys", e.GitHub.Topics(e.Repo()), len(e.GitHub.RepoFiles(e.Repo())), len(e.GitHub.DeployKeys(e.Repo())))
+	}
+	slices.Sort(left)
+	return left
+}
+
+// resources is the id of every resource of kinds the subscription holds, and of every kind while kinds is empty.
+func (e *Env) resources(kinds []string) []string {
+	var ids []string
+	add := func(kind string, held []int64) {
+		if len(kinds) > 0 && !slices.Contains(kinds, kind) {
+			return
+		}
+		for _, id := range held {
+			ids = append(ids, fmt.Sprintf("%s %d", kind, id))
+		}
+	}
+	add("server", slices.Collect(maps.Keys(e.Cloud.Servers)))
+	add("network", slices.Collect(maps.Keys(e.Cloud.Networks)))
+	add("firewall", slices.Collect(maps.Keys(e.Cloud.Firewalls)))
+	add("load balancer", slices.Collect(maps.Keys(e.Cloud.LoadBalancers)))
+	add("snapshot", slices.Collect(maps.Keys(e.Cloud.Snapshots)))
+	for _, v := range e.VSwitches() {
+		add(VSwitchKind, []int64{v.ID})
+	}
+	add(DiskWriteKind, make([]int64, e.Installed()))
+	if e.GitHub.Exists(e.Repo()) {
+		add("repository", []int64{1})
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+// together holds each change of one instance until the other sends one too or has ended its call, so both have read the
+// same providers before either changes one.
+type together struct {
+	mu          sync.Mutex
+	meet, ended chan struct{}
+	end         func()
+}
+
+func (p *together) start() {
+	ended := make(chan struct{})
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.meet, p.ended, p.end = make(chan struct{}), ended, sync.OnceFunc(func() { close(ended) })
+}
+
+func (p *together) RoundTrip(r *http.Request) (*http.Response, error) {
+	p.mu.Lock()
+	meet, ended := p.meet, p.ended
+	p.mu.Unlock()
+	select {
+	case meet <- struct{}{}:
+	case <-meet:
+	case <-ended:
+	}
+	return Providers.RoundTrip(r)
+}

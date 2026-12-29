@@ -1338,10 +1338,15 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/orgs/"):
-		var body struct{ Name string }
+		var body struct{ Name, Description string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		created := strings.Split(r.URL.Path, "/")[2] + "/" + body.Name
-		gh.repos[created] = []string{}
+		if _, stands := gh.repos[created]; stands {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
+			return
+		}
+		gh.repos[created], gh.descriptions[created] = []string{}, body.Description
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": created})
 	case strings.Contains(path, "/git/"):
@@ -1354,9 +1359,16 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(path, "/keys"):
 		gh.serveKeys(w, r, path)
 	case strings.HasSuffix(path, "/branches") && gh.descriptions[strings.TrimSuffix(path, "/branches")] != "":
+		if len(gh.contentsOf(strings.TrimSuffix(path, "/branches"))) > 0 {
+			_, _ = io.WriteString(w, `[{"name":"main"}]`)
+			return
+		}
 		_, _ = io.WriteString(w, "[]")
+	case strings.HasSuffix(path, "/commits"):
+		_, _ = io.WriteString(w, `[{"commit":{"message":"a commit GitHub did not write"}}]`)
 	case r.Method == http.MethodDelete:
 		delete(gh.repos, path)
+		delete(gh.descriptions, path)
 		delete(gh.keys, path)
 		maps.DeleteFunc(gh.files, func(file, _ string) bool { return strings.HasPrefix(file, path+"/") })
 		w.WriteHeader(http.StatusNoContent)

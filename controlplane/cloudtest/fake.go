@@ -298,6 +298,12 @@ func copied(s controlplane.Server) controlplane.Server {
 	return s
 }
 
+// taken is whether a resource holds name, which Hetzner's reference promises to be unique among servers and among
+// firewalls alone.
+func taken[T any](all map[int64]*T, nameOf func(*T) string, name string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(all)), func(have *T) bool { return nameOf(have) == name })
+}
+
 func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -326,6 +332,9 @@ func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec
 			if image.DiskGB > disk {
 				return created, fmt.Errorf("creating server %s: image disk is bigger than server type disk (service_error)", spec.Name)
 			}
+		}
+		if taken(f.Servers, func(s *controlplane.Server) string { return s.Name }, spec.Name) {
+			return created, fmt.Errorf("creating server %s: server name is already used (uniqueness_error)", spec.Name)
 		}
 		s := &controlplane.Server{
 			ID: f.id(), Name: spec.Name, Location: spec.Location, ServerType: spec.ServerType, Status: controlplane.ServerRunning,
@@ -407,8 +416,11 @@ func (f *Fake) RunningAction(_ context.Context, id int64) (string, error) {
 	return f.running[id].command, nil
 }
 
-// locked refuses an action at a server Hetzner still runs one on, as Hetzner answers, and counts no write.
+// locked refuses an action at a server that is gone or that Hetzner still runs one on, as Hetzner answers, and counts no write.
 func (f *Fake) locked(doing string, id int64) error {
+	if _, ok := f.Servers[id]; !ok {
+		return fmt.Errorf("%s server %d: server not found (not_found)", doing, id)
+	}
 	if _, ok := f.running[id]; !ok {
 		return nil
 	}
@@ -847,6 +859,9 @@ func (f *Fake) ListFirewalls(_ context.Context, sel string) ([]controlplane.Fire
 func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if taken(f.Firewalls, func(fw *controlplane.Firewall) string { return fw.Name }, spec.Name) {
+		return controlplane.Firewall{}, fmt.Errorf("creating firewall %s: name is already used (uniqueness_error)", spec.Name)
+	}
 	// Hetzner answers the create of a firewall applied to nothing with its rules already set, so the adapter's wait polls nothing.
 	f.write(false)
 	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}

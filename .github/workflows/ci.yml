@@ -301,6 +301,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/findings"
           status=0
           while read -r -a line; do
+            # Amazon's public registry limits what an address downloads, and its copy of an official image has Docker Hub's digest.
+            line=("${line[@]/#public.ecr.aws\/docker\/library\//docker.io/library/}")
             image=${line[0]}
             echo "::group::$image"
             if docker pull --platform linux/amd64 "$image"; then

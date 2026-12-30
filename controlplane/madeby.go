@@ -39,7 +39,7 @@ func (p Plane) cutOffInstallStep(st State) (step Step, ok, cut bool) {
 			}
 		}
 	}
-	keptCA := p.Installed == nil || p.GatewayCA != nil && labelDigest(string(p.GatewayCA.Cert)) == minted
+	keptCA := !p.KeepsGatewayCA || p.GatewayCA != nil && labelDigest(string(p.GatewayCA.Cert)) == minted
 	if strconv.Itoa(made) == count && keptCA {
 		return Step{}, false, false
 	}

@@ -814,6 +814,7 @@ plane := controlplane.Plane{
 	RepoURL:           "https://github.com/acme/shop-cluster", // the Git repository Argo CD applies to the cluster
 	Installed:         install,                                // the block's own func(ctx, controlplane.Network, nodeconfig.Cluster, gateway.CA) error
 	GatewayCA:         kept,                                   // the CA the block keeps, nil before the install
+	KeepsGatewayCA:    true,                                   // the block keeps that CA, so an install whose CA it lacks was cut off
 	Upgrading:         operation == "upgrade",                 // starts replacing gateways built from an earlier list
 	ReadGateway:       readGateway,                            // reads a gateway from the newest node report since a time
 	ReadReport:        readReport,                             // returns the newest node report since a time, for removals and kept images
@@ -1607,8 +1608,10 @@ would leave the pods that run them unable to start again.
 The network holds the cluster's enrolment digest,
 `mitstack.dev/enrolment-sha256`, and its issuer bucket,
 `mitstack.dev/issuer-bucket`, for the cluster's whole life. `Outputs`,
-`State.EnrolmentDigest` and `Problems` read them only from the network, so a
-successor needs no gateway left standing to copy them from. The install puts
+`State.EnrolmentDigest` and `Problems` read them there, so a
+successor needs no gateway left standing to copy them from. After a second
+install the network carries the first one's until that install ends, so the
+first two read the gateway's instead when the two differ. The install puts
 both on the gateways it creates, and onto the network once every server exists.
 An install that created no server therefore never names its own there. When
 the install is cut off between the two, the next call copies them from the
@@ -1628,7 +1631,8 @@ the server that joined.
 
 The mark of an install also says how many servers it makes. An install that
 stopped before it made them all, or before the block kept its gateway CA, cannot
-be finished, since only the call that made it held the keys. For five minutes
+be finished, since only the call that made it held the keys. The plane judges
+the CA only for a block that sets `Plane.KeepsGatewayCA`. For five minutes
 `NextStep` returns no change, because that call may still run. It then deletes
 the first gateway of that install, and the next calls install anew. It does so only
 while the cluster has no node, no snapshot and no gateway on the network, and
@@ -1638,10 +1642,10 @@ Hetzner takes a second network, load balancer or snapshot of the same name, so
 two calls at the same moment may each create one. `State.WithoutSpares` leaves
 such a second one out of the state and returns a step that deletes it. A block
 takes the first of these steps before any other change, except in an upgrade's
-own call. The plane keeps the one in use, or the oldest while none is in use.
-It deletes nothing when two are in use, or when it cannot tell that both were
-made for the same purpose, and the cluster then refuses with class
-`ambiguous-cluster` as before.
+own call. Its status names that delete as the next subscribe's step. The plane
+keeps the one in use, or the oldest while none is in use. It deletes nothing
+when two are in use, or when it cannot tell that both were made for the same
+purpose, and the cluster then refuses with class `ambiguous-cluster` as before.
 
 A plane in one location that
 lost its gateway before the copy refuses with class `gateway-labels-lost`,

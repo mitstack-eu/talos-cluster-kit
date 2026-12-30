@@ -226,6 +226,8 @@ type ensureRequest struct {
 	job string
 	// minted receives the gateway CA the call's install mints, which the answer keeps as the block's own secret.
 	minted *gateway.CA
+	// dropsCA is set on a call whose answer cannot carry that CA, so its missing CA does not mean a cut-off install.
+	dropsCA bool
 	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
 	reports *GatewayReports
 	// awaited are the node reports the call's steps wait on, which the call asks the cluster for as it ends.
@@ -282,6 +284,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 		*req.minted = ca
 		return nil
 	}
+	p.KeepsGatewayCA = !req.dropsCA
 	return p
 }
 
@@ -306,22 +309,22 @@ type convergence struct {
 // a dedicated server it may not adopt. The network and the repository need no wait, so they come first. The handler
 // calls EnsureResourcesOwning instead, which keeps the gateway CA an install mints.
 func (k *Cluster) Ensure(ctx context.Context, d contract.Desired) error {
-	_, err := k.ensure(ctx, d)
+	_, err := k.ensure(ctx, d, true)
 	return WaitOutRobotLimit(err)
 }
 
 // EnsureOwning is Ensure answering with the gateway CA an install minted, which the block keeps as its own secret, and
 // without waiting out Robot's request limit.
 func (k *Cluster) EnsureOwning(ctx context.Context, d contract.Desired) (map[string]string, error) {
-	return k.ensure(ctx, d)
+	return k.ensure(ctx, d, false)
 }
 
-func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]string, error) {
+func (k *Cluster) ensure(ctx context.Context, d contract.Desired, dropsCA bool) (map[string]string, error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil {
 		return nil, err
 	}
-	req.job = updateJob(ctx)
+	req.job, req.dropsCA = updateJob(ctx), dropsCA
 	c, err := readConvergence(ctx, req.plane(ctx, k.cfg.CloudAPI(req.token)), req)
 	if err != nil {
 		return nil, err

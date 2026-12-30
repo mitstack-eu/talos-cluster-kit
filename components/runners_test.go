@@ -175,6 +175,30 @@ func TestWithRunners_KeepsTheListenerOffBurstMembersAndLabelsIt(t *testing.T) {
 	assert.NotEmpty(t, testutil.Field(t, listener, "metadata", "labels", "mitstack.dev/app"), "the app-label policy refuses an unlabelled listener")
 }
 
+func TestWithRunners_PrefersADedicatedServerThenASteadyOneAndTheServerWithMostJobsForEachJob(t *testing.T) {
+	set := runnerSet(t, func(in *components.RunnerInputs) { in.Room = testutil.RunnerRoom(4, testutil.CX53Room) })
+	scaleSets := testutil.Kind(testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", set.Inline).Bytes), "AutoscalingRunnerSet")
+	require.Len(t, scaleSets, 3, "a scale set for each size")
+	without := func(label string) any { return map[string]any{"key": label, "operator": "DoesNotExist"} }
+
+	for _, scaleSet := range scaleSets {
+		template := testutil.Field(t, scaleSet, "spec", "template")
+		affinity := testutil.Field(t, template, "spec", "affinity")
+		together := testutil.Field(t, affinity, "podAffinity", "preferredDuringSchedulingIgnoredDuringExecution", "0", "podAffinityTerm")
+
+		assert.Equal(t, []any{
+			map[string]any{"weight": 1, "preference": map[string]any{"matchExpressions": []any{without(components.BurstLabel)}}},
+			map[string]any{"weight": 1, "preference": map[string]any{"matchExpressions": []any{without(components.BurstLabel), without(components.SteadyLabel)}}},
+		}, testutil.Field(t, affinity, "nodeAffinity", "preferredDuringSchedulingIgnoredDuringExecution"), "a dedicated node meets both terms, a steady one the first and a burst one none")
+		assert.Equal(t, "kubernetes.io/hostname", testutil.Field(t, together, "topologyKey"), "jobs gather on a server")
+		jobs := testutil.Field(t, together, "labelSelector", "matchLabels").(map[string]any)
+		assert.Subset(t, testutil.Field(t, template, "metadata", "labels"), jobs, "each size's jobs count for every other's")
+		assert.NotSubset(t, testutil.Field(t, scaleSet, "spec", "listenerTemplate", "metadata", "labels"), jobs, "a listener is no job")
+		assert.Equal(t, []any{map[string]any{"matchExpressions": []any{without(components.ControlPlaneLabel)}}},
+			testutil.Field(t, affinity, "nodeAffinity", "requiredDuringSchedulingIgnoredDuringExecution", "nodeSelectorTerms"), "no job runs on the control plane")
+	}
+}
+
 func TestWithRunners_GrantsTheControllerARoleToCreateTheListenersRoleAndBindingAndNamesThemForCleanup(t *testing.T) {
 	docs := testutil.Documents(t, testutil.Manifest(t, "mitstack-runner-scale-set", runnerSet(t).Inline).Bytes)
 

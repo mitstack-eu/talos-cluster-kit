@@ -5,12 +5,9 @@ package robotcluster_test
 
 import (
 	"context"
-	"crypto/x509"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"maps"
-	"net"
 	"net/http"
 	"net/netip"
 	"slices"
@@ -32,42 +29,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
-
-// plainUserData is userData with the gzipped kit part of a gateway's user data opened after it.
-func plainUserData(t *testing.T, userData string) string {
-	t.Helper()
-	if _, part, gzipped := strings.Cut(userData, "Content-Type: application/gzip"); gzipped {
-		_, body, _ := strings.Cut(part, "\r\n\r\n")
-		body, _, _ = strings.Cut(body, "\r\n--")
-		return userData + "\n" + string(gzippedText(t, strings.Join(strings.Fields(body), "")))
-	}
-	return userData
-}
-
-func verifiesUnderTheKeptCA(e *robotclustertest.Env, gw controlplane.Server) error {
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM([]byte(e.Own[robotcluster.OwnGatewayCACert])) {
-		return errors.New("the kept CA certificate is no PEM certificate")
-	}
-	var lines []string
-	for line := range strings.SplitSeq(plainUserData(e.T, e.Cloud.UserData[gw.ID]), "\n") {
-		lines = append(lines, strings.TrimSpace(line))
-	}
-	rest := []byte(strings.Join(lines, "\n"))
-	address := net.ParseIP(controlplane.GatewayAddresses[gw.Location])
-	for {
-		var block *pem.Block
-		if block, rest = pem.Decode(rest); block == nil {
-			return errors.New("no certificate in the user data names " + address.String())
-		}
-		leaf, err := x509.ParseCertificate(block.Bytes)
-		if err != nil || !slices.ContainsFunc(leaf.IPAddresses, address.Equal) {
-			continue
-		}
-		_, err = leaf.Verify(x509.VerifyOptions{Roots: roots, CurrentTime: e.Now})
-		return err
-	}
-}
 
 func renewalPoint(e *robotclustertest.Env, gw controlplane.Server) time.Time {
 	lapses, err := strconv.ParseInt(gw.Labels[controlplane.KeyGatewayCertExpires], 10, 64)
@@ -136,14 +97,14 @@ func TestSubscribe_KeepsTheGatewayCAAsTheBlocksOwnSecretAndRecordsEachCertificat
 	require.Contains(t, key, "PRIVATE KEY", "the CA key the platform keeps")
 	body := strings.Split(strings.TrimSpace(key), "\n")[1]
 	for _, spec := range e.Cloud.ServerSpecs {
-		assert.NotContains(t, plainUserData(t, spec.UserData), body, "the user data of %s", spec.Name)
+		assert.NotContains(t, robotclustertest.PlainUserData(t, spec.UserData), body, "the user data of %s", spec.Name)
 	}
 	for path, content := range e.GitHub.RepoFiles(e.Repo()) {
 		assert.NotContains(t, content, body, "the repository's %s", path)
 	}
 	assert.NotContains(t, e.RenderedWorker().GatewayCA, body, "the cluster the worker is rendered from")
 	for _, loc := range controlplane.Locations {
-		assert.NoError(t, verifiesUnderTheKeptCA(e, gatewayIn(e, loc)), "the certificate of the gateway in %s", loc)
+		assert.NoError(t, e.VerifiesUnderTheKeptCA(gatewayIn(e, loc)), "the certificate of the gateway in %s", loc)
 	}
 	issued := e.EventsWith("issued the certificate")
 	require.Len(t, issued, len(controlplane.Locations), "certificate events")
@@ -169,7 +130,7 @@ func TestValidate_AsksForARedriveOnceAGatewaysCertificateReachesItsRenewalPointA
 	for _, loc := range controlplane.Locations {
 		gw := gatewayIn(e, loc)
 		assert.NotContains(t, old, gw.ID, "the gateway in %s after the renewal", loc)
-		assert.NoError(t, verifiesUnderTheKeptCA(e, gw), "the certificate of the replacement in %s", loc)
+		assert.NoError(t, e.VerifiesUnderTheKeptCA(gw), "the certificate of the replacement in %s", loc)
 		assert.True(t, renewalPoint(e, gw).After(e.Now), "the replacement in %s reaches its renewal point at %s, by %s", loc, renewalPoint(e, gw), e.Now)
 	}
 }
@@ -188,7 +149,7 @@ func TestUpgrade_SignsEachReplacementGatewaysCertificateFromTheKeyALaterRequestC
 	for _, loc := range controlplane.Locations {
 		gw := gatewayIn(e, loc)
 		assert.NotContains(t, old, gw.ID, "the gateway in %s was not replaced", loc)
-		assert.NoError(t, verifiesUnderTheKeptCA(e, gw), "the certificate of the replacement in %s", loc)
+		assert.NoError(t, e.VerifiesUnderTheKeptCA(gw), "the certificate of the replacement in %s", loc)
 	}
 	deleted, others := strings.Join(e.EventsWith("deleted gateway"), "\n"), len(controlplane.Locations)*(len(controlplane.Locations)-1)
 	assert.Equal(t, len(controlplane.Locations), strings.Count(deleted, "deleted gateway"), "deletion events")
@@ -405,7 +366,7 @@ func TestUpgrade_EachReplacementMirrorsTheImagesTheNewestNodeReportNames(t *test
 	require.False(t, rebuiltGateways(e).Pending, "the upgrade did not settle")
 
 	for _, loc := range controlplane.Locations {
-		assert.Contains(t, plainUserData(t, e.Cloud.UserData[gatewayIn(e, loc).ID]), earlier+"\n", "the replacement in %s", loc)
+		assert.Contains(t, robotclustertest.PlainUserData(t, e.Cloud.UserData[gatewayIn(e, loc).ID]), earlier+"\n", "the replacement in %s", loc)
 		assert.Len(t, e.EventsWith("the gateway in "+loc+" keeps 1 images beyond this release's list"), 1, "the event naming what the replacement in %s keeps", loc)
 	}
 }

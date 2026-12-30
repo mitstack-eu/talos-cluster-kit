@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -43,7 +44,7 @@ type Order struct {
 	Instance func(e *Env, rt http.RoundTripper) Instance
 	// Beside are the resources an instance holds beside the kit's own, which the order must leave right too.
 	Beside func(e *Env) []string
-	// Kinds narrows the calls sent twice to those that make or remove a resource Beside or of these kinds; empty takes every kind.
+	// Kinds narrows the calls sent twice to those that make or remove a resource Beside or of these kinds; empty narrows nothing.
 	Kinds []string
 }
 
@@ -74,7 +75,7 @@ func (o Order) resources(e *Env) []string { return append(e.resources(o.Kinds), 
 // TakenOverAtAnyChange sends each call that makes or removes a resource to one instance, stops that instance at each
 // change it sends, and requires a second instance to finish the order as one alone does.
 func (o Order) TakenOverAtAnyChange(t *testing.T) {
-	calls, want := o.alone(t)
+	calls, _, want := o.alone(t)
 	require.NotEmpty(t, calls, "the calls of one instance's %s that make or remove a resource", o.Operation)
 	for _, call := range calls {
 		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
@@ -91,23 +92,37 @@ func (o Order) TakenOverAtAnyChange(t *testing.T) {
 	}
 }
 
-// alone is which calls of the order make or remove a resource when one instance takes it, and what that leaves.
-func (o Order) alone(t *testing.T) (calls []int, left []string) {
+// alone is which calls of the order make or remove a resource when one instance takes it, which change a provider at
+// all, and what the order leaves.
+func (o Order) alone(t *testing.T) (calls, changing []int, left []string) {
 	t.Helper()
 	e := o.New(t)
-	own := o.instance(e, Providers)
+	var sent counted
+	own := o.instance(e, Changes(&sent))
 	operation, resources := o.Operation, o.resources(e)
 	settled := false
 	for call := 0; !settled; call++ {
 		require.Less(t, call, rounds, "the calls of one instance's %s", o.Operation)
 		var err error
+		before := sent.Load()
 		operation, settled, err = e.drive(own, operation)
 		require.NotErrorAs(t, err, new(*handler.Refused), "call %d of one instance's %s", call+1, o.Operation)
+		if sent.Load() > before {
+			changing = append(changing, call)
+		}
 		if now := o.resources(e); !slices.Equal(now, resources) {
 			calls, resources = append(calls, call), now
 		}
 	}
-	return calls, o.left(e)
+	return calls, changing, o.left(e)
+}
+
+// counted counts the requests an instance sends through it.
+type counted struct{ atomic.Int64 }
+
+func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
+	c.Add(1)
+	return Providers.RoundTrip(r)
 }
 
 // upTo is a cluster that own has taken through the order's first calls, and the operation of the next one.
@@ -141,11 +156,15 @@ func (o Order) takenOver(t *testing.T, stop *kittest.Stop, call int, want []stri
 	o.requireLeft(t, e, second, want)
 }
 
-// SentToTwoAtOnce sends each call of the order that makes or removes a resource to two instances that change a provider
-// only together, and requires a second instance to finish the order as one alone does.
+// SentToTwoAtOnce sends each call of the order that changes a provider to two instances that change one only together,
+// and requires a second instance to finish the order as one alone does; Kinds narrows it to the calls that make or
+// remove a resource.
 func (o Order) SentToTwoAtOnce(t *testing.T) {
-	calls, want := o.alone(t)
-	require.NotEmpty(t, calls, "the calls of one instance's %s that make or remove a resource", o.Operation)
+	narrowed, calls, want := o.alone(t)
+	if len(o.Kinds) > 0 {
+		calls = narrowed
+	}
+	require.NotEmpty(t, calls, "the calls of one instance's %s sent to two", o.Operation)
 	for _, call := range calls {
 		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
 			t.Parallel()
@@ -169,6 +188,7 @@ func (o Order) atOnce(t *testing.T, call int, want []string) {
 		})
 	}
 	both.Wait()
+	assert.Positive(t, pace[0].met, "the changes the two instances sent together")
 	for i, answered := range answers {
 		assert.NotErrorAs(t, errs[i], new(*handler.Refused), "instance %d's answer", i+1)
 		answered()
@@ -188,10 +208,10 @@ func (o Order) requireLeft(t *testing.T, e *Env, c Instance, want []string) {
 	}
 	assert.NoError(t, e.finish(c, again), "the finished order sent once more")
 	assert.Equal(t, want, o.left(e), "what the two orders leave")
-	before := e.Changes()
-	_, err := e.send(c, again)
+	var sent counted
+	_, err := e.send(o.instance(e, Changes(&sent)), again)
 	assert.NoError(t, err, "a last repeat of the order")
-	assert.Equal(t, before, e.Changes(), "the writes of a last repeat of the order")
+	assert.Zero(t, sent.Load(), "the changes a last repeat of the order sends")
 }
 
 // finish sends c the operation as the platform does, until the cluster has settled or c refuses it.
@@ -271,6 +291,9 @@ func (e *Env) Left() []string {
 	}
 	for _, n := range e.Cloud.Networks {
 		add("network with %d routes, %d vSwitches, labels %v", len(n.Routes), len(n.VSwitchSubnets), slices.Sorted(maps.Keys(n.Labels)))
+	}
+	for _, gw := range e.ByRole(controlplane.RoleGateway) {
+		add("gateway in %s trusted %t", gw.Location, e.VerifiesUnderTheKeptCA(gw) == nil)
 	}
 	for _, f := range e.Cloud.Firewalls {
 		add("firewall %s", f.Name)
@@ -359,6 +382,8 @@ func (e *Env) resources(kinds []string) []string {
 // are carried out, the first instance's before the second's, so neither reads a provider between the two.
 type together struct {
 	first bool
+	// met counts the changes the first instance sent together with the second.
+	met int
 	// meet hands the first instance the turns of the change the second holds.
 	meet               chan chan struct{}
 	ended, othersEnded chan struct{}
@@ -374,6 +399,7 @@ func (p *together) RoundTrip(r *http.Request) (*http.Response, error) {
 	if p.first {
 		select {
 		case turns = <-p.meet:
+			p.met++
 		case <-p.othersEnded:
 			return Providers.RoundTrip(r)
 		}

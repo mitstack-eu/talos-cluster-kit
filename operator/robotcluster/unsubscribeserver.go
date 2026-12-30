@@ -14,13 +14,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
-// releaseRecorded releases the dedicated server the cluster network records for an unsubscribe that names none, and
-// cancels its vSwitch, while the network that records it stands. It fails before anything is deleted when it cannot.
-func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p controlplane.Plane) error {
-	networks, err := p.API.ListNetworks(ctx, p.Selector())
-	if err != nil {
-		return fmt.Errorf("reading the cluster network: %w", err)
-	}
+// releaseRecorded releases the dedicated server that networks, the cluster's, record for an unsubscribe that names none,
+// and cancels its vSwitch, while the network that records it stands. It fails before anything is deleted when it cannot.
+func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p controlplane.Plane, networks []controlplane.Network) error {
 	if len(networks) == 0 {
 		return k.refuseLeftInRobot(ctx, d)
 	}
@@ -47,9 +43,6 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		}
 		holds, err := t.holds(ctx, own)
 		if err != nil {
-			return err
-		}
-		if err := awaitClaim(ctx, p); err != nil {
 			return err
 		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")

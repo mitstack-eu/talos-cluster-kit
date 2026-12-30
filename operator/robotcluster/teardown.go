@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -28,21 +29,30 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
 	p.Autoscaler = k.autoscalerPool(d)
+	// A call that still works on the dedicated server can change every reading taken before it ends.
+	if err := awaitClaim(ctx, p); err != nil {
+		return nil, err
+	}
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return nil, fmt.Errorf("reading the cluster network: %w", err)
+	}
 	var server robotTarget
 	reading, readable := contract.Observation{State: contract.Absent}, false
 	if k.cloudOnly(d) {
-		err = k.releaseRecorded(ctx, d, p)
+		if err := k.releaseRecorded(ctx, d, p, networks); err != nil {
+			return nil, err
+		}
+		for i := range networks {
+			networks[i].Labels = maps.Clone(networks[i].Labels)
+			forgetServer(networks[i].Labels)
+		}
 	} else {
 		server, reading, readable = k.robotReader(ctx, d)
 	}
-	if err != nil {
-		return nil, err
-	}
 	var own []robot.VSwitch
 	if reading.State != contract.Absent && readable {
-		if err := awaitClaim(ctx, p); err != nil {
-			return nil, err
-		}
+		server = server.afresh()
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, server); err != nil {
 			return nil, err
@@ -61,7 +71,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.Delete(ctx); err != nil {
+	if err := p.DeleteIf(ctx, func(ctx context.Context) error { return noStepBegunSince(ctx, p, networks) }); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"

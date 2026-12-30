@@ -27,6 +27,8 @@ const (
 	KeyClaimedAt = "mitstack.dev/claimed-at"
 	// helperRule is the name block-kit's robot.Helper gives the Robot rule that lets its helper log in.
 	helperRule = "rescue ssh"
+	// claimDeleteTime ends the delete of a call's own claim well before the claim is old enough for another call to delete.
+	claimDeleteTime = 10 * time.Second
 )
 
 // withinVerb is ctx with an end, which a clean-up of block-kit's keeps to as well, so a claim outlasts every call.
@@ -47,11 +49,14 @@ func (c convergence) claimed(network controlplane.Network, step controlplane.Ste
 		}
 		if err = c.stillPlanned(ctx, network); err == nil {
 			err = run(ctx)
+			if err != nil && (ctx.Err() != nil || errors.As(err, new(*url.Error))) {
+				// The provider can still carry out a request that got no answer, so the claim stands until it is old.
+				return err
+			}
 		}
-		if ctx.Err() != nil || errors.As(err, new(*url.Error)) {
-			// The provider can still carry out a request that got no answer, so the claim stands until it is old.
-			return err
-		}
+		// The call's time can have ended with the step.
+		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), claimDeleteTime)
+		defer stop()
 		if kept := c.plane.API.DeleteFirewall(ctx, id); kept != nil {
 			return errors.Join(err, fmt.Errorf("deleting firewall %d, this call's claim on the dedicated server: %w", id, kept))
 		}
@@ -132,6 +137,30 @@ func awaitClaim(ctx context.Context, p controlplane.Plane) error {
 	return clearOldClaim(ctx, p, standing)
 }
 
+// noStepBegunSince makes an unsubscribe wait when a call works on the dedicated server, or began a step on it after
+// before was read, since what that call did is not released yet.
+func noStepBegunSince(ctx context.Context, p controlplane.Plane, before []controlplane.Network) error {
+	if err := awaitClaim(ctx, p); err != nil {
+		return err
+	}
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return fmt.Errorf("reading the cluster network again: %w", err)
+	}
+	was := map[int64]map[string]string{}
+	for _, n := range before {
+		was[n.ID] = n.Labels
+	}
+	for _, n := range networks {
+		for _, key := range []string{KeyWorkerServer, KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerHelper, KeyWorkerMailbox} {
+			if now := n.Labels[key]; now != "" && now != was[n.ID][key] {
+				return &handler.Waiting{Detail: "another call began a step on the dedicated server during this unsubscribe, so the next one releases the server again", Redrive: true}
+			}
+		}
+	}
+	return nil
+}
+
 // stillPlanned waits when another call went on with the install after this one read network, since its step is then done.
 func (c convergence) stillPlanned(ctx context.Context, network controlplane.Network) error {
 	networks, err := c.plane.API.ListNetworks(ctx, c.plane.Selector())
@@ -144,8 +173,15 @@ func (c convergence) stillPlanned(ctx context.Context, network controlplane.Netw
 	return &handler.Waiting{Detail: "another call went on with the dedicated server while this one claimed it, so this one changed nothing", Redrive: true}
 }
 
-// leftFirewallStep deletes the claim and the helper firewall that a request carried out late left beside a settled server.
+// leftFirewallStep deletes the claim and the helper firewall that a request carried out late left beside a settled
+// server, and neither while the claim's call can still run, since both are then in use.
 func (c convergence) leftFirewallStep() (controlplane.Step, bool) {
+	if slices.ContainsFunc(c.state.WorkerFirewalls, func(fw controlplane.Firewall) bool {
+		at, readable := claimTime(c.plane, fw)
+		return readable && c.plane.Now().Sub(at) < controlplane.InstallWait
+	}) {
+		return controlplane.Step{}, false
+	}
 	for _, fw := range c.state.WorkerFirewalls {
 		if controlplane.Role(fw.Labels[controlplane.KeyRole]) == RoleHelper {
 			return controlplane.Step{What: fmt.Sprintf("delete firewall %d, which a helper left", fw.ID), Run: func(ctx context.Context) error {

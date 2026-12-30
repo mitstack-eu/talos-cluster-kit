@@ -1032,6 +1032,7 @@ func (t robotTarget) cancelSpares(ctx context.Context) error {
 
 // release takes the server off the subscription's vSwitch, releases it, and cancels the vSwitch.
 func (t robotTarget) release(ctx context.Context) error {
+	t = t.afresh()
 	own, err := t.ownVSwitches(ctx)
 	if err != nil {
 		return err

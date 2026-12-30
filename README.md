@@ -12808,9 +12808,20 @@ Cloud firewall, the claim, named after the cluster with the ending
 one call holds the claim. That call deletes it when the network records its
 step.
 
-Another call that finds the claim changes nothing and tries again later. An
-unsubscribe waits in the same way. A claim that is five minutes old belongs to
-a call that has ended, so the next call deletes it and goes on.
+Another call that finds the claim changes nothing and tries again later. A claim
+that is five minutes old belongs to a call that has ended, so the next call
+deletes it and goes on.
+
+An unsubscribe makes no claim. It looks for one before it reads anything else,
+and waits while a claim stands. It looks again right before it deletes the first
+Cloud server of the cluster. If another call began a step on the dedicated
+server in between, the unsubscribe stops there, and the next one releases the
+server again.
+
+A step that begins after that second look goes unseen. The dedicated server can
+then keep the cluster's name and vSwitch in Robot after the cluster is gone.
+Release it there by hand: take it off the vSwitch, clear its name and firewall,
+and cancel the vSwitch.
 
 The claim's labels say which call made it and when. If they do not, the call
 refuses with `worker-claim-unreadable`, names the firewall and leaves the

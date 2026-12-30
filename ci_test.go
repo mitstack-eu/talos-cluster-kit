@@ -114,7 +114,7 @@ func TestCI_ComponentsJobJudgesTheSignaturePolicyReachingOnlyTheHostsItsEgressLi
 
 const (
 	goTemplate        = "mitstack-eu/block-kit/.github/workflows/ci-go.yml"
-	goTemplateRelease = "v0.127.1"
+	goTemplateRelease = "v0.139.1"
 	templateIdentity  = "https://github.com/" + goTemplate + "@refs/tags/" + goTemplateRelease
 )
 

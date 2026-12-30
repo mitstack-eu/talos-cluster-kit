@@ -211,11 +211,15 @@ type Env struct {
 	runs     []ImageServerRun
 	reads    int
 	written  bool
+	// readsSinceInstall counts the hardware reads after the last install, each of which restarts a node that runs.
+	readsSinceInstall int
 	// joinsAt is when the written worker's node first joins, the zero time joining as it is written.
 	joinsAt time.Time
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
 	events    []string
+	// instances counts the instances InstanceSending made.
+	instances int
 	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
 	// as Argo CD creates it.
 	booted   map[int64]bool
@@ -256,14 +260,22 @@ func WithOperator(cfg robotcluster.Config) Option {
 	return func(e *Env) { e.Config = e.faked(cfg) }
 }
 
+type keyPair struct{ key, cert []byte }
+
+// sealingPair is minted once for a test binary, since minting an RSA key takes a large part of a cluster's run.
+var sealingPair = sync.OnceValues(func() (pair keyPair, err error) {
+	pair.key, pair.cert, err = components.NewSealedSecretsKeyPair(Start)
+	return pair, err
+})
+
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
 	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken, played: map[int64]bool{}}
 	t.Cleanup(e.forget)
-	var err error
-	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
+	pair, err := sealingPair()
 	require.NoError(t, err)
+	e.SealingKeyPEM, e.SealingCertPEM = bytes.Clone(pair.key), bytes.Clone(pair.cert)
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
 	e.Mail = mailboxtest.New(t, sub)
@@ -287,13 +299,7 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.Now = func() time.Time { return e.Now }
 	cfg.CloudAPI = func(string) controlplane.API { return e.Cloud }
 	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.Client() }
-	// block-kit's default pace sleeps up to a real minute once a test's commits pass GitHub's limit.
-	pace := ghapi.NewContentPace(cfg.Now, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
-	cfg.GitHubClient = func(_, token string) *ghapi.Client {
-		c := ghapi.NewClient(e.GitHub.server.URL, token, e.GitHub.server.Client())
-		c.Pace = pace
-		return c
-	}
+	cfg.GitHubClient = e.gitHubAt(e.GitHub.server.URL)
 	cfg.NodeReports = e.nodeReports
 	cfg.EnrolledAt = e.enrolledAt
 	cfg.Mailboxes = func(_ context.Context, subID string) (robot.Mailboxes, error) {
@@ -305,6 +311,17 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 		return nil
 	}
 	return cfg
+}
+
+// gitHubAt makes one operator instance's clients of the GitHub fake at address, which share that instance's pace.
+func (e *Env) gitHubAt(address string) func(base, token string) *ghapi.Client {
+	// block-kit's default pace sleeps up to a real minute once a test's commits pass GitHub's limit.
+	pace := ghapi.NewContentPace(func() time.Time { return e.Now }, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
+	return func(_, token string) *ghapi.Client {
+		c := ghapi.NewClient(address, token, e.GitHub.server.Client())
+		c.Pace = pace
+		return c
+	}
 }
 
 func with(mu *sync.Mutex, f func()) {
@@ -520,7 +537,7 @@ func (e *Env) LeaveHelper(sub string) int64 {
 // runStep is what the rescue script prints, after its exit status, for args run from helper h.
 func (e *Env) runStep(h controlplane.Server, args []string) string {
 	if args[0] == "read" {
-		with(&e.mu, func() { e.reads++ })
+		with(&e.mu, func() { e.reads, e.readsSinceInstall = e.reads+1, e.readsSinceInstall+1 })
 		if e.WorkerReadFails != "" {
 			return "exit 1\nrescue: " + e.WorkerReadFails + "\n"
 		}
@@ -531,7 +548,9 @@ func (e *Env) runStep(h controlplane.Server, args []string) string {
 		return "exit 0\nefi " + efi + "\nmac " + e.card() + "\ndisk nvme0n1 S000TESTDISK1 512110190592\n"
 	}
 	require.Len(e.T, args, 8, "the write's arguments")
-	with(&e.mu, func() { e.installs = append(e.installs, InstallCall{Args: args, ImageServer: args[4]}) })
+	with(&e.mu, func() {
+		e.installs, e.readsSinceInstall = append(e.installs, InstallCall{Args: args, ImageServer: args[4]}), 0
+	})
 	switch {
 	case !strings.EqualFold(args[7], e.card()):
 		return fmt.Sprintf("exit 65\nrescue: the server's card reads %s now and %s when the image was built for it\n", e.card(), args[7])
@@ -746,8 +765,20 @@ func containerEnv(pod map[string]any, list string) map[string]string {
 	return env
 }
 
-// controlPlaneConfiguration is the configuration the control-plane nodes run, which the cluster's builder was given.
+// controlPlaneConfiguration is the configuration the control-plane nodes run, which the first builder imaged was given,
+// or the first one created while none is.
 func (e *Env) controlPlaneConfiguration() []byte {
+	e.T.Helper()
+	for _, snapshot := range slices.Sorted(maps.Keys(e.Cloud.ImagedFrom)) {
+		if from := e.Cloud.ImagedFrom[snapshot]; from.Labels[controlplane.KeyRole] == string(controlplane.RoleBuilder) {
+			return e.builderConfiguration(e.Cloud.UserData[from.ID])
+		}
+	}
+	return e.builderConfiguration(e.Cloud.SpecFor(e.T, controlplane.RoleBuilder).UserData)
+}
+
+// builderConfiguration is the machine configuration that the user data of a builder has its image embed.
+func (e *Env) builderConfiguration(data string) []byte {
 	e.T.Helper()
 	var userData struct {
 		WriteFiles []struct {
@@ -756,7 +787,7 @@ func (e *Env) controlPlaneConfiguration() []byte {
 			Encoding string `yaml:"encoding"`
 		} `yaml:"write_files"`
 	}
-	require.NoError(e.T, yaml.Unmarshal([]byte(e.Cloud.SpecFor(e.T, controlplane.RoleBuilder).UserData), &userData))
+	require.NoError(e.T, yaml.Unmarshal([]byte(data), &userData))
 	for _, f := range userData.WriteFiles {
 		if f.Path != controlplane.BuilderConfigPath {
 			continue

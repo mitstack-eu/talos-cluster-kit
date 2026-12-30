@@ -83,6 +83,7 @@ func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHas
 }
 
 func TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge(t *testing.T) {
+	require.DirExists(t, "/sys/module/br_netfilter", "the module that sends a bridge's own traffic through iptables: load it with modprobe br_netfilter, or this test proves nothing")
 	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
 	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
 	pod := renderedJobPod(t)
@@ -91,7 +92,6 @@ func TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBrid
 	testutil.Docker(t, "exec", name, "iptables", "-t", "nat", "-I", "PREROUTING", "-i", "br-+", "-p", "tcp", "-j", "REDIRECT", "--to-ports", "15001")
 	testutil.Docker(t, "exec", name, "docker", "network", "create", "own")
 	testutil.Docker(t, "exec", name, "docker", "run", "-d", "--name", "srv", "--hostname", "srv", "--network", "own", dindProbeTag, "httpd", "-f", "-p", "8080", "-h", "/etc")
-	require.NotEmpty(t, testutil.Docker(t, "exec", name, "cat", "/proc/sys/net/bridge/bridge-nf-call-iptables"), "the kernel can send a bridge's own traffic through iptables, or this test proves nothing")
 
 	answer, err := exec.Command("docker", "exec", name, "docker", "run", "--rm", "--network", "own", dindProbeTag,
 		"wget", "-T", "10", "-qO-", "http://srv:8080/hostname").CombinedOutput()

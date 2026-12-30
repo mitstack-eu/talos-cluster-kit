@@ -3813,10 +3813,11 @@ The kit therefore runs
 the official image with only its binary rebuilt from the patches in
 `kyverno-background-controller/`. They carry that fix, under which every start,
 restart and recovery of a watcher lists the objects first, repairs what
-changed, and then watches. The last patch raises the four Go modules that the
-kit's image scan, Trivy run by block-kit's `scan-image.sh`, refuses (chi, go-jose, `golang.org/x/net` and `golang.org/x/crypto`) to
-releases that fix the findings. It also raises five other `golang.org/x`
-modules with them: mod, sync, sys, term and text. CI builds and scans the image on every
+changed, and then watches. The last three patches raise the Go modules that
+the kit's image scan, Trivy run by block-kit's `scan-image.sh`, refuses to
+releases that fix the findings. Those modules are chi, go-jose,
+`golang.org/x/net`, `golang.org/x/crypto` and OpenTelemetry, and the modules
+each release requires move up with them. CI builds and scans the image on every
 event, and the release job publishes and signs it, as
 [the CI table in docs/development.md](docs/development.md) says.
 
@@ -7060,7 +7061,7 @@ The pieces in the cluster, and what keeps each:
 
 | Piece | What keeps it |
 |---|---|
-| The engine binary | The tools image, the kit's image that carries the programs its Jobs run, builds it from the source commit `tools/harbor-engine.env` pins, and the build fails unless its sha256 is the one pinned beside it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
+| The engine binary | The tools image, the kit's image that carries the programs its Jobs run, takes it out of an earlier released tools image that `tools/Dockerfile` pins by its digest. The build fails unless its sha256 is the one `tools/harbor-engine.env` pins. The engine's source repository is not publicly reachable, so the kit cannot rebuild the binary, and a security fix in Go or in a module it uses does not reach it. Each OpenBao member copies it from the tools image into its plugin directory `/openbao/plugins` before it starts, through the init container `harbor-engine`. |
 | The engine's registration and mount | The OpenBao setup Job, which writes OpenBao's policies and roles every hour, registers the engine in OpenBao's catalog by the pinned hash and version and mounts it at `harbor/`. A mount running another version, or one made with no version, is moved to the pinned one. The earlier version's catalog entry is deleted, but a mount made with no version keeps its unversioned catalog entry, since the Job did not register it. Two more Jobs register the engine around each rollout of OpenBao's members, as [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. |
 | GitHub's login | The setup Job enables OpenBao's `jwt` login, trusting GitHub's issuer, and writes for each listed repository the login role `github-<id>`, the policy `harbor-push-<id>` that reads only `harbor/creds/github-<id>`, and the engine role `github-<id>`. It deletes the three for a repository no longer listed. |
 | The engine's own Harbor account, which the engine makes each run's robot account with | The engine account CronJob, `mitstack-harbor-engine-account` in namespace `harbor`, which runs at half past each hour. Its run creates each listed project Harbor lacks, as a private project. The listed projects are the Harbor projects the field `Pushers` names, as [How a listed repository pushes to Harbor](#how-a-listed-repository-pushes-to-harbor) sets out. The run has Harbor scan each image pushed to a listed project, through Harbor's project setting `auto_scan`, and turns that setting on for a listed project an earlier run created without it. It then makes the robot account `mitstack-engine-<hash>`, named by a hash of the listed projects, and writes it to OpenBao's `harbor/config`, unless OpenBao already holds that account and Harbor still takes it. The run asks the engine to check the account it holds against Harbor, and replaces an account Harbor refuses. The engine gives the same refusal when it cannot reach Harbor, so a run then replaces the account each hour and ends red until Harbor is reachable again. When OpenBao could not start the engine, OpenBao still keeps the engine's account, so that run fails with OpenBao's reason and changes nothing. The account may list Harbor's robots, and create and delete robots only in the listed projects. Each run deletes the engine's other accounts. With an empty list, the run deletes all of the engine's accounts and never calls OpenBao. |
@@ -7092,8 +7093,8 @@ patches OpenBao's members.
 
 #### How a rebuilt engine reaches OpenBao's members
 
-A rebuild of the tools image can change the engine's binary while its version
-stays the same. OpenBao starts the engine only when the binary's SHA-256 is
+A tools image can carry another binary of the engine under the same version.
+OpenBao starts the engine only when the binary's SHA-256 is
 the one its catalog holds. It compares the two on each member that starts, and
 on the old and the new active member when another member takes over. A running
 engine keeps running when the catalog alone changes. So the new hash must be in

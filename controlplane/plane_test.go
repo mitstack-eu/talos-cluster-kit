@@ -161,11 +161,15 @@ func (h *harness) next() (controlplane.Step, bool, error) {
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}
+	st, spares := st.WithoutSpares(h.cloud)
 	if !h.lostCA {
 		h.plane.GatewayCA = h.ca
 	}
 	if err := h.plane.Refusal(st); err != nil {
 		return controlplane.Step{}, false, err
+	}
+	if len(spares) > 0 {
+		return spares[0], true, nil
 	}
 	network, err := h.plane.EnsureNetwork(ctx, st)
 	if err != nil {
@@ -182,7 +186,7 @@ func (h *harness) take(step controlplane.Step) error {
 // nextOfTwo is the step of each of two calls that read the cluster at one moment, once a call's step is what.
 func (h *harness) nextOfTwo(what string) (first, second controlplane.Step) {
 	h.t.Helper()
-	for range 50 {
+	for range 100 {
 		step, ok, err := h.next()
 		require.NoError(h.t, err)
 		if ok && step.What == what {
@@ -194,6 +198,7 @@ func (h *harness) nextOfTwo(what string) (first, second controlplane.Step) {
 			require.NoError(h.t, h.take(step))
 		}
 		h.now = h.now.Add(time.Minute)
+		h.cloud.Advance(h.buildTakes, h.imageTakes)
 	}
 	h.t.Fatalf("no call's step was %q, only %q", what, h.steps)
 	return controlplane.Step{}, controlplane.Step{}

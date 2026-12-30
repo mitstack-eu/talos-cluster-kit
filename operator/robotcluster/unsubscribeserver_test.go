@@ -6,7 +6,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -136,34 +138,127 @@ func TestUnsubscribe_NamingNoServerItCannotReleaseDeletesNothingUntilItCan(t *te
 	}
 }
 
-func TestUnsubscribe_NamingNoServerWhoseCloudDeleteFailsIsFinishedByTheNext(t *testing.T) {
+func TestUnsubscribe_NamingNoServerWhoseCloudDeleteFailsIsFinishedByTheNextAlsoOnceTheConnectionLostItsRobotLogin(t *testing.T) {
 	t.Parallel()
 	e := holdingServer(t)
 	e.Cloud.FailDelete = errors.New("the delete was refused by the test")
 	require.ErrorContains(t, e.Delete(), "refused by the test", "the unsubscribe")
 	require.NotZero(t, e.Cloud.Count(), "precondition: the Cloud resources left")
-	e.Cloud.FailDelete = nil
+	e.Cloud.FailDelete, e.NoRobotLogin = nil, true
 
 	require.NoError(t, e.Delete(), "the unsubscribe sent again")
 
 	assertReleased(t, e, "after the second")
 }
 
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// unsubscribeThrough sends an unsubscribe to instance, and sends it again while one waits on Robot.
+func unsubscribeThrough(e *robotclustertest.Env, instance *robotcluster.Cluster) error {
+	for {
+		_, err := instance.Delete(context.Background(), e.Desired())
+		if !robotclustertest.Waiting(err) {
+			return err
+		}
+		e.Now = e.Now.Add(time.Minute)
+	}
+}
+
+func TestUnsubscribe_NamingNoServerWhoseReleaseRobotFailsLeavesTheClusterWhole(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	name := fmt.Sprintf("/server/%d", dedicatedServer)
+	unnameable := e.InstanceThrough(transportFunc(func(r *http.Request) (*http.Response, error) {
+		if r.Method == http.MethodPost && r.URL.Path == name {
+			return nil, errors.New("the name write was refused by the test")
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	}))
+	targets := func() (ips [][]string) {
+		for _, lb := range e.Cloud.LoadBalancers {
+			ips = append(ips, slices.Clone(lb.TargetIPs))
+		}
+		return ips
+	}
+	before, subnets, targeted := e.Cloud.Count(), maps.Clone(e.Network().VSwitchSubnets), targets()
+
+	require.ErrorContains(t, unsubscribeThrough(e, unnameable), "clearing the name", "the unsubscribe")
+
+	assert.Equal(t, before, e.Cloud.Count(), "the Cloud resources")
+	assert.Equal(t, subnets, e.Network().VSwitchSubnets, "the network's vSwitch subnets")
+	assert.ElementsMatch(t, targeted, targets(), "the load balancers' targets")
+	require.NoError(t, e.Delete(), "the unsubscribe sent again")
+	assertReleased(t, e, "after the second")
+}
+
+func TestUnsubscribe_NamingNoServerDuringItsInstallReleasesTheServerUnlessAPersonTookItBack(t *testing.T) {
+	t.Parallel()
+	for name, takenBack := range map[string]bool{"held": false, "taken back": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := addingServer(t)
+			untilHelper(t, e, robotcluster.WorkerRunning)
+			e.Params[robotcluster.ParamRobotServer] = ""
+			if takenBack {
+				vswitch := e.VSwitches()[0].ID
+				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
+				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
+			}
+			writes, server, firewall := len(e.Robot.Writes()), e.Robot.State(dedicatedServer), e.Robot.Firewall(dedicatedServer)
+
+			require.NoError(t, e.Delete(), "the unsubscribe")
+
+			if !takenBack {
+				assertReleased(t, e, name)
+				return
+			}
+			for _, write := range e.Robot.Writes()[writes:] {
+				assert.NotContains(t, write.Path, fmt.Sprint(dedicatedServer), "a write to the server its owner took back")
+			}
+			assert.Equal(t, server, e.Robot.State(dedicatedServer), "the server its owner took back")
+			assert.Equal(t, firewall, e.Robot.Firewall(dedicatedServer), "that server's firewall")
+			assert.Zero(t, e.Count(dedicatedServer), "the resources left, the helper and the vSwitch among them")
+		})
+	}
+}
+
+// recordingServer is the least of a cluster that holds a server: the network that records it, its vSwitch, its name and
+// its firewall, without the install that makes each run of a test long.
+func recordingServer(t *testing.T) *robotclustertest.Env {
+	t.Helper()
+	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+	e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
+	ctx, client, name := t.Context(), e.Robot.Client(), robotcluster.RobotName(e.Sub)
+	plane := e.Plane()
+	plane.API = e.Cloud
+	network, err := plane.EnsureNetwork(ctx, controlplane.State{})
+	require.NoError(t, err, "the cluster network")
+	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerServer: fmt.Sprint(dedicatedServer), robotcluster.KeyWorkerInstall: robotcluster.WorkerWritten})
+	var vswitch robot.VSwitch
+	untilApplied(t, func() error { _, err := client.Adopt(ctx, dedicatedServer, name); return err })
+	untilApplied(t, func() (err error) { vswitch, err = client.Couple(ctx, name, dedicatedServer); return err })
+	untilApplied(t, func() error {
+		return client.WriteFirewall(ctx, dedicatedServer, robotcluster.WorkerFirewallFor(e.Plane(), dedicatedServer))
+	})
+	require.NoError(t, e.Cloud.AddVSwitchSubnet(ctx, network.ID, vswitch.ID, "10.0.1.0/24"), "the vSwitch's subnet")
+	return e
+}
+
 func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInstance(t *testing.T) {
 	t.Parallel()
 	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {
-		e := holdingServer(t)
+		e := recordingServer(t)
 		stopped := e.InstanceThrough(stop)
+		var first error
 
-		stop.Between(func() {
-			for range 10 {
-				if _, err := stopped.Delete(context.Background(), e.Desired()); !robotclustertest.Waiting(err) {
-					return
-				}
-				e.Now = e.Now.Add(time.Minute)
-			}
-		}, func() { assert.NoError(t, e.Delete(), "%s: the other instance's unsubscribe", stop) })
+		stop.Between(func() { first = unsubscribeThrough(e, stopped) },
+			func() { assert.NoError(t, e.Delete(), "%s: the other instance's unsubscribe", stop) })
 
+		if !stop.CutOff() {
+			assert.NoError(t, first, "%s: the first instance's unsubscribe", stop)
+		}
 		require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", stop)
 		assertReleased(t, e, stop.String())
 	}
@@ -189,22 +284,46 @@ func TestUnsubscribe_NamingNoServerOnceTheNetworkIsGoneIsRefusedWhileTheVSwitchO
 	assertReleased(t, e, "once both are gone")
 }
 
+func TestUnsubscribe_NamingNoServerOnceTheNetworkIsGoneDeletesNothingWhileRobotCannotSayWhetherAServerIsLeft(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	deleteNetworkOutsideMitstack(t, e)
+	e.Robot.SetRateLimited(true)
+	before := e.Cloud.Count()
+
+	require.ErrorContains(t, e.Delete(), "RATE_LIMIT_EXCEEDED", "the unsubscribe")
+
+	assert.Equal(t, before, e.Cloud.Count(), "the Cloud resources left")
+	assert.True(t, e.GitHub.Exists(e.Repo()), "the cluster repository")
+	e.Robot.SetRateLimited(false)
+	assertRefused(t, e.Delete(), "robot-left-in-place")
+}
+
 func TestUnsubscribe_OfAClusterThatNeverHadAServerSucceedsAlsoOnceItsNetworkIsGone(t *testing.T) {
 	t.Parallel()
-	for name, hinder := range map[string]func(e *robotclustertest.Env){
-		"with a Robot login":       func(*robotclustertest.Env) {},
-		"with no Robot login":      noRobotLogin,
-		"while Robot answers none": func(e *robotclustertest.Env) { e.Robot.SetRateLimited(true) },
+	as := func(password string) http.RoundTripper {
+		return transportFunc(func(r *http.Request) (*http.Response, error) {
+			r.SetBasicAuth(robottest.User, password)
+			return http.DefaultTransport.RoundTrip(r)
+		})
+	}
+	for name, tc := range map[string]struct {
+		noLogin bool
+		login   http.RoundTripper
+	}{
+		"with a Robot login":            {login: as(robottest.Password)},
+		"with no Robot login":           {noLogin: true, login: as(robottest.Password)},
+		"with a login Robot turns down": {login: as("a-wrong-password-0002")},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := settledCloudOnly(t)
-			hinder(e)
+			e.NoRobotLogin = tc.noLogin
 			require.Len(t, e.ByRole(controlplane.RoleNode), 1, "precondition: the control plane")
 			deleteNetworkOutsideMitstack(t, e)
 
 			for range 2 {
-				require.NoError(t, e.Delete(), "the unsubscribe")
+				require.NoError(t, unsubscribeThrough(e, e.InstanceThrough(tc.login)), "the unsubscribe")
 			}
 
 			assert.Zero(t, e.Cloud.Count(), "the Cloud resources left")

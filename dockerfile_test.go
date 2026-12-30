@@ -15,7 +15,7 @@ import (
 )
 
 // The CI template builds and tests on the toolchain line's release, so the shipped programs match what CI proved.
-func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedByDigest(t *testing.T) {
+func TestToolsDockerfile_BuildsTheKitsProgramsWithTheToolchainTheModuleNamesPinnedByDigest(t *testing.T) {
 	mod, err := os.ReadFile("go.mod")
 	require.NoError(t, err)
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
@@ -23,12 +23,10 @@ func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedBy
 	toolchain := regexp.MustCompile(`(?m)^toolchain go(\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, toolchain, "go.mod names the Go release it builds with on its toolchain line")
 
-	for _, stage := range []string{"machine-config", "harbor-engine"} {
-		builder := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(\S+)-alpine@sha256:[0-9a-f]{64} AS ` + stage + `$`).FindSubmatch(dockerfile)
+	builder := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(\S+)-alpine@sha256:[0-9a-f]{64} AS machine-config$`).FindSubmatch(dockerfile)
 
-		require.NotNil(t, builder, "tools/Dockerfile builds %s in a golang stage pinned by its digest", stage)
-		assert.Equal(t, string(toolchain[1]), string(builder[1]), "the %s stage runs the Go release go.mod's toolchain line names", stage)
-	}
+	require.NotNil(t, builder, "tools/Dockerfile builds the kit's programs in a golang stage pinned by its digest")
+	assert.Equal(t, string(toolchain[1]), string(builder[1]), "the stage runs the Go release go.mod's toolchain line names")
 	goDirective := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, goDirective, "go.mod names the oldest Go a block importing the kit may build with")
 	for _, command := range []string{"egress-report", "run-with-lease"} {
@@ -37,6 +35,16 @@ func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedBy
 		assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
 			"%s's module asks for the root's Go, so the stage builds it with no toolchain download", command)
 	}
+}
+
+// A tag can move to another image, so only a digest keeps the engine's origin the same on every build.
+func TestToolsDockerfile_TakesTheHarborEngineOutOfAToolsImageOfTheKitPinnedByItsDigest(t *testing.T) {
+	dockerfile, err := os.ReadFile("tools/Dockerfile")
+	require.NoError(t, err)
+
+	stage := regexp.MustCompile(`(?m)^FROM ghcr\.io/mitstack-eu/talos-cluster-kit-tools:[0-9a-f]{40}@sha256:[0-9a-f]{64} AS harbor-engine$`).Find(dockerfile)
+
+	assert.NotNil(t, stage, "tools/Dockerfile takes the Harbor engine out of a tools image of the kit pinned by its digest")
 }
 
 // The settings scan refuses an image that runs as root unless its Dockerfile names the user, even when its base names one.

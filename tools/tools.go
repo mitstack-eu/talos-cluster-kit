@@ -30,8 +30,8 @@ var scanEnv string
 //go:embed crun.env
 var crunEnv string
 
-// harborEngineEnv is harbor-engine.env, which pins the source commit of OpenBao's Harbor engine and the hash the tools
-// image's build of it must have.
+// harborEngineEnv is harbor-engine.env, which names the source commit OpenBao's Harbor engine was built from and pins the
+// hash of the binary the tools image carries.
 //
 //go:embed harbor-engine.env
 var harborEngineEnv string

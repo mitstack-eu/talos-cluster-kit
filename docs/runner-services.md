@@ -494,7 +494,7 @@ room left. On a cluster that runs CI jobs, the scheduler picks in this order:
 
 1. Only servers with room for everything the job requests count. The taints
    and the rule that keeps jobs off the control plane hold here too.
-2. The dedicated server goes first, then the steady servers, then the burst
+2. Dedicated servers go first, then the steady servers, then the burst
    members.
 3. Among servers of the same kind, the one that runs the most jobs goes first.
    A server with one job therefore goes before an empty one, even when the

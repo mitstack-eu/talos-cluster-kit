@@ -866,6 +866,39 @@ func TestPlane_RefusesToRebuildALostGatewayWithoutTheGatewayCA(t *testing.T) {
 	assert.Equal(t, writes, h.cloud.Writes(), "writes on a refused call")
 }
 
+func TestPlane_AFailedGatewayCreateDeletesTheGatewayItMadeAndNoneAnotherCallMade(t *testing.T) {
+	lost := errors.New("the answer to the create was lost")
+	for _, tc := range []struct {
+		name string
+		// before is what happens between the two calls' reads and the second call's create.
+		before func(h *harness, first controlplane.Step)
+		says   string
+		left   int
+	}{
+		{"another call made the location's gateway", func(h *harness, first controlplane.Step) { require.NoError(h.t, h.take(first)) }, "server name is already used", 1},
+		{"Hetzner makes the gateway and its answer is lost", func(h *harness, _ controlplane.Step) {
+			h.cloud.LoseCreate = map[controlplane.Role]error{controlplane.RoleGateway: lost}
+		}, lost.Error(), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			for range 50 {
+				if gateways := h.byRole(controlplane.RoleGateway); len(gateways) > 0 && len(gateways[0].PrivateIPs) > 0 {
+					break
+				}
+				require.NoError(t, h.ensure())
+			}
+			require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+			first, second := h.nextOfTwo("create the gateway in nbg1 from this release's list")
+			tc.before(h, first)
+
+			require.ErrorContains(t, h.take(second), tc.says)
+
+			assert.Len(t, controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "nbg1"), tc.left, "gateways in nbg1")
+		})
+	}
+}
+
 // singleGateway leaves the cluster as a release before per-zone gateways built it: one gateway, in fsn1, with no list
 // label, and no CA the block keeps.
 func singleGateway(h *harness) {

@@ -3610,10 +3610,11 @@ The kit therefore runs
 the official image with only its binary rebuilt from the patches in
 `kyverno-background-controller/`. They carry that fix, under which every start,
 restart and recovery of a watcher lists the objects first, repairs what
-changed, and then watches. The last patch raises the four Go modules that the
-kit's image scan, Trivy run by block-kit's `scan-image.sh`, refuses (chi, go-jose, `golang.org/x/net` and `golang.org/x/crypto`) to
-releases that fix the findings. It also raises five other `golang.org/x`
-modules with them: mod, sync, sys, term and text. CI builds and scans the image on every
+changed, and then watches. The last three patches raise the Go modules that
+the kit's image scan, Trivy run by block-kit's `scan-image.sh`, refuses to
+releases that fix the findings. Those modules are chi, go-jose,
+`golang.org/x/net`, `golang.org/x/crypto` and OpenTelemetry, and the modules
+each release requires move up with them. CI builds and scans the image on every
 event, and the release job publishes and signs it, as
 [the CI table in docs/development.md](docs/development.md) says.
 

@@ -285,7 +285,21 @@ drop_pusher() {
   say "removed the GitHub login of repository $id"
 }
 
-# drop_engine deletes the catalog entries of the version the engine runs and of the pinned one before it unmounts the
+# keep_engine leaves a mount at another version to the Job after OpenBao's rollout, since moving it while the members
+# roll would stop the engine on each one that still holds the earlier file.
+keep_engine() {
+  local running
+  register_engine "$MITSTACK_HARBOR_ENGINE_VERSION"
+  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
+  if [ -z "$running" ]; then
+    step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
+      --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
+  elif [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
+    say "left the Harbor engine mounted at $running, which the Job after OpenBao's rollout moves to $MITSTACK_HARBOR_ENGINE_VERSION"
+  fi
+}
+
+# drop_engine deletes the catalog entries of the version the engine runs and of this release's before it unmounts the
 # engine, which OpenBao allows, so a run that ends between them leaves the mount the next run reads that version from.
 drop_engine() {
   local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
@@ -406,7 +420,7 @@ main() {
   for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
     MITSTACK_REPOSITORY_URL MITSTACK_RECIPIENT_FILE MITSTACK_KNOWN_HOSTS_FILE MITSTACK_DEPLOY_KEY_FILE \
     MITSTACK_ROOT_TOKEN_PATH MITSTACK_ROOT_TOKEN_FILE MITSTACK_CERTIFICATE_PATH MITSTACK_SEALED_TO_ANNOTATION GNUPGHOME \
-    MITSTACK_KNOWN_VALUE_PATH MITSTACK_KNOWN_VALUE MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_SHA256 \
+    MITSTACK_KNOWN_VALUE_PATH MITSTACK_KNOWN_VALUE MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_FILE \
     MITSTACK_HARBOR_ENGINE_VERSION MITSTACK_HARBOR_ENGINE_ACCOUNT MITSTACK_HARBOR_ENGINE_ROLE MITSTACK_HARBOR_NAMESPACE; do
     [ -n "${!name:-}" ] || fail "$name is not set"
   done

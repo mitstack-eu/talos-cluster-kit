@@ -21,7 +21,11 @@ import (
 
 const (
 	// HarborEngine is the engine's name in OpenBao's catalog, and its file in the tools image and the plugin directory.
+	// Another name would need an unmount, which deletes the account and the roles OpenBao stores for the engine.
 	HarborEngine = "vault-plugin-secrets-harbor"
+	// HarborEngineVersion is the version OpenBao's catalog and mount name the engine by. A rebuilt engine keeps it, since
+	// the Jobs around OpenBao's rollout register the new file's hash.
+	HarborEngineVersion = "v2.0.0"
 	// harborEngineSource is where the tools image holds the engine it built.
 	harborEngineSource = tools.ScriptDir + "/" + HarborEngine
 	openBaoPluginDir   = "/openbao/plugins"
@@ -36,11 +40,6 @@ var (
 	openBaoEngineTemplate string
 	openBaoEngine         = tmpl.Must("the Harbor engine's Jobs around OpenBao's rollout", openBaoEngineTemplate)
 )
-
-// HarborEngineSHA256 and HarborEngineVersion are the pins the tools image builds the engine to, which OpenBao's
-// catalog registers it by.
-func HarborEngineSHA256() string  { return tools.Pin("HARBOR_ENGINE_SHA256") }
-func HarborEngineVersion() string { return tools.Pin("HARBOR_ENGINE_VERSION") }
 
 // RunningHarborEngine returns s unchanged unless in lists a pushing repository, so a cluster with no list keeps its
 // members running.
@@ -107,13 +106,13 @@ func openBaoEngineJobs(toolsImage string) ([]byte, error) {
 		"Members":        strings.Join(members, " "),
 		"Role":           openbaoinit.SetupRole,
 		"Engine":         HarborEngine,
-		"EngineSHA256":   HarborEngineSHA256(),
-		"EngineVersion":  HarborEngineVersion(),
+		"EngineFile":     harborEngineSource,
+		"EngineVersion":  HarborEngineVersion,
 	})
 }
 
 // engineCopier is the init container that copies the engine into the plugin directory, as OpenBao's own user, so
-// OpenBao runs the file the tools image checked against its pin.
+// OpenBao runs the file whose hash the Jobs read from the same image.
 func engineCopier(toolsImage string) string {
 	return `      initContainers:
         - name: harbor-engine

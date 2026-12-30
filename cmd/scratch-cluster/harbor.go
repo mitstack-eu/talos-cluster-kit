@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -431,7 +432,7 @@ func checkEngineMembers(ctx context.Context, run harborRun) error {
 	return errors.Join(missed, settleMembers(ctx, run))
 }
 
-// settleMembers fails unless the settle Job names the pinned engine on each member and reloaded none.
+// settleMembers fails unless the settle Job names one and the same engine on each member and reloaded none.
 func settleMembers(ctx context.Context, run harborRun) error {
 	var err error
 	for range 2 {
@@ -453,17 +454,23 @@ func settleMembers(ctx context.Context, run harborRun) error {
 	return fmt.Errorf("the engine's settle Job: %w", err)
 }
 
-// judgeEngineMembers fails unless the settle Job's log names the pinned engine on every OpenBao member.
+// judgeEngineMembers fails unless the settle Job's log names the same engine's hash on every OpenBao member.
 func judgeEngineMembers(log string) error {
-	var unproven []string
+	var unproven, hashes []string
 	for i := range components.OpenBaoMembers {
 		pod, host := components.OpenBaoMember(i)
-		if !strings.Contains(log, host+":8200 runs the Harbor engine of SHA-256 "+components.HarborEngineSHA256()) {
+		found := regexp.MustCompile(regexp.QuoteMeta(host) + `:8200 runs the Harbor engine of SHA-256 ([0-9a-f]{64})\b`).FindStringSubmatch(log)
+		if found == nil {
 			unproven = append(unproven, pod)
+			continue
 		}
+		hashes = append(hashes, found[1])
 	}
 	if len(unproven) > 0 {
-		return fmt.Errorf("the engine's settle Job names no Harbor engine of SHA-256 %s on %s", components.HarborEngineSHA256(), strings.Join(unproven, ", "))
+		return fmt.Errorf("the engine's settle Job names no Harbor engine's SHA-256 on %s", strings.Join(unproven, ", "))
+	}
+	if running := slices.Compact(hashes); len(running) > 1 {
+		return fmt.Errorf("the members run more than one Harbor engine, of SHA-256 %s", strings.Join(running, " and "))
 	}
 	return nil
 }

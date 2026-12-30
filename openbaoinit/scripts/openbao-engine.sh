@@ -2,7 +2,7 @@
 # Holds the login and the Harbor engine steps that OpenBao's setup Job and the two Jobs around its rollout share.
 # Usage: none of its own; it follows openbao-lib.sh and stands before openbao-setup.sh or openbao-engine-rollout.sh in
 # one bash -c, with the variables those scripts check.
-# It exists so the Jobs that register the engine or move its mount do it the same way.
+# It exists so each Job that registers the engine or reads its mount does it the same way.
 set -euo pipefail
 
 # step makes one try, since the Job's next run is its retry.
@@ -32,27 +32,17 @@ mounted_engine() {
   printf '%s' "$mounts" | jq -r '(.data // .)["harbor/"] | if . == null then "" elif (.plugin_version // "") == "" then "unversioned" else .plugin_version end'
 }
 
-# register_engine leaves a running engine running, since OpenBao compares the hash only when it starts the engine.
-register_engine() {
-  step "registering the Harbor engine $MITSTACK_HARBOR_ENGINE_VERSION" bao POST "sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE" \
-    "$(jq -cn --arg sha256 "$MITSTACK_HARBOR_ENGINE_SHA256" --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" \
-      '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
+# engine_hash prints the hash of the engine in this Job's own image, the one each member copies the engine from.
+engine_hash() {
+  sha256sum "$MITSTACK_HARBOR_ENGINE_FILE" | cut -d' ' -f1
 }
 
-keep_engine() {
-  local running
-  register_engine
-  running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
-  if [ -z "$running" ]; then
-    step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
-      --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
-  elif [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
-    step "moving the Harbor engine to $MITSTACK_HARBOR_ENGINE_VERSION" bao POST sys/mounts/harbor/tune \
-      "$(jq -cn --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{plugin_version: $version}')" > /dev/null
-    step "reloading the Harbor engine" bao POST sys/plugins/reload/backend '{"mounts":["harbor/"]}' > /dev/null
-    if [ "$running" != unversioned ]; then
-      step "deleting the Harbor engine $running from the catalog" delete_absent "sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE?version=$running"
-    fi
-    say "moved the Harbor engine from $running to $MITSTACK_HARBOR_ENGINE_VERSION"
-  fi
+# register_engine <version> leaves a running engine running, since OpenBao compares the hash only when it starts the
+# engine.
+register_engine() {
+  local version=$1 hash
+  hash=$(step "reading the hash of $MITSTACK_HARBOR_ENGINE_FILE" engine_hash) || exit 1
+  step "registering the Harbor engine $version" bao POST "sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE" \
+    "$(jq -cn --arg sha256 "$hash" --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$version" \
+      '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
 }

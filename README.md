@@ -1604,16 +1604,27 @@ would leave the pods that run them unable to start again.
 
 The network holds the cluster's enrolment digest,
 `mitstack.dev/enrolment-sha256`, and its issuer bucket,
-`mitstack.dev/issuer-bucket`, for the cluster's whole life. The install writes
-both before it creates a server, and `Outputs`, `State.EnrolmentDigest` and
-`Problems` read them only from the network. A successor therefore needs no
-gateway left standing to copy them from. On a cluster an earlier release
-built, which holds both only on its gateways, the plane's first call copies
-them onto the network. Only an upgrade's first write, which records the
-upgrade on the network, comes before that copy. A block takes the same copy
-through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
+`mitstack.dev/issuer-bucket`, for the cluster's whole life. `Outputs`,
+`State.EnrolmentDigest` and `Problems` read them only from the network, so a
+successor needs no gateway left standing to copy them from. The install puts
+both on the gateways it creates, and onto the network once every server exists.
+An install that created no server therefore never names its own there. When
+the install is cut off between the two, the next call copies them from the
+gateway. On a cluster an earlier release built, which holds both only on its
+gateways, the plane's first call makes the same copy. Only an upgrade's first write,
+which records the upgrade on the network, comes before that copy. A block takes
+it through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
 block itself makes, so a cluster the block refuses still keeps its outputs. Until that call,
-`Outputs` gives neither value. A plane in one location that
+`Outputs` gives neither value.
+
+Each server an install or a gateway's replacement creates carries
+`mitstack.dev/made-by`, a mark no other call uses. When the create or the
+block's `Installed` hook fails, the call deletes only the servers that carry its
+own mark. Once one of them has joined the network, another call has gone on
+with the install, so the failed call deletes none of them and its error names
+the server that joined.
+
+A plane in one location that
 lost its gateway before the copy refuses with class `gateway-labels-lost`,
 since no successor can carry the cluster's identity, and its message says to
 unsubscribe and subscribe again. A plane in three locations that lost every

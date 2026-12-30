@@ -30,6 +30,9 @@ const (
 	KeyPoweredOnAt = "mitstack.dev/powered-on-at"
 	// KeyWorkerConfig is the fingerprint of the worker configuration a worker builder and its image were built with.
 	KeyWorkerConfig = "mitstack.dev/worker-config"
+	// KeyMadeBy names the call that made a server, and for an install's how many servers it makes, so a failed call
+	// deletes its own servers alone.
+	KeyMadeBy = "mitstack.dev/made-by"
 
 	// maxNameLength is the longest hostname label, which a Hetzner server name must be.
 	maxNameLength           = 63
@@ -193,18 +196,20 @@ func (p Plane) setIdentity(ctx context.Context, network Network, values map[stri
 }
 
 // CopyIdentityStep copies onto the network each identity label only a gateway carries, since every reader reads them
-// from the network, and a block takes it ahead of any refusal so a refused cluster still keeps its outputs.
+// from the network, and a block takes it ahead of any refusal so a refused cluster still keeps its outputs. A gateway
+// that names the install that made it also replaces what an install before it left there.
 func (p Plane) CopyIdentityStep(st State, network Network) (Step, bool) {
 	gw, ok := st.SharedGateway()
-	if !ok || holdsIdentity(network) {
+	if !ok {
 		return Step{}, false
 	}
 	values := map[string]string{}
 	var copied []string
 	for _, key := range identityKeys {
-		values[key] = network.Labels[key]
-		if values[key] == "" && gw.Labels[key] != "" {
-			values[key] = gw.Labels[key]
+		held, carried := network.Labels[key], gw.Labels[key]
+		values[key] = held
+		if carried != "" && carried != held && (held == "" || gw.Labels[KeyMadeBy] != "") {
+			values[key] = carried
 			copied = append(copied, key)
 		}
 	}

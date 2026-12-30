@@ -3,6 +3,7 @@ package robotclustertest
 import (
 	"context"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -59,7 +60,8 @@ func (e *Env) SubscribeHeld(at int) (goOn func(), held bool) {
 		case <-h.held:
 			goOn = sync.OnceFunc(func() {
 				close(h.goOn)
-				if err := <-ended; err != nil {
+				// GitHub turns a commit down once an unsubscribe has deleted the repository.
+				if err := <-ended; err != nil && e.GitHub.Exists(e.Repo()) {
 					assert.True(e.T, Waiting(err), "the held subscribe's answer: %v", err)
 				}
 			})
@@ -100,19 +102,19 @@ func (e *Env) RemembersRobot(path string, read func(*robot.Client) error) {
 	e.T.Fatalf("the operator never remembered its read of %s", path)
 }
 
-// before runs do before the request numbered at of those sent through it, unless a server's delete is among them.
+// before runs do before the request numbered at of those sent through it, unless over reports true by then.
 type before struct {
-	mu            sync.Mutex
-	at, sent      int
-	deleting, ran bool
-	do            func()
+	mu       sync.Mutex
+	at, sent int
+	ran      bool
+	over     func() bool
+	do       func()
 }
 
 func (b *before) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.deleting = b.deleting || r.URL.Path == serverDeletes
-	if b.sent++; b.sent == b.at && !b.deleting {
+	if b.sent++; b.sent == b.at && !b.over() {
 		b.ran = true
 		b.do()
 	}
@@ -120,11 +122,13 @@ func (b *before) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // UnsubscribeRunning sends an unsubscribe until it waits on Robot no more, and runs meanwhile before the provider call
-// numbered at of all it sends. It reports false when the unsubscribe ended, met another call's claim or deleted a server
-// of the cluster before that call, and fails the test when an unsubscribe that waits has deleted a node.
+// numbered at of all it sends. It reports false when the unsubscribe ended, met another call's claim or began to delete
+// the Cloud resources before that call, and fails the test when an unsubscribe that waits has deleted a node.
 func (e *Env) UnsubscribeRunning(at int, meanwhile func()) (ran bool, err error) {
 	e.T.Helper()
-	calls := &before{at: at, do: meanwhile}
+	calls := &before{at: at, do: meanwhile, over: func() bool {
+		return slices.Contains(e.EventsSoFar(), "deleting the cluster's Hetzner Cloud resources")
+	}}
 	instance, nodes := e.InstanceSending(calls), len(e.ByRole(controlplane.RoleNode))
 	for range rounds {
 		_, err = instance.Delete(context.Background(), e.Desired())

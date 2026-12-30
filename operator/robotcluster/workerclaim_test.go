@@ -11,6 +11,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,7 +19,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/observe"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
@@ -175,12 +179,11 @@ func TestWorkerClaim_WhoseOwnersResetRobotHoldsUntilTheNextWriteFailsThatWriteWh
 	e.HelperSilent = false
 	require.Equal(t, "rescue", e.Robot.State(hel1Server).Booted, "the system the second instance writes from")
 
+	e.InstallFails = errors.New("the connection to the rescue system was lost")
+	passAMinute(e)
 	slow.letGo()
 	<-slow.carriedOut
 	assert.Equal(t, "disk", e.Robot.State(hel1Server).Booted, "the system the late reset boots in the middle of the write")
-	e.InstallFails = errors.New("the connection to the rescue system was lost")
-	passAMinute(e)
-	e.PlayHelpers()
 	_, err := e.Settle()
 
 	assertRefused(t, err, "worker-install-failed")
@@ -245,8 +248,13 @@ func TestSubscribe_DeletesAnUnrecordedHelperThatRunsAnotherStepThanTheOneItBegin
 
 func TestSubscribe_OfAWrittenWorkerWhoseNetworkLabelsALateRequestPutBackRecordsItWrittenWithNothingSentToRobot(t *testing.T) {
 	t.Parallel()
-	for _, progress := range []string{robotcluster.WorkerReading, robotcluster.WorkerRead, robotcluster.WorkerRunning} {
-		t.Run(progress, func(t *testing.T) {
+	for name, progress := range map[string]string{
+		"reading":                               robotcluster.WorkerReading,
+		"read":                                  robotcluster.WorkerRead,
+		"running":                               robotcluster.WorkerRunning,
+		"read, beside a firewall a helper left": robotcluster.WorkerRead,
+	} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := onHel1Server(t, instantBuild)
 			subscribeUntil(t, e, "the subscribes until the labels are written", func() bool { return workerLabels(e)[robotcluster.KeyWorkerInstall] == progress })
@@ -254,6 +262,12 @@ func TestSubscribe_OfAWrittenWorkerWhoseNetworkLabelsALateRequestPutBackRecordsI
 			e.SettlePresent()
 			written, sent, reads := workerLabels(e), e.Robot.Writes(), e.Reads()
 			require.NoError(t, e.Cloud.SetNetworkLabels(context.Background(), e.Network().ID, late), "the late request")
+			if strings.HasSuffix(name, "a helper left") {
+				labels := e.Plane().Labels(robotcluster.RoleHelper)
+				labels[robotcluster.KeyHelperOf] = e.Sub
+				_, err := e.Cloud.CreateFirewall(context.Background(), controlplane.FirewallSpec{Name: robotcluster.RobotName(e.Sub) + "-helper", Labels: labels})
+				require.NoError(t, err, "the firewall a helper left")
+			}
 
 			e.SettlePresent()
 
@@ -266,6 +280,24 @@ func TestSubscribe_OfAWrittenWorkerWhoseNetworkLabelsALateRequestPutBackRecordsI
 			assertNothingLeft(t, e, hel1Server)
 		})
 	}
+}
+
+func TestSubscribe_OfAWrittenWorkerShutsTheLoginALateRequestOpensToAHelperThatIsGone(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	subscribeUntil(t, e, "the subscribes until the write runs", func() bool { return writeBegun(e) })
+	late := e.Robot.Firewall(hel1Server)
+	letIn := func() bool {
+		return slices.ContainsFunc(e.Robot.Firewall(hel1Server).Input, func(r robot.Rule) bool { return r.DstPort == "22" && r.Action == "accept" })
+	}
+	require.True(t, letIn(), "the login the helper has while it writes: %+v", late.Input)
+	e.SettlePresent()
+	e.Robot.SetFirewall(hel1Server, late)
+
+	e.SettlePresent()
+
+	assert.False(t, letIn(), "the login once the worker is subscribed again: %+v", e.Robot.Firewall(hel1Server).Input)
+	assertNothingLeft(t, e, hel1Server)
 }
 
 func TestWorkerClaim_ThatCannotBeReadIsRefusedByNameWithTheServerLeftAlone(t *testing.T) {
@@ -351,9 +383,17 @@ func TestWorkerClaim_OfAnotherCallHoldsBackEveryOtherUntilItIsFiveMinutesOld(t *
 // watched is the Hetzner client of an instance whose claim and helper creates a test interferes with.
 type watched struct {
 	controlplane.API
-	beforeClaim func()
-	afterClaim  func() error
-	beforeOrder func(ctx context.Context)
+	beforeClaim  func()
+	afterClaim   func() error
+	beforeOrder  func(ctx context.Context)
+	beforeDelete func()
+}
+
+func (w watched) DeleteServer(ctx context.Context, id int64) error {
+	if w.beforeDelete != nil {
+		w.beforeDelete()
+	}
+	return w.API.DeleteServer(ctx, id)
 }
 
 func (w watched) CreateFirewall(ctx context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
@@ -424,6 +464,63 @@ func TestWorkerClaim_TakenAfterAnotherCallWentOnWithTheInstallIsGivenBackWithNot
 	assert.Empty(t, e.Helpers(), "the helpers standing")
 	assert.Equal(t, robotcluster.WorkerLost, workerLabels(e)[robotcluster.KeyWorkerInstall], "the progress the other call recorded")
 	assert.Empty(t, claims(e), "the claims standing")
+}
+
+func TestSubscribe_ThatTakesAHelpersAnswerKeepsASecondCallFromTakingItToo(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	subscribeUntil(t, e, "the subscribes until the write runs", func() bool { return writeBegun(e) })
+	passAMinute(e)
+	e.PlayHelpers()
+	second, d := e.InstanceSending(robotclustertest.Providers), e.Desired()
+	var answer error
+	var sent int
+	watch(e, watched{beforeDelete: sync.OnceFunc(func() {
+		before := len(e.Robot.Writes())
+		_, _, answer = second.EnsureResourcesOwning(context.Background(), d)
+		sent = len(e.Robot.Writes()) - before
+	})})
+
+	e.EnsureOrWait("the subscribe that takes the write's answer")
+
+	require.True(t, robotclustertest.Waiting(answer), "the second call's answer: %v", answer)
+	assert.Zero(t, sent, "the changes the second call sent to Robot")
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the write's record")
+	assert.Empty(t, claims(e), "the claims standing")
+	assertNothingLeft(t, e, hel1Server)
+}
+
+func TestSubscribe_ThatFindsItsServerTakenDeletesTheHelperACutOffCallLeftAndRefuses(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	subscribeUntil(t, e, "the subscribes until the read runs", func() bool { return len(e.Helpers()) == 1 })
+	unrecordHelper(t, e, robotcluster.WorkerReading)
+	e.Robot.EditServer(hel1Server, func(_ *robottest.Server, st *robottest.State) { st.Name = "mitstack-sub-another" })
+	before := e.Robot.Writes()
+
+	err := e.Ensure()
+
+	assertRefused(t, err, "server-taken")
+	assert.Equal(t, before, e.Robot.Writes(), "the changes sent to Robot")
+	assert.Empty(t, e.Helpers(), "the helpers standing")
+	assert.Empty(t, helperFirewalls(e), "the helper firewalls standing")
+}
+
+func TestSubscribe_TakesAHelpersAnswerWhileTheNodeReportsCannotBeRead(t *testing.T) {
+	t.Parallel()
+	e := onHel1Server(t, instantBuild)
+	subscribeUntil(t, e, "the subscribes until the write runs", func() bool { return writeBegun(e) })
+	passAMinute(e)
+	e.PlayHelpers()
+	e.Config.NodeReports = func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) {
+		return nil, errors.New("the platform answered 503")
+	}
+	e.Restart()
+
+	_ = e.Ensure()
+
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the write's record")
+	assertNothingLeft(t, e, hel1Server)
 }
 
 func TestSubscribe_ThatBeginsAStepOnTheServerEndsWithinAVerbHoweverLongItsCallerWaits(t *testing.T) {

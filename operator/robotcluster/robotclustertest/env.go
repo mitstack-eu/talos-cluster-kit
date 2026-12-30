@@ -20,6 +20,7 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -210,7 +211,8 @@ type Env struct {
 	installs []InstallCall
 	runs     []ImageServerRun
 	reads    int
-	written  bool
+	// written is the dedicated server whose disk holds the worker, zero while none does.
+	written int64
 	// readsSinceInstall counts the hardware reads after the last install, each of which restarts a node that runs.
 	readsSinceInstall int
 	// joinsAt is when the written worker's node first joins, the zero time joining as it is written.
@@ -495,26 +497,51 @@ var (
 )
 
 // PlayHelpers runs the step of each helper standing that has not run, depositing what the rescue script would print in
-// its mailbox, as the helper's cloud-init does; a helper with no user data, which a test made itself, runs nothing.
+// its mailbox, as the helper's cloud-init does; a helper with no user data, which a test made itself, runs nothing, and
+// one that the server has not let in ten minutes after its creation deposits the failed login.
 func (e *Env) PlayHelpers() {
 	e.T.Helper()
 	for _, h := range e.Helpers() {
 		if e.played[h.ID] {
 			continue
 		}
-		e.played[h.ID] = true
 		userData := e.Cloud.UserData[h.ID]
 		if e.HelperSilent || userData == "" {
+			e.played[h.ID] = true
 			continue
 		}
+		letIn := e.letsIn(h)
+		if !letIn && e.Now.Before(h.Created.Add(10*time.Minute)) {
+			continue
+		}
+		e.played[h.ID] = true
 		args := helperArgsRe.FindStringSubmatch(userData)
 		urls := helperURLRe.FindAllStringSubmatch(userData, -1)
 		require.NotNil(e.T, args, "helper %d's user data runs no rescue step", h.ID)
 		require.NotEmpty(e.T, urls, "helper %d's user data names no upload address", h.ID)
 		upload := urls[len(urls)-1][1]
 		box := upload[strings.LastIndex(upload, "/")+1:]
-		require.NoError(e.T, e.Mail.Deposit(box, []byte(e.runStep(h, strings.Fields(args[1])))), "helper %d's deposit", h.ID)
+		answer := "exit 255\nssh: connect to host port 22: Connection timed out\n"
+		if letIn {
+			answer = e.runStep(h, strings.Fields(args[1]))
+		}
+		require.NoError(e.T, e.Mail.Deposit(box, []byte(answer)), "helper %d's deposit", h.ID)
 	}
+}
+
+// letsIn is whether the dedicated server runs its rescue system behind a firewall that names helper h.
+func (e *Env) letsIn(h controlplane.Server) bool {
+	server := e.helped()
+	return e.Robot.State(server).Booted == "rescue" && slices.ContainsFunc(e.Robot.Firewall(server).Input, func(r robot.Rule) bool {
+		return r.SrcIP == h.PublicIPv4+"/32" && r.DstPort == "22" && r.Action == "accept"
+	})
+}
+
+// helped is the dedicated server a helper works on, which the network still records once an Update names none.
+func (e *Env) helped() int64 {
+	server, err := strconv.ParseInt(cmp.Or(e.Params[robotcluster.ParamRobotServer], e.Network().Labels[robotcluster.KeyWorkerServer]), 10, 64)
+	require.NoError(e.T, err, "the dedicated server a helper works on")
+	return server
 }
 
 // Helpers are the helper Cloud servers of the subscription that stand.
@@ -559,7 +586,8 @@ func (e *Env) runStep(h controlplane.Server, args []string) string {
 	case e.InstallFails != nil:
 		return "exit 1\nrescue: " + e.InstallFails.Error() + "\n"
 	}
-	with(&e.mu, func() { e.workerZone, e.written = h.Location, true })
+	server := e.helped()
+	with(&e.mu, func() { e.workerZone, e.written = h.Location, server })
 	return "exit 0\nrescue: wrote the image to /dev/nvme0n1\n"
 }
 
@@ -577,11 +605,12 @@ func (e *Env) Reads() int {
 	return e.reads
 }
 
-// workerWritten is whether an install wrote the dedicated server's worker and it has booted, so it runs as a node.
+// workerWritten is whether an install wrote the dedicated server's worker and it has booted its disk, so it runs as a node.
 func (e *Env) workerWritten() bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.written && !e.Now.Before(e.joinsAt)
+	server, booted := e.written, !e.Now.Before(e.joinsAt)
+	e.mu.Unlock()
+	return server != 0 && booted && e.Robot.State(server).Booted == "disk"
 }
 
 // WorkerJoinsIn has the written worker boot for d from now, as a server does after its write, so no report before then
@@ -593,7 +622,7 @@ func (e *Env) WorkerJoinsIn(d time.Duration) {
 // LoseWrite leaves the dedicated server's worker unwritten, as a write that died before its image reached the disk
 // does, so no later node report lists it.
 func (e *Env) LoseWrite() {
-	with(&e.mu, func() { e.written = false })
+	with(&e.mu, func() { e.written = 0 })
 }
 
 // Restart builds the cluster again from its Config, as the operator's process restarting does.

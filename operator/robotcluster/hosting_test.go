@@ -146,7 +146,7 @@ func TestSubscribe_AHostingInstallReplacesTheDeployKeysAnEarlierInstallLeft(t *t
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: robotcluster.WriteKeyTitle, Key: "ssh-ed25519 AAAA stale"})
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: "the owner's own key", Key: "ssh-ed25519 AAAA owner", ReadOnly: true})
 
-	require.NoError(t, e.Converge())
+	subscribeUntil(t, e, "the install", func() bool { return e.Installed() == 1 })
 
 	var titles []string
 	for _, k := range e.GitHub.DeployKeys(e.Repo()) {
@@ -239,9 +239,12 @@ func TestSubscribe_AHostingClustersTalosSecretsCronJobsCommitTheFourthRecoveryFi
 func TestObserve_AHostingClusterIsUnknownUntilOpenBaosInitFileIsCommitted(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, hostsPlatform(t), func(e *robotclustertest.Env) { e.NoOpenBaoInit = true })
-	e.SettleHooks(func() bool { return e.Installed() == 1 })
-	require.Equal(t, 1, e.Installed(), "the settle ended before the worker was written")
-	e.Progress()
+	written := func() bool {
+		return e.Installed() == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == robotcluster.WorkerWritten
+	}
+	e.SettleHooks(written)
+	require.True(t, written(), "the settle ended before the worker was written")
+	passAMinute(e)
 
 	obs := e.Observe()
 

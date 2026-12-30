@@ -593,8 +593,7 @@ func TestObserve_TheClusterOutputsTheIssuerItsNodesSignTokensForInItsOwnBucketAn
 func waitingCluster(t *testing.T, change func(e *robotclustertest.Env, d contract.Desired)) contract.Observation {
 	t.Helper()
 	e := onHel1Server(t)
-	require.NoError(t, e.Converge())
-	require.Len(t, e.ByRole(controlplane.RoleGateway), len(controlplane.Locations), "gateways")
+	subscribeUntil(t, e, "the gateways", func() bool { return len(e.ByRole(controlplane.RoleGateway)) == len(controlplane.Locations) })
 	d := e.Desired()
 	change(e, d)
 	obs, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(context.Background(), contract.ResourceRef{Name: robotcluster.ResourceCluster, Desired: d})

@@ -496,18 +496,25 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 	assert.Contains(t, obs.StatusDetail, "node report", "what the release waits on")
 }
 
-func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedAlthoughItsWriteReadFailed(t *testing.T) {
+func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedWhateverStepItsRecordNames(t *testing.T) {
 	t.Parallel()
-	e := holdingServer(t)
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
+	for _, recorded := range []string{robotcluster.WorkerFailed, robotcluster.WorkerReading, robotcluster.WorkerRead} {
+		t.Run(recorded, func(t *testing.T) {
+			t.Parallel()
+			e := addingServer(t)
+			e.SettlePresent()
+			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: recorded})
+			e.Params[robotcluster.ParamRobotServer] = ""
 
-	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
-	e.Progress()
-	_, err := e.Settle()
+			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
+			e.Progress()
+			_, err := e.Settle()
 
-	assertRefused(t, err, "dedicated-server-removed")
-	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
-	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+			assertRefused(t, err, "dedicated-server-removed")
+			assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+			assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+		})
+	}
 }
 
 func TestDedicatedWorker_AFailedInstallWhoseNumberIsEmptyIsKeptByASubscribeAndByARecordThatNamesNoServer(t *testing.T) {

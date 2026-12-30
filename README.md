@@ -12798,6 +12798,26 @@ Two clusters cannot give a server up this way:
 The code is `recordServerChange`, `releaseStep` and `droppedRefusal` in
 `operator/robotcluster/workerrelease.go`.
 
+#### How two calls share one dedicated server
+
+A block's operator may run several instances, so two calls can reach the same
+dedicated server at once. Robot cannot tell their requests apart. A call that
+starts or ends a step on the server therefore first creates an empty Hetzner
+Cloud firewall, the claim, named after the cluster with the ending
+`-worker-claim`. Hetzner accepts a firewall name once in a project, so only
+one call holds the claim. That call deletes it when the network records its
+step.
+
+Another call that finds the claim changes nothing and tries again later. An
+unsubscribe waits in the same way. A claim that is five minutes old belongs to
+a call that has ended, so the next call deletes it and goes on.
+
+The claim's labels say which call made it and when. If they do not, the call
+refuses with `worker-claim-unreadable`, names the firewall and leaves the
+server alone. Delete that firewall in Hetzner Cloud and send the call again.
+
+The code is `operator/robotcluster/workerclaim.go`.
+
 #### How you prove the image server and the fetch on real Hetzner servers
 
 The unit tests fake Hetzner, and a fake shows only what we believe Hetzner

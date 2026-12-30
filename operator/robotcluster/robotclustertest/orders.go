@@ -73,29 +73,52 @@ func (o Order) left(e *Env) []string { return append(e.Left(), o.beside(e)...) }
 func (o Order) resources(e *Env) []string { return append(e.resources(o.Kinds), o.beside(e)...) }
 
 // TakenOverAtAnyChange sends each call that makes or removes a resource to one instance, stops that instance at each
-// change it sends, and requires a second instance to finish the order as one alone does.
+// change it sends, and requires a second instance to finish the order as one alone does. The changes of a call are dealt
+// over shares that run beside each other, since the stops of one share run in turn.
 func (o Order) TakenOverAtAnyChange(t *testing.T) {
-	calls, _, want := o.alone(t)
+	calls, changes, want := o.alone(t)
 	require.NotEmpty(t, calls, "the calls of one instance's %s that make or remove a resource", o.Operation)
 	for _, call := range calls {
 		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
 			t.Parallel()
-			for stop := range kittest.StopAtEachCall(Providers) {
-				ran := false
-				t.Run(stop.String(), func(t *testing.T) {
-					ran = true
-					o.takenOver(t, stop, call, want)
+			shares := min(4, max(1, changes[call]))
+			for share := range shares {
+				t.Run(fmt.Sprintf("share %d of %d", share+1, shares), func(t *testing.T) {
+					t.Parallel()
+					for stop := range kittest.StopAtEachCall(Providers) {
+						ran := false
+						t.Run(stop.String(), func(t *testing.T) {
+							ran = true
+							o.takenOver(t, &dealt{stop: stop, share: share, of: shares}, call, want)
+						})
+						require.True(t, ran, "the stop %s, which -run left out; name no more than the share, since each stop follows from the runs before it", stop)
+					}
 				})
-				require.True(t, ran, "the stop %s, which -run left out; name no more than the call, since each stop follows from the runs before it", stop)
 			}
 		})
 	}
 }
 
-// alone is which calls of the order make or remove a resource when one instance takes it, which change a provider at
-// all, and what the order leaves.
-func (o Order) alone(t *testing.T) (calls, changing []int, left []string) {
+// dealt is the transport of an instance that can stop only at the changes dealt to its share, and sends no other change once cut off.
+type dealt struct {
+	stop      *kittest.Stop
+	share, of int64
+	sent      atomic.Int64
+	cutOff    atomic.Bool
+}
+
+func (d *dealt) RoundTrip(r *http.Request) (*http.Response, error) {
+	if (d.sent.Add(1)-1)%d.of != d.share && !d.cutOff.Load() {
+		return Providers.RoundTrip(r)
+	}
+	return d.stop.RoundTrip(r)
+}
+
+// alone is which calls of the order make or remove a resource when one instance takes it, how many changes each call
+// that changes a provider sends, and what the order leaves.
+func (o Order) alone(t *testing.T) (calls []int, changes map[int]int64, left []string) {
 	t.Helper()
+	changes = map[int]int64{}
 	e := o.New(t)
 	var sent counted
 	own := o.instance(e, Changes(&sent))
@@ -107,14 +130,14 @@ func (o Order) alone(t *testing.T) (calls, changing []int, left []string) {
 		before := sent.Load()
 		operation, settled, err = e.drive(own, operation)
 		require.NotErrorAs(t, err, new(*handler.Refused), "call %d of one instance's %s", call+1, o.Operation)
-		if sent.Load() > before {
-			changing = append(changing, call)
+		if n := sent.Load() - before; n > 0 {
+			changes[call] = n
 		}
 		if now := o.resources(e); !slices.Equal(now, resources) {
 			calls, resources = append(calls, call), now
 		}
 	}
-	return calls, changing, o.left(e)
+	return calls, changes, o.left(e)
 }
 
 // counted counts the requests an instance sends through it.
@@ -136,18 +159,19 @@ func (o Order) upTo(t *testing.T, calls int) (e *Env, own Instance, operation st
 	return e, own, operation
 }
 
-func (o Order) takenOver(t *testing.T, stop *kittest.Stop, call int, want []string) {
+func (o Order) takenOver(t *testing.T, through *dealt, call int, want []string) {
 	e, second, operation := o.upTo(t, call)
-	stopped := o.instance(e, Changes(stop))
+	stopped := o.instance(e, Changes(through))
 	var lost, finished error
 	overtaken := false
-	stop.Between(func() {
+	through.stop.Between(func() {
 		answered, err := e.send(stopped, operation)
 		if lost = err; !overtaken {
 			answered()
 		}
 	}, func() {
 		overtaken = true
+		through.cutOff.Store(through.stop.CutOff())
 		finished = e.finish(second, operation)
 	})
 
@@ -160,9 +184,9 @@ func (o Order) takenOver(t *testing.T, stop *kittest.Stop, call int, want []stri
 // and requires a second instance to finish the order as one alone does; Kinds narrows it to the calls that make or
 // remove a resource.
 func (o Order) SentToTwoAtOnce(t *testing.T) {
-	narrowed, calls, want := o.alone(t)
-	if len(o.Kinds) > 0 {
-		calls = narrowed
+	calls, changes, want := o.alone(t)
+	if len(o.Kinds) == 0 {
+		calls = slices.Sorted(maps.Keys(changes))
 	}
 	require.NotEmpty(t, calls, "the calls of one instance's %s sent to two", o.Operation)
 	for _, call := range calls {

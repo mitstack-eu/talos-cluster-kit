@@ -93,7 +93,7 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	e, old := replacingFsn1(t, "cpx32,cx43", "fsn1,nbg1", 2)
 	nbg1, network, image := cloudWorker(e, "nbg1-1"), e.Network(), e.WorkerImage()
 	nodes := controlplane.IDs(e.ByRole(controlplane.RoleNode), controlplane.ServerID)
-	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
+	before := madeSoFar(e)
 	anyPath := func(string) bool { return true }
 	commits := len(e.CommitsOf(anyPath))
 
@@ -125,9 +125,7 @@ func TestUpgrade_ReplacesTheCloudWorkerItsRequestNamesThroughItsDrainItsNodeObje
 	assert.Len(t, e.EventsWith("took "+removePath+" out of the cluster repository and created the successor of Cloud worker fsn1-1 in fsn1 as cpx32"), 1,
 		"the event that names the successor's type: %v", e.EventsSoFar())
 	assert.False(t, recordsWorkerReplacement(e), "the network still records the replacement: %v", e.Network().Labels)
-	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the upgrade's end")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
-	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
+	assertCreatedOnly(t, e, before, 1)
 }
 
 func TestUpgrade_AReplacedCloudWorkersSuccessorBootedOnAnEarlierMachineConfigurationRunsTheReleasesBeforeItsReplacementEnds(t *testing.T) {
@@ -147,7 +145,7 @@ func TestUpgrade_AReplacedCloudWorkersSuccessorBootedOnAnEarlierMachineConfigura
 func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacementAtItsNodeObjectsRemovalAndStartsNoInstallMeanwhile(t *testing.T) {
 	t.Parallel()
 	e, old := replacingFsn1(t, "cpx32", "fsn1,nbg1", 2)
-	creates, installs, robotWrites := len(e.Cloud.ServerSpecs), e.Installed(), len(e.Robot.Writes())
+	before := madeSoFar(e)
 	drainedAndOff := func() bool {
 		_, held := e.GitHub.RepoFiles(e.Repo())[drainPath]
 		return cloudWorker(e, "fsn1-1").Status == controlplane.ServerOff && !held
@@ -167,9 +165,7 @@ func TestSubscribe_AfterARestartOnceItsWorkerIsDrainedAndOffResumesTheReplacemen
 	assert.Len(t, e.EventsWith("began replacing Cloud worker"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off Cloud worker"), 1, "the events of a power-off: %v", e.EventsSoFar())
 	assert.Equal(t, wholeReplacement, workerJobCommits(e), "the replacement's commits, none made twice")
-	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
-	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+	assertCreatedOnly(t, e, before, 1)
 }
 
 func TestSubscribe_ASuccessorWhoseOrderReachesHetznerAfterANewInstanceWroteItsNodeRemovalAgainKeepsItsNodeObjectAndEndsTheReplacement(t *testing.T) {

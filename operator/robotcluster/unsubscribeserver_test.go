@@ -54,15 +54,20 @@ func deleteNetworkOutsideMitstack(t *testing.T, e *robotclustertest.Env) {
 
 func TestUnsubscribe_NamingNoServerReleasesTheOneTheNetworkRecords(t *testing.T) {
 	t.Parallel()
-	for name, end := range map[string]ending{
-		"after its install": func(*testing.T, *robotclustertest.Env) {},
-		"after a first step that failed with its clean-up":  beganOnly,
-		"after a person took its name and its vSwitch away": releasedByHand,
+	install := func(_ *testing.T, e *robotclustertest.Env) { e.SettlePresent() }
+	for name, steps := range map[string][]ending{
+		"after its install":                                 {install},
+		"after an install that failed":                      {failRead},
+		"after a first step that failed with its clean-up":  {install, beganOnly},
+		"after a person took its name and its vSwitch away": {install, releasedByHand},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := holdingServer(t)
-			end(t, e)
+			e := addingServer(t)
+			for _, step := range steps {
+				step(t, e)
+			}
+			e.Params[robotcluster.ParamRobotServer] = ""
 
 			require.NoError(t, e.Delete(), "the unsubscribe")
 

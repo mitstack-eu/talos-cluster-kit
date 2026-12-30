@@ -79,9 +79,7 @@ func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsIns
 
 	untilImageServerJob(t, e)
 
-	token, held := sealedToken(e)
-	require.True(t, held, "the cluster repository holds the token the image server Job orders with")
-	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
+	assertHoldsTheConnectionsToken(t, e)
 	assert.Zero(t, e.Installed(), "the installs before the image server stands")
 
 	e.SettlePresent()
@@ -117,9 +115,7 @@ func TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsW
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 2, instances(e, "argocd", "argocd-server"), "the instances of Argo CD's server once the worker runs in fsn1")
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
-	token, held := sealedToken(e)
-	require.True(t, held, "the autoscaler's token stays")
-	assert.Equal(t, e.HetznerToken, token)
+	assertHoldsTheConnectionsToken(t, e)
 }
 
 func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatewayAddressAsAnAlias(t *testing.T) {
@@ -164,11 +160,9 @@ func TestDedicatedWorker_AFailedImageServerJobIsRefusedNamingWhyAndLeavesTheServ
 func TestDedicatedWorker_AReadThatFailsRecordsTheInstallFailedAndOrdersNoImageServer(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
-	e.WorkerReadFails = "the server booted its rescue system by legacy BIOS"
 
-	_, err := e.Settle()
+	failRead(t, e)
 
-	assertRefused(t, err, "worker-install-failed")
 	assert.Equal(t, robotcluster.WorkerFailed, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Reads(), "the reads of the dedicated server")
 	assert.Zero(t, e.Installed(), "the installs of the dedicated server")
@@ -178,12 +172,9 @@ func TestDedicatedWorker_AReadThatFailsRecordsTheInstallFailedAndOrdersNoImageSe
 func TestDedicatedWorker_ACardOtherThanTheOneReadRecordsTheInstallFailedAndDeletesTheImageServer(t *testing.T) {
 	t.Parallel()
 	e := newDedicated(t)
-	untilImageServerJob(t, e)
-	e.WorkerCard = "02:00:5e:10:00:02"
 
-	_, err := e.Settle()
+	failWrite(t, e)
 
-	assertRefused(t, err, "worker-card-changed")
 	assert.Equal(t, robotcluster.WorkerFailed, workerLabels(e)[robotcluster.KeyWorkerInstall])
 	assert.Equal(t, 1, e.Installed(), "the installs of the dedicated server")
 	assert.Empty(t, e.ByRole(robotcluster.RoleImageServer), "the image server built for the other card")
@@ -504,10 +495,8 @@ func TestDedicatedWorker_AFailedWriteIsKeptUntilAReport15MinutesLaterLeavesItsWo
 
 func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedAlthoughItsWriteReadFailed(t *testing.T) {
 	t.Parallel()
-	e := addingServer(t)
-	e.SettlePresent()
+	e := holdingServer(t)
 	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
-	e.Params[robotcluster.ParamRobotServer] = ""
 
 	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 	e.Progress()
@@ -619,19 +608,6 @@ func TestDedicatedWorker_AnotherServerIsRefusedWhileTheClusterHoldsOneAndTakenOn
 	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the released server's Robot name")
 	assert.Equal(t, robotcluster.RobotName(cloudOnlySub), e.Robot.State(otherServer).Name, "the other server's Robot name")
 	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
-}
-
-func TestDedicatedWorker_AnUnsubscribeNamingNoServerReleasesTheOneAFailedInstallHolds(t *testing.T) {
-	t.Parallel()
-	e := addingServer(t)
-	failRead(t, e)
-	e.Params[robotcluster.ParamRobotServer] = ""
-
-	err := e.Delete()
-
-	require.NoError(t, err, "the unsubscribe")
-	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
-	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left")
 }
 
 // cloudServerActions are the actions, such as a power off, sent to each of the cluster's nodes, gateways and Cloud workers.

@@ -52,7 +52,7 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	t.Parallel()
 	e := builtWithFsn1OnCpx22(t)
 	old, network, nbg1, hel1 := nodeIn(e, "fsn1"), e.Network(), nodeIn(e, "nbg1"), nodeIn(e, "hel1")
-	creates, robotWrites, installs := len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
+	before := madeSoFar(e)
 
 	e.SettledUpgrade()
 
@@ -73,9 +73,7 @@ func TestUpgrade_ReplacesTheNodeItsRequestNamesFromTheKeptSnapshotAndKeepsTheNet
 	assert.Equal(t, "delete "+strings.TrimPrefix(commits[0], "write "), commits[1], "the commit that takes the removal out")
 	assert.Equal(t, []int64{old.ID}, e.RemovedStanding(), "the servers that stood while a Job removed their etcd member and Node object")
 	assert.Equal(t, 2, e.FewestServing(), "the fewest etcd members any report read healthy")
-	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the upgrade's end")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
-	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
+	assertCreatedOnly(t, e, before, 1)
 }
 
 // replacesEveryNode has the next upgrade name each control-plane node, and answers the server each location runs.
@@ -196,8 +194,7 @@ func TestUpgrade_RefusesAReplacementWhileAnotherEtcdMemberReadsUnhealthyThroughB
 func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementAtTheSuccessorAndStartsNoInstallMeanwhile(t *testing.T) {
 	t.Parallel()
 	e := builtWithFsn1OnCpx22(t)
-	old := nodeIn(e, "fsn1")
-	creates, installs, robotWrites := len(e.Cloud.ServerSpecs), e.Installed(), len(e.Robot.Writes())
+	old, before := nodeIn(e, "fsn1"), madeSoFar(e)
 	removed := func() bool { return len(controlplane.ServersIn(e.ByRole(controlplane.RoleNode), "fsn1")) == 0 }
 	upgrade, stopped := e.DrivenUntil("upgrade", removed)
 	require.NoError(t, upgrade.Err(), "the upgrade")
@@ -214,9 +211,7 @@ func TestSubscribe_AfterARestartOnceItsEtcdMemberIsRemovedResumesTheReplacementA
 	assert.Len(t, e.EventsWith("began replacing node"), 1, "the events of a beginning: %v", e.EventsSoFar())
 	assert.Len(t, e.EventsWith("powered off node"), 1, "the events of a power-off: %v", e.EventsSoFar())
 	assert.Len(t, removalCommits(e), 2, "the removal's commits, none after the restart: %v", removalCommits(e))
-	assert.Equal(t, creates+1, len(e.Cloud.ServerSpecs), "servers created up to the replacement's end, its successor alone")
-	assert.Equal(t, installs, e.Installed()+len(e.Helpers()), "worker installs run or begun on a helper while the replacement ran")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes made while the replacement ran")
+	assertCreatedOnly(t, e, before, 1)
 }
 
 // removalDue is a replacement of the node in fsn1 whose next step writes the removal of its etcd member.

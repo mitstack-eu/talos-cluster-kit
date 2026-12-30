@@ -13,6 +13,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -61,4 +62,26 @@ func withoutResources(resources map[int64]string, ids []int64) map[int64]string 
 
 func gatewayServerIDs(e *robotclustertest.Env) []int64 {
 	return controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID)
+}
+
+// assertOnlyGatewaysReplaced checks an upgrade replaced each of the gateways old and left the rest of cloud as it was.
+func assertOnlyGatewaysReplaced(t *testing.T, e *robotclustertest.Env, cloud map[int64]string, old []int64) {
+	t.Helper()
+	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
+	for _, loc := range controlplane.Locations {
+		assert.NotContains(t, old, gatewayIn(e, loc).ID, "the gateway in %s after the upgrade", loc)
+	}
+}
+
+type made struct{ servers, robotWrites, installs int }
+
+// madeSoFar counts the Cloud servers created, the Robot writes and the worker installs run or begun on a helper.
+func madeSoFar(e *robotclustertest.Env) made {
+	return made{len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed() + len(e.Helpers())}
+}
+
+func assertCreatedOnly(t *testing.T, e *robotclustertest.Env, before made, servers int) {
+	t.Helper()
+	before.servers += servers
+	assert.Equal(t, before, madeSoFar(e), "the servers created, the Robot writes made and the worker installs run or begun")
 }

@@ -165,15 +165,15 @@ func ciJobSettings(role machine.Type) map[string]any {
 	return settings
 }
 
-// The weights rank a job's three wishes: the kind of server it prefers outweighs the jobs already on a server, which
-// outweigh every score of the scheduler's own, so one job on a server beats an empty server whatever else they offer.
+// The weights rank a job's wishes: the kind of server it prefers outweighs the jobs already on a server, which outweigh
+// the scheduler's other scores while a server runs a few dozen jobs at most.
 const (
 	serverKindWeight = 1000
 	jobsOnItWeight   = 100
 )
 
-// fillingScheduler is the scheduler's configuration on a cluster that runs CI jobs, which takes the server with the
-// least left over among those with room that are equal in kind and jobs.
+// fillingScheduler is the scheduler's configuration on a cluster that runs CI jobs, which scores a server higher the
+// fuller it is, where Kubernetes on its own scores an emptier one higher.
 func fillingScheduler() map[string]any {
 	return map[string]any{"profiles": []any{map[string]any{
 		"schedulerName": "default-scheduler",

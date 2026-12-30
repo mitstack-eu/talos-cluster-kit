@@ -217,9 +217,8 @@ beside the node's other pods.
 Every job waits for the copy `init-dind-externals` makes, so the copy may use
 1500m of CPU, more than its single process can fill and less than the runner
 and the Docker daemon reserve together at every size. It asks for no whole
-number of cores, because the kubelet would keep those for it until the pod
-ends, as `removeStaleState` in `pkg/kubelet/cm/cpumanager/cpu_manager.go` of
-Kubernetes v1.37.1 decides.
+number of cores, because the kubelet would then set cores apart for it on the
+job's server.
 
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
@@ -499,8 +498,9 @@ room left. On a cluster that runs CI jobs, the scheduler picks in this order:
 3. Among servers of the same kind, the one that runs the most jobs goes first.
    A server with one job therefore goes before an empty one, even when the
    empty one is smaller.
-4. Between servers that run as many jobs, the job goes where it leaves the
-   least over.
+4. Between servers that run as many jobs, a fuller server scores higher. The
+   scheduler's other scores count here too, such as which server already holds
+   the job's images.
 
 Two parts make this work together. Each scale set in
 `components/runners/scale-set.yaml` names the preferences on its job pods.
@@ -510,6 +510,16 @@ scheduler's configuration on each control-plane node.
 That configuration covers every pod of the cluster. Copies of a service that
 must stand apart still do, and a preference to stand apart still counts for
 more than filling a server. Two unrelated services may share a node more often.
+A pod that prefers certain nodes now gets them even where its copies would
+rather stand apart, while Kubernetes on its own weighs those two wishes the
+same. No pod the kit ships prefers nodes that way except a job's, so this
+concerns an app's own manifest. Copies that must not share a node need the
+required form of the rule.
+
+Filling the steady servers first also leaves less room on them. A pod such as
+istiod runs on no burst member. When one of the steady servers is drained
+while jobs fill the others, that pod waits until a job ends or a steady server
+joins, even while burst members have room.
 
 An Update brings both parts to a running cluster. The node rollout applies the
 scheduler's configuration to one control-plane node at a time without a

@@ -55,11 +55,12 @@ var scaleSet = tmpl.Must("the runner scale set", scaleSetTemplate)
 // containerSize is the CPU and memory a container requests and is limited to, equal so its pod is Guaranteed.
 type containerSize struct{ CPU, Memory string }
 
-// jobInitSize is the size of a job pod's init containers but the copy, the same for every block and every RunnerSize.
+// jobInitSize is the size of a job pod's init containers but the copy and the Docker daemon, the same for every block
+// and every RunnerSize.
 var jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
 
 // jobCopySize is the size of the init container that copies the runner's files, above the one core its cp can fill and
-// no whole number of cores, which the kubelet would hold for the copy until the job's pod ends.
+// no whole number of cores, for which the kubelet would set cores apart.
 var jobCopySize = containerSize{CPU: "1500m", Memory: jobInitSize.Memory}
 
 // dockerBridges are Docker's default bridge and the pattern matching each custom network's bridge, whose traffic

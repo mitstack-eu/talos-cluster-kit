@@ -119,6 +119,7 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 			}
 			return h.installErr
 		},
+		KeepsGatewayCA:     true,
 		Notify:             func(_ context.Context, detail string) { h.events = append(h.events, detail) },
 		AwaitReport:        func(since time.Time, gateway string) { h.asked = append(h.asked, awaitedReport{since, gateway}) },
 		WorkerImageApplied: true,

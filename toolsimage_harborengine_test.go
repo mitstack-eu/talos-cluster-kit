@@ -322,6 +322,7 @@ func TestToolsImage_OpenBaoMovesFromAnEarlierHarborEngineToTheImagesAndEndsTheLo
 	testutil.Docker(t, "exec", bao.name, "pkill", "-f", "plugins/"+components.HarborEngine)
 	status, answer := bao.call(t, "GET harbor/creds/github-123456789", nil)
 	assert.NotEqual(t, http.StatusOK, status, "a member that kept the earlier file starts it no more once its engine's process ended: %v", answer)
+	t.Logf("a login on a member that kept the earlier file, once its engine's process ended: %d %v", status, answer)
 
 	bao.write(t, "plugins/"+components.HarborEngine, engine)
 	testutil.Docker(t, "restart", bao.name)
@@ -329,10 +330,13 @@ func TestToolsImage_OpenBaoMovesFromAnEarlierHarborEngineToTheImagesAndEndsTheLo
 	bao.unseal(t)
 	bao.logIn(t)
 
+	inUse := bao.must(t, "GET sys/mounts/harbor", nil)["data"].(map[string]any)
 	bao.must(t, "DELETE "+engineCatalog+"?version="+mountedBefore, nil)
+	t.Logf("OpenBao deleted the catalog entry of %s while the mount ran %s", mountedBefore, inUse["running_plugin_version"])
 	bao.logIn(t)
 
 	printed := bao.runJob(t, components.HarborEngineSettleJob)
+	t.Logf("the settle Job after a move that stopped at that delete:\n%s", printed)
 	assert.Contains(t, printed, "runs the Harbor engine of SHA-256 "+sha256Of(engine))
 	bao.logIn(t)
 	mount := bao.must(t, "GET sys/mounts/harbor", nil)["data"].(map[string]any)

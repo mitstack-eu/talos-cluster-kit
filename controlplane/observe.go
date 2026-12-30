@@ -363,20 +363,12 @@ func (p Plane) routeCover(st State) string {
 // Delete deletes servers and load balancers before the firewall and network they use, and the snapshot that holds
 // every key of the cluster with them.
 func (p Plane) Delete(ctx context.Context) error {
-	return p.DeleteIf(ctx, func(context.Context) error { return nil })
-}
-
-// DeleteIf is Delete that asks may last before its first delete, and deletes nothing when may fails.
-func (p Plane) DeleteIf(ctx context.Context, may func(context.Context) error) error {
 	// Even without p.Autoscaler, the cluster may still run the autoscaler of its last release.
 	if err := p.stopAutoscaler(ctx); err != nil {
 		return err
 	}
 	st, err := p.Read(ctx)
 	if err != nil {
-		return err
-	}
-	if err := may(ctx); err != nil {
 		return err
 	}
 	for _, servers := range st.Servers {

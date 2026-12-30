@@ -12813,10 +12813,13 @@ that is five minutes old belongs to a call that has ended, so the next call
 deletes it and goes on.
 
 An unsubscribe makes no claim. It looks for one before it reads anything else,
-and waits while a claim stands. It looks again right before it deletes the first
-Cloud server of the cluster. If another call began a step on the dedicated
-server in between, the unsubscribe stops there, and the next one releases the
-server again.
+and waits while a claim stands. It looks again once it has released the
+dedicated server, before it deletes any Cloud resource of the cluster. It also
+reads the server's name in Robot then, because every step sets that name first.
+If another call began a step in between, the unsubscribe stops there, and the
+next one releases the server again. A server that such a step put back on the
+vSwitch without a name gets its name back, so the next unsubscribe still knows
+it.
 
 A step that begins after that second look goes unseen. The dedicated server can
 then keep the cluster's name and vSwitch in Robot after the cluster is gone.

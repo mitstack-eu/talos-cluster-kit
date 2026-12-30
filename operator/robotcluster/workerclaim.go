@@ -138,8 +138,8 @@ func awaitClaim(ctx context.Context, p controlplane.Plane) error {
 }
 
 // noStepBegunSince makes an unsubscribe wait when a call works on the dedicated server, or began a step on it after
-// before was read, since what that call did is not released yet.
-func noStepBegunSince(ctx context.Context, p controlplane.Plane, before []controlplane.Network) error {
+// before was read or after released were released, since what that call did is not released yet.
+func noStepBegunSince(ctx context.Context, p controlplane.Plane, before []controlplane.Network, released []robotTarget) error {
 	if err := awaitClaim(ctx, p); err != nil {
 		return err
 	}
@@ -147,16 +147,26 @@ func noStepBegunSince(ctx context.Context, p controlplane.Plane, before []contro
 	if err != nil {
 		return fmt.Errorf("reading the cluster network again: %w", err)
 	}
-	was := map[int64]map[string]string{}
+	was, begun := map[int64]map[string]string{}, false
 	for _, n := range before {
 		was[n.ID] = n.Labels
 	}
 	for _, n := range networks {
 		for _, key := range []string{KeyWorkerServer, KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerHelper, KeyWorkerMailbox} {
-			if now := n.Labels[key]; now != "" && now != was[n.ID][key] {
-				return &handler.Waiting{Detail: "another call began a step on the dedicated server during this unsubscribe, so the next one releases the server again", Redrive: true}
-			}
+			now := n.Labels[key]
+			begun = begun || now != "" && now != was[n.ID][key]
 		}
+	}
+	// A step that ends early can leave the network's labels as they were, and a name one gives after them is seen only here.
+	for _, t := range released {
+		again, err := t.begunAgain(ctx)
+		if err != nil {
+			return err
+		}
+		begun = begun || again
+	}
+	if begun {
+		return &handler.Waiting{Detail: "another call began a step on the dedicated server during this unsubscribe, so the next one releases the server again", Redrive: true}
 	}
 	return nil
 }

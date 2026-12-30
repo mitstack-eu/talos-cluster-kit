@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"maps"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -38,14 +37,11 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		return nil, fmt.Errorf("reading the cluster network: %w", err)
 	}
 	var server robotTarget
+	var released []robotTarget
 	reading, readable := contract.Observation{State: contract.Absent}, false
 	if k.cloudOnly(d) {
-		if err := k.releaseRecorded(ctx, d, p, networks); err != nil {
+		if released, err = k.releaseRecorded(ctx, d, p, networks); err != nil {
 			return nil, err
-		}
-		for i := range networks {
-			networks[i].Labels = maps.Clone(networks[i].Labels)
-			forgetServer(networks[i].Labels)
 		}
 	} else {
 		server, reading, readable = k.robotReader(ctx, d)
@@ -64,14 +60,23 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		if err := server.releaseServer(ctx, own); err != nil {
 			return nil, settlingWait(err, false)
 		}
+		released = []robotTarget{server}
+	}
+	if err := noStepBegunSince(ctx, p, networks, released); err != nil {
+		return nil, err
 	}
 	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
+	if k.cloudOnly(d) {
+		if err := forgetReleased(ctx, p, networks); err != nil {
+			return nil, err
+		}
+	}
 	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
 	// The helpers carry no subscription label, so the plane's delete leaves them, and Hetzner deletes no firewall they use.
 	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
 		return nil, err
 	}
-	if err := p.DeleteIf(ctx, func(ctx context.Context) error { return noStepBegunSince(ctx, p, networks) }); err != nil {
+	if err := p.Delete(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"
@@ -133,5 +138,5 @@ func (k *Cluster) cancelDedicatedVSwitch(ctx context.Context, d contract.Desired
 			"the cluster's Hetzner Cloud resources are deleted, but the dedicated server and its vSwitch were left in place: %s", refused.StatusDetail)
 	}
 	k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
-	return t.cancelVSwitches(ctx, own)
+	return settlingWait(t.cancelVSwitches(ctx, own), false)
 }

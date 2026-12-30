@@ -1063,9 +1063,14 @@ func (t robotTarget) releaseServer(ctx context.Context, own []robot.VSwitch) err
 	return t.robot.Release(ctx, t.server, t.name)
 }
 
+// cancelVSwitches cancels own, and answers *robot.Settling while Robot still applies a change to one.
 func (t robotTarget) cancelVSwitches(ctx context.Context, own []robot.VSwitch) error {
 	for _, v := range own {
-		if err := t.robot.CancelVSwitch(ctx, v.ID); err != nil {
+		err := t.robot.CancelVSwitch(ctx, v.ID)
+		if robot.ErrorCode(err) == "VSWITCH_IN_PROCESS" {
+			return &robot.Settling{What: fmt.Sprintf("a change to vSwitch %d", v.ID)}
+		}
+		if err != nil {
 			return fmt.Errorf("cancelling vSwitch %d: %w", v.ID, err)
 		}
 	}

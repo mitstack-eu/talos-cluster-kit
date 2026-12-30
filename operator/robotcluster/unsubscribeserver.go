@@ -16,9 +16,9 @@ import (
 
 // releaseRecorded releases the dedicated server that networks, the cluster's, record for an unsubscribe that names none,
 // and cancels its vSwitch, while the network that records it stands. It fails before anything is deleted when it cannot.
-func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p controlplane.Plane, networks []controlplane.Network) error {
+func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p controlplane.Plane, networks []controlplane.Network) (released []robotTarget, err error) {
 	if len(networks) == 0 {
-		return k.refuseLeftInRobot(ctx, d)
+		return nil, k.refuseLeftInRobot(ctx, d)
 	}
 	for _, n := range networks {
 		server := n.Labels[KeyWorkerServer]
@@ -26,43 +26,60 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 			continue
 		}
 		if server == "" {
-			return leftInPlace("the cluster network records a dedicated server's install and not which server; name it in an Update, then unsubscribe again")
+			return nil, leftInPlace("the cluster network records a dedicated server's install and not which server; name it in an Update, then unsubscribe again")
 		}
 		t, err := k.recordedTarget(d, server)
 		var refused *handler.Refused
 		if errors.As(err, &refused) {
-			return leftInPlace("the cluster still holds dedicated server %s, which cannot be released: %s", server, refused.Detail)
+			return nil, leftInPlace("the cluster still holds dedicated server %s, which cannot be released: %s", server, refused.Detail)
 		}
 		if err != nil {
-			return err
+			return nil, err
 		}
 		t = t.afresh()
 		own, err := t.ownVSwitches(ctx)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		holds, err := t.holds(ctx, own)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, t); err != nil {
-			return err
+			return nil, err
 		}
 		if holds {
 			k.narrate(ctx, d, "releasing the dedicated server")
 			if err := t.releaseServer(ctx, own); err != nil {
-				return settlingWait(err, false)
+				return nil, settlingWait(err, false)
 			}
 		}
 		k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
 		if err := uncouple(ctx, p, n.ID); err != nil {
-			return err
+			return nil, err
 		}
 		if err := t.cancelVSwitches(ctx, own); err != nil {
-			return err
+			if errors.As(err, new(*robot.Settling)) {
+				if _, unread := t.begunAgain(ctx); unread != nil {
+					return nil, unread
+				}
+			}
+			return nil, settlingWait(err, false)
 		}
-		err = setNetworkLabels(ctx, p, n.ID, func(labels map[string]string) {
+		released = append(released, t)
+	}
+	return released, nil
+}
+
+// forgetReleased clears the server each of networks records, so an unsubscribe sent again after its Cloud delete failed
+// needs no Robot login.
+func forgetReleased(ctx context.Context, p controlplane.Plane, networks []controlplane.Network) error {
+	for _, n := range networks {
+		if n.Labels[KeyWorkerServer] == "" {
+			continue
+		}
+		err := setNetworkLabels(ctx, p, n.ID, func(labels map[string]string) {
 			clearStep(labels)
 			forgetServer(labels)
 		})
@@ -96,6 +113,31 @@ func (t robotTarget) holds(ctx context.Context, own []robot.VSwitch) (bool, erro
 			t.server, vswitch, server.Name, t.name, t.name)
 	}
 	return false, err
+}
+
+// begunAgain is whether another call began a step on the server after this one released it. A step that read the name
+// before it was cleared joins the server to the vSwitch without one, so the server gets its name back, by which the next
+// unsubscribe knows it as the subscription's.
+func (t robotTarget) begunAgain(ctx context.Context) (bool, error) {
+	server, err := t.robot.GetServer(ctx, t.server)
+	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading dedicated server %d again: %w", t.server, err)
+	}
+	if server.Name != "" {
+		return server.Name == t.name, nil
+	}
+	own, err := t.ownVSwitches(ctx)
+	if err != nil {
+		return false, err
+	}
+	if _, on, err := t.onVSwitch(ctx, own); !on || err != nil {
+		return false, err
+	}
+	_, err = t.robot.Adopt(ctx, t.server, t.name)
+	return err == nil, err
 }
 
 // onVSwitch is the first of own the server is on.

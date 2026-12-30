@@ -39,6 +39,10 @@ func (k *Cluster) readCreated(ctx context.Context, d contract.Desired) ([]contra
 		return nil, err
 	}
 	out = append(out, registry...)
+	// The server such an order still releases is no resource the order declares.
+	if k.cloudOnly(d) {
+		return out, nil
+	}
 	t, _, ok := k.robotReader(ctx, d)
 	if !ok {
 		return out, nil

@@ -211,24 +211,14 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var remember time.Duration
-			client := func(e *robotclustertest.Env) *robot.Client {
-				c := e.Robot.Client()
-				c.ReadWindow = remember
-				return c
-			}
-			e := addingServer(t, func(e *robotclustertest.Env) {
-				e.Config.RobotClient = func(string, string) *robot.Client { return client(e) }
-			})
-			untilHelper(t, e, robotcluster.WorkerRunning)
+			e := addingServer(t)
+			e.UntilHelper(robotcluster.WorkerRunning)
 			require.Equal(t, "rescue", e.Robot.State(dedicatedServer).Booted, "the server's boot during the install")
 			e.Params[robotcluster.ParamRobotServer] = tc.number
 			if tc.takenBack {
 				vswitch := e.VSwitches()[0].ID
 				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
-				remember = robot.ReadWindow
-				_, err := client(e).GetServer(t.Context(), dedicatedServer)
-				require.NoError(t, err, "a read just before the owner renames the server")
+				e.RemembersRobot(fmt.Sprintf("/server/%d", dedicatedServer), func(c *robot.Client) error { _, err := c.GetServer(t.Context(), dedicatedServer); return err })
 				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
 			}
 			writes, server, firewall := len(e.Robot.Writes()), e.Robot.State(dedicatedServer), e.Robot.Firewall(dedicatedServer)
@@ -341,6 +331,67 @@ func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInsta
 		}
 		require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", stop)
 		assertReleased(t, e, stop.String())
+	}
+}
+
+func TestUnsubscribe_BesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
+	for name, number := range map[string]string{"naming no server": "", "naming its server": fmt.Sprint(dedicatedServer)} {
+		for held := 1; held <= 25; held++ {
+			t.Run(fmt.Sprintf("%s, the subscribe held before change %d", name, held), func(t *testing.T) {
+				t.Parallel()
+				for at, ran := 1, true; ran; at++ {
+					e := addingServer(t)
+					goOn, standing := e.SubscribeHeld(held)
+					if !standing {
+						t.Skip("the subscribe sends fewer changes")
+					}
+					e.Params[robotcluster.ParamRobotServer] = number
+
+					var err error
+					ran, err = e.UnsubscribeRunning(at, goOn)
+					goOn()
+
+					when := fmt.Sprintf("the subscribe ended before call %d of the unsubscribe", at)
+					if err != nil {
+						require.True(t, robotclustertest.Waiting(err), "%s: the unsubscribe's answer: %v", when, err)
+						require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", when)
+					}
+					assertReleased(t, e, when)
+					assert.Zero(t, e.Mail.Open(), "%s: the mailboxes left open", when)
+					assert.Empty(t, e.Robot.Keys(), "%s: the rescue keys left in Robot", when)
+				}
+			})
+		}
+	}
+}
+
+func TestRelease_ByAnInstanceThatRemembersNoVSwitchCancelsTheOneAnotherInstanceMadeSince(t *testing.T) {
+	t.Parallel()
+	number := fmt.Sprint(dedicatedServer)
+	for name, tc := range map[string]struct {
+		number  string
+		release func(e *robotclustertest.Env) error
+	}{
+		"by an unsubscribe naming no server":  {"", (*robotclustertest.Env).Delete},
+		"by an unsubscribe naming its server": {number, (*robotclustertest.Env).Delete},
+		"by an Update naming no server": {"", func(e *robotclustertest.Env) error {
+			return errors.Join(sendUpdate(e, "job_release"), func() error { _, err := e.Settle(); return err }())
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := addingServer(t)
+			e.BeforeVSwitchOrder(func() {
+				e.RemembersRobot("/vswitch", func(c *robot.Client) error { _, err := c.ListVSwitches(t.Context()); return err })
+			})
+			e.SubscribeUntil("the subscribes until the vSwitch stands", func() bool { return len(e.VSwitches()) > 0 })
+			e.Params[robotcluster.ParamRobotServer] = tc.number
+
+			require.NoError(t, tc.release(e), "the release")
+
+			assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+			assert.Empty(t, e.VSwitches(), "the vSwitches not cancelled")
+		})
 	}
 }
 

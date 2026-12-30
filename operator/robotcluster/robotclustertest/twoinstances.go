@@ -84,8 +84,12 @@ func (c changes) RoundTrip(r *http.Request) (*http.Response, error) {
 	return c.through.RoundTrip(r)
 }
 
-// cloudLists is the path of a request that stands for a list of the project's resources.
-const cloudLists = "/lists"
+const (
+	// cloudLists is the path of a request that stands for a list of the project's resources.
+	cloudLists = "/lists"
+	// serverDeletes is the path of a request that stands for a server's delete.
+	serverDeletes = "/server-deletes"
+)
 
 func list[T any](ctx context.Context, c carriedCloud, call func(context.Context, string) ([]T, error), sel string) ([]T, error) {
 	return carry(ctx, c, cloudLists, func() ([]T, error) { return call(ctx, sel) })
@@ -165,7 +169,8 @@ func (c carriedCloud) PowerOffServer(ctx context.Context, id int64) error {
 }
 
 func (c carriedCloud) DeleteServer(ctx context.Context, id int64) error {
-	return c.act(ctx, func() error { return c.API.DeleteServer(ctx, id) })
+	_, err := carry(ctx, c, serverDeletes, func() (struct{}, error) { return struct{}{}, c.API.DeleteServer(ctx, id) })
+	return err
 }
 
 func (c carriedCloud) SetServerLabels(ctx context.Context, id int64, labels map[string]string) error {

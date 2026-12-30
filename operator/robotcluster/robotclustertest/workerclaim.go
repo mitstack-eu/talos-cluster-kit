@@ -202,11 +202,12 @@ func (e *Env) OwnerStopsAtItsReset() *HeldReset {
 	return slow
 }
 
-// Watched is the Hetzner client of an instance whose claim and helper calls a test interferes with.
+// Watched is the Hetzner client of an instance whose claim, helper and network label calls a test interferes with.
 type Watched struct {
 	controlplane.API
 	BeforeClaim  func()
 	AfterClaim   func() error
+	AfterLabels  func()
 	BeforeHelper func(ctx context.Context)
 	BeforeDelete func()
 }
@@ -241,6 +242,14 @@ func (w Watched) CreateFirewall(ctx context.Context, spec controlplane.FirewallS
 		}
 	}
 	return fw, err
+}
+
+func (w Watched) SetNetworkLabels(ctx context.Context, id int64, labels map[string]string) error {
+	err := w.API.SetNetworkLabels(ctx, id, labels)
+	if w.AfterLabels != nil && err == nil {
+		w.AfterLabels()
+	}
+	return err
 }
 
 func (w Watched) CreateServers(ctx context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {

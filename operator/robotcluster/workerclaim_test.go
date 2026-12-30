@@ -371,19 +371,68 @@ func TestSubscribe_ThatBeginsAStepOnTheServerEndsWithinAVerbHoweverLongItsCaller
 	assert.LessOrEqual(t, left, contract.VerbTimeout, "the time left when the helper is ordered")
 }
 
-func TestWorkerClaim_LeftBesideAWrittenServerIsNoSecondFirewallAndTheNextSubscribeDeletesItWithNothingSentToRobot(t *testing.T) {
+func TestWorkerClaim_BesideAWrittenServerStandsWhileItsCallMayRunAndIsThenDeletedByTheNextSubscribeWithNothingSentToRobot(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
 	e.SettlePresent()
 	left := e.ClaimAt(e.Now, nil)
 	before := e.Robot.Writes()
 
+	require.NoError(t, e.Ensure(), "the subscribe beside another call's claim")
+	assert.Equal(t, contract.Present, e.Observe().State, "the observe beside another call's claim")
+	assert.Equal(t, []int64{left}, e.Claims(), "the claims standing while the call may run")
+	e.Now = e.Now.Add(controlplane.InstallWait)
 	assert.Contains(t, e.Observe().StatusDetail, fmt.Sprintf("the next subscribe takes the step to delete firewall %d, ", left), "the observe beside a claim left over")
 	e.SettlePresent()
 
 	assert.Empty(t, e.Claims(), "the claims standing")
 	assert.Equal(t, before, e.Robot.Writes(), "the changes sent to Robot")
 	assert.Equal(t, 1, e.Installed(), "the writes of the dedicated server")
+}
+
+func TestWorkerClaim_OfARunningSubscribeOutlastsOneThatNamesNoServerAndHoldsOnlyTheCloudToken(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	goOn, _ := e.SubscribeHeld(2)
+	claims := e.Claims()
+	require.Len(t, claims, 1, "the claim of the running subscribe")
+	e.Params[robotcluster.ParamRobotServer], e.NoRobotLogin = "", true
+
+	e.EnsureOrWait("the subscribe that names no server")
+
+	assert.Equal(t, claims, e.Claims(), "the claims standing while the first subscribe runs")
+	goOn()
+	assert.Empty(t, e.Claims(), "the claims standing once it ended")
+}
+
+func TestWorkerClaim_IsGivenBackWhenItsCallsTimeEndsWithNoRequestToAProviderUnanswered(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		ending func(end func()) robotclustertest.Watched
+		begun  bool
+	}{
+		"once the write is recorded": {func(end func()) robotclustertest.Watched {
+			return robotclustertest.Watched{AfterLabels: end}
+		}, true},
+		"before the write begins": {func(end func()) robotclustertest.Watched {
+			return robotclustertest.Watched{AfterClaim: func() error { end(); return nil }}
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := onHel1Server(t, instantBuild)
+			e.UntilWriteIsNext()
+			ctx, end := context.WithCancel(t.Context())
+			defer end()
+			e.Watch(tc.ending(end))
+
+			_, _, err := e.InstanceSending(robotclustertest.Providers).EnsureResourcesOwning(ctx, e.Desired())
+
+			require.ErrorIs(t, ctx.Err(), context.Canceled, "precondition: the call's time, whose answer was %v", err)
+			assert.Equal(t, tc.begun, e.WriteBegun(), "whether the write has begun")
+			assert.Empty(t, e.Claims(), "the claims standing")
+		})
+	}
 }
 
 func TestUpgrade_OfARunningClusterWhoseServerIsWrittenMakesNoClaimAndAsksRobotOnlyWhatItAskedBefore(t *testing.T) {

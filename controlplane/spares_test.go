@@ -5,7 +5,6 @@ package controlplane_test
 
 import (
 	"context"
-	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -97,9 +96,9 @@ func TestState_WithoutSparesDeletesOnlyATwinNothingUsesAndKeepsTheOldestWhileNon
 			[]string{"network 8", "network 9"}, false},
 
 		{"two load balancers nothing uses", api(controlplane.LoadBalancer{ID: 3, Name: "api"}, controlplane.LoadBalancer{ID: 8, Name: "api"}),
-			[]string{"api load balancer 8"}, false},
+			[]string{"load balancer 8"}, false},
 		{"a load balancer on the network made second", api(controlplane.LoadBalancer{ID: 3, Name: "api"},
-			controlplane.LoadBalancer{ID: 8, Name: "api", PrivateIPs: map[int64]string{1: "10.0.0.7"}}), []string{"api load balancer 3"}, false},
+			controlplane.LoadBalancer{ID: 8, Name: "api", PrivateIPs: map[int64]string{1: "10.0.0.7"}}), []string{"load balancer 3"}, false},
 		{"two load balancers, one with a service and one with a target", api(
 			controlplane.LoadBalancer{ID: 3, Name: "api", Services: []controlplane.Service{{ListenPort: 6443}}},
 			controlplane.LoadBalancer{ID: 8, Name: "api", TargetIPs: []string{"10.0.1.2"}}), nil, true},
@@ -123,36 +122,15 @@ func TestState_WithoutSparesDeletesOnlyATwinNothingUsesAndKeepsTheOldestWhileNon
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cloud := &deletions{Fake: cloudtest.New(nil)}
+			cloud := &cloudtest.Deletions{Fake: cloudtest.New(nil)}
 
 			kept, steps := tc.state.WithoutSpares(cloud)
 
 			for _, step := range steps {
 				require.NoError(t, step.Take(context.Background(), testBlock, testSub), step.What)
 			}
-			assert.Equal(t, tc.deletes, cloud.deleted, "the resources the steps delete")
+			assert.Equal(t, tc.deletes, cloud.Deleted, "the resources the steps delete")
 			assert.Equal(t, tc.ambiguous, len(kept.Duplicates()) > 0, "what the state holds twice: %v", kept.Duplicates())
 		})
 	}
-}
-
-// deletions records each resource it is asked to delete.
-type deletions struct {
-	*cloudtest.Fake
-	deleted []string
-}
-
-func (d *deletions) DeleteNetwork(_ context.Context, id int64) error {
-	d.deleted = append(d.deleted, fmt.Sprintf("network %d", id))
-	return nil
-}
-
-func (d *deletions) DeleteLoadBalancer(_ context.Context, id int64) error {
-	d.deleted = append(d.deleted, fmt.Sprintf("api load balancer %d", id))
-	return nil
-}
-
-func (d *deletions) DeleteSnapshot(_ context.Context, id int64) error {
-	d.deleted = append(d.deleted, fmt.Sprintf("snapshot %d", id))
-	return nil
 }

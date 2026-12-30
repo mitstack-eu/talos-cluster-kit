@@ -5,7 +5,6 @@ package controlplane_test
 
 import (
 	"context"
-	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -123,36 +122,6 @@ func TestFormatListing_NamesEachServerWithItsLabelsInNameOrder(t *testing.T) {
 	assert.Equal(t, "a-box (no labels)\nb-node a=2,z=1\n", got)
 }
 
-// orderingCloud orders one Cloud worker after each server list while the cluster's control-plane server runs, as the
-// autoscaler on it would while pods wait, and records the role of each server it deletes, in order.
-type orderingCloud struct {
-	*cloudtest.Fake
-	plane   *controlplane.Plane
-	deleted []string
-}
-
-func (c *orderingCloud) ListServers(ctx context.Context, sel string) ([]controlplane.Server, error) {
-	servers, err := c.Fake.ListServers(ctx, sel)
-	if err != nil {
-		return nil, err
-	}
-	nodes, err := c.Fake.ListServers(ctx, c.plane.RoleSelector(controlplane.RoleNode))
-	if err != nil {
-		return nil, err
-	}
-	if len(nodes) > 0 {
-		putServer(c.Fake, "shop-sub-0123-burst-cpx32-fsn1-"+strconv.Itoa(len(c.Servers)), c.plane.Labels(controlplane.RoleCloudWorker))
-	}
-	return servers, nil
-}
-
-func (c *orderingCloud) DeleteServer(ctx context.Context, id int64) error {
-	if s, ok := c.Servers[id]; ok {
-		c.deleted = append(c.deleted, s.Labels[controlplane.KeyRole])
-	}
-	return c.Fake.DeleteServer(ctx, id)
-}
-
 func TestDelete_StopsTheAutoscalerFirstEvenOnceItsPoolIsGoneAndLeavesAServerWithoutTheClustersLabel(t *testing.T) {
 	t.Parallel()
 	for name, pool := range map[string]bool{"with the autoscaler's pool": true, "once the switch is off or the pool's maximum reads 0": false} {
@@ -161,7 +130,7 @@ func TestDelete_StopsTheAutoscalerFirstEvenOnceItsPoolIsGoneAndLeavesAServerWith
 			if !pool {
 				p.Autoscaler = nil
 			}
-			cloud := &orderingCloud{Fake: fake, plane: &p}
+			cloud := &cloudtest.Autoscaling{Fake: fake, Plane: &p}
 			p.API = cloud
 			putServer(fake, "shop-sub-0123-steady-fsn1-1", p.Labels(controlplane.RoleCloudWorker))
 			putServer(fake, "shop-sub-0123-node-fsn1", p.Labels(controlplane.RoleNode))
@@ -171,8 +140,8 @@ func TestDelete_StopsTheAutoscalerFirstEvenOnceItsPoolIsGoneAndLeavesAServerWith
 			err := p.Delete(context.Background())
 
 			require.NoError(t, err)
-			require.NotEmpty(t, cloud.deleted)
-			assert.Equal(t, string(controlplane.RoleNode), cloud.deleted[0], "the control-plane server, which may still run the autoscaler, goes first")
+			require.NotEmpty(t, cloud.Deleted)
+			assert.Equal(t, string(controlplane.RoleNode), cloud.Deleted[0], "the control-plane server, which may still run the autoscaler, goes first")
 			assert.Empty(t, fake.Selected(t, p.Selector()), "no server carrying the cluster's labels outlives the removal")
 			_, kept := fake.Servers[foreign.ID]
 			assert.True(t, kept, "a server without the cluster's labels stays")

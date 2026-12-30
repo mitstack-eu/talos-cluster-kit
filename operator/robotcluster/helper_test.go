@@ -21,17 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// untilHelper drives a subscribe until one helper stands with the network recording progress.
-func untilHelper(t *testing.T, e *robotclustertest.Env, progress string) {
-	t.Helper()
-	begun := func() bool {
-		return len(e.Helpers()) == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == progress
-	}
-	first, last := e.DrivenUntil("subscribe", begun)
-	require.NoError(t, first.Err(), "the subscribe")
-	require.True(t, begun(), "the drive ended before a helper stood with the worker's progress %q: %s", progress, last.Detail)
-}
-
 func helperFirewalls(e *robotclustertest.Env) []*controlplane.Firewall {
 	var out []*controlplane.Firewall
 	for _, fw := range e.Cloud.Firewalls {
@@ -71,7 +60,7 @@ func TestSubscribe_BuildsAndInstallsWithNoEgressAddressInTheOperatorsEnvironment
 func TestSubscribe_TheHelperTakesNoInboundPacketAndReachesOnlyTheServersRescueSSHAndItsMailbox(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
-	untilHelper(t, e, robotcluster.WorkerReading)
+	e.UntilHelper(robotcluster.WorkerReading)
 
 	helper := e.Helpers()[0]
 	spec := e.Cloud.SpecFor(t, robotcluster.RoleHelper)
@@ -112,7 +101,7 @@ func TestSubscribe_AHelperThatFailsToStartLeavesNoHelperMailboxRescueBootOrRescu
 func TestUnsubscribe_WhileAHelperWritesDeletesTheHelperAndItsMailboxAndReturnsTheServersBoot(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	resets := len(e.Robot.FirewallsAtReset(hel1Server))
 
 	require.NoError(t, e.Delete())
@@ -150,7 +139,7 @@ func TestSubscribe_AHelperPastTheProjectsServerLimitIsRefusedNamingTheLimitAndLe
 func TestSubscribe_AWriteWhoseHelperOutlivesItsCleanUpIsRecordedWrittenAndTheNextCallDeletesItWithNoFurtherReset(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.PlayHelpers()
 	e.Cloud.FailDelete = errors.New("Hetzner refused the delete")
 
@@ -171,7 +160,7 @@ func TestSubscribe_ARescueSystemRobotNamesNoHostKeyForGetsNoSecretFromTheHelper(
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
 	e.Robot.HostKeys = nil
-	untilWrite(t, e)
+	e.UntilWrite()
 
 	require.NotEmpty(t, e.Helpers(), "the helper of the write")
 	for _, h := range e.Helpers() {
@@ -236,7 +225,7 @@ func TestSubscribe_TheHelperAndTheImageServerEachStartOnTheirNextTypeWhereTheirL
 		e.Cloud.SoldOutIn = map[string][]string{"hel1": {"cx23", "cx33"}}
 	})
 
-	untilHelper(t, e, robotcluster.WorkerReading)
+	e.UntilHelper(robotcluster.WorkerReading)
 	assert.Equal(t, "cpx22", e.Helpers()[0].ServerType, "the helper's server type")
 	e.Settled("subscribe")
 
@@ -273,7 +262,7 @@ func TestSubscribe_DeletesAHelperOfItsSubscriptionALostCallLeftAndKeepsAnotherSu
 func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTaken(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
-	untilHelper(t, e, robotcluster.WorkerReading)
+	e.UntilHelper(robotcluster.WorkerReading)
 	first := e.Helpers()[0].ID
 	e.HelperSilent = true
 	e.PlayHelpers()
@@ -294,7 +283,7 @@ func TestSubscribe_AReadWhoseHelperNeverAnsweredBeginsAgainAndTheNextAnswerIsTak
 func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndLeaveNothingStanding(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t)
-	untilHelper(t, e, robotcluster.WorkerReading)
+	e.UntilHelper(robotcluster.WorkerReading)
 	e.HelperSilent = true
 
 	for i := range 3 {
@@ -317,7 +306,7 @@ func TestSubscribe_ThreeReadsWhoseHelpersNeverAnsweredRecordTheInstallFailedAndL
 func TestSubscribe_AWriteWhoseImageServerGaveNoAnswerReadsAgainAndWritesFromTheSameImageServer(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.ImageServerSilent = true
 	e.PlayHelpers()
 	e.ImageServerSilent = false
@@ -363,7 +352,7 @@ func TestSubscribe_ATakenReadWhoseOutcomeGoesUnrecordedAfterItsCleanUpFailedReco
 	} {
 		t.Run(refusal, func(t *testing.T) {
 			e := onHel1Server(t)
-			untilHelper(t, e, robotcluster.WorkerReading)
+			e.UntilHelper(robotcluster.WorkerReading)
 			helper := e.Helpers()[0].ID
 			e.PlayHelpers()
 			e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
@@ -396,10 +385,10 @@ func TestSubscribe_ABeginWhoseRecordAndCleanUpBothFailRecordsWhatTheCleanUpLeftA
 func TestSubscribe_AReadAndAWriteEachOutliveARestartOfTheOperatorOnTheHelperThatRunsItAndLeaveNoRescueKey(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilHelper(t, e, robotcluster.WorkerReading)
+	e.UntilHelper(robotcluster.WorkerReading)
 	reading := e.Helpers()[0].ID
 	e.Restart()
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.Restart()
 
 	e.Settled("subscribe")
@@ -445,7 +434,7 @@ func TestSubscribe_EachCallOfTheWorkersInstallWaitsOnOneHetznerActionAtMostAndLe
 func TestSubscribe_AWriteThatFindsTheServersCardChangedDeletesItsImageServerBeforeEachRefusalWaitingOnOneHetznerActionAtMostPerCall(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.WorkerCard = "02:00:00:00:00:99"
 	e.PlayHelpers()
 	before := len(e.Answers())
@@ -470,7 +459,7 @@ func TestSubscribe_AWriteThatFindsTheServersCardChangedDeletesItsImageServerBefo
 func TestSubscribe_AFailedWriteWhoseServerIsThenCancelledStillDeletesItsImageServerBeforeItsRefusal(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.InstallFails = errors.New("the rescue system never answered")
 	e.PlayHelpers()
 	require.NoError(t, e.Ensure(), "the subscribe that takes the failed write's answer")

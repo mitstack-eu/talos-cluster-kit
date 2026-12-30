@@ -260,28 +260,13 @@ func TestPlaneRead_KeepsNoListAcrossRequests(t *testing.T) {
 	assert.Empty(t, st.LoadBalancers[controlplane.RoleAPI], "the API load balancer deleted outside mitstack between the requests")
 }
 
-// snapshotsFailOnce refuses its first snapshot list, the last of the five lists a plane read makes.
-type snapshotsFailOnce struct {
-	*cloudtest.Fake
-	refused bool
-}
-
-func (f *snapshotsFailOnce) ListSnapshots(ctx context.Context, sel string) ([]controlplane.Snapshot, error) {
-	snapshots, err := f.Fake.ListSnapshots(ctx, sel)
-	if !f.refused {
-		f.refused = true
-		return nil, errors.New("listing snapshots: rate limit exceeded (rate_limit_exceeded)")
-	}
-	return snapshots, err
-}
-
 func TestPlaneRead_KeepsNothingFromAFailedRead(t *testing.T) {
 	for name, fail := range map[string]func(h *harness){
 		"the first list, of the servers, fails": func(h *harness) {
 			h.cloud.FailNext = errors.New("listing servers: rate limit exceeded (rate_limit_exceeded)")
 		},
 		"the last list, of the snapshots, fails after the other four answered": func(h *harness) {
-			h.plane.API = controlplane.ReadOncePerRequest(&snapshotsFailOnce{Fake: h.cloud}, requestReadsOf)
+			h.plane.API = controlplane.ReadOncePerRequest(&cloudtest.SnapshotsFailOnce{Fake: h.cloud}, requestReadsOf)
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -337,22 +322,6 @@ func TestPlaneRead_ListsEachTimeWithNoRequestReads(t *testing.T) {
 	}
 }
 
-// serversHeldOnce holds its first server list, after listing, until release closes, so a test can write meanwhile.
-type serversHeldOnce struct {
-	*cloudtest.Fake
-	listed, release chan struct{}
-	once            sync.Once
-}
-
-func (f *serversHeldOnce) ListServers(ctx context.Context, sel string) ([]controlplane.Server, error) {
-	servers, err := f.Fake.ListServers(ctx, sel)
-	f.once.Do(func() {
-		close(f.listed)
-		<-f.release
-	})
-	return servers, err
-}
-
 // begun runs call beside the test, which receives its error once it ends.
 func begun(call func() error) <-chan error {
 	ended := make(chan error, 1)
@@ -369,15 +338,15 @@ func relabelled(h *harness) map[string]string {
 func TestPlaneRead_KeepsNothingFromAListAWriteOverlapped(t *testing.T) {
 	h := newHarness(t)
 	s := h.seed()
-	held := &serversHeldOnce{Fake: h.cloud, listed: make(chan struct{}), release: make(chan struct{})}
+	held := &cloudtest.ServersHeldOnce{Fake: h.cloud, Listed: make(chan struct{}), Release: make(chan struct{})}
 	h.plane.API = controlplane.ReadOncePerRequest(held, requestReadsOf)
 	ctx := inRequest()
 	labels := relabelled(h)
 
 	overlapped := begun(func() error { _, err := h.plane.Read(ctx); return err })
-	<-held.listed
+	<-held.Listed
 	wrote := h.plane.API.SetServerLabels(ctx, s.server, labels)
-	close(held.release)
+	close(held.Release)
 	require.NoError(t, wrote, "the write made while the read listed")
 	require.NoError(t, <-overlapped, "the read the write overlapped")
 	before := h.cloud.Reads()
@@ -389,41 +358,21 @@ func TestPlaneRead_KeepsNothingFromAListAWriteOverlapped(t *testing.T) {
 	assert.Equal(t, lists(1), h.cloud.Reads().Since(before), "the reads of the plane read after the write")
 }
 
-// createHeld holds a server create until release closes, as Hetzner holds one until its action ends, with the server
-// already made when madeFirst is set.
-type createHeld struct {
-	controlplane.API
-	madeFirst        bool
-	entered, release chan struct{}
-}
-
-func (c *createHeld) CreateServers(ctx context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {
-	if !c.madeFirst {
-		close(c.entered)
-		<-c.release
-		return c.API.CreateServers(ctx, specs...)
-	}
-	servers, err := c.API.CreateServers(ctx, specs...)
-	close(c.entered)
-	<-c.release
-	return servers, err
-}
-
 func TestPlaneRead_ListsWhileAWriteRuns(t *testing.T) {
 	h := newHarness(t)
 	h.seed()
-	held := &createHeld{API: h.cloud, madeFirst: true, entered: make(chan struct{}), release: make(chan struct{})}
+	held := &cloudtest.CreateHeld{API: h.cloud, MadeFirst: true, Entered: make(chan struct{}), Release: make(chan struct{})}
 	h.plane.API = controlplane.ReadOncePerRequest(held, requestReadsOf)
 	ctx := inRequest()
 	h.readIn(ctx)
 
 	creating := begun(func() error { _, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec()); return err })
-	<-held.entered
+	<-held.Entered
 	before := h.cloud.Reads()
 	during := h.readIn(ctx)
 	h.readIn(ctx)
 	duringReads := h.cloud.Reads().Since(before)
-	close(held.release)
+	close(held.Release)
 
 	require.NoError(t, <-creating, "the create the reads ran beside")
 	assert.Len(t, during.Servers[controlplane.RoleCloudWorker], 1, "the Cloud workers a read lists while the create that made one still runs")
@@ -433,18 +382,18 @@ func TestPlaneRead_ListsWhileAWriteRuns(t *testing.T) {
 func TestPlaneRead_KeepsNothingFromAListThatBeganWhileAWriteRan(t *testing.T) {
 	h := newHarness(t)
 	h.seed()
-	listing := &serversHeldOnce{Fake: h.cloud, listed: make(chan struct{}), release: make(chan struct{})}
-	held := &createHeld{API: listing, entered: make(chan struct{}), release: make(chan struct{})}
+	listing := &cloudtest.ServersHeldOnce{Fake: h.cloud, Listed: make(chan struct{}), Release: make(chan struct{})}
+	held := &cloudtest.CreateHeld{API: listing, Entered: make(chan struct{}), Release: make(chan struct{})}
 	h.plane.API = controlplane.ReadOncePerRequest(held, requestReadsOf)
 	ctx := inRequest()
 
 	creating := begun(func() error { _, err := h.plane.API.CreateServers(ctx, h.cloudWorkerSpec()); return err })
-	<-held.entered
+	<-held.Entered
 	reading := begun(func() error { _, err := h.plane.Read(ctx); return err })
-	<-listing.listed
-	close(held.release)
+	<-listing.Listed
+	close(held.Release)
 	require.NoError(t, <-creating, "the create that ended while the read listed")
-	close(listing.release)
+	close(listing.Release)
 	require.NoError(t, <-reading, "the read that began while the create ran")
 	before := h.cloud.Reads()
 	st := h.readIn(ctx)

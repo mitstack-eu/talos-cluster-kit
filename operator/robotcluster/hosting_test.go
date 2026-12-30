@@ -146,7 +146,7 @@ func TestSubscribe_AHostingInstallReplacesTheDeployKeysAnEarlierInstallLeft(t *t
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: robotcluster.WriteKeyTitle, Key: "ssh-ed25519 AAAA stale"})
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: "the owner's own key", Key: "ssh-ed25519 AAAA owner", ReadOnly: true})
 
-	subscribeUntil(t, e, "the install", func() bool { return e.Installed() == 1 })
+	e.SubscribeUntil("the install", func() bool { return e.Installed() == 1 })
 
 	var titles []string
 	for _, k := range e.GitHub.DeployKeys(e.Repo()) {

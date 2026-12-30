@@ -51,26 +51,11 @@ func imageServerJobs(e *robotclustertest.Env) []string {
 // untilImageServerJob subscribes until main holds a Job that orders the image server.
 func untilImageServerJob(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	subscribeUntil(t, e, "the subscribes until main holds the image server Job", func() bool { return len(imageServerJobs(e)) > 0 })
+	e.SubscribeUntil("the subscribes until main holds the image server Job", func() bool { return len(imageServerJobs(e)) > 0 })
 }
 
 func workerLabels(e *robotclustertest.Env) map[string]string {
 	return e.Cloud.OnlyNetwork(e.T, e.Plane().Selector()).Labels
-}
-
-// recordWorker sets the network's worker labels to labels, dropping each key labels maps to "".
-func recordWorker(t *testing.T, e *robotclustertest.Env, labels map[string]string) {
-	t.Helper()
-	network := e.Cloud.OnlyNetwork(t, e.Plane().Selector())
-	next := maps.Clone(network.Labels)
-	for k, v := range labels {
-		if v == "" {
-			delete(next, k)
-			continue
-		}
-		next[k] = v
-	}
-	require.NoError(t, e.Cloud.SetNetworkLabels(context.Background(), network.ID, next))
 }
 
 func TestDedicatedWorker_TheClusterHoldsTheSealedTokenWhileTheWorkerAwaitsItsInstallAndNoTokenOnceItIsWritten(t *testing.T) {
@@ -121,7 +106,7 @@ func TestDedicatedWorker_OnAClusterWhoseAutoscalerIsOnCountsTowardAZoneOnceItIsW
 func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatewayAddressAsAnAlias(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t, autoscaled)
-	subscribeUntil(t, e, "the subscribes until the worker is read with the token on main", func() bool {
+	e.SubscribeUntil("the subscribes until the worker is read with the token on main", func() bool {
 		_, held := e.GitHub.RepoFiles(e.Repo())[tokenFile]
 		return held && workerLabels(e)[robotcluster.KeyWorkerInstall] == robotcluster.WorkerRead
 	})
@@ -131,7 +116,7 @@ func TestDedicatedWorker_AReadWorkerIsWrittenWhileASuccessorGatewayHoldsTheGatew
 	e.MoveGatewayAddress(old, successor)
 	require.NoError(t, e.Cloud.DeleteServer(context.Background(), old.ID))
 
-	subscribeUntil(t, e, "the subscribes until main holds the image server Job", func() bool {
+	e.SubscribeUntil("the subscribes until main holds the image server Job", func() bool {
 		held := len(imageServerJobs(e)) > 0
 		require.True(t, held || e.Observe().Redrive, "an observe before main holds the image server Job asks for a subscribe")
 		return held
@@ -200,7 +185,7 @@ func TestDedicatedWorker_AReadTheOperatorLostIsReadAgainAndTheWorkerWritten(t *t
 	t.Parallel()
 	e := newDedicated(t)
 	untilImageServerJob(t, e)
-	recordWorker(t, e, map[string]string{
+	e.RecordWorker(map[string]string{
 		robotcluster.KeyWorkerInstall: robotcluster.WorkerReading,
 		robotcluster.KeyWorkerMAC:     "", robotcluster.KeyWorkerVLAN: "", robotcluster.KeyWorkerLocation: "",
 	})
@@ -224,10 +209,10 @@ func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJ
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newDedicated(t)
-			subscribeUntil(t, e, "the subscribes until the read is recorded", func() bool { return workerLabels(e)[robotcluster.KeyWorkerMAC] != "" })
+			e.SubscribeUntil("the subscribes until the read is recorded", func() bool { return workerLabels(e)[robotcluster.KeyWorkerMAC] != "" })
 			read := workerLabels(e)
 			e.SettlePresent()
-			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning,
+			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning,
 				robotcluster.KeyWorkerMAC: read[robotcluster.KeyWorkerMAC], robotcluster.KeyWorkerVLAN: read[robotcluster.KeyWorkerVLAN]})
 			tc.lose(e)
 
@@ -385,7 +370,7 @@ func loseWith(status string) ending {
 	return func(t *testing.T, e *robotclustertest.Env) {
 		t.Helper()
 		untilImageServerJob(t, e)
-		recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: status})
+		e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: status})
 	}
 }
 
@@ -503,7 +488,7 @@ func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedWhate
 			t.Parallel()
 			e := addingServer(t)
 			e.SettlePresent()
-			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: recorded})
+			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: recorded})
 			e.Params[robotcluster.ParamRobotServer] = ""
 
 			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
@@ -525,7 +510,7 @@ func TestDedicatedWorker_AFailedInstallWhoseNumberIsEmptyIsKeptByASubscribeAndBy
 	requests := len(e.Robot.Requests())
 
 	subscribed := e.Ensure()
-	recordWorker(t, e, map[string]string{numberLabel: ""})
+	e.RecordWorker(map[string]string{numberLabel: ""})
 	updated := sendUpdate(e, "job_release")
 
 	assert.Contains(t, refusedAs(t, subscribed, "dedicated-server-removed").Detail, fmt.Sprint(dedicatedServer), "the server the refusal names")

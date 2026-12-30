@@ -254,21 +254,10 @@ func TestSubscribe_RefusesARepositoryWithoutTheSubscriptionsMark(t *testing.T) {
 	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the refusal")
 }
 
-// untilWrite drives a subscribe until the worker's write waits on its helper with the network recording it running.
-func untilWrite(t *testing.T, e *robotclustertest.Env) {
-	t.Helper()
-	writeBegun := func() bool {
-		return len(e.Helpers()) == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == robotcluster.WorkerRunning
-	}
-	first, last := e.DrivenUntil("subscribe", writeBegun)
-	require.NoError(t, first.Err(), "the subscribe")
-	require.True(t, writeBegun(), "the drive ended before the worker's write began on a helper: %s", last.Detail)
-}
-
 func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAnUnsubscribeAndObservedSo(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.InstallFails = errors.New("the rescue system never answered")
 	e.PlayHelpers()
 	require.NoError(t, e.Ensure(), "the subscribe that takes the failed write's answer")
@@ -290,7 +279,7 @@ func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAn
 func TestSubscribe_AWriteWhoseHelperNeverAnsweredIsRecordedLostAndWrittenFromTheStandingImageServerOnceNoNodeReportListsTheWorker(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)
-	untilWrite(t, e)
+	e.UntilWrite()
 	e.HelperSilent = true
 	e.PlayHelpers()
 	e.HelperSilent = false
@@ -335,7 +324,7 @@ func TestSubscribe_AnInstallThatFinishesWhileTheCallReadsTheClusterIsNotRefusedA
 		read.API = e.Cloud
 		e.Config.CloudAPI = func(string) controlplane.API { return read }
 	})
-	untilWrite(t, e)
+	e.UntilWrite()
 	read.finish = e.PlayHelpers
 
 	err := e.Ensure()
@@ -593,7 +582,7 @@ func TestObserve_TheClusterOutputsTheIssuerItsNodesSignTokensForInItsOwnBucketAn
 func waitingCluster(t *testing.T, change func(e *robotclustertest.Env, d contract.Desired)) contract.Observation {
 	t.Helper()
 	e := onHel1Server(t)
-	subscribeUntil(t, e, "the gateways", func() bool { return len(e.ByRole(controlplane.RoleGateway)) == len(controlplane.Locations) })
+	e.SubscribeUntil("the gateways", func() bool { return len(e.ByRole(controlplane.RoleGateway)) == len(controlplane.Locations) })
 	d := e.Desired()
 	change(e, d)
 	obs, err := e.Cluster.Observers()[robotcluster.ResourceCluster].ObserveResource(context.Background(), contract.ResourceRef{Name: robotcluster.ResourceCluster, Desired: d})

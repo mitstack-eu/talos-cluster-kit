@@ -6,6 +6,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -208,29 +209,28 @@ func TestRemoveMemberJob_KeepsAHostnameAStringAndRefusesOneNoJobNameHolds(t *tes
 }
 
 func TestBootstrapScript_RestoresFromTheSnapshotThenDeletesTheOldNodes(t *testing.T) {
-	tools := newTools(t)
-	dir := t.TempDir()
-	talosconfig := filepath.Join(dir, "talosconfig")
-	snapshot := filepath.Join(dir, "db.snap")
-	require.NoError(t, os.WriteFile(talosconfig, []byte("context: admin"), 0o600))
-	require.NoError(t, os.WriteFile(snapshot, []byte("snapshot"), 0o600))
-	args := etcd.Bootstrap{
-		Node: netip.MustParseAddr("10.0.0.5"), Talosconfig: talosconfig, Snapshot: snapshot,
-		Keep: []string{"poc-talos4-restore", "poc-talos4-restore2"},
-	}.Args()
+	for _, handed := range []bool{false, true} {
+		tools, dir, key := newTools(t), t.TempDir(), "MADE"
+		talosconfig, snapshot, kubeconfig := filepath.Join(dir, "talosconfig"), filepath.Join(dir, "db.snap"), filepath.Join(dir, "handed")
+		for _, path := range []string{talosconfig, snapshot, kubeconfig} {
+			require.NoError(t, os.WriteFile(path, []byte("content"), 0o600))
+		}
+		args := etcd.Bootstrap{Node: netip.MustParseAddr("10.0.0.5"), Talosconfig: talosconfig, Snapshot: snapshot, Keep: []string{"poc-talos4-restore", "poc-talos4-restore2"}}.Args()
+		talos := "talosctl --talosconfig " + talosconfig + " -e 10.0.0.5 -n 10.0.0.5 "
+		want := []string{talos + "bootstrap --recover-from=" + snapshot, talos + "kubeconfig MADE --force"}
+		if handed {
+			key, args, want = kubeconfig, append(args, "--kubeconfig", kubeconfig), want[:1]
+		}
+		kubectl := "kubectl --kubeconfig " + key + " "
+		want = append(want, kubectl+"get nodes -o name", kubectl+"delete node poc-talos4-cp1", kubectl+"delete node poc-talos4-cp2", kubectl+"delete node poc-talos4-cp4")
 
-	out, err := testutil.RunBash(t, string(etcd.BootstrapScript()), tools.Env("FAKE_NODES="+filepath.Join("testdata", "nodes-after-restore.txt")), args...)
+		out, err := testutil.RunBash(t, string(etcd.BootstrapScript()), tools.Env("FAKE_NODES="+filepath.Join("testdata", "nodes-after-restore.txt")), args...)
 
-	require.NoError(t, err, out)
-	calls := tools.Calls(t)
-	require.Len(t, calls, 6, "calls: %v", calls)
-	assert.Equal(t, "talosctl --talosconfig "+talosconfig+" -e 10.0.0.5 -n 10.0.0.5 bootstrap --recover-from="+snapshot, calls[0])
-	assert.Regexp(t, `^talosctl --talosconfig \S+ -e 10.0.0.5 -n 10.0.0.5 kubeconfig \S+/kubeconfig --force$`, calls[1])
-	assert.Regexp(t, `^kubectl --kubeconfig \S+/kubeconfig get nodes -o name$`, calls[2])
-	for i, node := range []string{"poc-talos4-cp1", "poc-talos4-cp2", "poc-talos4-cp4"} {
-		assert.Regexp(t, `^kubectl --kubeconfig \S+/kubeconfig delete node `+node+`$`, calls[3+i])
+		require.NoError(t, err, out)
+		assert.Equal(t, strings.Join(want, "\n"), regexp.MustCompile(`/\S+/kubeconfig`).ReplaceAllString(strings.Join(tools.Calls(t), "\n"), "MADE"), "handed a kubeconfig: %t", handed)
+		assert.NoFileExists(t, talosconfig, "the admin talosconfig outlives the restore")
+		assert.FileExists(t, kubeconfig, "the caller's own kubeconfig")
 	}
-	assert.NoFileExists(t, talosconfig, "the admin talosconfig outlives the restore")
 }
 
 func TestBootstrapScript_StartsANewClusterAndDeletesTheTalosconfig(t *testing.T) {

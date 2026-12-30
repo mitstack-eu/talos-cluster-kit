@@ -6,6 +6,11 @@ cni:
   exclusive: false
 socketLB:
   hostNamespaceOnly: true
+# A Service that asks for it, as the cluster's DNS Service does, keeps a pod's call in its location while a backend there is ready.
+loadBalancer:
+  serviceTopology: true
+# An agent reads its settings once, as it starts, so a release that changes one has to restart the agents.
+rollOutCiliumPods: true
 k8sServiceHost: localhost
 k8sServicePort: 7445
 cgroup:

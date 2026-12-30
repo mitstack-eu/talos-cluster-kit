@@ -1,17 +1,19 @@
 #!/usr/bin/env bash
-# Starts etcd on a cluster's first control-plane node from the gateway, either
-# empty or restored from a snapshot. After a restore it deletes every Node
-# object outside --keep, and on every exit it deletes the admin talosconfig and
-# the kubeconfig derived from it.
-# Usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]
+# Starts etcd on a cluster's first control-plane node, either empty or restored
+# from a snapshot. The gateway runs it, and so does a recovery's helper server.
+# After a restore it deletes every Node object outside --keep, and on every exit
+# it deletes the admin talosconfig and the kubeconfig it had Talos make.
+# Usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>... [--kubeconfig <file>]]
+#   --kubeconfig hands it the key to the restored API server, which it leaves in
+#   place. Without it Talos makes one, which stays valid for a year.
 #   BOOTSTRAP_WAIT_ATTEMPTS and BOOTSTRAP_WAIT_SECONDS bound the wait for the
 #   restored API server, 60 attempts 5 seconds apart by default.
 # It exists because the bootstrap call accepts only the os:admin role, so the
-# credential lives on the gateway for this one call and never on a node, and
+# credential stays with the caller for this one call and never on a node, and
 # because a restore onto new servers stalls until the old Node objects go.
 set -euo pipefail
 
-node="" talosconfig="" snapshot="" keep=()
+node="" talosconfig="" kubeconfig="" snapshot="" keep=()
 work=""
 
 fail() {
@@ -20,7 +22,7 @@ fail() {
 }
 
 usage() {
-  echo "usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>...]" >&2
+  echo "usage: bootstrap.sh --node <address> --talosconfig <file> [--recover-from <snapshot> --keep <hostname>... [--kubeconfig <file>]]" >&2
   exit 2
 }
 
@@ -34,6 +36,7 @@ parse_args() {
     case $1 in
       --node) node=${2:?}; shift 2 ;;
       --talosconfig) talosconfig=${2:?}; shift 2 ;;
+      --kubeconfig) kubeconfig=${2:?}; shift 2 ;;
       --recover-from) snapshot=${2:?}; shift 2 ;;
       --keep) keep+=("${2:?}"); shift 2 ;;
       *) usage ;;
@@ -52,7 +55,7 @@ talos() {
 wait_for_api() {
   local attempts=${BOOTSTRAP_WAIT_ATTEMPTS:-60} attempt
   for ((attempt = 1; attempt <= attempts; attempt++)); do
-    if kubectl --kubeconfig "$work/kubeconfig" get nodes -o name > "$work/nodes"; then
+    if kubectl --kubeconfig "$kubeconfig" get nodes -o name > "$work/nodes"; then
       return 0
     fi
     sleep "${BOOTSTRAP_WAIT_SECONDS:-5}"
@@ -75,7 +78,7 @@ delete_old_nodes() {
     if kept "$name"; then
       continue
     fi
-    kubectl --kubeconfig "$work/kubeconfig" delete node "$name"
+    kubectl --kubeconfig "$kubeconfig" delete node "$name"
     echo "bootstrap: deleted the old Node $name"
   done < "$work/nodes"
 }
@@ -95,7 +98,10 @@ main() {
   talos bootstrap --recover-from="$snapshot"
   echo "bootstrap: restored etcd on $node from $snapshot"
   work=$(mktemp -d)
-  talos kubeconfig "$work/kubeconfig" --force
+  if [ -z "$kubeconfig" ]; then
+    kubeconfig=$work/kubeconfig
+    talos kubeconfig "$kubeconfig" --force
+  fi
   wait_for_api
   delete_old_nodes
 }

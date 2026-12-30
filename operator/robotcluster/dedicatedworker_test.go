@@ -330,14 +330,20 @@ const numberLabel = "mitstack.dev/worker-server"
 
 // sendUpdate sends job's one upgrade call, after which the platform's calls arrive as subscribes.
 func sendUpdate(e *robotclustertest.Env, job string) error {
+	_, err := reportedByUpdate(e, job)
+	return err
+}
+
+// reportedByUpdate is sendUpdate that returns the resources the call reports.
+func reportedByUpdate(e *robotclustertest.Env, job string) ([]contract.CreatedResource, error) {
 	ctx := events.WithEnvelope(context.Background(), events.Envelope{
 		SubscriptionID: e.Sub, Operation: robotcluster.OperationUpgrade, IdempotencyKey: fmt.Sprintf("%s:%s:%s:1", e.Sub, robotcluster.OperationUpgrade, job),
 	})
-	_, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
+	created, _, err := e.Cluster.EnsureResourcesOwning(ctx, e.Desired())
 	if robotclustertest.Waiting(err) {
-		return nil
+		return created, nil
 	}
-	return err
+	return created, err
 }
 
 // addingServer is a running Cloud pool, changed by opts, just after the Update, job_add, that names dedicatedServer.
@@ -442,6 +448,41 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 			assert.Empty(t, imageServerJobs(e), "the image server Jobs left in main")
 			assert.Equal(t, installs, e.Installed(), "the installs after the Update")
 			assert.Subset(t, cloudServerActions(e), before, "the Cloud servers the pool ran before, each with no further action sent")
+		})
+	}
+}
+
+func TestDedicatedWorker_AnUpdateNamingNoServerReportsNoRobotResourceWhileTheUnwrittenOneIsReleased(t *testing.T) {
+	t.Parallel()
+	for name, start := range map[string]func(*testing.T) *robotclustertest.Env{
+		"on a cluster that ran before the server was named": func(t *testing.T) *robotclustertest.Env { return addingServer(t) },
+		"on a cluster first ordered with the server": func(t *testing.T) *robotclustertest.Env {
+			e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
+			e.Robot.AddServer(robottest.Server{Number: dedicatedServer, IP: "203.0.113.60", DC: "FSN1-DC14"})
+			e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
+			return e
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := start(t)
+			failRead(t, e)
+			e.Params[robotcluster.ParamRobotServer] = ""
+			named := 0
+
+			for ; named < 60 && e.Robot.State(dedicatedServer).Name != ""; named++ {
+				created, err := reportedByUpdate(e, "job_release")
+				require.NoError(t, err, "call %d of the Update that names no server", named)
+				for _, c := range created {
+					assert.NotContains(t, []string{robotcluster.ResourceDedicatedServer, robotcluster.ResourceVSwitch, robotcluster.ResourceRobotFirewall},
+						c.Name, "a resource call %d reports", named)
+				}
+				e.Now = e.Now.Add(time.Minute)
+				e.Progress()
+			}
+
+			assert.Positive(t, named, "the calls sent while the server still carried the cluster's name")
+			assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the released server's Robot name")
 		})
 	}
 }

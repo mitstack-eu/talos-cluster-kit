@@ -404,6 +404,10 @@ func TestDedicatedWorker_AnUpdateNamingNoServerReleasesAnUnwrittenOneAndThePoolR
 		"after an image server Job that failed":   failImageServer,
 		"after a hardware read the operator lost": loseWith(robotcluster.WorkerReading),
 		"after a write the operator lost":         loseWith(robotcluster.WorkerRunning),
+		"after a first step that failed with its clean-up": func(t *testing.T, e *robotclustertest.Env) {
+			failRead(t, e)
+			beganOnly(t, e)
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

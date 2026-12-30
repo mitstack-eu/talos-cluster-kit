@@ -6,6 +6,7 @@ package controlplane_test
 import (
 	"context"
 	"fmt"
+	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -14,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/gateway"
+	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 )
 
 const installWait = 5 * time.Minute
@@ -55,6 +58,54 @@ func TestPlane_AnInstallCutOffIsLeftWhileACallMayStillMakeItAndThenBuiltAnew(t *
 			}
 		})
 	}
+}
+
+func TestPlane_ABlockThatKeepsNoGatewayCABuildsOnItsInstall(t *testing.T) {
+	h := newHarness(t, func(h *harness) { h.lostCA, h.plane.KeepsGatewayCA = true, false })
+	install, _ := h.nextOfTwo("create the gateway and the builders")
+	require.NoError(t, h.take(install))
+	gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h.now = h.now.Add(installWait)
+
+	h.convergeEvery(time.Minute, 30)
+
+	assert.Equal(t, 1, len(h.installed), "installs")
+	assert.Equal(t, gateways, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways")
+}
+
+func TestPlane_AnInstallKeepsTheLabelAnotherCallGaveTheNetworkMeanwhile(t *testing.T) {
+	const key = "example.com/written-meanwhile"
+	h := newHarness(t)
+	keep := h.plane.Installed
+	h.plane.Installed = func(ctx context.Context, network controlplane.Network, c nodeconfig.Cluster, ca gateway.CA) error {
+		labels := maps.Clone(h.network().Labels)
+		labels[key] = "yes"
+		require.NoError(t, h.cloud.SetNetworkLabels(ctx, network.ID, labels))
+		return keep(ctx, network, c, ca)
+	}
+
+	install, _ := h.nextOfTwo("create the gateway and the builders")
+	require.NoError(t, h.take(install))
+
+	assert.Equal(t, "yes", h.network().Labels[key], "the label written while the install ran")
+	assert.NotEmpty(t, h.network().Labels[controlplane.KeyEnrolmentSHA256], "the enrolment digest")
+	assert.NotEmpty(t, h.network().Labels[controlplane.KeyIssuerBucket], "the issuer bucket")
+}
+
+func TestPlane_AfterASecondInstallTheIdentityIsItsOwnBeforeTheNetworkCarriesIt(t *testing.T) {
+	h := builtHarness(t)
+	digest, bucket := h.network().Labels[controlplane.KeyEnrolmentSHA256], h.network().Labels[controlplane.KeyIssuerBucket]
+	labels := maps.Clone(h.network().Labels)
+	labels[controlplane.KeyEnrolmentSHA256], labels[controlplane.KeyIssuerBucket] = "the-first-installs", "mitstack-oidc-thefirstinstalls"
+	require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), h.network().ID, labels))
+
+	read, gap := h.read().EnrolmentDigest()
+	outputs, _ := h.plane.Outputs(h.read())
+
+	assert.Empty(t, gap)
+	assert.Equal(t, digest, read, "the enrolment digest a node's enrolment is judged against")
+	assert.Equal(t, digest, outputs["enrolmentTokenSha256"], "the enrolment digest output")
+	assert.Equal(t, bucket, outputs["issuerBucket"], "the issuer bucket output")
 }
 
 func TestPlane_AnInstallAnotherCallWentOnWithIsNotBuiltAnewAndTheCallNamesTheServerThatJoined(t *testing.T) {

@@ -141,6 +141,9 @@ type site struct {
 
 // nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
 func (p Plane) nodeStep(ctx context.Context, st State, s site) (Step, bool, error) {
+	if step, ok, cut := p.cutOffInstallStep(st); cut {
+		return step, ok, nil
+	}
 	if step, ok, err := p.strayRemovalStep(ctx, st, s.network); err != nil || ok {
 		return step, ok, err
 	}
@@ -340,15 +343,7 @@ func (p Plane) earlierWorkerImageStep(st State) (Step, bool, error) {
 	if !ok || current.Status != SnapshotAvailable || !p.WorkerImageApplied {
 		return Step{}, false, nil
 	}
-	booted := map[int64]bool{}
-	for _, servers := range st.Servers {
-		for _, s := range servers {
-			booted[s.ImageID] = true
-		}
-	}
-	for _, s := range st.Project {
-		booted[s.ImageID] = true
-	}
+	booted := st.bootedImages()
 	for _, snap := range st.WorkerSnapshots {
 		if snap.ID >= current.ID || booted[snap.ID] {
 			continue

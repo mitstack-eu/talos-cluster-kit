@@ -1,8 +1,8 @@
 //go:build dind
 
 // A job's privileged Docker daemon, started in its node's cgroup namespace as containerd starts the dind container
-// the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's /tmp
-// and keeps the pod's search domains and the mesh's redirect out of its containers' calls to each other.
+// the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's
+// /tmp, gives its containers no search domain of the pod's, and keeps their calls to each other past the mesh's redirect.
 package talosclusterkit
 
 import (

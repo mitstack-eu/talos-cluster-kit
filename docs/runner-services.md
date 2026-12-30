@@ -1534,20 +1534,20 @@ case has not been tried.
 Two containers on one Docker network talk over their bridge alone, so their
 calls never need to leave it. The Linux kernel can still send such a call
 through the pod's iptables rules, and by default it does. Istio's redirect for
-`br-+` would then hand the call to ztunnel, which accepts every connection
-before it knows whether the other container runs.
+`docker0` or `br-+` would then hand the call to ztunnel, which accepts the
+connection even where nothing listens at the other end.
 
-That matters to a proxy under test, such as Caddy in front of an API. When the
-API's container is down, a proxy expects its connection to be refused, and
-tries again. With ztunnel in between, the connection opens and then breaks, so
-the proxy answers 502 and tries nothing.
+That matters to a proxy under test, such as Caddy in front of an API. A proxy
+set to retry can safely send any request again when its connection was
+refused, because the API never saw it. Once a connection has opened, Caddy by
+default sends only a `GET` again, so another request gets a 502.
 
 The `dind` container's `postStart` hook therefore writes 0 to
 `net.bridge.bridge-nf-call-iptables` and `net.bridge.bridge-nf-call-ip6tables`,
 the kernel settings that send a bridge's own traffic through iptables. The
 settings belong to the pod's network, so the node and its other pods keep
-theirs. On a job pod of a live cluster with isolation on, the writes change
-these calls:
+theirs. On a job pod of a live cluster with isolation on, a container's calls
+end as follows:
 
 | A container's call | Settings at 1 | Settings at 0 |
 |---|---|---|
@@ -1558,10 +1558,16 @@ these calls:
 A call that leaves the bridge, such as the last row's, still passes iptables,
 so the mesh and Docker's own rules treat it as before.
 
-A job that creates a network with
-`com.docker.network.bridge.enable_icc=false`, which forbids its containers to
-call each other, makes Docker set `bridge-nf-call-iptables` back to 1 for the
-rest of that job. Docker needs iptables to refuse those calls.
+Two limits follow for a job:
+
+1. An iptables rule the job adds itself, such as one that cuts two containers
+   off from each other, does not see their calls on one bridge. The job sets
+   both settings to 1 first if it needs such a rule.
+2. A network with `com.docker.network.bridge.enable_icc=false`, which forbids
+   its containers to call each other, makes Docker set
+   `bridge-nf-call-iptables` back to 1 for the rest of that job. Docker needs
+   iptables to refuse those calls. By Docker's code, such a network with IPv6
+   does the same to `bridge-nf-call-ip6tables`.
 
 `TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge`
 in `dind_test.go` adds a redirect like Istio's to the rendered daemon's

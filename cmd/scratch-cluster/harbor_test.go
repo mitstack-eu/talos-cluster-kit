@@ -322,6 +322,8 @@ func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsTheOneEngineWithNoReload(t 
 		{name: "the engine was stopped on one", logs: []string{reloading + everywhere}, errs: []error{nil}, says: "had to reload the engine"},
 		{name: "the mount was at another version", logs: []string{"openbao-engine: moved the Harbor engine from v1.4.1 to v2.0.0\n" + everywhere},
 			errs: []error{nil}, says: "had to reload the engine"},
+		{name: "a Job that failed had begun to move the mount", logs: []string{"openbao-engine: moving the Harbor engine to v2.0.0 failed, so this run ends and the next one tries again\n", everywhere},
+			errs: []error{noLogin, nil}, says: "had to reload the engine"},
 		{name: "a Job that failed had reloaded it", logs: []string{reloading, everywhere}, errs: []error{noLogin, nil}, says: "had to reload the engine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

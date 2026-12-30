@@ -1833,9 +1833,9 @@ spec:
                     token=""
 
                     # bao <method> <path> [body] calls OpenBao with the token held, which reaches curl on its standard input and the body
-                    # through a file descriptor, so neither reaches the process list.
+                    # through a file descriptor, so neither reaches the process list. A call OpenBao refuses fails and prints its answer.
                     bao() {
-                      local args=(-sSf --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -X "$1" -H @- -H 'Content-Type: application/json')
+                      local args=(-sS --fail-with-body --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -X "$1" -H @- -H 'Content-Type: application/json')
                       # A process substitution's descriptor closes with the command that opened it, so curl opens it in the same command.
                       if [ -n "${3:-}" ]; then
                         printf 'X-Vault-Token: %s\n' "$token" | curl "${args[@]}" --data-binary @<(printf '%s' "$3") "$MITSTACK_OPENBAO_ADDR/v1/$2"
@@ -1930,8 +1930,8 @@ spec:
                       esac
                     }
 
-                    # harbor_takes has the engine check the account it holds against Harbor, by writing the account's name alone so the
-                    # engine keeps its password. It succeeds when Harbor takes the account and fails when the engine's check fails.
+                    # harbor_takes has the engine check the account it holds against Harbor, writing the name alone so the password stays,
+                    # and returns 1 when OpenBao answers 400.
                     harbor_takes() {
                       local status
                       status=$(printf 'X-Vault-Token: %s\n' "$token" | curl -sS --proto '=https' --cacert "$MITSTACK_OPENBAO_CA" -H @- -H 'Content-Type: application/json' \
@@ -1954,7 +1954,7 @@ spec:
                     }
 
                     main() {
-                      local name account robots held robot config id
+                      local name account robots held robot config refusal id
                       if jq -e 'length == 0' <<<"$MITSTACK_HARBOR_PROJECTS" >/dev/null; then
                         # Assigned apart, since a failure inside a substitution passed as an argument does not end the script.
                         robots=$(list_robots)
@@ -1987,14 +1987,14 @@ spec:
                         harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
                         fail "Harbor's answer to creating the engine's account holds no name or secret, so this Job deleted it and the engine keeps the account it held"
                       fi
-                      if ! bao POST harbor/config "$config" >/dev/null; then
+                      if ! refusal=$(bao POST harbor/config "$config"); then
                         # A write whose answer was lost may have stored the account, so only one OpenBao does not hold is deleted.
                         held=$(held_account)
                         if [ "$held" = "$account" ]; then
                           fail "writing the account to OpenBao failed, yet OpenBao holds one named $held, so it stays in Harbor and the next run checks it"
                         fi
                         harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
-                        fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"
+                        fail "OpenBao did not store the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held: $refusal"
                       fi
                       say "OpenBao's engine holds the account $(jq -r .name <<<"$robot") for the listed projects"
                       delete_engine_accounts "$robots" "$account"

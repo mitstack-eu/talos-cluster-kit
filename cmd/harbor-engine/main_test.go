@@ -20,8 +20,8 @@ import (
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/openbao/openbao/sdk/v2/helper/consts"
-	"github.com/openbao/openbao/sdk/v2/helper/jsonutil"
 	"github.com/openbao/openbao/sdk/v2/logical"
+	"github.com/openbao/openbao/sdk/v2/plugin/pb"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -107,7 +107,7 @@ func reply(w http.ResponseWriter, status int, body string) {
 	_, _ = io.WriteString(w, body)
 }
 
-// refuse answers as Harbor does, repeating both secrets as a proxy that logs a request's headers might.
+// refuse answers in Harbor's error form with both secrets in the message, which the engine must not repeat.
 func refuse(w http.ResponseWriter, status int, code string) {
 	reply(w, status, fmt.Sprintf(`{"errors":[{"code":%q,"message":"refused %s %s"}]}`, code, accountPassword, robotSecret))
 }
@@ -131,7 +131,6 @@ func hanging(_ http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
-// since returns the calls Harbor got after the first n.
 func (h *harbor) since(n int) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -189,15 +188,14 @@ func (e *engine) handle(request *logical.Request) (*logical.Response, int) {
 	return response, status
 }
 
-// revoke ends a login as OpenBao does, with the lease as its store holds it.
+// revoke ends a login with the lease as OpenBao's connection to an engine hands it over, where each number is a float.
 func (e *engine) revoke(t *testing.T, internal map[string]any) error {
 	t.Helper()
-	raw, err := json.Marshal(internal)
+	sent, err := pb.LogicalSecretToProtoSecret(&logical.Secret{InternalData: internal})
 	require.NoError(t, err)
-	var stored map[string]any
-	require.NoError(t, jsonutil.DecodeJSON(raw, &stored))
-	response, err := e.HandleRequest(context.Background(), &logical.Request{Operation: logical.RevokeOperation, Storage: e.store,
-		Secret: &logical.Secret{InternalData: stored}})
+	lease, err := pb.ProtoSecretToLogicalSecret(sent)
+	require.NoError(t, err)
+	response, err := e.HandleRequest(context.Background(), &logical.Request{Operation: logical.RevokeOperation, Storage: e.store, Secret: lease})
 	if err == nil && response.IsError() {
 		err = response.Error()
 	}
@@ -289,6 +287,7 @@ func TestConfig_AnAccountHarborDoesNotConfirmIsNotStoredAndTheOneHeldStillLogsIn
 		{"Harbor refuses the account the list of robots", refusing(http.StatusForbidden, "FORBIDDEN"), http.StatusBadRequest, "403 FORBIDDEN"},
 		{"Harbor fails", refusing(http.StatusInternalServerError, "UNKNOWN"), http.StatusInternalServerError, "500 UNKNOWN"},
 		{"a proxy answers that Harbor is down", answering(http.StatusServiceUnavailable, "no healthy upstream"), http.StatusInternalServerError, "503"},
+		{"a proxy denies the call", answering(http.StatusForbidden, "RBAC: access denied"), http.StatusInternalServerError, "403"},
 		{"another program answers", answering(http.StatusOK, "<html>Welcome</html>"), http.StatusInternalServerError, "no list of robots"},
 		{"Harbor does not answer in time", hanging, http.StatusInternalServerError, "deadline exceeded"},
 		{"the answer sends the engine to another host", func(w http.ResponseWriter, r *http.Request) bool {
@@ -429,7 +428,7 @@ func TestRoles_ADeletedRoleLogsNobodyInAndAnotherStillDoes(t *testing.T) {
 	e.logIn(t)
 }
 
-// The two days are Harbor's own limit on a robot whose answer or lease is lost, and outlast the longest lease.
+// After two days Harbor lets in no robot whose answer or lease was lost, and the longest lease ends sooner.
 func TestCreds_ALoginMakesOneRobotThatPullsAndPushesInItsProjectAloneAndExpiresInHarborAfterTwoDays(t *testing.T) {
 	h := newHarbor(t)
 	e := serving(t, h)
@@ -607,7 +606,7 @@ func TestRevoke_WithoutAnAccountOrARobotIDFailsRatherThanCountingAsDone(t *testi
 // A cluster's store holds what an earlier release's engine wrote, in this form.
 func TestEngine_TakesOverTheAccountTheRolesAndTheOpenLoginsOfAnEarlierReleasesEngine(t *testing.T) {
 	h := newHarbor(t)
-	h.robots[7] = "robot$shop+vault-github-123456789-1"
+	h.robots[1_234_567] = "robot$shop+vault-github-123456789-1"
 	e := newEngine(t, 5*time.Second)
 	for key, value := range map[string]string{
 		"config":            fmt.Sprintf(`{"url":%q,"username":%q,"password":%q,"insecure_tls":false}`, h.URL, account, accountPassword),
@@ -619,7 +618,7 @@ func TestEngine_TakesOverTheAccountTheRolesAndTheOpenLoginsOfAnEarlierReleasesEn
 	_, status := e.ask(logical.UpdateOperation, "config", map[string]any{"username": account})
 	assert.Equal(t, http.StatusOK, status, "the account Job's check: %s", e.said)
 	login := e.logIn(t)
-	require.NoError(t, e.revoke(t, map[string]any{"secret_type": "harbor_robot", "id": 7, "name": "robot$shop+vault-github-123456789-1"}))
+	require.NoError(t, e.revoke(t, map[string]any{"secret_type": "harbor_robot", "id": 1_234_567, "name": "robot$shop+vault-github-123456789-1"}))
 
 	assert.Equal(t, 10*time.Minute, login.Secret.TTL)
 	assert.Equal(t, map[int64]string{42: login.Data["name"].(string)}, h.held(), "Harbor's robots once the earlier login ended")

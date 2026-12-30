@@ -97,7 +97,8 @@ type fakes struct {
 	stored map[string]string
 	harbor *components.HarborInputs
 	// catalog holds each version of the Harbor engine OpenBao's catalog registers, the empty one meaning none.
-	catalog map[string]bool
+	catalog     map[string]bool
+	otherMember string // a space and the address of a second member, when set
 }
 
 const engineCatalog = "sys/plugins/catalog/secret/" + components.HarborEngine
@@ -204,10 +205,10 @@ func (f *fakes) serveOpenBao(w http.ResponseWriter, r *http.Request) {
 // policyRule is one path block of an ACL policy as the scripts write it.
 var policyRule = regexp.MustCompile(`path "([^"]+)" \{\n  capabilities = \[([^\]]*)\]\n\}\n`)
 
-// allows judges c as OpenBao's ACL does: a root token reaches everything, and any other only a path its policies grant
-// the capability the method needs, a write needing create on a missing entry and update on an existing one.
+// allows judges c as OpenBao's ACL does: a root token reaches everything, and any other a help page and each path its
+// policies grant the capability the method needs, a write needing create on a missing entry and update on another.
 func (f *fakes) allows(token *fakeToken, c call) bool {
-	if slices.Contains(token.policies, "root") {
+	if slices.Contains(token.policies, "root") || c.query == "help=1" {
 		return true
 	}
 	path := strings.TrimPrefix(c.path, "/v1/")
@@ -230,12 +231,10 @@ func (f *fakes) allows(token *fakeToken, c call) bool {
 
 func (f *fakes) exists(path string) bool {
 	if name, ok := strings.CutPrefix(path, "sys/policies/acl/"); ok {
-		_, found := f.policies[name]
-		return found
+		return f.policies[name] != ""
 	}
 	if name, ok := strings.CutPrefix(path, "auth/kubernetes/role/"); ok {
-		_, found := f.roles[name]
-		return found
+		return f.roles[name] != ""
 	}
 	_, found := f.stored[path]
 	return found || !storedPath(path)
@@ -248,13 +247,10 @@ func storedPath(path string) bool {
 
 // serves is whether a login or engine path is enabled, the engine also needing its running version in the catalog.
 func (f *fakes) serves(path string) bool {
-	switch {
-	case strings.HasPrefix(path, "auth/jwt/"):
-		return f.enabled["/v1/sys/auth/jwt"]
-	case strings.HasPrefix(path, "harbor/"):
+	if strings.HasPrefix(path, "harbor/") {
 		return f.enabled["/v1/sys/mounts/harbor"] && f.catalog[f.mountedVersion()]
 	}
-	return true
+	return !strings.HasPrefix(path, "auth/jwt/") || f.enabled["/v1/sys/auth/jwt"]
 }
 
 // listing is the auth methods or engines enabled under the path, each with the body it was enabled with.
@@ -310,6 +306,11 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 			delete(f.stored, path)
 		}
 		w.WriteHeader(http.StatusNoContent)
+	case c.method == http.MethodPost && path == "sys/mounts/harbor/tune":
+		f.stored["sys/mounts/harbor"] = c.body
+		w.WriteHeader(http.StatusNoContent)
+	case c.query == "help=1" && f.serves(path):
+		testutil.Reply(w, http.StatusOK, `{"help":"Request: config"}`)
 	case c.method == http.MethodPost && enabling && f.enabled[c.path]:
 		testutil.Reply(w, http.StatusBadRequest, `{"errors":["path is already in use"]}`)
 	case c.method == http.MethodPost && enabling:
@@ -324,9 +325,6 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 		f.keys(w, path)
 	case storedPath(path) && !f.serves(path):
 		testutil.Reply(w, http.StatusNotFound, `{"errors":["no handler for route"]}`)
-	case storedPath(path) && c.method == http.MethodDelete:
-		delete(f.stored, path)
-		w.WriteHeader(http.StatusNoContent)
 	case storedPath(path) && c.method == http.MethodPost:
 		f.stored[strings.Replace(path, "kv/data/", "kv/metadata/", 1)] = "{}" // a secret's first version brings its metadata
 		f.stored[path] = c.body
@@ -355,16 +353,15 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	case c.method == http.MethodPost && path == "auth/token/revoke-self":
 		token.revoked = true
 		w.WriteHeader(http.StatusNoContent)
-	case isPolicy && c.method == http.MethodDelete:
+	case (isPolicy || isRole || storedPath(path)) && c.method == http.MethodDelete:
 		delete(f.policies, policy)
+		delete(f.roles, role)
+		delete(f.stored, path)
 		w.WriteHeader(http.StatusNoContent)
 	case isPolicy:
 		var req struct{ Policy string }
 		require.NoError(f.t, json.Unmarshal([]byte(c.body), &req), "the body of %s %s", c.method, c.path)
 		f.policies[policy] = req.Policy
-		w.WriteHeader(http.StatusNoContent)
-	case isRole && c.method == http.MethodDelete:
-		delete(f.roles, role)
 		w.WriteHeader(http.StatusNoContent)
 	case isRole:
 		f.roles[role] = c.body

@@ -46,19 +46,20 @@ const (
 	engineLoginLimit = time.Minute
 )
 
-// robotHarbor stands in for Harbor's robot API, taking the engine's account alone.
+// robotHarbor stands in for Harbor's robot API and refuses any password but the engine's.
 type robotHarbor struct {
 	*httptest.Server
 	mu     sync.Mutex
 	robots map[string]bool
-	made   int
+	// made is the last robot's id, from a million up, where a number OpenBao hands over as a float prints as 1e+06.
+	made int
 	// failing is how many more deletions it answers with 503, and failed how many it did.
 	failing, failed int
 }
 
 func startRobotHarbor(t *testing.T) *robotHarbor {
 	t.Helper()
-	h := &robotHarbor{robots: map[string]bool{}}
+	h := &robotHarbor{robots: map[string]bool{}, made: 999_999}
 	h.Server = httptest.NewServer(h)
 	t.Cleanup(h.Close)
 	return h
@@ -104,8 +105,8 @@ type openBao struct {
 	signer             *ecdsa.PrivateKey
 }
 
-// startOpenBao starts an unsealed OpenBao whose plugin directory holds engine, and lets a Job in through the setup
-// role's own policy. A login by any signed token stands in for Kubernetes' login, which needs a cluster to review one.
+// startOpenBao starts an unsealed OpenBao holding engine, where a Job logs in to the setup role with a token the test
+// signs, since Kubernetes' login needs a cluster to review one.
 func startOpenBao(t *testing.T, engine []byte) *openBao {
 	t.Helper()
 	port := testutil.FreePort(t)

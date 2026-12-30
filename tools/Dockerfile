@@ -72,18 +72,15 @@ COPY cmd/egress-report/ cmd/egress-report/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/egress-report -trimpath -ldflags="-s -w" -o /egress-report .
 RUN find components -name "*.go" -delete
 
-# harbor-engine builds OpenBao's Harbor secrets engine from the source commit harbor-engine.env pins, and the build
-# fails unless the binary has the hash pinned beside it, which OpenBao's catalog registers the engine by.
-FROM docker.io/library/golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS harbor-engine
+# harbor-engine takes OpenBao's Harbor secrets engine out of a released tools image, since its source repository is not
+# publicly reachable. The build fails unless the binary has the hash harbor-engine.env pins, which OpenBao's catalog registers
+# the engine by.
+FROM ghcr.io/mitstack-eu/talos-cluster-kit-tools:9cc6b5ac4920b6afc681fb83769887e65e0eff25@sha256:eb842f92476c4eabb47b9bd70be5fa4755a8ecbf3d06a17a0e4e835e2e8fb1e3 AS harbor-engine
 
 COPY tools/harbor-engine.env /tmp/
-WORKDIR /src
 RUN . /tmp/harbor-engine.env \
- && wget -qO /tmp/engine.tar.gz "https://codeload.github.com/clique-it-tech/vault-plugin-secrets-harbor/tar.gz/${HARBOR_ENGINE_COMMIT}" \
- && tar -xzf /tmp/engine.tar.gz --strip-components=1 \
- && CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -o /vault-plugin-secrets-harbor ./cmd/vault-plugin-secrets-harbor \
- && built=$(sha256sum /vault-plugin-secrets-harbor | cut -d' ' -f1) \
- && { [ "$built" = "$HARBOR_ENGINE_SHA256" ] || { echo "the Harbor engine built to sha256 $built, and harbor-engine.env pins $HARBOR_ENGINE_SHA256" >&2; exit 1; }; }
+ && carried=$(sha256sum /usr/local/lib/mitstack/vault-plugin-secrets-harbor | cut -d' ' -f1) \
+ && { [ "$carried" = "$HARBOR_ENGINE_SHA256" ] || { echo "the Harbor engine in the released tools image has sha256 $carried, and harbor-engine.env pins $HARBOR_ENGINE_SHA256" >&2; exit 1; }; }
 
 FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
@@ -133,6 +130,6 @@ COPY --from=machine-config /route-keeper /usr/local/bin/route-keeper
 COPY --from=machine-config /push-listener /usr/local/bin/push-listener
 COPY --from=machine-config /egress-report /usr/local/bin/egress-report
 COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease
-COPY --from=harbor-engine --chmod=0755 /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
+COPY --from=harbor-engine --chmod=0755 /usr/local/lib/mitstack/vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

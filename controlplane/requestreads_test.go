@@ -527,6 +527,10 @@ func (h *harness) seedEveryField() {
 	network.VSwitchSubnets[s.network+100] = "10.0.1.0/24"
 	h.cloud.Servers[s.server].FirewallIDs = []int64{s.firewall}
 	h.cloud.Firewalls[s.firewall].Outbound = []netip.AddrPort{netip.MustParseAddrPort("203.0.113.7:22")}
+	helper := h.cloud.NextID()
+	h.cloud.Firewalls[helper] = &controlplane.Firewall{
+		ID: helper, Name: "helper", Labels: h.plane.Labels("robot-helper"), Outbound: []netip.AddrPort{netip.MustParseAddrPort("203.0.113.8:22")},
+	}
 	h.cloud.Servers[s.server].AliasIPs = map[int64][]string{s.network: {controlplane.GatewayAddress}}
 	lb := h.cloud.LoadBalancers[s.loadBalancer]
 	lb.Services = []controlplane.Service{{ListenPort: 6443, DestinationPort: 6443}}

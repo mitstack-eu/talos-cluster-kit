@@ -224,8 +224,11 @@ func TestDedicatedWorker_AWriteTheOperatorLostIsWrittenAgainOnlyBeforeItsWorkerJ
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := newDedicated(t)
+			subscribeUntil(t, e, "the subscribes until the read is recorded", func() bool { return workerLabels(e)[robotcluster.KeyWorkerMAC] != "" })
+			read := workerLabels(e)
 			e.SettlePresent()
-			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning})
+			recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerRunning,
+				robotcluster.KeyWorkerMAC: read[robotcluster.KeyWorkerMAC], robotcluster.KeyWorkerVLAN: read[robotcluster.KeyWorkerVLAN]})
 			tc.lose(e)
 
 			e.SettlePresent()

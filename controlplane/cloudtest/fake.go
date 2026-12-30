@@ -366,6 +366,11 @@ func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec
 		if taken(f.Servers, func(s *controlplane.Server) string { return s.Name }, spec.Name) {
 			return created, fmt.Errorf("creating server %s: server name is already used (uniqueness_error)", spec.Name)
 		}
+		for _, id := range spec.FirewallIDs {
+			if f.Firewalls[id] == nil {
+				return created, fmt.Errorf("creating server %s: firewall %d not found (not_found)", spec.Name, id)
+			}
+		}
 		s := &controlplane.Server{
 			ID: f.id(), Name: spec.Name, Location: spec.Location, ServerType: spec.ServerType, Status: controlplane.ServerRunning,
 			Labels: maps.Clone(spec.Labels), PrivateIPs: map[int64]string{}, FirewallIDs: slices.Clone(spec.FirewallIDs),

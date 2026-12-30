@@ -57,7 +57,10 @@ type carriedCloud struct {
 
 func carry[T any](ctx context.Context, c carriedCloud, path string, call func() (T, error)) (T, error) {
 	var out, none T
-	var err error
+	err := ctx.Err()
+	if err != nil {
+		return none, err
+	}
 	req, bad := http.NewRequestWithContext(context.WithValue(ctx, cloudCall{}, func() { out, err = call() }), http.MethodPost, "https://hetzner.test"+path, nil)
 	if bad != nil {
 		return none, bad

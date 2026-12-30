@@ -105,9 +105,13 @@ type dealt struct {
 	share, of int64
 	sent      atomic.Int64
 	cutOff    atomic.Bool
+	// underWay counts the changes not carried out yet, which can outlast the call that sent them.
+	underWay sync.WaitGroup
 }
 
 func (d *dealt) RoundTrip(r *http.Request) (*http.Response, error) {
+	d.underWay.Add(1)
+	defer d.underWay.Done()
 	if (d.sent.Add(1)-1)%d.of != d.share && !d.cutOff.Load() {
 		return Providers.RoundTrip(r)
 	}
@@ -164,8 +168,11 @@ func (o Order) takenOver(t *testing.T, through *dealt, call int, want []string) 
 	stopped := o.instance(e, Changes(through))
 	var lost, finished error
 	overtaken := false
+	d, began := e.Desired(), e.Now
+	ctx, end := context.WithCancel(context.Background())
+	defer end()
 	through.stop.Between(func() {
-		answered, err := e.send(stopped, operation)
+		answered, err := e.sending(ctx, stopped, operation, d)
 		if lost = err; !overtaken {
 			answered()
 		}
@@ -173,7 +180,12 @@ func (o Order) takenOver(t *testing.T, through *dealt, call int, want []string) 
 		overtaken = true
 		through.cutOff.Store(through.stop.CutOff())
 		finished = e.finish(second, operation)
+		// The handler ends a call at its limit: a provider can still carry out the change the call waits on, but it sends no other.
+		if e.Now.Sub(began) >= (contract.Request{Operation: operation}).CallLimit() {
+			end()
+		}
 	})
+	through.underWay.Wait()
 
 	assert.NoError(t, finished, "the order sent again to a second instance")
 	assert.NotErrorAs(t, lost, new(*handler.Refused), "the call the stopped instance took")
@@ -208,7 +220,7 @@ func (o Order) atOnce(t *testing.T, call int, want []string) {
 		instance := o.instance(e, Changes(pace[i]))
 		both.Go(func() {
 			defer close(pace[i].ended)
-			answers[i], errs[i] = e.sending(instance, operation, d)
+			answers[i], errs[i] = e.sending(context.Background(), instance, operation, d)
 		})
 	}
 	both.Wait()
@@ -275,11 +287,11 @@ func (e *Env) after(operation string, err error, before int) (next string, settl
 
 // send sends c one call; answered keeps what its answer carries, as the platform does once the answer reaches it.
 func (e *Env) send(c Instance, operation string) (answered func(), err error) {
-	return e.sending(c, operation, e.Desired())
+	return e.sending(context.Background(), c, operation, e.Desired())
 }
 
-func (e *Env) sending(c Instance, operation string, d contract.Desired) (answered func(), err error) {
-	ctx := events.WithEnvelope(context.Background(), events.Envelope{SubscriptionID: e.Sub, Operation: operation,
+func (e *Env) sending(ctx context.Context, c Instance, operation string, d contract.Desired) (answered func(), err error) {
+	ctx = events.WithEnvelope(ctx, events.Envelope{SubscriptionID: e.Sub, Operation: operation,
 		IdempotencyKey: e.Sub + ":" + operation + ":job_0a1b2c3d:1"})
 	if operation == "unsubscribe" {
 		_, err := c.Delete(ctx, d)

@@ -3,9 +3,12 @@ package robotcluster_test
 // Two instances of an operator take the same order, at the same moment or while one is stopped halfway, and leave what one alone would.
 
 import (
+	"context"
 	"testing"
 
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -44,6 +47,24 @@ func TestFirstOrder_StoppedAtAnyChangeIsFinishedByAnotherInstance(t *testing.T) 
 
 func TestUpgrade_StoppedAtAnyChangeIsFinishedByAnotherInstance(t *testing.T) {
 	ordersOf(smallCluster)["an upgrade"].TakenOverAtAnyChange(t)
+}
+
+func TestUpgrade_OfAClusterWithALoadBalancerMadeTwiceReplacesEveryGatewayAndDeletesTheUnusedOne(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t, instantBuild)
+	e.RelabelGateways("an-earlier-list")
+	e.Progress()
+	old, used := gatewayServerIDs(e), ingressLoadBalancer(e)
+	unused, err := e.Cloud.CreateLoadBalancer(context.Background(), controlplane.LoadBalancerSpec{Name: used.Name, Location: used.Location, Labels: used.Labels})
+	require.NoError(t, err)
+
+	e.SettledUpgrade()
+
+	assert.NotContains(t, e.Cloud.LoadBalancers, unused.ID, "the load balancer nothing uses")
+	assert.Equal(t, used.ID, ingressLoadBalancer(e).ID, "the ingress load balancer")
+	for _, id := range gatewayServerIDs(e) {
+		assert.NotContains(t, old, id, "a gateway after the upgrade")
+	}
 }
 
 func TestRemoval_StoppedAtAnyChangeIsFinishedByAnotherInstance(t *testing.T) {

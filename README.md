@@ -11915,13 +11915,18 @@ refuses with `robot-left-in-place` in these cases:
 - The server is on the cluster's vSwitch and carries another name in Robot.
 - The labels record an install and not which server it was for.
 - The network is already gone while a vSwitch of the cluster's name still
-  stands in Robot. A Robot login that cannot be read does not stop this
-  unsubscribe, since a cluster that never had a server needs no login. The
-  module then says in the subscription's progress that it does not know.
+  stands in Robot. A Robot login that is missing or turned down does not stop
+  this unsubscribe, since a cluster that never had a server needs no login.
+  The subscription's progress then says that a turned-down login left this
+  unknown.
 
 The refusal says what to do before you unsubscribe again. If Robot does not
-answer while the network records a server, the call fails before it deletes
-anything, and can be sent again.
+answer while the network records a server or is gone, the call fails before it
+deletes anything, and can be sent again.
+
+A server you renamed and took off the cluster's vSwitch in Robot is yours
+again. The module neither releases nor restarts it, and leaves its firewall as
+it is.
 
 A server whose install failed can still leave a running cluster.
 [How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)

@@ -266,6 +266,29 @@ func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoA
 	assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 }
 
+type roundTrip func(*http.Request) (*http.Response, error)
+
+func (send roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
+
+func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItAlsoOnceRobotUsedUpTheCallsTime(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	untilHelper(t, e, robotcluster.WorkerRunning)
+	ctx, runOut := context.WithCancel(t.Context())
+	defer runOut()
+	instance := e.InstanceThrough(roundTrip(func(r *http.Request) (*http.Response, error) {
+		runOut()
+		return nil, context.DeadlineExceeded
+	}))
+
+	_, err := instance.Delete(ctx, e.Desired())
+
+	require.Error(t, err, "the unsubscribe whose time ran out")
+	assert.Empty(t, e.Helpers(), "helpers standing")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open")
+	assert.NotNil(t, e.Network(), "the network that records the server")
+}
+
 // recordingServer is the least of a cluster that holds a server: the network that records it, its vSwitch, its name and
 // its firewall, without the install that makes each run of a test long.
 func recordingServer(t *testing.T) *robotclustertest.Env {

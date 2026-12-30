@@ -737,8 +737,14 @@ The scale set follows the plane's runner inputs instead. Each subscribe
 renders the cluster's manifests from them and commits any change for Argo CD
 to apply, once every gateway serves the images they name. An upgrade that sets
 the switch on for a cluster installed without it therefore changes the job
-pods at its next subscribe, while every worker keeps a kernel that allows no
-user namespace. No test has run such a pod, so what it does then is unproven.
+pods at its next subscribe, while every worker still lacks both documents.
+
+What such a pod does then follows from the source of Talos, containerd and
+Linux, and nobody has tried it on a cluster. Without the `SysctlConfig` the pod
+does not start, because the kernel allows no new user namespace. Without the
+`CRICustomizationConfig` alone, the pod starts in its own user namespace, but
+its Docker daemon cannot start. In neither case does the job run without
+isolation.
 
 An upgrade that sets the switch off returns the scale set to its privileged
 daemon. Each worker keeps both documents, since nothing removes them. A
@@ -868,6 +874,67 @@ When the switch is turned off on a cluster whose worker still carries the
 taint, the observe names the worker as carrying it. The node rollout of its
 zone then lifts the taint with no upgrade and no pod, since no job runs
 isolated.
+
+### How a block reads whether every worker isolates its jobs
+
+A block built on the robot cluster module calls `Cluster.IsolatesJobs`, for
+instance to publish to the blocks that use its runners whether a job that holds
+a credential may run on them. It answers true only while the switch is on and
+the newest node report shows three things of every worker:
+
+- The node's `extensions` in the report names `crun`, the Talos extension of
+  [How a worker comes to carry crun](#how-a-worker-comes-to-carry-crun).
+- The worker runs the machine configuration of the kit release the block
+  carries.
+- The worker does not carry the taint `mitstack.dev/job-isolation-unproven`.
+
+A worker known to lack crun makes the answer false, and the answer names each
+such worker. It is false whatever the other workers read, and also while an
+Update is still to give that worker crun, so a block asks again afterwards. With
+the switch off, or on a cluster with no runners, the answer is false and no
+report is read.
+
+The answer covers the workers in the newest report. A worker that joined after
+it counts from the next report on, and a cluster with no worker at the moment
+answers true. No job runs without isolation on a worker the answer has not
+counted. Every job's pod asks for crun, and Kubernetes
+[fails a pod](https://kubernetes.io/docs/concepts/containers/runtime-class/)
+whose runtime the node does not have. A new Cloud worker can lack crun only when
+a kit before 0.168.0 built the cluster's worker image and no Update has rebuilt
+it since.
+
+A worker that is not yet proven, or that nobody has read, proves nothing either
+way. In these cases the call therefore returns block-kit's `handler.Wait`, an
+error that says the answer is not known yet, and never false:
+
+- a worker still runs another release's machine configuration, as each one does
+  while it waits for its rollout
+- a worker still carries the taint, so it takes no CI job yet
+- a worker has just joined, so its node names no machine configuration yet.
+  Talos writes that annotation and the extension labels in one update after the
+  kubelet registers the node
+- the platform does not hand over the reports, and the wait then names why
+- no report without a failed read has arrived, or the newest one is more than 15
+  minutes old
+- the report lists no node
+- the report lists a worker without its extensions, as an earlier kit release
+  does
+
+A block that reads the answer while it subscribes or updates passes the wait on,
+so that subscribe or Update stays open until the answer is known. When the
+Update replaces the workers, it stays open until the last one is replaced. A
+worker whose server is gone counts as it last read, until its Node object is
+deleted and a newer report has arrived.
+
+The report does not show the two documents of
+[What each worker holds with the switch on](#what-each-worker-holds-with-the-switch-on),
+`SysctlConfig` and `CRICustomizationConfig`. A worker that has crun and lacks
+only those documents is therefore not detected, and the call answers true for
+it. The call assumes the cluster was installed with the switch as it stands
+now, since a rerender never adds the documents to a running node. Set
+`IsolateJobs` when the cluster is created and do not change it on a running
+cluster. The kit does not refuse that change itself, so a block that calls this
+must refuse it.
 
 ### What a job's pod does on Talos
 
@@ -2125,6 +2192,7 @@ controller starts each later job on the new image.
 | `report/members.go` | The reading of a node under disk pressure |
 | `report/report.yaml` and `report/scripts/report.sh` | The runner sweep's settings, its list of EphemeralRunners and its `sweep_runners` function |
 | `operator/robotcluster/runners.go` | `Cluster.RunnersProblem`, which reads the sweep's member for a block |
+| `operator/robotcluster/jobisolation.go` | `Cluster.IsolatesJobs`, which tells a block whether every worker isolates its jobs |
 
 [The development page](development.md) explains how to render the
 controller and the policies again.

@@ -10,6 +10,7 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
@@ -146,8 +147,10 @@ func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 	return !on && err == nil, err
 }
 
-// abandonWithoutServer is h.Abandon less its calls to the server.
+// abandonWithoutServer is h.Abandon less its calls to the server, and like it goes on after ctx ended.
 func (t robotTarget) abandonWithoutServer(ctx context.Context, h robot.Helper, left robot.Pending) error {
+	ctx, cancel := claim.CleanUp(ctx, 2*time.Minute)
+	defer cancel()
 	var errs []error
 	if left.Helper != 0 {
 		errs = append(errs, h.Cloud.DeleteHelper(ctx, left.Helper))

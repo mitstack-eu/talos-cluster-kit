@@ -180,10 +180,11 @@ func TestWorkerClaim_ThatCannotBeReadIsRefusedByNameWithTheServerLeftAlone(t *te
 		for operation, begun := range map[string]func(e *robotclustertest.Env){
 			"a subscribe that writes":             (*robotclustertest.Env).UntilWriteIsNext,
 			"an unsubscribe while the write runs": (*robotclustertest.Env).UntilWrite,
+			"an unsubscribe that names no server": writingThenUnnamed,
 		} {
 			t.Run(name+", by "+operation, func(t *testing.T) {
 				t.Parallel()
-				e := onHel1Server(t, instantBuild)
+				e := onHel1Server(t, instantBuild, optionalServer)
 				begun(e)
 				claim := e.ClaimAt(e.Now.Add(-time.Hour), edit)
 				before, held := e.Robot.Writes(), e.Count(hel1Server)
@@ -203,8 +204,25 @@ func TestWorkerClaim_ThatCannotBeReadIsRefusedByNameWithTheServerLeftAlone(t *te
 	}
 }
 
+func optionalServer(e *robotclustertest.Env) { e.Config.DedicatedServerOptional = true }
+
+// writingThenUnnamed drives e to the write of its dedicated server, which its next request names no more.
+func writingThenUnnamed(e *robotclustertest.Env) {
+	e.UntilWrite()
+	e.Params[robotcluster.ParamRobotServer] = ""
+}
+
 func TestWorkerClaim_OfAnotherCallHoldsBackEveryOtherUntilItIsFiveMinutesOld(t *testing.T) {
 	t.Parallel()
+	unsubscribe := func(e *robotclustertest.Env) error {
+		_, err := e.Cluster.Delete(context.Background(), e.Desired())
+		return err
+	}
+	unsubscribed := func(t *testing.T, e *robotclustertest.Env) {
+		t.Helper()
+		require.NoError(t, e.Delete(), "the unsubscribe sent again")
+		assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
+	}
 	for name, tc := range map[string]struct {
 		begun func(e *robotclustertest.Env)
 		call  func(e *robotclustertest.Env) error
@@ -216,18 +234,12 @@ func TestWorkerClaim_OfAnotherCallHoldsBackEveryOtherUntilItIsFiveMinutesOld(t *
 			assert.Equal(t, 1, e.Installed(), "the writes of the dedicated server")
 			assertNothingLeft(t, e, hel1Server)
 		}},
-		"an unsubscribe while the write runs": {(*robotclustertest.Env).UntilWrite, func(e *robotclustertest.Env) error {
-			_, err := e.Cluster.Delete(context.Background(), e.Desired())
-			return err
-		}, func(t *testing.T, e *robotclustertest.Env) {
-			t.Helper()
-			require.NoError(t, e.Delete(), "the unsubscribe sent again")
-			assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
-		}},
+		"an unsubscribe while the write runs": {(*robotclustertest.Env).UntilWrite, unsubscribe, unsubscribed},
+		"an unsubscribe that names no server": {writingThenUnnamed, unsubscribe, unsubscribed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := onHel1Server(t, instantBuild)
+			e := onHel1Server(t, instantBuild, optionalServer)
 			tc.begun(e)
 			e.ClaimAt(e.Now, nil)
 			before := e.Robot.Writes()

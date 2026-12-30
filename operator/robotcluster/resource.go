@@ -295,8 +295,10 @@ func (req ensureRequest) ownSecrets() map[string]string {
 type convergence struct {
 	plane controlplane.Plane
 	state controlplane.State
-	req   ensureRequest
-	repo  clusterrepo.Read
+	// spares deletes each resource two calls made at the same moment, which state leaves out.
+	spares []controlplane.Step
+	req    ensureRequest
+	repo   clusterrepo.Read
 }
 
 // Ensure takes one step that waits on Hetzner, so each call ends well inside the platform's two-minute verb timeout, and
@@ -326,6 +328,10 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	if err := refusePredatingZones(c.state); err != nil {
 		return nil, err
+	}
+	// An upgrade's own call must record what it replaces, which no later call can, so a spare waits for the next one.
+	if len(c.spares) > 0 && !c.plane.Upgrading {
+		return nil, c.spares[0].Take(ctx, k.cfg.Block, req.subID)
 	}
 	c.plane.ReplaceNodes = namedNodes(d.Replace)
 	c.plane.Records = []controlplane.Record{pools.ReplaceWorkers(req.params.cloud, namedWorkers(d.Replace)), c.recordServerChange}
@@ -370,10 +376,11 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 }
 
 func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRequest) (convergence, error) {
-	st, err := plane.Read(ctx)
+	read, err := plane.Read(ctx)
 	if err != nil {
 		return convergence{}, err
 	}
+	st, spares := read.WithoutSpares(plane.API)
 	if err := fillRunnerRoom(ctx, plane, req.d, st, req.reports); err != nil {
 		return convergence{}, err
 	}
@@ -381,7 +388,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
-	c := convergence{plane: awaitingWorker(plane, st), state: st, req: req, repo: repo}
+	c := convergence{plane: awaitingWorker(plane, st), state: st, spares: spares, req: req, repo: repo}
 	return c, c.refusal(ctx)
 }
 

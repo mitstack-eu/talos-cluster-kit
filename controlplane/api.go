@@ -133,6 +133,8 @@ type Network struct {
 	// VSwitchSubnets maps the id of each vSwitch coupled to the network to its subnet's range.
 	VSwitchSubnets        map[int64]string
 	ExposeRoutesToVSwitch bool
+	// InUse is whether a server or a load balancer is on the network.
+	InUse bool
 }
 
 // Route sends Destination to Gateway, a server inside the network.
@@ -215,6 +217,8 @@ type Snapshot struct {
 	Status      string
 	Labels      map[string]string
 	DiskGB      float64
+	// MadeFrom is the server whose disk the snapshot holds, as Hetzner records it, or 0 when it names none.
+	MadeFrom int64
 }
 
 type SnapshotSpec struct {
@@ -946,7 +950,8 @@ func serverFromHcloud(s *hcloud.Server) Server {
 }
 
 func networkFromHcloud(n *hcloud.Network) Network {
-	out := Network{ID: n.ID, Name: n.Name, Labels: n.Labels, ExposeRoutesToVSwitch: n.ExposeRoutesToVSwitch, VSwitchSubnets: map[int64]string{}}
+	out := Network{ID: n.ID, Name: n.Name, Labels: n.Labels, ExposeRoutesToVSwitch: n.ExposeRoutesToVSwitch, VSwitchSubnets: map[int64]string{},
+		InUse: len(n.Servers)+len(n.LoadBalancers) > 0}
 	for _, s := range n.Subnets {
 		if s.Type == hcloud.NetworkSubnetTypeVSwitch && s.IPRange != nil {
 			out.VSwitchSubnets[s.VSwitchID] = s.IPRange.String()
@@ -993,6 +998,10 @@ func loadBalancerFromHcloud(lb *hcloud.LoadBalancer) LoadBalancer {
 }
 
 func snapshotFromHcloud(img *hcloud.Image) Snapshot {
-	return Snapshot{ID: img.ID, Description: img.Description, Status: string(img.Status), Labels: img.Labels,
+	out := Snapshot{ID: img.ID, Description: img.Description, Status: string(img.Status), Labels: img.Labels,
 		DiskGB: float64(img.DiskSize)}
+	if img.CreatedFrom != nil {
+		out.MadeFrom = img.CreatedFrom.ID
+	}
+	return out
 }

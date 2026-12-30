@@ -1624,6 +1624,23 @@ own mark. Once one of them has joined the network, another call has gone on
 with the install, so the failed call deletes none of them and its error names
 the server that joined.
 
+The mark of an install also says how many servers it makes. An install that
+stopped before it made them all, or before the block kept its gateway CA, cannot
+be finished, since only the call that made it held the keys. For five minutes
+`NextStep` returns no change, because that call may still run. It then deletes
+the first gateway of that install, and the next calls install anew. It does so only
+while the cluster has no node, no snapshot and no gateway on the network, and
+never for a gateway that carries no mark.
+
+Hetzner takes a second network, load balancer or snapshot of the same name, so
+two calls at the same moment may each create one. `State.WithoutSpares` leaves
+such a second one out of the state and returns a step that deletes it. A block
+takes the first of these steps before any other change, except in an upgrade's
+own call. The plane keeps the one in use, or the oldest while none is in use.
+It deletes nothing when two are in use, or when it cannot tell that both were
+made for the same purpose, and the cluster then refuses with class
+`ambiguous-cluster` as before.
+
 A plane in one location that
 lost its gateway before the copy refuses with class `gateway-labels-lost`,
 since no successor can carry the cluster's identity, and its message says to

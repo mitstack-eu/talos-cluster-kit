@@ -15,7 +15,7 @@ import (
 // CA an install mints leaves as the block's own secret, and since a failed answer drops it, a failure after the
 // install answers Wait.
 func (k *Cluster) EnsureResourcesOwning(ctx context.Context, d contract.Desired) ([]contract.CreatedResource, map[string]string, error) {
-	own, err := k.ensure(ctx, d)
+	own, err := k.ensure(ctx, d, false)
 	var created []contract.CreatedResource
 	if err = WaitOutRobotLimit(err); err == nil {
 		created, err = k.readCreated(ctx, d)

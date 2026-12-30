@@ -46,6 +46,9 @@ type Plane struct {
 	Installed func(ctx context.Context, network Network, cluster nodeconfig.Cluster, ca gateway.CA) error
 	// GatewayCA is the CA the block keeps, which signs each replacement gateway's certificate; nil when it keeps none.
 	GatewayCA *gateway.CA
+	// KeepsGatewayCA is set by a block that keeps the CA its Installed receives, so an install whose CA it does not hold
+	// was cut off before the block kept it.
+	KeepsGatewayCA bool
 	// Upgrading starts replacing each gateway built from an earlier release's pinned list, one location at a time.
 	Upgrading bool
 	// ReadGateway reads the gateway at address from the newest node report received after since; nil reads none.

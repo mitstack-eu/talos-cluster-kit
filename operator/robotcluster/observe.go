@@ -318,10 +318,11 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		return refused, nil
 	}
 	reports := k.reportsOf(d)
-	st, err := p.Read(ctx)
+	read, err := p.Read(ctx)
 	if err != nil {
 		return contract.Observation{}, err
 	}
+	st, spares := read.WithoutSpares(p.API)
 	p = awaitingWorker(p, st)
 	repo, err := k.observeRepo(ctx, d)
 	if err != nil {
@@ -356,6 +357,9 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		return roomUnread(err)
 	}
 	problems := p.Problems(ctx, st)
+	if len(spares) > 0 {
+		problems = append([]string{takesStep(spares[0])}, problems...)
+	}
 	if pools.ChangeUnderWay(st) {
 		if pool, err := readCloudPool(d); err != nil {
 			problems = append(problems, "the Cloud worker change the network records cannot be judged, since "+operator.RefusalDetail(err))
@@ -404,7 +408,7 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 			}
 		}
 	}
-	left, refuses, wait, err := k.stepLeft(ctx, d, st, repo, p)
+	left, refuses, wait, err := k.stepLeft(ctx, d, st, spares, repo, p)
 	if errors.Is(err, robot.ErrRateLimited) {
 		problems = append(problems, robotLimitDetail)
 	} else if err != nil {
@@ -560,11 +564,13 @@ func readRelease(ctx context.Context, d contract.Desired, p controlplane.Plane, 
 	return "", repo.gh.Repo.FullName() + "'s main does not hold the release's component set as stated, and the carriage waits until every gateway serves this release", nil
 }
 
+func takesStep(s controlplane.Step) string { return "the next subscribe takes the step to " + s.What }
+
 // stepLeft names the step a subscribe sent now would take, or the refusal it would answer and whether it is one, read
 // from what Hetzner, Robot and GitHub hold, is empty when none is left so the engine re-drives subscribe only once the
 // step in flight has finished, and returns as wait why the carriage or an ingress load balancer waits on a node report,
 // which no subscribe brings.
-func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, repo repoObservation, p controlplane.Plane) (left string, refuses bool, wait string, err error) {
+func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlplane.State, spares []controlplane.Step, repo repoObservation, p controlplane.Plane) (left string, refuses bool, wait string, err error) {
 	var refused *handler.Refused
 	req, err := k.readEnsureRequest(d)
 	if errors.As(err, &refused) {
@@ -585,6 +591,8 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 		return "", false, "", err
 	} else if errors.As(err, &refused) {
 		return refusalLeft(refused), true, "", nil
+	} else if err == nil && len(spares) > 0 {
+		return takesStep(spares[0]), false, "", nil
 	} else if !ok || !c.repo.Exists {
 		return "the next subscribe creates the cluster's missing network or repository", false, "", nil
 	} else if err != nil {
@@ -607,7 +615,7 @@ func (k *Cluster) stepLeft(ctx context.Context, d contract.Desired, st controlpl
 	case err != nil:
 		return "", false, "", err
 	case ok:
-		return "the next subscribe takes the step to " + s.What, false, due.wait, nil
+		return takesStep(s), false, due.wait, nil
 	case carried != nil:
 		return refusalLeft(carried), true, "", nil
 	case due.wait != "":

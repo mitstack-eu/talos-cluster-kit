@@ -3,6 +3,7 @@ package controlplane
 // Every call finds a subscription's resources by their labels alone, since a name is only a readable handle.
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -180,19 +181,33 @@ func missingIdentity(network Network) []string {
 	return slices.DeleteFunc(slices.Clone(identityKeys), func(key string) bool { return network.Labels[key] != "" })
 }
 
-// setIdentity writes values to the network under identityKeys, and takes each key with no value off.
+// setIdentity adds values to the labels the network holds now, since another call may have written one meanwhile.
 func (p Plane) setIdentity(ctx context.Context, network Network, values map[string]string) error {
-	labels := maps.Clone(network.Labels)
-	if labels == nil {
-		labels = map[string]string{}
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return err
 	}
+	i := slices.IndexFunc(networks, func(n Network) bool { return n.ID == network.ID })
+	if i < 0 {
+		return fmt.Errorf("network %d no longer carries the subscription's labels", network.ID)
+	}
+	labels := maps.Clone(networks[i].Labels)
+	maps.Copy(labels, values)
+	return p.API.SetNetworkLabels(ctx, network.ID, labels)
+}
+
+// identity is each identity label the network holds. One the shared gateway carries beside its install's name goes
+// before it, since the network keeps an earlier install's until a later install ends.
+func (st State) identity(network Network) map[string]string {
+	gw, _ := st.SharedGateway()
+	values := map[string]string{}
 	for _, key := range identityKeys {
-		delete(labels, key)
-		if values[key] != "" {
-			labels[key] = values[key]
+		values[key] = network.Labels[key]
+		if values[key] != "" && gw.Labels[KeyMadeBy] != "" && gw.Labels[key] != "" {
+			values[key] = gw.Labels[key]
 		}
 	}
-	return p.API.SetNetworkLabels(ctx, network.ID, labels)
+	return values
 }
 
 // CopyIdentityStep copies onto the network each identity label only a gateway carries, since every reader reads them
@@ -203,13 +218,11 @@ func (p Plane) CopyIdentityStep(st State, network Network) (Step, bool) {
 	if !ok {
 		return Step{}, false
 	}
-	values := map[string]string{}
+	identity, values := st.identity(network), map[string]string{}
 	var copied []string
 	for _, key := range identityKeys {
-		held, carried := network.Labels[key], gw.Labels[key]
-		values[key] = held
-		if carried != "" && carried != held && (held == "" || gw.Labels[KeyMadeBy] != "") {
-			values[key] = carried
+		if value := cmp.Or(identity[key], gw.Labels[key]); value != network.Labels[key] {
+			values[key] = value
 			copied = append(copied, key)
 		}
 	}

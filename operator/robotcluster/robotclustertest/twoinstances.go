@@ -5,11 +5,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/mitstack-eu/block-kit/capabilities/github/ghapi"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/helpers/mailbox"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 // Providers answers every call of an instance InstanceSending made: it carries out the Hetzner Cloud call a request's
@@ -27,19 +27,18 @@ func (providers) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 // InstanceSending is another instance of the operator beside the Env's own, whose every call to Hetzner Cloud, Robot,
-// GitHub and the platform's mailboxes goes through rt, which ends in Providers.
+// GitHub and the platform's mailboxes goes through rt, which ends in Providers. It shares no memory with another, so it
+// mints its own cluster keys, keeps its own pace, and has its own address of GitHub, by which block-kit remembers blobs.
 func (e *Env) InstanceSending(rt http.RoundTripper) *robotcluster.Cluster {
 	e.T.Helper()
 	own := e.Config
-	robotFront := e.robotFront(rt)
+	robotFront, gitHubFront := e.front(e.Robot.URL, rt), e.front(e.GitHub.server.URL, rt)
+	e.instances++
 	cfg := own
+	cfg.MintSecrets = testutil.SharedSecretsOf(e.instances)
 	cfg.CloudAPI = func(token string) controlplane.API { return carriedCloud{API: own.CloudAPI(token), rt: rt} }
 	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.ClientAt(robotFront) }
-	cfg.GitHubClient = func(base, token string) *ghapi.Client {
-		c := own.GitHubClient(base, token)
-		c.HTTP = &http.Client{Transport: rt}
-		return c
-	}
+	cfg.GitHubClient = e.gitHubAt(gitHubFront)
 	cfg.Mailboxes = func(_ context.Context, subID string) (robot.Mailboxes, error) {
 		return mailbox.Platform{BaseURL: e.Mail.URL, Subscription: subID, Token: e.Mail.Token, HTTPClient: &http.Client{Transport: rt}}, nil
 	}

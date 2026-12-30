@@ -193,15 +193,23 @@ func TestUnsubscribe_NamingNoServerWhoseReleaseRobotFailsLeavesTheClusterWhole(t
 	assertReleased(t, e, "after the second")
 }
 
-func TestUnsubscribe_NamingNoServerDuringItsInstallReleasesTheServerUnlessAPersonTookItBack(t *testing.T) {
+func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *testing.T) {
 	t.Parallel()
-	for name, takenBack := range map[string]bool{"held": false, "taken back": true} {
+	for name, tc := range map[string]struct {
+		number    string
+		takenBack bool
+	}{
+		"held, named by no number":        {"", false},
+		"taken back, named by no number":  {"", true},
+		"held, named by its number":       {fmt.Sprint(dedicatedServer), false},
+		"taken back, named by its number": {fmt.Sprint(dedicatedServer), true},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := addingServer(t)
 			untilHelper(t, e, robotcluster.WorkerRunning)
-			e.Params[robotcluster.ParamRobotServer] = ""
-			if takenBack {
+			e.Params[robotcluster.ParamRobotServer] = tc.number
+			if tc.takenBack {
 				vswitch := e.VSwitches()[0].ID
 				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
 				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
@@ -210,7 +218,7 @@ func TestUnsubscribe_NamingNoServerDuringItsInstallReleasesTheServerUnlessAPerso
 
 			require.NoError(t, e.Delete(), "the unsubscribe")
 
-			if !takenBack {
+			if !tc.takenBack {
 				assertReleased(t, e, name)
 				return
 			}
@@ -220,6 +228,8 @@ func TestUnsubscribe_NamingNoServerDuringItsInstallReleasesTheServerUnlessAPerso
 			assert.Equal(t, server, e.Robot.State(dedicatedServer), "the server its owner took back")
 			assert.Equal(t, firewall, e.Robot.Firewall(dedicatedServer), "that server's firewall")
 			assert.Zero(t, e.Count(dedicatedServer), "the resources left, the helper and the vSwitch among them")
+			assert.Zero(t, e.Mail.Open(), "the install's mailboxes left open")
+			assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 		})
 	}
 }

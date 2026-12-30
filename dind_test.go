@@ -2,7 +2,7 @@
 
 // A job's privileged Docker daemon, started in its node's cgroup namespace as containerd starts the dind container
 // the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's /tmp
-// and keeps the pod's search domains out of its containers.
+// and keeps the pod's search domains and the mesh's redirect out of its containers' calls to each other.
 package talosclusterkit
 
 import (

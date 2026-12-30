@@ -48,8 +48,9 @@ func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	set := map[string]string{
-		"MITSTACK_OPENBAO_JWT_FILE": writeFile(t, dir, "jwt", []byte(fakeSetupJWT)),
-		"MITSTACK_ROOT_TOKEN_FILE":  filepath.Join(dir, "unopened", openbaoinit.RootTokenItem),
+		"MITSTACK_OPENBAO_JWT_FILE":   writeFile(t, dir, "jwt", []byte(fakeSetupJWT)),
+		"MITSTACK_ROOT_TOKEN_FILE":    filepath.Join(dir, "unopened", openbaoinit.RootTokenItem),
+		"MITSTACK_HARBOR_ENGINE_FILE": writeFile(t, dir, "engine", []byte("the engine of this release\n")),
 	}
 	if f.opened != "" {
 		set["MITSTACK_ROOT_TOKEN_FILE"] = writeFile(t, dir, openbaoinit.RootTokenItem, []byte(f.opened))
@@ -402,7 +403,8 @@ func assertJSON(t *testing.T, want map[string]any, got, what string) {
 	assert.Equal(t, want, decoded, what)
 }
 
-// GitHub's login takes only a token addressed to Harbor's host, and the engine is registered at the pinned hash.
+// GitHub's login takes only a token addressed to Harbor's host, and the engine is registered by the SHA-256 of the
+// file the tools image carries.
 func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
@@ -416,9 +418,9 @@ func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarbor
 	issuer := "https://token.actions.githubusercontent.com"
 	assertJSON(t, map[string]any{"type": "jwt"}, f.stored["sys/auth/jwt"], "GitHub's login")
 	assertJSON(t, map[string]any{"oidc_discovery_url": issuer, "bound_issuer": issuer}, f.stored["auth/jwt/config"], "the login's issuer")
-	assertJSON(t, map[string]any{"sha256": "396e183bc8d830fcce9fc09eebd46a2c51183f4c157c649e972c2024196a6a59", "command": "vault-plugin-secrets-harbor",
-		"version": "v1.4.1"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
-	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v1.4.1"}, f.stored["sys/mounts/harbor"], "the engine's mount")
+	assertJSON(t, map[string]any{"sha256": "c683ecb3be84a586b7b5e8b9d72f23c6d807e2c1ff2aea7610a0c156a9ee29cd", "command": "vault-plugin-secrets-harbor",
+		"version": "v2.0.0"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
+	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v2.0.0"}, f.stored["sys/mounts/harbor"], "the engine's mount")
 	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],
 		"the robot the repository's run reads")
 	assertJSON(t, map[string]any{"role_type": "jwt", "user_claim": "repository", "bound_audiences": []any{"https://registry.example.com"},
@@ -442,7 +444,7 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 		endsAtUnmount             bool
 	}{
 		{name: "one of two repositories dropped", then: pushing(shopPusher), stored: everything,
-			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}, catalog: []string{"v1.4.1"}},
+			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}, catalog: []string{"v2.0.0"}},
 		{name: "the list emptied", then: pushing()},
 		{name: "Harbor switched off"},
 		{name: "the list emptied while the engine runs an earlier version than the one registered", then: pushing(), running: "v1.4.0"},
@@ -500,30 +502,24 @@ func (f *fakes) engineAt(version string) {
 	f.catalog[version] = true
 }
 
-// The second run finds neither the hash nor the version changed, and so reloads nothing.
-func TestSetup_AnEngineMountedAtAnotherVersionOrNoneIsTunedToThePinnedOneAndReloadedInPlace(t *testing.T) {
+// A reload while OpenBao's members roll would stop the engine on each one that still holds the earlier file, so only the
+// Job after the rollout moves the mount.
+func TestSetup_AnEngineMountedAtAnEarlierVersionStaysThereAndKeepsItsCatalogEntry(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
-	for _, from := range []string{"v1.4.0", ""} {
-		t.Run("from "+cmp.Or(from, "no version"), func(t *testing.T) {
-			f := setUpWith(t, recipient, pushing(shopPusher))
-			f.engineAt(from)
-			moved, left := []string{"POST sys/mounts/harbor/tune", "POST sys/plugins/reload/backend"}, []string{"", "v1.4.1"}
-			if from != "" {
-				moved, left = append(moved, "DELETE "+engineCatalog+"?version="+from), left[1:]
-			}
-			for run, want := range [][]string{moved, {}} {
-				before := len(f.callsSoFar())
-				out, err := f.runSetup(t, recipient)
-				require.NoError(t, err, out)
-				assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
-				assert.Equal(t, want, slices.DeleteFunc(held(f.callsSoFar()[before:], "setup"), func(c string) bool {
-					return !strings.HasPrefix(c, "POST sys/mounts/harbor") && !strings.HasPrefix(c, "POST sys/plugins/reload/") && !strings.HasPrefix(c, "DELETE "+engineCatalog)
-				}), "run %d's engine mount, reload and catalog calls", run+1)
-			}
-			assert.Equal(t, "v1.4.1", f.mountedVersion(), "the version the engine is mounted at")
-			assert.ElementsMatch(t, left, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries")
-		})
-	}
+	f := setUpWith(t, recipient, pushing(shopPusher))
+	f.engineAt("v1.4.1")
+	before := len(f.callsSoFar())
+
+	out, err := f.runSetup(t, recipient)
+
+	require.NoError(t, err, out)
+	calls := f.callsSoFar()[before:]
+	assertSetUpWithTheSetupTokenAlone(t, calls)
+	assert.Equal(t, []string{"POST " + engineCatalog}, slices.DeleteFunc(held(calls, "setup"), func(c string) bool {
+		return strings.HasPrefix(c, "GET ") || !strings.Contains(c, " sys/mounts/harbor") && !strings.Contains(c, " sys/plugins/")
+	}), "the calls that change the engine's mount, processes and catalog")
+	assert.Equal(t, "v1.4.1", f.mountedVersion(), "the version the engine is mounted at")
+	assert.ElementsMatch(t, []string{"v1.4.1", "v2.0.0"}, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries")
 }
 
 func TestSetup_KeepsOpenBaoAtTheDeclaredSetAndLeavesEveryRoleTheKitNeverDeclared(t *testing.T) {

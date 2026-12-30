@@ -299,11 +299,6 @@ func (f *fakes) serveAuthorised(w http.ResponseWriter, c call, token *fakeToken)
 	switch {
 	case c.method == http.MethodGet && (path == "sys/mounts" || path == "sys/auth"):
 		testutil.Reply(w, http.StatusOK, f.listing(path))
-	case c.method == http.MethodPost && path == "sys/mounts/harbor/tune":
-		f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,%s`, components.HarborEngine, strings.TrimPrefix(c.body, "{"))
-		w.WriteHeader(http.StatusNoContent)
-	case c.method == http.MethodPost && path == "sys/plugins/reload/backend" && (c.body != `{"mounts":["harbor/"]}` || !f.catalog[f.mountedVersion()]):
-		testutil.Reply(w, http.StatusBadRequest, `{"errors":["cannot reload plugin on \"harbor/\": plugin not found in the catalog"]}`)
 	case c.method == http.MethodPost && path == engineCatalog:
 		var entry struct{ Version string }
 		require.NoError(f.t, json.Unmarshal([]byte(c.body), &entry), "the body of %s %s", c.method, c.path)

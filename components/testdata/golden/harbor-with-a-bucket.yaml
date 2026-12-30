@@ -1988,10 +1988,10 @@ spec:
                         fail "Harbor's answer to creating the engine's account holds no name or secret, so this Job deleted it and the engine keeps the account it held"
                       fi
                       if ! bao POST harbor/config "$config" >/dev/null; then
-                        # The engine stores an account before it checks it against Harbor, so a refused write may still have stored it.
+                        # A write whose answer was lost may have stored the account, so only one OpenBao does not hold is deleted.
                         held=$(held_account)
                         if [ "$held" = "$account" ]; then
-                          fail "OpenBao stored the engine's account $held but its check against Harbor failed, so the account stays for the next run"
+                          fail "writing the account to OpenBao failed, yet OpenBao holds one named $held, so it stays in Harbor and the next run checks it"
                         fi
                         harbor DELETE "/robots/$(jq -r .id <<<"$robot")" >/dev/null
                         fail "OpenBao refused the engine's account $(jq -r .name <<<"$robot"), so this Job deleted it and the engine keeps the account it held"

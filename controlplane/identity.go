@@ -31,7 +31,7 @@ const (
 	// KeyWorkerConfig is the fingerprint of the worker configuration a worker builder and its image were built with.
 	KeyWorkerConfig = "mitstack.dev/worker-config"
 	// KeyMadeBy names the call that made a server, and for an install's how many servers it makes, so a failed call
-	// deletes its own servers alone.
+	// deletes its own servers alone and a later one sees an install cut off.
 	KeyMadeBy = "mitstack.dev/made-by"
 
 	// maxNameLength is the longest hostname label, which a Hetzner server name must be.

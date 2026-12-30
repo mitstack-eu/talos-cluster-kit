@@ -58,6 +58,13 @@ func TestRun_FailsOnABaseListItCannotRead(t *testing.T) {
 	assert.Empty(t, stdout.String(), "no list is printed without the base commit's")
 }
 
+func TestPredecessors_NamesTheImageOfTheSameDigestAlthoughItsProjectMovedToAnotherRegistry(t *testing.T) {
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	moved := "registry.example.com/library/x:1" + digest
+
+	assert.Equal(t, []string{moved}, predecessors("docker.io/library/x:1"+digest, []string{"docker.io/library/x:0@sha256:" + strings.Repeat("b", 64), moved}))
+}
+
 func TestPredecessors_NamesTheSameReferenceElseEveryBaseImageOfTheSameName(t *testing.T) {
 	image := func(name, tag, hex string) string { return name + ":" + tag + "@sha256:" + strings.Repeat(hex, 64) }
 	base := []string{image("quay.io/a/x", "1", "1"), image("quay.io/a/x", "1.1", "2"), image("quay.io/a/y", "1", "3"), image("quay.io/a/x-y", "1", "4")}

@@ -13,6 +13,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v4"
+
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const (
@@ -276,8 +278,19 @@ func TestCI_SecurityJobFailsUnlessEveryJobItNeedsSucceeded(t *testing.T) {
 	assert.ElementsMatch(t, gates, security.Needs, "the security job needs every job a pull request runs but the key gate")
 	assert.Equal(t, "always()", security.If, "it reports even when a job it needs failed or was skipped")
 	require.Len(t, security.Steps, 1)
-	assert.Contains(t, security.Steps[0].Run, `jq -e 'all(.[]; .result == "success")'`, "it fails on any result but success")
 	assert.Equal(t, "${{ toJSON(needs) }}", security.Steps[0].Env["NEEDS"], "it reads the results of the jobs it needs")
+	for needs, passes := range map[string]bool{
+		`{"go": {"result": "success"}, "copy-images": {"result": "success"}}`:   true,
+		`{"go": {"result": "success"}, "copy-images": {"result": "skipped"}}`:   true, // no pull request copies
+		`{"go": {"result": "success"}, "copy-images": {"result": "failure"}}`:   false,
+		`{"go": {"result": "success"}, "copy-images": {"result": "cancelled"}}`: false,
+		`{"go": {"result": "skipped"}, "copy-images": {"result": "success"}}`:   false,
+		`{"go": {"result": "failure"}, "copy-images": {"result": "success"}}`:   false,
+	} {
+		out, err := testutil.RunBash(t, security.Steps[0].Run, append(os.Environ(), "NEEDS="+needs))
+
+		assert.Equal(t, passes, err == nil, "%s printed:\n%s", needs, out)
+	}
 }
 
 // A release publishes only what every gate passed, so it waits on the gathering job.
@@ -341,9 +354,40 @@ func TestCI_ScansEachImageTheKitInstallsAgainstItsPredecessorsWithTheScanScriptA
 		"a manual run names no commit of its own, so it is judged against main")
 	run := steps[scan].Run
 	assert.Contains(t, run, `go run ./cmd/installed-images -base "$RUNNER_TEMP/base-images"`, "it scans the list the kit's own program prints")
-	assert.Regexp(t, `scripts/scan-image\.sh "\$\{line\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")
+	assert.Regexp(t, `scripts/scan-image\.sh "\$\{scanned\[@\]\}" < /dev/null(\s|$)`, run, "it hands the scan the image followed by its predecessors, and no read of the loop's list")
 	assert.Contains(t, run, `[ -n "$images" ] ||`, "an empty list fails the job by name rather than scanning nothing")
-	assert.Contains(t, run, "docker pull --platform linux/amd64 \"$image\"", "it pulls each image by its digest for the platform nodes run")
+	assert.NotContains(t, run, "docker pull", "it pulls each image by its digest from GitHub, through scripts/image-copies.sh alone")
+}
+
+const copyImagesJob = "copy-images"
+
+// No pull request run copies an image, so a new pin gets its copy on main or by a dispatch on the branch that brings it.
+func TestCI_CopiesThePinnedImagesOnMainAndOnADispatchThatAsksBeforeTheirCopiesAreCheckedAndScanned(t *testing.T) {
+	ci, jobs := ciWorkflowFile(t), ciJobs(t)
+	job := jobs[copyImagesJob]
+
+	assert.Equal(t, "boolean", ci.On.WorkflowDispatch.Inputs["copy_images"].Type, "a dispatch says so when it wants the copies made")
+	assert.Equal(t, "github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.copy_images", job.If)
+	assert.Equal(t, map[string]string{"contents": "read", "packages": "write"}, job.Permissions)
+	assert.Nil(t, job.Concurrency, "no run waits for or cancels another's copies, which are the same bytes")
+	at := slices.IndexFunc(job.Steps, func(s ciStep) bool { return s.Run == "scripts/image-copies.sh copy" })
+	require.GreaterOrEqual(t, at, 0, "the job copies the images with the kit's own script")
+	assert.Equal(t, "${{ github.token }}", job.Steps[at].Env["REGISTRY_TOKEN"])
+	assert.Contains(t, jobs["installed-images"].Needs, copyImagesJob, "the scan reads what the copy just made")
+	assert.Equal(t, "${{ !cancelled() }}", jobs["installed-images"].If, "a pull request skips the copy and still scans")
+}
+
+func TestCI_RefusesAPinWithNoCopyOnEveryEventAndLetsAReleaseOffForNone(t *testing.T) {
+	steps := ciJobSteps(t, "installed-images")
+
+	at := slices.IndexFunc(steps, func(s ciStep) bool { return s.Run == `scripts/image-copies.sh check "$BASE"` })
+
+	require.GreaterOrEqual(t, at, 0, "the job checks that every pinned image has its copy")
+	assert.Equal(t, "${{ !cancelled() }}", steps[at].If, "a refused scan hides no missing copy")
+	assert.Nil(t, steps[at].ContinueOnError)
+	assert.Equal(t, "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && 'origin/main' || '' }}", steps[at].Env["BASE"],
+		"a push to main, which releases, names no base commit, so there every missing copy fails it")
+	assert.Contains(t, ciJobs(t)["security"].Needs, "installed-images", "the release waits on this check through the security job")
 }
 
 // The template's report lists each image a findings file names, so the job writes one file per image and hands it every one.
@@ -354,7 +398,7 @@ func TestCI_HandsTheTemplatesReportTheFindingsOfEveryInstalledImageEvenOnceOneIs
 	require.Greater(t, upload, scan, "the job uploads what the scans found")
 	images := []string{"registry.example.com/a/proxy:1@sha256:aa", "registry.example.com/b/proxy:1@sha256:aa"}
 
-	work, out, err := runInstalledImagesScan(t, steps[scan].Run, images, "exit 0", `echo "$1" > "$FINDINGS_FILE"; [ "$1" != "`+images[0]+`" ]`)
+	work, out, err := runInstalledImagesScan(t, steps[scan].Run, images, "exit 0", `echo "$1" > "$FINDINGS_FILE"; [ "$1" != "copy-of-`+images[0]+`" ]`)
 
 	require.Error(t, err, "a refused image fails the job: %s", out)
 	files, err := filepath.Glob(strings.Replace(steps[upload].With["path"].(string), "${{ runner.temp }}", work, 1))
@@ -366,42 +410,38 @@ func TestCI_HandsTheTemplatesReportTheFindingsOfEveryInstalledImageEvenOnceOneIs
 		require.NoError(t, err)
 		scanned = append(scanned, strings.TrimSpace(string(found)))
 	}
-	assert.ElementsMatch(t, images, scanned, "each image has a file of its own: %s", out)
+	assert.ElementsMatch(t, []string{"copy-of-" + images[0], "copy-of-" + images[1]}, scanned, "each image's copy is scanned into a file of its own: %s", out)
 	assert.Equal(t, "${{ !cancelled() }}", steps[upload].If, "a refused image reaches the report")
 	assert.Equal(t, "findings-installed-images", steps[upload].With["name"], "the template's report reads every artifact named findings-")
 	assert.Equal(t, "error", steps[upload].With["if-no-files-found"], "a job that scanned nothing is no clean one")
 	assert.Contains(t, ciJobs(t)["go"].Needs, "installed-images", "the findings are there before the template writes its report")
 }
 
-// Amazon's public registry limits what one address downloads, and Docker's official images come from Docker Hub, so the
-// job reads each of them, and its predecessor, there by the same digest. An image neither registry serves still fails it.
-func TestCI_ScansDockersOfficialImagesByTheirDigestFromDockerHubWhenAmazonsRegistryRefuses(t *testing.T) {
+func TestCI_ScansTheCopyOfAnInstalledImageAndOfItsPredecessor(t *testing.T) {
 	steps := ciJobSteps(t, "installed-images")
 	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
-	const pinned = "public.ecr.aws/docker/library/redis:8@sha256:aa public.ecr.aws/docker/library/redis:7@sha256:bb"
-	const refusesAmazon = `case "$*" in *public.ecr.aws*) exit 1 ;; esac`
+	const pinned = "registry.example.com/proxy:2@sha256:aa registry.example.com/proxy:1@sha256:bb"
 
-	work, out, err := runInstalledImagesScan(t, steps[scan].Run, []string{pinned}, refusesAmazon, `echo "$*" > "$RUNNER_TEMP/scanned"`)
+	work, out, err := runInstalledImagesScan(t, steps[scan].Run, []string{pinned}, "exit 0", `echo "$*" > "$RUNNER_TEMP/scanned"`)
 
-	require.NoError(t, err, "the job reads the image where Amazon's registry has no say: %s", out)
+	require.NoError(t, err, "%s", out)
 	scanned, err := os.ReadFile(filepath.Join(work, "scanned"))
 	require.NoError(t, err)
-	assert.Equal(t, "docker.io/library/redis:8@sha256:aa docker.io/library/redis:7@sha256:bb", strings.TrimSpace(string(scanned)),
-		"the image and its predecessor keep their tags and digests")
+	assert.Equal(t, "copy-of-registry.example.com/proxy:2@sha256:aa copy-of-registry.example.com/proxy:1@sha256:bb", strings.TrimSpace(string(scanned)))
 
 	_, out, err = runInstalledImagesScan(t, steps[scan].Run, []string{pinned}, `[ "$1" != pull ]`, "exit 0")
 
 	require.Error(t, err, "an image no registry serves fails the job: %s", out)
 }
 
-// runInstalledImagesScan runs the job's scan step on a kit that installs images, with docker and scan-image.sh replaced
-// by the scripts given, and returns the runner's folder and the output.
+// runInstalledImagesScan runs the job's scan step on a kit that installs images, whose copies are each named copy-of- and
+// the image, with docker and scan-image.sh replaced by the scripts given, and returns the runner's folder and the output.
 func runInstalledImagesScan(t *testing.T, step string, images []string, docker, scanImage string) (string, []byte, error) {
 	t.Helper()
 	work := t.TempDir()
 	for name, script := range map[string]string{
 		"bin/docker":            docker,
-		"bin/go":                `if [ "$1" = mod ]; then echo "{\"Dir\": \"$RUNNER_TEMP\"}"; else printf '%s\n' '` + strings.Join(images, "' '") + `'; fi`,
+		"bin/go":                `case "$*" in mod*) echo "{\"Dir\": \"$RUNNER_TEMP\"}" ;; *image-copies*) echo "${!#} copy-of-${!#}" ;; *) printf '%s\n' '` + strings.Join(images, "' '") + `' ;; esac`,
 		"scripts/scan-image.sh": scanImage,
 	} {
 		path := filepath.Join(work, name)
@@ -420,7 +460,7 @@ func TestCI_EmptiesTheRunnersImageStoreBeforeTheFirstPull(t *testing.T) {
 	steps := ciJobSteps(t, "installed-images")
 
 	empty := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "docker image prune --all --force") })
-	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "docker pull") })
+	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "image-copies.sh pull") })
 	require.GreaterOrEqual(t, empty, 0, "the job removes every image the runner image ships")
 	assert.Less(t, empty, scan, "it empties the store before the first pull")
 	assert.Contains(t, steps[empty].Run, `[ -z "$(docker image ls --all --quiet)" ]`, "it fails when an image is left in the store")
@@ -447,6 +487,7 @@ type ciJob struct {
 	If          string            `yaml:"if"`
 	Needs       []string          `yaml:"needs"`
 	Permissions map[string]string `yaml:"permissions"`
+	Concurrency any               `yaml:"concurrency"`
 	Env         map[string]string `yaml:"env"`
 	Steps       []ciStep          `yaml:"steps"`
 }

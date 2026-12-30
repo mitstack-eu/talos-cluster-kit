@@ -21,6 +21,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 	"github.com/mitstack-eu/talos-cluster-kit/internal/redundanttest"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/testimages"
 	"github.com/mitstack-eu/talos-cluster-kit/openbaoinit"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
@@ -102,7 +103,7 @@ func renderManifests(t *testing.T) map[string][]byte {
 func runnerInputs() components.RunnerInputs {
 	return components.RunnerInputs{Organization: "acme-org", Group: "mitstack-shared", ScaleSet: "mitstack-ci",
 		RunnerImage: "ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300",
-		DindImage:   "docker.io/library/docker:29.10.0-dind@sha256:4bbc7223f81db790097c6dea42fb93e05b8fead4f0431fbe6ccaba6e8473201c",
+		DindImage:   testimages.Dind,
 		Room:        testutil.RunnerRoom(4, testutil.CPX32Room, testutil.CX43Room), LeaseResource: "github-runner-token"}
 }
 

@@ -22,7 +22,9 @@ func TestPrepareScript_MirrorsTrustManagersIndexIntoTheGatewaysRegistryWithItsDi
 	docker, err := exec.LookPath("docker")
 	require.NoError(t, err)
 
-	run := prepareWith(t, nil, map[string]string{"docker": `[ "$1" != run ] || exec ` + docker + ` "$@"`}, sha256Of("bytes of /stub/argocd.yaml"), image.Ref())
+	settings := []string{"SKOPEO_IMAGE=" + testutil.Startable(t, skopeoImage(t)), "UNCOPIED_DIGESTS=" + image.Digest}
+
+	run := prepareWith(t, settings, map[string]string{"docker": `[ "$1" != run ] || exec ` + docker + ` "$@"`}, sha256Of("bytes of /stub/argocd.yaml"), image.Ref())
 
 	require.NoError(t, run.err, run.out)
 	assert.FileExists(t, run.completionFile())

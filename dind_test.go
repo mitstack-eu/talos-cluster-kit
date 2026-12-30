@@ -20,14 +20,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/testimages"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
 const (
 	// dindCores are the cores the dind container holds, fewer than the whole host on any host of two cores or more.
-	dindCores = "1"
-	// dindProbeImage looks names up through musl, as Alpine does, which stops at a search domain a name server fails on.
-	dindProbeImage  = "docker.io/library/busybox:1.37.0-musl@sha256:ab3c17bffe320906cb217e1ef8d840a2c188a4a133b53216f6f10acb6360981d"
+	dindCores       = "1"
 	dindProbeTag    = "talos-cluster-kit-dind-probe:busybox"
 	dindReadyLine   = "API listen on /var/run/docker.sock"
 	dindReadyWithin = 2 * time.Minute
@@ -41,8 +40,7 @@ var podDNS = []string{"--dns-search", components.RunnersNamespace + ".svc.cluste
 var kubeletVar = regexp.MustCompile(`\$\(([A-Za-z_][A-Za-z0-9_]*)\)`)
 
 func TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer(t *testing.T) {
-	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
-	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	testutil.Docker(t, "tag", testutil.Pull(t, testimages.DindProbe), dindProbeTag)
 	pod := renderedJobPod(t)
 	name := startDind(t, pod, emptyDirs(t, pod))
 
@@ -52,8 +50,7 @@ func TestDind_APrivilegedDaemonsContainerRunsOnlyOnTheCoresOfTheDindContainer(t 
 }
 
 func TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsStickyAsOnAHostedRunner(t *testing.T) {
-	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
-	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	testutil.Docker(t, "tag", testutil.Pull(t, testimages.DindProbe), dindProbeTag)
 	pod := renderedJobPod(t)
 	volumes := emptyDirs(t, pod)
 	startDind(t, pod, volumes)
@@ -67,8 +64,7 @@ func TestDind_AFileAJobWritesUnderTmpReachesTheContainerItStartsAndBackAndTmpIsS
 }
 
 func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHasSearchDomains(t *testing.T) {
-	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
-	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	testutil.Docker(t, "tag", testutil.Pull(t, testimages.DindProbe), dindProbeTag)
 	pod := renderedJobPod(t)
 	name := startDind(t, pod, emptyDirs(t, pod))
 	testutil.Docker(t, "exec", name, "docker", "network", "create", "--internal", "inner")
@@ -84,8 +80,7 @@ func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHas
 
 func TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge(t *testing.T) {
 	require.DirExists(t, "/sys/module/br_netfilter", "the module that sends a bridge's own traffic through iptables: load it with modprobe br_netfilter, or this test proves nothing")
-	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
-	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	testutil.Docker(t, "tag", testutil.Pull(t, testimages.DindProbe), dindProbeTag)
 	pod := renderedJobPod(t)
 	name := startDind(t, pod, emptyDirs(t, pod))
 	// Istio's own rule for a rerouted interface, here to a port nobody listens on, so a redirected call is refused.
@@ -165,7 +160,7 @@ func startDind(t *testing.T, pod any, volumes map[string]string) string {
 	if len(command) > 0 {
 		run = append(run, "--entrypoint", command[0])
 	}
-	run = append(run, testutil.Field(t, dind, "image").(string))
+	run = append(run, testutil.Pull(t, testutil.Field(t, dind, "image").(string)))
 	run = append(run, slices.Concat(command[min(1, len(command)):], kubeletExpanded(dind["args"], env))...)
 
 	testutil.Docker(t, run...)

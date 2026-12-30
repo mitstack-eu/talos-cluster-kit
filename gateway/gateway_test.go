@@ -629,14 +629,76 @@ func TestPrepareScript_InstallsTalosctlAndKubectlFromTheToolsImageWithTheirPinsW
 	calls := run.tools.Calls(t)
 	assert.Contains(t, calls, "docker run --rm --network host "+skopeoImage(t)+
 		" copy --all --preserve-digests --retry-times 3 --dest-tls-verify=false "+
-		"docker://quay.io/cilium/cilium@sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a "+
-		"docker://127.0.0.1:5000/quay.io/cilium/cilium:v1.19.9")
+		"docker://ghcr.io/mitstack-eu/talos-cluster-kit-images@sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a "+
+		"docker://127.0.0.1:5000/quay.io/cilium/cilium:v1.19.9", "an image of another registry comes from its copy on GitHub and keeps its own name in the mirror")
 	assert.False(t, slices.ContainsFunc(calls, func(c string) bool { return strings.HasPrefix(c, "skopeo ") }),
 		"prepare ran the host's own skopeo, which no pin names: %v", calls)
 	mirrored := slices.Index(calls, "docker run --rm --network host "+skopeoImage(t)+" copy --all --preserve-digests --retry-times 3 --dest-tls-verify=false "+
 		"docker://ghcr.io/mitstack-eu/talos-tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef docker://127.0.0.1:5000/ghcr.io/mitstack-eu/talos-tools:v0.1.0")
 	read := slices.Index(calls, "docker create --network none --name mitstack-gateway-tools 127.0.0.1:5000/ghcr.io/mitstack-eu/talos-tools@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
 	assert.True(t, mirrored >= 0 && read > mirrored, "the tools image is read from the mirror by its digest once the mirror holds it: %v", calls)
+}
+
+func TestPrepareScript_TakesAnImageWithNoCopyFromItsOwnRegistryOnlyWhenTheReleaseDoesNotPinIt(t *testing.T) {
+	const digest = "sha256:f3014d42121a04272cb4a5f4f96dbe7836c9a7919990f17e9b6838e8fd4aa33a"
+	uncopied := "UNCOPIED_DIGESTS='sha256:" + strings.Repeat("a", 64) + " " + digest + "'"
+	noCopy := `case "$*" in *"docker://ghcr.io/mitstack-eu/talos-cluster-kit-images@"*) echo 'manifest unknown' >&2; exit 1 ;; esac`
+	for name, c := range map[string]struct {
+		settings       []string
+		docker         string
+		fetched, built bool
+	}{
+		"a pinned image with no copy":              {nil, noCopy, false, false},
+		"an unpinned image with no copy":           {[]string{uncopied}, noCopy, true, true},
+		"an unpinned image with a copy":            {[]string{uncopied}, "", false, true},
+		"an unpinned image whose copy hangs":       {[]string{uncopied, "COPY_SECONDS=1"}, `case "$*" in *" copy "*) exec sleep 60 ;; esac`, false, false},
+		"an unpinned image neither registry holds": {[]string{uncopied}, `case "$*" in *" copy "*) echo 'manifest unknown' >&2; exit 1 ;; esac`, true, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			run := prepareWith(t, c.settings, map[string]string{"docker": c.docker}, sha256Of("bytes of /stub/argocd.yaml"), cilium)
+
+			calls := strings.Join(run.tools.Calls(t), "\n")
+			assert.Contains(t, calls, "docker://ghcr.io/mitstack-eu/talos-cluster-kit-images@"+digest+" docker://127.0.0.1:5000/quay.io/cilium/cilium:v1.19.9", "the copy on GitHub is asked first")
+			assert.Equal(t, c.fetched, strings.Contains(calls, "docker://quay.io/cilium/cilium@"+digest+" docker://127.0.0.1:5000/quay.io/cilium/cilium:v1.19.9"), "asked the image's own registry: %s", calls)
+			if c.built {
+				require.NoError(t, run.err, run.out)
+				assert.FileExists(t, run.completionFile())
+				return
+			}
+			require.Error(t, run.err, run.out)
+			assert.NoFileExists(t, run.completionFile())
+			assert.Contains(t, calls, "systemctl poweroff")
+		})
+	}
+}
+
+func TestRender_StartsTheGatewaysOwnContainersFromTheirCopiesOnGitHub(t *testing.T) {
+	registry, caddy := unit(t, "mitstack-registry.service")["ExecStart"], unit(t, "mitstack-caddy.service")["ExecStart"]
+	var copies []string
+	for _, image := range gateway.StartImages() {
+		assert.NotEqual(t, "ghcr.io", image.Registry(), "%s keeps the name its project publishes it under", image.Ref())
+		copies = append(copies, mirror.Source(image))
+	}
+
+	assert.ElementsMatch(t, copies, []string{registry[strings.LastIndex(registry, " ")+1:], regexp.MustCompile(`ghcr\.io/\S+`).FindString(caddy), skopeoImage(t)},
+		"a gateway pulls its registry, its TLS server and its copier before its own mirror holds anything")
+	assert.Equal(t, mirror.Copies, keyValues(t, "/etc/mitstack-gateway/tools.env")["IMAGE_COPIES"])
+}
+
+func TestRender_NamesTheDigestOfEachImageOfAnotherRegistryThatTheReleaseDoesNotPin(t *testing.T) {
+	image := func(name, hex string) components.Image {
+		return components.Image{Name: name, Tag: "v1", Digest: "sha256:" + strings.Repeat(hex, 64)}
+	}
+	callers, kept, onGitHub := image("docker.io/library/docker", "a"), image("quay.io/acme/shop", "b"), image("ghcr.io/acme/shop", "c")
+	in := inputs(t)
+	assert.NotContains(t, writtenFileOf(t, in, "/etc/mitstack-gateway/tools.env"), "UNCOPIED_DIGESTS", "a gateway of the release's own images alone")
+	release := in.List.Digest()
+
+	in.List = in.List.Supplied([]components.Image{callers, onGitHub}).Keeping([]components.Image{kept, onGitHub})
+
+	assert.Contains(t, writtenFileOf(t, in, "/etc/mitstack-gateway/tools.env"), "UNCOPIED_DIGESTS='"+callers.Digest+" "+kept.Digest+"'\n",
+		"the kit's CI copies neither the image its caller chose nor one an earlier release left running")
+	assert.Equal(t, release, in.List.Digest(), "where an image comes from never marks a gateway stale")
 }
 
 func TestPrepareScript_CopiesEveryManifestTheDefaultAndTheHostingSetServeOutOfTheToolsImageWithItsListedSHA256(t *testing.T) {

@@ -135,6 +135,28 @@ func TestPatchedImageScript_BuildPrintsTheBinarysBuildInformationThenScansTheIma
 	assert.Regexp(t, `(?s)docker cp "\$id:\$binary" "\$bin".*go version -m "\$bin".*bash "\$kit/scripts/scan-image\.sh" "\$image"`, script, "the build information prints even when the scan refuses the image")
 }
 
+func TestPatchedImageScript_BuildTakesEachBaseImageOfAnotherRegistryFromItsCopy(t *testing.T) {
+	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
+		raw, err := os.ReadFile(filepath.Join(image.dir, "Dockerfile"))
+		require.NoError(t, err)
+		bases := regexp.MustCompile(`(?m)^FROM (\S+)`).FindAllStringSubmatch(string(raw), -1)
+		require.NotEmpty(t, bases)
+		stopAfterBuild := `case "$1 $2" in "image inspect") exit 1 ;; esac`
+		copyOf := `for ref; do :; done; case $ref in ghcr.io/*) echo "$ref $ref" ;; *) echo "$ref ghcr.io/example/copy-of-$ref" ;; esac`
+		tools := testutil.NewTools(t, map[string]string{"docker": stopAfterBuild, "go": copyOf})
+
+		_, _ = testutil.RunBash(t, "exec bash "+patchedImageScript+` "$@"`, tools.Env(), "build", image.dir, image.dir+":ci")
+
+		calls := tools.Calls(t)
+		at := slices.IndexFunc(calls, func(c string) bool { return strings.HasPrefix(c, "docker build ") })
+		require.GreaterOrEqual(t, at, 0, "the script builds the image: %v", calls)
+		for _, base := range bases {
+			context := "--build-context " + base[1] + "=docker-image://ghcr.io/example/copy-of-" + base[1] + " "
+			assert.Equal(t, !strings.HasPrefix(base[1], "ghcr.io/"), strings.Contains(calls[at], context), "the build of %s: %s", base[1], calls[at])
+		}
+	})
+}
+
 func TestCI_PatchedImageJobBuildsAndScansTheImageOnEveryEventAndPushesNothing(t *testing.T) {
 	forEachPatchedImage(t, func(t *testing.T, image patchedImage) {
 		steps := ciJobSteps(t, image.ciJob)

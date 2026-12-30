@@ -16,9 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/internal/testimages"
+	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
-
-const promtoolImage = "docker.io/prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c"
 
 func TestPromtool_TheClusterRulesFireOnAMissingInstanceAndStaySilentThroughARestartOfEachInTurn(t *testing.T) {
 	dir := t.TempDir()
@@ -34,7 +34,7 @@ func TestPromtool_TheClusterRulesFireOnAMissingInstanceAndStaySilentThroughARest
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cases.yaml"), cases, 0o644))
 
 	out, err := exec.Command("docker", "run", "--rm", "--network", "none", "--read-only", "--tmpfs", "/tmp", "-v", fmt.Sprintf("%s:/rules:ro", dir),
-		"--entrypoint", "promtool", promtoolImage, "test", "rules", "/rules/cases.yaml").CombinedOutput()
+		"--entrypoint", "promtool", testutil.Pull(t, testimages.Prometheus), "test", "rules", "/rules/cases.yaml").CombinedOutput()
 
 	require.NoError(t, err, "promtool's verdict:\n%s", out)
 }

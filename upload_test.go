@@ -154,8 +154,8 @@ func startRegistryBehindTraefik(t *testing.T, args []string) servedRegistry {
 	testutil.Docker(t, "network", "create", name)
 	t.Cleanup(func() { _ = exec.Command("docker", "network", "rm", name).Run() })
 	for container, run := range map[string][]string{
-		name + "-registry": {"--network-alias", "registry", components.ImageCacheImage},
-		name + "-traefik": append([]string{"--publish", "127.0.0.1::8443", "--volume", serving + ":/serving:ro", image,
+		name + "-registry": {"--network-alias", "registry", testutil.Pull(t, components.ImageCacheImage)},
+		name + "-traefik": append([]string{"--publish", "127.0.0.1::8443", "--volume", serving + ":/serving:ro", testutil.Pull(t, image),
 			"--providers.file.filename=/serving/route.yaml"}, args...),
 	} {
 		t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", container).Run() })

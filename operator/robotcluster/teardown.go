@@ -96,11 +96,8 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 		}
 		left.Prepared = false
 		takenBack, err := t.takenBack(ctx)
-		if err != nil {
-			return err
-		}
-		if takenBack {
-			err = t.abandonWithoutServer(ctx, h, left)
+		if takenBack || err != nil {
+			err = errors.Join(err, t.abandonWithoutServer(ctx, h, left))
 		} else {
 			err = h.Abandon(ctx, t.target(), left)
 		}

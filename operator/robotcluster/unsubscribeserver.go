@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -38,6 +39,7 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		if err != nil {
 			return err
 		}
+		t = t.afresh()
 		own, err := t.ownVSwitches(ctx)
 		if err != nil {
 			return err
@@ -113,8 +115,19 @@ func (t robotTarget) onVSwitch(ctx context.Context, own []robot.VSwitch) (int64,
 	return 0, false, nil
 }
 
+// afresh is t with a client no remembered answer is young enough for, since one may be from before the server's owner
+// took it back.
+func (t robotTarget) afresh() robotTarget {
+	client := *t.robot
+	now := client.Now
+	client.ReadWindow, client.Now = 0, func() time.Time { return now().Add(robot.ReadWindow) }
+	t.robot = &client
+	return t
+}
+
 // takenBack is whether the server's owner gave it another name and took it off the subscription's vSwitches.
 func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
+	t = t.afresh()
 	server, err := t.robot.GetServer(ctx, t.server)
 	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
 		return false, nil
@@ -173,7 +186,7 @@ func (k *Cluster) refuseLeftInRobot(ctx context.Context, d contract.Desired) err
 	if user == "" || password == "" {
 		return nil
 	}
-	t := robotTarget{robot: k.cfg.RobotClient(user, password), name: RobotName(d.SubscriptionID)}
+	t := robotTarget{robot: k.cfg.RobotClient(user, password), name: RobotName(d.SubscriptionID)}.afresh()
 	own, err := t.ownVSwitches(ctx)
 	if robot.ErrorCode(err) == "UNAUTHORIZED" {
 		k.narrate(ctx, d, "going on without knowing whether Robot still holds a vSwitch named "+t.name+": "+err.Error())

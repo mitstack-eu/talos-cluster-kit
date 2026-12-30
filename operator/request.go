@@ -1,3 +1,4 @@
+// Package operator holds the request, node report and log reads every Talos cluster operator built on block-kit shares.
 package operator
 
 import (

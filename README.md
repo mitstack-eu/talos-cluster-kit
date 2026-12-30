@@ -32,9 +32,9 @@ install in one module means a fix to the boot, to etcd recovery or to the
 Cloud control plane lands once and reaches every block.
 
 The `operator/` directory is not part of this module and does import
-block-kit. It is a Go module of its own, holding the start-up and repository
-code both Talos cluster operators run, as
-[How an operator shares its start-up and repository code](#how-an-operator-shares-its-start-up-and-repository-code)
+block-kit. It is a Go module of its own, holding the request and repository
+code the Talos cluster operators share, as
+[How the operators share their request and repository code](#how-the-operators-share-their-request-and-repository-code)
 describes.
 
 ## What a cluster is built from
@@ -1161,7 +1161,7 @@ since OpenBao's data would then sit on that one server alone.
 
 A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
-[the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
+[the operator module](#how-the-operators-share-their-request-and-repository-code) describes.
 
 ### How the nodes reach the API when a location is lost
 
@@ -8374,11 +8374,11 @@ drive it. `MITSTACK_EGRESS_GUARD` holds the guard's address as `host:port`,
 such as `egress-guard.mitstack-egress:4750`, and `MITSTACK_EGRESS_TOKEN_FILE`
 names the file holding the copy's token for the guard. The forwarder dials
 only that address, and each tunnel it opens carries the token, which it reads
-from the file afresh. A Talos operator built on the `operator` package gets
-the forwarder from `operator.Main`. That function starts the forwarder before
-any call out whenever `MITSTACK_EGRESS_GUARD` is set, and stops with an error
-when the forwarder cannot start. When the setting is unset, `operator.Main`
-starts no forwarder and the operator calls out directly. block-kit's
+from the file afresh. An operator that starts through block-kit's
+`operator.Main` gets the forwarder from it. That function starts the forwarder
+before any call out whenever `MITSTACK_EGRESS_GUARD` is set, and stops with an
+error when the forwarder cannot start. When the setting is unset,
+`operator.Main` starts no forwarder and the operator calls out directly. block-kit's
 [guide to its helpers](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md)
 describes the forwarder in full.
 
@@ -11928,31 +11928,30 @@ its requirement of the kit itself. It also tags the commit
 release, and pushes all three tags at once, so either all of them land or none
 does.
 
-## How an operator shares its start-up and repository code
+## How the operators share their request and repository code
 
-hcloud-talos-cluster and hcloud-hrobot-talos-cluster each start the same way,
-read a request and its node reports the same way, and keep their cluster
-repository on GitHub the same way. The operator module under `operator/` holds
-that code once, so a fix to it lands once and reaches both. This section is for
-an engineer who changes how either operator starts, reads a request, reads a
-node report, or handles the cluster repository.
+hcloud-talos-cluster and hcloud-hrobot-talos-cluster each read a request and its
+node reports the same way, and keep their cluster repository on GitHub the same
+way. The operator module under `operator/` holds that code once, so a fix to it
+lands once and reaches both. This section is for an engineer who changes how
+either operator reads a request, reads a node report, or handles the cluster
+repository.
 
 The rest of this repository imports no block framework, and its `go.mod` names
 none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.134.0. That release has the egress
-forwarder and the fetch loop `Main` starts. It also has three things the logs
-reader uses. One is the log filters a block's manifest declares. Another is the
-log-values operation, a request for the nodes or services whose lines a person
-can filter on. The last is the store-failure mark, which the reader adds to an
+robot cluster module inherits block-kit v0.134.0. That release has three things
+the logs reader uses. One is the log filters a block's manifest declares.
+Another is the log-values operation, a request for the nodes or services whose
+lines a person can filter on. The last is the store-failure mark, which the reader adds to an
 answer when Cockpit, the store that keeps the cluster's log lines, fails the
 read. The operator module requires no release of the kit itself.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `operator` | Starts the operator. It refuses to start without `MITSTACK_JWKS_URL`, the address where mitstack publishes the keys it signs each request with. It listens on `LISTEN_ADDR` or port 8080, keeps the standard logger's last 500 lines for `/logs`, the route that serves the operator's recent log lines, and serves block-kit's lifecycle handler on the routes the operator passes. It writes its address to the log only once it listens there. When `MITSTACK_EGRESS_GUARD` names an egress guard, the proxy that is a copy's one way out, it starts block-kit's egress forwarder before any call out, so every call out goes through the guard carrying the copy's token for it. It refuses to start when the forwarder cannot. [The section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) says what a copy is and how the forwarder reaches the guard. With no guard named, it starts no forwarder and calls out directly. Once it listens, it starts block-kit's sender beside the server, the part that fetches the copy's jobs from mitstack and sends back each answer. A copy holds an enrolment, mitstack's record that the copy may fetch its block's jobs, once it has traded the code in `MITSTACK_ENROLMENT_CODE` for one. A copy given its cluster's token in the file `MITSTACK_PLATFORM_TOKEN_FILE` trades that token instead, for the block and version the lifecycle handler names, which `Main` hands the sender. It then fetches each job, a call mitstack would otherwise send to the copy's `/hook`, serves it on the same routes and sends back the answer. A copy with no enrolment stops the sender at once and answers the signed calls mitstack sends to its `/hook` alone, and a copy whose sender stops on an error logs why and keeps answering those calls. When the process gets a stop signal, `SIGTERM` or an interrupt, the copy fetches no new job and lets the calls and jobs in flight finish and send their answers for up to 25 seconds. That stays under the 30 seconds Kubernetes waits by default before it kills a pod. The copy ends a job still running at that limit without an answer. Its claim on that job, the copy's hold on it, then lapses, and mitstack can hand the job out again. mitstack fails the job instead when the job is one it hands out only once, or when the job's claim has lapsed for the third time. Block-kit's [section on fetching a copy's jobs](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md#fetching-a-copys-jobs-from-the-platform) names the other settings the sender reads. It also refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `Main`, `ReadSettings`, `NewServer`, `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
+| `operator` | Reads what a request carries. It refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
 | `operator/clusterrepo` | Handles the private repository the cluster's Argo CD syncs from, named for the app as `<app>-cluster`. It dials GitHub, taking the API host the request names only when block-kit's `ghapi.Base` allows it: `api.github.com`, or a public host the operator's own environment lists in `MITSTACK_GITHUB_API_HOSTS`. It refuses a request it cannot act on before any call, a request that names no app among them. It reads whether the repository carries the subscription's mark, creates, marks and seeds it, and deletes a `.snyk` file it finds there. The create names the subscription in the repository's description, so a repository whose create stopped before the mark is still known as the subscription's, while GitHub's own first commit is its only one, and the next `Access.Ensure` marks and seeds it. A repository without the mark and without that proof stays unchanged. A person can rename such an unmarked repository of the subscription. While it holds no work of theirs, `Access.RefuseUnmarked` asks for the old name back or a delete. Once it does, its old name counts as free, and the next create takes it. `Access.DeleteOwn` deletes the subscription's repository, one whose create stopped before the mark included, and keeps any other. The package also observes the repository and its seed | `Dial`, `DialApp`, `NewClient`, `For`, `Mark`, `CarriesMark`, `Access.Read`, `Access.Ensure`, `Access.RefuseUnmarked`, `Access.DeleteOwn`, `Access.Delete`, `Observe`, `RepositoryObserver`, `SeedObserver` |
 
 The view below shows the operator module's two packages and what each Talos
@@ -11965,16 +11964,16 @@ C4Component
     Container(hcloud, "hcloud-talos-cluster", "Go operator", "Its id, manifest, Hetzner Cloud control plane and wiring")
     Container(hrobot, "hcloud-hrobot-talos-cluster", "Go operator", "Its id, manifest and wiring")
     Container_Boundary(module, "talos-cluster-kit/operator") {
-        Component(op, "operator", "Go package", "Start-up, request reads, request secrets, newest node report")
+        Component(op, "operator", "Go package", "Request reads, request secrets, newest node report, logs")
         Component(repo, "operator/clusterrepo", "Go package", "Dials, marks, seeds, observes and deletes the cluster repository")
     }
     System_Ext(platform, "mitstack", "Signs each request and serves the node reports")
     System_Ext(github, "GitHub", "Holds the cluster repository")
-    Rel(hcloud, op, "Starts through and reads requests and node reports with")
-    Rel(hrobot, op, "Starts through and reads requests and node reports with")
+    Rel(hcloud, op, "Reads requests, node reports and logs with")
+    Rel(hrobot, op, "Reads requests, node reports and logs with")
     Rel(hcloud, repo, "Keeps its cluster repository with")
     Rel(hrobot, repo, "Keeps its cluster repository with")
-    Rel(op, platform, "Serves the lifecycle handler mitstack calls")
+    Rel(op, platform, "Reads the newest node report from")
     Rel(repo, github, "Calls the REST API of")
 ```
 
@@ -11999,20 +11998,11 @@ deletes a `.snyk` file at the repository's root and leaves every other file as
 it is. A `.snyk` file is a Snyk scanner policy, and no tool the kit runs reads
 one, so a repository keeps none.
 
-Each operator keeps its own routes, the paths its web service answers on:
-`/hook` for mitstack's requests, `/logs` and the health check. blockverify,
-block-kit's checker of a block's contract, requires the test that no token
-reaches `/logs` only of a module whose own source names `"/logs"`, so the
-routes stay with the operator. An operator's `main` is then one call:
-
-```go
-func main() { operator.Main(handlerConfig, routes) }
-```
-
-`handlerConfig` builds the operator's lifecycle handler configuration, its
-resource, manifest and observers, from the signing-key address and the log
-buffer `Main` hands it. `routes` mounts the handler on `/hook` and `/logs`
-beside the health check.
+The module holds no start-up code. An operator starts through `operator.Main` in
+block-kit's `helpers/operator` package, which reads the settings and serves
+`/hook`, `/logs` and the health check. block-kit's
+[guide to its helpers](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md)
+describes it.
 
 The module's tests run from its own directory, since the root's `./...` does
 not reach a nested module:

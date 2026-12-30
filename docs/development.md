@@ -634,9 +634,10 @@ cd cmd/scratch-cluster && go test -count=1 -run 'Update|Rule|Applications|Access
 No test runs the check against a cluster. Only a scratch run shows that an app
 keeps running through that update.
 
-The tests from `TestReadSettings_` to `TestRepositoryObserver_` belong to the operator
-module under `operator/`. They run with `go -C operator test -race ./...`, since
-the root's `./...` does not reach a nested module.
+The tests from `TestHetznerTokenAndAppName_` to `TestRepositoryObserver_` belong
+to the operator module under `operator/`. They run with
+`go -C operator test -race ./...`, since the root's `./...` does not reach a
+nested module.
 
 The node rollout rows use two of Talos's own words. An installer is the image
 a Talos node upgrades itself from. A node's platform is Talos's name for the
@@ -1077,10 +1078,6 @@ which the rest of this page calls the platform.
 | `TestCI_PatchedImageJobBuildsAndScansTheImageOnEveryEventAndPushesNothing` | Each patched image's job runs the script's `build` with the image's directory on every event and holds no registry login or push | `.github/workflows/ci.yml` |
 | `TestCI_ReleasePushesEachPatchedImageOnlyWhileItsTagIsMissingOrUnsignedAndPullsItWithNoLogin` | The `release` job needs every image job, and one step publishes each patched image from its own package and directory. It looks up the tag the script prints in the package and only reports a tag it finds signed. It builds, scans, pushes and signs the image only while that tag is missing or its signature fails to verify against `KIT_CI_IDENTITY`, the kit's own CI workflow on `main`. It then verifies and pulls every image with no login in the loop that does so for the tools and runner images | `.github/workflows/ci.yml` |
 | `TestCI_ComponentsJobJudgesTheAdmissionPoliciesWithTheKyvernoCLIOfTheReleaseTheBackgroundControllerIsBuiltFrom` | The `components` job downloads the Kyverno CLI of the release `kyverno-background-controller/Dockerfile` builds from, checks its sha256, and only then runs `kyverno test components/admission/tests` | `.github/workflows/ci.yml` |
-| `TestReadSettings_ListensOnTheAddressItIsGivenOrPort8080` | An operator listens on `LISTEN_ADDR`, or on `:8080` when none is set | A stand-in environment |
-| `TestReadSettings_RefusesToStartWithoutTheJWKSURLTheTrustBoundaryReadsItsKeyFrom` | An operator without `MITSTACK_JWKS_URL` refuses to start, saying why | A stand-in environment |
-| `TestNewServer_ServesTheMuxOnTheAddressAndBoundsTheTimeToReadARequestsHeaders` | The server bounds the time a client takes to send its headers to 10 seconds | The returned `http.Server` |
-| `TestMain_AnEnrolledCopyStoppedWhileAFetchedJobRunsSendsThatJobsResultBeforeItExits` | A copy that gets `SIGTERM` while a fetched job runs ends its next fetch, sends that job's result once the job finishes, and then exits without an error | The operator as its own process, beside a stand-in platform |
 | `TestHetznerTokenAndAppName_ReadWhatTheRequestCarriesAndRefuseARequestWithoutIt` | A request gives its `secrets.hetzner.api_token` and its `params.appName`, and one without them refuses with class `missing-hetzner-access` or `missing-param` | Two requests |
 | `TestRefuseUnreleasedTools_RefusesOnlyTheToolsImagePlaceholderAnUnreleasedKitCarries` | The `unreleased` placeholder refuses with class `tools-image-unreleased`, and a released image passes | Two image references |
 | `TestRefusalDetail_DropsTheRefusedPrefixAValidateAnswerDoesNotCarry` | A refusal, wrapped or not, gives its detail alone, and another error its whole text | Three errors |

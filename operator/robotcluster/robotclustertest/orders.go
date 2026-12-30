@@ -1,12 +1,18 @@
 package robotclustertest
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"fmt"
 	"maps"
 	"net/http"
+	"regexp"
 	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -15,8 +21,11 @@ import (
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/block-kit/helpers/events"
 	"github.com/mitstack-eu/block-kit/verify/kittest"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.yaml.in/yaml/v4"
 )
 
 // Instance is one running instance of an operator, as the platform calls it.
@@ -71,7 +80,12 @@ func (o Order) TakenOverAtAnyChange(t *testing.T) {
 		t.Run(fmt.Sprintf("call %d", call+1), func(t *testing.T) {
 			t.Parallel()
 			for stop := range kittest.StopAtEachCall(Providers) {
-				t.Run(stop.String(), func(t *testing.T) { o.takenOver(t, stop, call, want) })
+				ran := false
+				t.Run(stop.String(), func(t *testing.T) {
+					ran = true
+					o.takenOver(t, stop, call, want)
+				})
+				require.True(t, ran, "the stop %s, which -run left out; name no more than the call, since each stop follows from the runs before it", stop)
 			}
 		})
 	}
@@ -142,16 +156,15 @@ func (o Order) SentToTwoAtOnce(t *testing.T) {
 
 func (o Order) atOnce(t *testing.T, call int, want []string) {
 	e, second, operation := o.upTo(t, call)
-	pace := &together{}
-	pace.start()
+	pace := inStep()
 	d, before := e.Desired(), e.Changes()
 	var answers [2]func()
 	var errs [2]error
 	var both sync.WaitGroup
 	for i := range errs {
-		instance := o.instance(e, Changes(pace))
+		instance := o.instance(e, Changes(pace[i]))
 		both.Go(func() {
-			defer pace.end()
+			defer close(pace[i].ended)
 			answers[i], errs[i] = e.sending(instance, operation, d)
 		})
 	}
@@ -204,6 +217,7 @@ func (e *Env) drive(c Instance, operation string) (next string, settled bool, er
 // after plays the minute after a call of operation answered err, and names the operation the platform sends next.
 func (e *Env) after(operation string, err error, before int) (next string, settled bool) {
 	e.Now = e.Now.Add(time.Minute)
+	e.Mail.Advance(time.Minute)
 	if operation == "unsubscribe" {
 		e.Robot.Settle()
 		return operation, err == nil
@@ -242,8 +256,16 @@ func (e *Env) sending(c Instance, operation string, d contract.Desired) (answere
 
 // Left is every resource the subscription holds, with what its cluster needs of it and without its id.
 func (e *Env) Left() []string {
-	left := []string{fmt.Sprintf("%d writes of the dedicated server's disk", e.Installed()), fmt.Sprintf("own secrets %v", slices.Sorted(maps.Keys(e.Own)))}
+	left := []string{fmt.Sprintf("own secrets %v", slices.Sorted(maps.Keys(e.Own)))}
 	add := func(format string, args ...any) { left = append(left, fmt.Sprintf(format, args...)) }
+	if server, err := strconv.ParseInt(e.Params[robotcluster.ParamRobotServer], 10, 64); err == nil {
+		state := e.Robot.State(server)
+		add("dedicated server on %s, rescue %t, %d inbound rules, %d writes of its disk, %d hardware reads since", state.Booted,
+			state.RescueActive, len(e.Robot.Firewall(server).Input), e.Installed(), e.readsSinceInstall)
+	}
+	for id, s := range e.Cloud.Snapshots {
+		add("snapshot %s %s, %s", s.Description, s.Status, e.keysIn(id))
+	}
 	for _, s := range e.Cloud.Servers {
 		add("server %s %s %s, %d networks, %d firewalls, public %t", s.Name, s.Location, s.Status, len(s.PrivateIPs), len(s.FirewallIDs), s.PublicIPv4 != "")
 	}
@@ -256,9 +278,6 @@ func (e *Env) Left() []string {
 	for _, lb := range e.Cloud.LoadBalancers {
 		add("load balancer %s, %d networks, public %t, %d services, targets %v %v", lb.Name, len(lb.PrivateIPs), lb.PublicInterface, len(lb.Services), lb.TargetSelectors, lb.TargetIPs)
 	}
-	for _, s := range e.Cloud.Snapshots {
-		add("snapshot %s %s", s.Description, s.Status)
-	}
 	for _, v := range e.VSwitches() {
 		add("vSwitch with %d networks and the servers %v", len(v.CloudNetworks), v.Servers)
 	}
@@ -267,6 +286,46 @@ func (e *Env) Left() []string {
 	}
 	slices.Sort(left)
 	return left
+}
+
+var enrolmentTokenRe = regexp.MustCompile(`token: \\?"([0-9a-f]{64})\\?"`)
+
+// keysIn is whether the image snapshot holds carries the cluster keys the control plane runs, and the enrolment token
+// the network's label is the digest of when it carries one.
+func (e *Env) keysIn(snapshot int64) string {
+	e.T.Helper()
+	config := e.builderConfiguration(e.Cloud.UserData[e.Cloud.ImagedFrom[snapshot].ID])
+	keys := "the cluster's keys"
+	if clusterCA(e.T, config) != clusterCA(e.T, e.controlPlaneConfiguration()) {
+		keys = "other keys"
+	}
+	token := enrolmentTokenRe.FindSubmatch(config)
+	if token == nil {
+		return keys
+	}
+	sum := sha256.Sum256(token[1])
+	digest := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(sum[:]))
+	for _, n := range e.Cloud.Networks {
+		if n.Labels[controlplane.KeyEnrolmentSHA256] == digest {
+			return keys + " and the network's enrolment token"
+		}
+	}
+	return keys + " and a token no network is labelled with"
+}
+
+// clusterCA is the certificate of the authority the nodes of a machine configuration trust, in the first of its documents.
+func clusterCA(t *testing.T, config []byte) string {
+	t.Helper()
+	var node struct {
+		Machine struct {
+			CA struct {
+				Crt string `yaml:"crt"`
+			} `yaml:"ca"`
+		} `yaml:"machine"`
+	}
+	require.NoError(t, yaml.NewDecoder(bytes.NewReader(config)).Decode(&node), "the machine configuration of an image")
+	require.NotEmpty(t, node.Machine.CA.Crt, "the cluster CA of an image's machine configuration")
+	return node.Machine.CA.Crt
 }
 
 // resources is the id of every resource of kinds the subscription holds, and of every kind while kinds is empty.
@@ -296,29 +355,40 @@ func (e *Env) resources(kinds []string) []string {
 	return ids
 }
 
-// together holds each change of one instance until the other sends one too or has ended its call, so both have read the
-// same providers before either changes one.
+// together holds each change of its instance until the other sends one too or has ended its call, and then until both
+// are carried out, the first instance's before the second's, so neither reads a provider between the two.
 type together struct {
-	mu          sync.Mutex
-	meet, ended chan struct{}
-	end         func()
+	first bool
+	// meet hands the first instance the turns of the change the second holds.
+	meet               chan chan struct{}
+	ended, othersEnded chan struct{}
 }
 
-func (p *together) start() {
-	ended := make(chan struct{})
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.meet, p.ended, p.end = make(chan struct{}), ended, sync.OnceFunc(func() { close(ended) })
+func inStep() [2]*together {
+	meet, one, two := make(chan chan struct{}), make(chan struct{}), make(chan struct{})
+	return [2]*together{{first: true, meet: meet, ended: one, othersEnded: two}, {meet: meet, ended: two, othersEnded: one}}
 }
 
 func (p *together) RoundTrip(r *http.Request) (*http.Response, error) {
-	p.mu.Lock()
-	meet, ended := p.meet, p.ended
-	p.mu.Unlock()
-	select {
-	case meet <- struct{}{}:
-	case <-meet:
-	case <-ended:
+	turns := make(chan struct{})
+	if p.first {
+		select {
+		case turns = <-p.meet:
+		case <-p.othersEnded:
+			return Providers.RoundTrip(r)
+		}
+		resp, err := Providers.RoundTrip(r)
+		turns <- struct{}{}
+		<-turns
+		return resp, err
 	}
-	return Providers.RoundTrip(r)
+	select {
+	case p.meet <- turns:
+	case <-p.othersEnded:
+		return Providers.RoundTrip(r)
+	}
+	<-turns
+	resp, err := Providers.RoundTrip(r)
+	turns <- struct{}{}
+	return resp, err
 }

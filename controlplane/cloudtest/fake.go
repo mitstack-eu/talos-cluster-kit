@@ -33,6 +33,8 @@ type Fake struct {
 	ServerSpecs   []controlplane.ServerSpec
 	LBSpecs       []controlplane.LoadBalancerSpec
 	NetworkSpecs  []controlplane.NetworkSpec
+	// ImagedFrom is the server each snapshot was made of, whose UserData stays once it is deleted.
+	ImagedFrom map[int64]controlplane.Server
 	// NodesPerCreate holds how many nodes each server create made.
 	NodesPerCreate []int
 	now            func() time.Time
@@ -124,7 +126,7 @@ func New(now func() time.Time) *Fake {
 		nextID: 1000, now: now,
 		Servers: map[int64]*controlplane.Server{}, UserData: map[int64]string{}, Networks: map[int64]*controlplane.Network{},
 		Firewalls: map[int64]*controlplane.Firewall{}, LoadBalancers: map[int64]*controlplane.LoadBalancer{},
-		Snapshots: map[int64]*controlplane.Snapshot{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
+		Snapshots: map[int64]*controlplane.Snapshot{}, ImagedFrom: map[int64]controlplane.Server{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
 		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{}, forgottenActions: map[int64]int{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
@@ -230,11 +232,12 @@ func matches(labels map[string]string, selector string) bool {
 	return true
 }
 
-func selected[T any](items map[int64]*T, labels func(*T) map[string]string, selector string) []T {
+// selected holds a copy of each item selector selects, since a later call changes the item a caller still reads.
+func selected[T any](items map[int64]*T, labels func(*T) map[string]string, copyOf func(T) T, selector string) []T {
 	var out []T
 	for _, id := range slices.Sorted(maps.Keys(items)) {
 		if matches(labels(items[id]), selector) {
-			out = append(out, *items[id])
+			out = append(out, copyOf(*items[id]))
 		}
 	}
 	return out
@@ -257,10 +260,7 @@ func (f *Fake) ListServers(_ context.Context, sel string) ([]controlplane.Server
 		f.FailNext = nil
 		return nil, err
 	}
-	servers := selected(f.Servers, func(s *controlplane.Server) map[string]string { return s.Labels }, sel)
-	for i := range servers {
-		servers[i] = copied(servers[i])
-	}
+	servers := selected(f.Servers, func(s *controlplane.Server) map[string]string { return s.Labels }, copied, sel)
 	for id := range f.EndAfterList {
 		f.finish(id)
 	}
@@ -295,6 +295,27 @@ func copied(s controlplane.Server) controlplane.Server {
 		}
 		s.AliasIPs = aliases
 	}
+	return s
+}
+
+func copiedNetwork(n controlplane.Network) controlplane.Network {
+	n.Labels, n.Routes, n.VSwitchSubnets = maps.Clone(n.Labels), slices.Clone(n.Routes), maps.Clone(n.VSwitchSubnets)
+	return n
+}
+
+func copiedFirewall(fw controlplane.Firewall) controlplane.Firewall {
+	fw.Labels, fw.Outbound = maps.Clone(fw.Labels), slices.Clone(fw.Outbound)
+	return fw
+}
+
+func copiedLoadBalancer(lb controlplane.LoadBalancer) controlplane.LoadBalancer {
+	lb.Labels, lb.PrivateIPs = maps.Clone(lb.Labels), maps.Clone(lb.PrivateIPs)
+	lb.Services, lb.TargetSelectors, lb.TargetIPs = slices.Clone(lb.Services), slices.Clone(lb.TargetSelectors), slices.Clone(lb.TargetIPs)
+	return lb
+}
+
+func copiedSnapshot(s controlplane.Snapshot) controlplane.Snapshot {
+	s.Labels = maps.Clone(s.Labels)
 	return s
 }
 
@@ -765,7 +786,7 @@ func (f *Fake) ListNetworks(_ context.Context, sel string) ([]controlplane.Netwo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListNetworks")
-	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, sel), nil
+	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, copiedNetwork, sel), nil
 }
 
 func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (controlplane.Network, error) {
@@ -778,7 +799,7 @@ func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (
 	}
 	f.Networks[n.ID] = n
 	f.NetworkSpecs = append(f.NetworkSpecs, spec)
-	return *n, nil
+	return copiedNetwork(*n), nil
 }
 
 func (f *Fake) SetNetworkLabels(_ context.Context, id int64, labels map[string]string) error {
@@ -853,7 +874,7 @@ func (f *Fake) ListFirewalls(_ context.Context, sel string) ([]controlplane.Fire
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListFirewalls")
-	return selected(f.Firewalls, func(fw *controlplane.Firewall) map[string]string { return fw.Labels }, sel), nil
+	return selected(f.Firewalls, func(fw *controlplane.Firewall) map[string]string { return fw.Labels }, copiedFirewall, sel), nil
 }
 
 func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
@@ -866,7 +887,7 @@ func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec)
 	f.write(false)
 	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}
 	f.Firewalls[fw.ID] = fw
-	return *fw, nil
+	return copiedFirewall(*fw), nil
 }
 
 func (f *Fake) DeleteFirewall(_ context.Context, id int64) error {
@@ -880,7 +901,7 @@ func (f *Fake) ListLoadBalancers(_ context.Context, sel string) ([]controlplane.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListLoadBalancers")
-	return selected(f.LoadBalancers, func(lb *controlplane.LoadBalancer) map[string]string { return lb.Labels }, sel), nil
+	return selected(f.LoadBalancers, func(lb *controlplane.LoadBalancer) map[string]string { return lb.Labels }, copiedLoadBalancer, sel), nil
 }
 
 func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
@@ -903,7 +924,7 @@ func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalan
 	lb.AssignedPublicIPv4 = fmt.Sprintf("198.51.100.%d", lb.ID%250)
 	f.LoadBalancers[lb.ID] = lb
 	f.LBSpecs = append(f.LBSpecs, spec)
-	return *lb, nil
+	return copiedLoadBalancer(*lb), nil
 }
 
 // lbStep fails a load balancer call FailLBStep names, once, and otherwise returns the load balancer it acts on.
@@ -1049,7 +1070,7 @@ func (f *Fake) ListSnapshots(_ context.Context, sel string) ([]controlplane.Snap
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListSnapshots")
-	return selected(f.Snapshots, func(s *controlplane.Snapshot) map[string]string { return s.Labels }, sel), nil
+	return selected(f.Snapshots, func(s *controlplane.Snapshot) map[string]string { return s.Labels }, copiedSnapshot, sel), nil
 }
 
 func (f *Fake) StartSnapshot(_ context.Context, serverID int64, spec controlplane.SnapshotSpec) (controlplane.Snapshot, error) {
@@ -1072,8 +1093,8 @@ func (f *Fake) StartSnapshot(_ context.Context, serverID int64, spec controlplan
 	if f.InstantBuild {
 		snap.Status = controlplane.SnapshotAvailable
 	}
-	f.Snapshots[snap.ID], f.imaging[snap.ID] = snap, f.now()
-	return *snap, nil
+	f.Snapshots[snap.ID], f.imaging[snap.ID], f.ImagedFrom[snap.ID] = snap, f.now(), copied(*f.Servers[serverID])
+	return copiedSnapshot(*snap), nil
 }
 
 func (f *Fake) DeleteSnapshot(_ context.Context, id int64) error {

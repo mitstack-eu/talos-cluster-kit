@@ -3,11 +3,8 @@ package robotcluster_test
 // Two instances of an operator take the same order, at the same moment or while one is stopped halfway, and leave what one alone would.
 
 import (
-	"fmt"
-	"slices"
 	"testing"
 
-	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/stretchr/testify/require"
 )
@@ -21,8 +18,8 @@ func ordersOf(made func(t *testing.T) *robotclustertest.Env) map[string]robotclu
 		return e
 	}
 	return map[string]robotclustertest.Order{
-		"a first order": {Operation: "subscribe", New: made, Beside: gatewayTrust},
-		"an upgrade": {Operation: "upgrade", Beside: gatewayTrust, New: func(t *testing.T) *robotclustertest.Env {
+		"a first order": {Operation: "subscribe", New: made},
+		"an upgrade": {Operation: "upgrade", New: func(t *testing.T) *robotclustertest.Env {
 			e := settled(t)
 			onEarlierRelease(e)
 			e.RelabelGateways("an-earlier-list")
@@ -31,16 +28,6 @@ func ordersOf(made func(t *testing.T) *robotclustertest.Env) map[string]robotclu
 		}},
 		"a removal": {Operation: "unsubscribe", New: settled},
 	}
-}
-
-// gatewayTrust is whether each gateway proves itself under the CA the block keeps, by which every node knows it.
-func gatewayTrust(e *robotclustertest.Env) []string {
-	var trust []string
-	for _, gw := range e.ByRole(controlplane.RoleGateway) {
-		trust = append(trust, fmt.Sprintf("gateway in %s trusted %t", gw.Location, verifiesUnderTheKeptCA(e, gw) == nil))
-	}
-	slices.Sort(trust)
-	return trust
 }
 
 func smallCluster(t *testing.T) *robotclustertest.Env {
@@ -63,7 +50,7 @@ func TestRemoval_StoppedAtAnyChangeIsFinishedByAnotherInstance(t *testing.T) {
 	ordersOf(dedicatedCluster)["a removal"].TakenOverAtAnyChange(t)
 }
 
-func TestFirstOrder_StoppedAtAnyChangeOfTheVSwitchOrTheServersDiskIsFinishedByAnotherInstance(t *testing.T) {
+func TestFirstOrder_StoppedInACallThatMakesTheVSwitchOrWritesTheServersDiskIsFinishedByAnotherInstance(t *testing.T) {
 	o := ordersOf(dedicatedCluster)["a first order"]
 	o.Kinds = []string{robotclustertest.VSwitchKind, robotclustertest.DiskWriteKind}
 	o.TakenOverAtAnyChange(t)

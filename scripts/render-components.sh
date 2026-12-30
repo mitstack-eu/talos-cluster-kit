@@ -40,9 +40,9 @@ readonly argocd_chart_sha256=ba6447eeed42bc41d1f0527721047b236304e97669a7b6286d0
 readonly argocd_chart_url="https://github.com/argoproj/argo-helm/releases/download/argo-cd-${argocd_chart_version}/argo-cd-${argocd_chart_version}.tgz"
 
 # Argo CD's single Redis, and the servers and proxies of Argo CD's and Harbor's three, run these images.
-readonly redis_repository=public.ecr.aws/docker/library/redis
+readonly redis_repository=docker.io/library/redis
 readonly redis_tag=8.2.13-alpine@sha256:c2f846a0f0768d6b8049518442de3de14b71e07e12a1450fcb2573602ac0dcf3
-readonly haproxy_repository=public.ecr.aws/docker/library/haproxy
+readonly haproxy_repository=docker.io/library/haproxy
 readonly haproxy_tag=3.4.10-trixie@sha256:83dffabaa2d52b0df01eb1c5bfb1e09e0264091324a9cdcc05bc2ea732b9d4ee
 
 readonly kyverno_chart_version=3.10.0

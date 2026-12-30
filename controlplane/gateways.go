@@ -156,6 +156,13 @@ func (p Plane) gatewayList() (gateway.List, error) {
 	if err != nil {
 		return gateway.List{}, err
 	}
+	if p.Runners != nil {
+		supplied, err := p.Runners.Images()
+		if err != nil {
+			return gateway.List{}, err
+		}
+		list = list.Supplied(supplied)
+	}
 	gatewayLists.Store(key, list)
 	return list, nil
 }

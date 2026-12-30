@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
@@ -49,15 +50,24 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// predecessors returns ref itself when base holds it, else every image in base of ref's name.
+// predecessors returns ref itself when base holds it, else base's image of ref's digest under another name, else every
+// image in base of ref's name.
 func predecessors(ref string, base []string) []string {
+	if slices.Contains(base, ref) {
+		return []string{ref}
+	}
 	image, err := components.ParseImage(ref)
+	if err != nil {
+		return nil
+	}
 	var same []string
 	for _, b := range base {
-		if b == ref {
-			return []string{ref}
-		}
-		if before, beforeErr := components.ParseImage(b); err == nil && beforeErr == nil && before.Name == image.Name {
+		before, err := components.ParseImage(b)
+		switch {
+		case err != nil:
+		case before.Digest == image.Digest:
+			return []string{b}
+		case before.Name == image.Name:
 			same = append(same, b)
 		}
 	}

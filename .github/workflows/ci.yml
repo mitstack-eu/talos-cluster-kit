@@ -5,6 +5,9 @@
 # autoscaler images, a scan of each image from another project that a cluster the kit builds may pull, and a scan of
 # the settings the kit's templates render. The template's report counts the findings of both scans with its own. The
 # security job passes only once every one of them has, and with the pr key gate it is what a pull request needs.
+# A push to main copies each image of another registry the kit pins to one GitHub package, which clusters, builds and
+# these jobs read, before the installed images job checks that every pin has its copy. A dispatch with copy_images set
+# makes the copies of the branch it runs on, for a new pin.
 # On a push to main the template pushes the tools and runner images tagged with the commit and signs each digest
 # keyless. Once security passes, the release job releases the version .github/version names, unless that tag exists
 # already: it pushes each patched image whose tag is not published yet, verifies every signature, and tags a commit on
@@ -26,6 +29,10 @@ on:
         description: A scratch cluster run's label, which pushes the tools image of the dispatched commit for that run
         type: string
         required: false
+      copy_images:
+        description: Copy each image of another registry the dispatched commit pins to the kit's package on GitHub
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -142,7 +149,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: go tool checkpolls -base "$BASE_SHA"
 
-      # It pulls trust-manager from quay.io into the gateway's registry image through Docker, so it runs here alone.
+      # It copies trust-manager's image into the gateway's registry image through Docker, so it runs here alone.
       - name: mirror check
         if: ${{ !cancelled() }}
         run: go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
@@ -254,11 +261,34 @@ jobs:
       - name: Build the cluster autoscaler image after its provider's tests, print its binary's build information and scan it
         run: scripts/patched-image.sh build cluster-autoscaler cluster-autoscaler:ci
 
+  copy-images:
+    name: copy images
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' && inputs.copy_images
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write # pushes the copies
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Copy each pinned image of another registry that GitHub does not hold yet
+        env:
+          REGISTRY_TOKEN: ${{ github.token }}
+        run: scripts/image-copies.sh copy
+
   # A cluster pulls each of these images by digest, so each is scanned with block-kit's scan-image.sh of the release
   # ci/go.mod requires, against the images the base commit installed in its place, since the kit cannot fix another
   # project's image. The findings are an artifact the template's report gathers, so the report lists them per image.
   installed-images:
     name: installed images
+    needs: [copy-images]
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,7 +324,8 @@ jobs:
           [ -z "$(docker image ls --all --quiet)" ] || { echo "::error::an image is left in the store: $(docker image ls --all)"; exit 1; }
 
       # Every image is scanned even after one is refused, so one run reports them all, and each is removed after its
-      # scan so the runner's disk holds one image and its predecessors at a time.
+      # scan so the runner's disk holds one image and its predecessors at a time. An unchanged image is its own
+      # predecessor, which the scan tells by the same reference.
       - name: Pull and scan each image from another project that a cluster the kit builds may pull
         run: |
           set -euo pipefail
@@ -304,24 +335,22 @@ jobs:
           mkdir -p "$RUNNER_TEMP/findings"
           status=0
           while read -r -a line; do
-            # Amazon's public registry limits what an address downloads, and its copy of an official image has Docker Hub's digest.
-            line=("${line[@]/#public.ecr.aws\/docker\/library\//docker.io/library/}")
             image=${line[0]}
             echo "::group::$image"
-            if docker pull --platform linux/amd64 "$image"; then
-              pulled=("$image")
+            if pulled=$(scripts/image-copies.sh pull "$image"); then
+              scanned=("$pulled")
               for base in "${line[@]:1}"; do
-                if [ "$base" = "$image" ]; then
-                  continue
-                elif docker pull --platform linux/amd64 "$base"; then
-                  pulled+=("$base")
+                if [ "${base##*@}" = "${image##*@}" ]; then
+                  scanned+=("$pulled")
+                elif before=$(scripts/image-copies.sh pull "$base"); then
+                  scanned+=("$before")
                 else
                   echo "::warning::the base image $base could not be pulled, so it carries no finding"
                 fi
               done
               FINDINGS_FILE="$RUNNER_TEMP/findings/${image//[\/:@]/-}.findings.json" \
-                bash "$kit"/scripts/scan-image.sh "${line[@]}" < /dev/null || status=1
-              docker image rm "${pulled[@]}" > /dev/null
+                bash "$kit"/scripts/scan-image.sh "${scanned[@]}" < /dev/null || status=1
+              docker image inspect --format '{{.Id}}' "${scanned[@]}" | sort -u | xargs docker image rm --force > /dev/null
             else
               echo "::error::$image could not be pulled, so it is not scanned"
               status=1
@@ -329,6 +358,14 @@ jobs:
             echo "::endgroup::"
           done <<< "$images"
           exit "$status"
+
+      # A gateway pulls the copies with no login, and so does this check. A pull request answers for the pins it adds
+      # alone, and a push to main, which releases, for every one.
+      - name: Fail when a pinned image of another registry has no copy on GitHub
+        if: ${{ !cancelled() }}
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'workflow_dispatch' && 'origin/main' || '' }}
+        run: scripts/image-copies.sh check "$BASE"
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: ${{ !cancelled() }}
@@ -341,17 +378,17 @@ jobs:
   # Gathers every gate but the pr key gate, so a branch protection requires this job and the pr key gate.
   security:
     name: security
-    needs: [rendered-settings, go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, installed-images]
+    needs: [rendered-settings, go, test, components, kyverno-background-controller-image, cluster-autoscaler-image, copy-images, installed-images]
     if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Fail unless every job this one needs succeeded
+      - name: Fail unless every job this one needs succeeded, where a run that copies no image skips that job
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           set -euo pipefail
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null
+          jq -e 'all(to_entries[]; .value.result == "success" or (.key == "copy-images" and .value.result == "skipped"))' <<< "$NEEDS" > /dev/null
 
   # A scratch cluster run proves an unmerged commit, whose tools image this job pushes with the workflow's own token, so
   # no person's login needs to write packages. A fork's pull request never dispatches a workflow.

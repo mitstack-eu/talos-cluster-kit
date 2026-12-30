@@ -55,8 +55,8 @@ The table names the parts in the order a block uses them.
 | `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
-| `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
-| `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `NewCA`, `CA.Issue` |
+| `mirror` | Lists every image the nodes pull, each by digest, and names the copy on GitHub each one comes from | `List`, `Render`, `Source`, `Copies` |
+| `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `StartImages`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
 | `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence` |
@@ -2544,6 +2544,26 @@ skopeo, version 1.13.3, cannot copy an OCI image index, the list that names one
 image per CPU architecture, and keep its digest unchanged. trust-manager, one of
 the hosting set's components, ships as such an index.
 
+A gateway takes every image the release pins from GitHub's registry, `ghcr.io`.
+An image another registry publishes, such as Cilium's on `quay.io`, has a copy
+in one public package, `ghcr.io/mitstack-eu/talos-cluster-kit-images`, under
+the digest the kit pins. `mirror.Source` gives the copy of an image. The
+gateway stores the copy under the image's own name, so each manifest and each
+node still names `quay.io/cilium/cilium`. The registry, Caddy and skopeo
+images, which a gateway starts before its mirror holds anything, come from
+their copies too. The kit's CI makes the copies, as
+[the development guide](docs/development.md#how-an-image-gets-its-copy-on-github)
+describes.
+
+A release does not pin every image a gateway mirrors. The caller of the kit
+chooses the Docker image a CI job's daemon runs in, and a gateway built once
+nodes run keeps the images an earlier release or an app left running. CI may
+hold no copy of those, so `tools.env` lists their digests in
+`UNCOPIED_DIGESTS`. The gateway asks for their copy first, and takes the image
+from its own registry when GitHub gives none. It does so for no other image: a
+pinned image with no copy fails the build. An image already on `ghcr.io` needs
+no copy.
+
 A copy that fails powers the gateway off, because the plane holds no
 credential into the cluster and reads only what Hetzner reports. When the
 gateway has run and is off before the builder finished, `NextStep` deletes the
@@ -2562,7 +2582,7 @@ where the last row says.
 | Concern | What the rendered configuration does | Where |
 |---|---|---|
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
-| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
+| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. This release pins no image on `public.ecr.aws`, and a cluster of an earlier one runs two from it until its components follow. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
 | Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy and the mesh's policies sit in the configuration | `manifestDocuments` |
 | Logs | The configuration names no log destination and no kernel log sink, since either would send each line a second time. Talos keeps each service's lines and the kernel's in files under `/var/log` without being told to, and [the telemetry Collector reads them there](#what-the-collector-reads) on a cluster that exports telemetry | None |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
@@ -7597,7 +7617,7 @@ is not one armored public key able to encrypt.
 
 Each chart renders from a version pinned with the sha256 its repository's
 `index.yaml` publishes. Every image is named by digest, and `mirror.List`
-returns each one for the gateway's mirror. The gateway copies each image under
+returns each one for the gateway's mirror. The gateway stores each image under
 the name the list gives it. A node's containerd expands a Docker Hub name that
 has no namespace, so it asks the mirror for `docker.io/library/traefik` when a
 pod names `docker.io/traefik`. `mirror.List` therefore refuses such a name, and
@@ -12013,8 +12033,8 @@ The tools image also carries every manifest a gateway serves, at the path
 copies the tools image by digest like any other image, and the gateway then
 copies talosctl, kubectl and those manifests out of it. It refuses a binary
 whose sha256 differs from `tools/tools.env`, and a manifest whose sha256
-differs from the one the kit renders. A gateway's build therefore fetches
-nothing from outside the registries its mirror copies from, so an outage of
+differs from the one the kit renders. Once its Ubuntu packages are installed, a
+gateway's build therefore fetches nothing but images, so an outage of
 GitHub's release downloads, of `raw.githubusercontent.com` or of `dl.k8s.io`
 cannot stop it.
 

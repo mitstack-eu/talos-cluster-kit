@@ -100,8 +100,8 @@ func assertReaches(t *testing.T, docs []map[string]any, cache, address string) {
 	require.Len(t, testutil.Field(t, service, "spec", "ports"), 1, "the ports of the Service %s", cache)
 	selector := testutil.Labels(t, service, "spec", "selector")
 
-	assert.Equal(t, fmt.Sprintf("http://%s.%s.svc:%v", cache, components.RunnersNamespace, testutil.Field(t, service, "spec", "ports", "0", "port")),
-		strings.TrimSuffix(address, "/"), "the address %s's Service serves on", cache)
+	assert.Equal(t, fmt.Sprintf("http://%s.%s.svc.cluster.local:%v", cache, components.RunnersNamespace, testutil.Field(t, service, "spec", "ports", "0", "port")),
+		strings.TrimSuffix(address, "/"), "the address %s's Service serves on, in full since a job's container has no search domain", cache)
 	require.NotEmpty(t, selector, "the Service %s's selector", cache)
 	assert.Subset(t, cacheLabels(t, docs, cache), selector, "the Service %s selects the pods of the Deployment %s", cache, cache)
 }

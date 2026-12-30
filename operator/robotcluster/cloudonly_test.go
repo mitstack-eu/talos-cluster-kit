@@ -292,7 +292,7 @@ func TestDedicatedServerCluster_OnAnOperatorWithTheServerOptionalTakesTheSameGol
 	assertDedicatedServerGolden(t, func(e *robotclustertest.Env) { e.Config.DedicatedServerOptional = true })
 }
 
-func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesTheServerInPlace(t *testing.T) {
+func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedUntilItsUnsubscribeReleasesTheServer(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, productionSub, robotclustertest.WithParams(map[string]string{
 		robotcluster.ParamRobotServer: fmt.Sprint(productionServer), "serverType": "cx23,cpx22,cpx32",
@@ -310,9 +310,10 @@ func TestCloudOnlyRequest_OnAClusterBuiltOnADedicatedServerIsRefusedAndLeavesThe
 		obs := robotReading(t, e, name)
 		assert.Equal(t, contract.Unknown, obs.State, "%s: %s", name, obs.StatusDetail)
 	}
-	assertRefused(t, e.Delete(), "robot-left-in-place")
-	assert.Zero(t, e.Cloud.Count(), "the Cloud resources left after the unsubscribe")
 	assert.Len(t, e.Robot.Requests(), requests, "the Robot fake's calls after the number was dropped")
+
+	require.NoError(t, e.Delete(), "the unsubscribe")
+	assert.Zero(t, e.Count(productionServer), "the Hetzner resources left after the unsubscribe")
 }
 
 func TestCloudOnlyCluster_HasEveryComponentApplicationSyncedWithItsObjectsAppliedAtTheRootApplicationsHTTPSAddress(t *testing.T) {

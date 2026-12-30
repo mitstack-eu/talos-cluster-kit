@@ -84,6 +84,10 @@ func (c Cluster) adapt(generated []config.Document, role machine.Type, n Node) [
 			d.ServiceIssuer.IssuerURL = meta.URL{URL: c.ServiceAccountIssuer}
 		case *k8s.KubeletConfigV1Alpha1:
 			d.KubeletConfig = meta.Unstructured{Object: c.kubeletSettings(role, n)}
+		case *k8s.KubeSchedulerConfigV1Alpha1:
+			if c.RunsCIJobs {
+				d.PodConfig = meta.Unstructured{Object: fillingScheduler()}
+			}
 		}
 		docs = append(docs, doc)
 	}
@@ -159,6 +163,29 @@ func ciJobSettings(role machine.Type) map[string]any {
 		settings["cpuManagerPolicy"] = staticCPUManagerPolicy
 	}
 	return settings
+}
+
+// The weights rank a job's wishes: the kind of server it prefers outweighs the jobs already on a server, which outweigh
+// the scheduler's other scores while a server runs a few dozen jobs at most.
+const (
+	serverKindWeight = 1000
+	jobsOnItWeight   = 100
+)
+
+// fillingScheduler is the scheduler's configuration on a cluster that runs CI jobs, which scores a server higher the
+// fuller it is, where Kubernetes on its own scores an emptier one higher.
+func fillingScheduler() map[string]any {
+	return map[string]any{"profiles": []any{map[string]any{
+		"schedulerName": "default-scheduler",
+		"pluginConfig": []any{map[string]any{"name": "NodeResourcesFit", "args": map[string]any{"scoringStrategy": map[string]any{
+			"type":      "MostAllocated",
+			"resources": []any{map[string]any{"name": "cpu", "weight": 1}, map[string]any{"name": "memory", "weight": 1}},
+		}}}},
+		"plugins": map[string]any{"score": map[string]any{"enabled": []any{
+			map[string]any{"name": "NodeAffinity", "weight": serverKindWeight},
+			map[string]any{"name": "InterPodAffinity", "weight": jobsOnItWeight},
+		}}},
+	}}}
 }
 
 func (c Cluster) adaptV1Alpha1(d *v1alpha1.Config) {

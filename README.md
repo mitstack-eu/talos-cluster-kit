@@ -12496,10 +12496,32 @@ refuses it too.
 
 A cluster whose worker was written onto a dedicated server keeps that server.
 A later request that leaves `robotServerNumber` empty is refused with
-`dedicated-server-removed`. If such a request removes the cluster, the module
-deletes its Cloud resources, keeps the server and its vSwitch, and then
-refuses with `robot-left-in-place`. A later removal that sets
-`robotServerNumber` again releases the server.
+`dedicated-server-removed`.
+
+An unsubscribe that leaves `robotServerNumber` empty releases the server the
+cluster still holds. The cluster network's labels record its number, so the
+module releases the server and cancels its vSwitch first, and deletes the
+Cloud resources after that. The same call sent again after a cut finds the
+record as long as anything is left to release. The module deletes nothing and
+refuses with `robot-left-in-place` in these cases:
+
+- The Hetzner connection has no Robot login, or its `robot_servers` list does
+  not name the server.
+- The server is on the cluster's vSwitch and carries another name in Robot.
+- The labels record an install and not which server it was for.
+- The network is already gone while a vSwitch of the cluster's name still
+  stands in Robot. A Robot login that is missing or turned down does not stop
+  this unsubscribe, since a cluster that never had a server needs no login.
+  The subscription's progress then says that a turned-down login left this
+  unknown.
+
+The refusal says what to do before you unsubscribe again. If Robot does not
+answer while the network records a server or is gone, the call fails before it
+deletes anything, and can be sent again.
+
+A server you renamed and took off the cluster's vSwitch in Robot is yours
+again. The module neither releases nor restarts it, and leaves its firewall as
+it is.
 
 A server whose install failed can still leave a running cluster.
 [How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
@@ -12523,7 +12545,8 @@ unsubscribe of such a request each make no Robot call. An unsubscribe
 deletes the cluster's Cloud resources and then refuses with
 `robot-left-in-place`, which means the dedicated server is left exactly as it
 is. Giving up a server whose install failed follows the same rule, and its
-refusal names the number to enter in `robot_servers`.
+refusal names the number to enter in `robot_servers`. An unsubscribe that
+leaves the number empty deletes nothing before it refuses.
 
 A block's operator, the program built on this module, may set
 `Config.RobotServerListRequired` in Go. A request whose connection then lists
@@ -12694,9 +12717,10 @@ up. The label `mitstack.dev/worker-prepared` says whether the step made the
 server its own, and `mitstack.dev/worker-booted` whether the server still
 needs a restart back into its disk. When a clean-up fails part way, the
 module records what it left in these labels, and the next call finishes the
-clean-up from there. A step whose network holds the first two labels without
-the last two is taken as one that made the server its own and still owes the
-restart, since a restart too many costs one reboot and one too few leaves the
+clean-up from there. The labels then keep the server's number, so the server
+still counts as one the cluster holds. A step whose network holds the first
+two labels without the last two is taken as one that made the server its own
+and still owes the restart, since a restart too many costs one reboot and one too few leaves the
 server in its rescue system.
 
 Giving the server up takes out the install's Job, the image server, the load

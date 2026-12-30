@@ -37,10 +37,7 @@ func TestRouteKeeper_RunsWhereTheRequestSetsItWithTheTokenSealedToTheClustersOwn
 			t.Parallel()
 			e := subscribedOnHel1(t, append(opts, routeKeeping)...)
 
-			token, held := sealedToken(e)
-
-			require.True(t, held, "the cluster repository holds the sealed token")
-			assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
+			assertHoldsTheConnectionsToken(t, e)
 			assert.True(t, holds(e, routeKeeperFile), "the cluster repository carries the keeper")
 			assert.False(t, holds(e, autoscalerFile), "the cluster repository carries no autoscaler")
 			for path, content := range e.GitHub.RepoFiles(e.Repo()) {
@@ -119,9 +116,7 @@ func TestUpgrade_ThatBringsTheReleaseAndTheRouteKeeperTogetherEndsOnlyOnceItsTok
 	})
 
 	assert.GreaterOrEqual(t, keptWaiting, 5, "the answers read while the keeper had no token")
-	token, held := sealedToken(e)
-	require.True(t, held, "main holds the sealed token once the Update ended")
-	assert.Equal(t, e.HetznerToken, token)
+	assertHoldsTheConnectionsToken(t, e)
 	for _, id := range controlplane.IDs(e.ByRole(controlplane.RoleGateway), controlplane.ServerID) {
 		assert.NotContains(t, old, id, "a gateway of the earlier release")
 	}

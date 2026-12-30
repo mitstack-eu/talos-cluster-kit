@@ -11,9 +11,9 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 )
 
-// installWait outlasts any call that may still be making an install: twice the platform's two-minute verb timeout, and
-// a minute between Hetzner's clock and the block's.
-const installWait = 5 * time.Minute
+// InstallWait outlasts any call that may still be making an install: twice block-kit's contract.VerbTimeout, which this
+// module cannot import, and a minute between Hetzner's clock and the block's.
+const InstallWait = 5 * time.Minute
 
 // madeByInstall is the mark of the install that minted ca and makes count servers.
 func madeByInstall(ca gateway.CA, count int) string {
@@ -43,7 +43,7 @@ func (p Plane) cutOffInstallStep(st State) (step Step, ok, cut bool) {
 	if strconv.Itoa(made) == count && keptCA {
 		return Step{}, false, false
 	}
-	if p.now().Sub(gw.Created) < installWait {
+	if p.now().Sub(gw.Created) < InstallWait {
 		return Step{}, false, true
 	}
 	return Step{"delete the gateway of an install that was cut off, so every server is made anew", func(ctx context.Context) error {

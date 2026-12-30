@@ -405,6 +405,8 @@ func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int6
 	return nil
 }
 
+var errNetworkGone = errors.New("the cluster network carries this subscription's labels no more")
+
 // setNetworkLabels writes the labels change leaves, starting from those the network holds at the write.
 func setNetworkLabels(ctx context.Context, p controlplane.Plane, networkID int64, change func(labels map[string]string)) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
@@ -413,7 +415,7 @@ func setNetworkLabels(ctx context.Context, p controlplane.Plane, networkID int64
 	}
 	i := slices.IndexFunc(networks, func(n controlplane.Network) bool { return n.ID == networkID })
 	if i < 0 {
-		return fmt.Errorf("the cluster network %d carries this subscription's labels no more", networkID)
+		return fmt.Errorf("%w: network %d", errNetworkGone, networkID)
 	}
 	labels := maps.Clone(networks[i].Labels)
 	change(labels)

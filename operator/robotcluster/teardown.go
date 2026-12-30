@@ -40,6 +40,13 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	var own []robot.VSwitch
 	if reading.State != contract.Absent && readable {
+		standing, stands, err := standingClaim(ctx, p)
+		if err == nil && stands {
+			err = clearOldClaim(ctx, p, standing)
+		}
+		if err != nil {
+			return nil, err
+		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, server); err != nil {
 			return nil, err
@@ -54,11 +61,11 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
 	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
-	if err := p.Delete(ctx); err != nil {
+	// The helpers carry no subscription label, so the plane's delete leaves them, and Hetzner deletes no firewall they use.
+	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
 		return nil, err
 	}
-	// The helpers carry no subscription label, so the plane's delete leaves them.
-	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
+	if err := p.Delete(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"

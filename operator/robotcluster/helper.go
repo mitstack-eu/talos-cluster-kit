@@ -27,15 +27,19 @@ const (
 	// recorded without them is taken as adopted and owing its reset, since resetting once more beats skipping one.
 	KeyWorkerPrepared = "mitstack.dev/worker-prepared"
 	KeyWorkerBooted   = "mitstack.dev/worker-booted"
+	// bootUnknown records a step whose call ended before it said whether it reset the server and let its helper in.
+	bootUnknown = "unknown"
+	// loginFailed is the exit status of a helper whose own login failed, before or in the middle of its step.
+	loginFailed = 255
 	// KeyWorkerEmpty counts the reads whose mailbox expired empty, which end in failed at emptyReadsAllowed.
 	KeyWorkerEmpty = "mitstack.dev/worker-empty"
-	// KeyHelperOf labels a helper and its firewall with the subscription they serve, outside the plane's selector,
-	// since the plane reads exactly one firewall of its own.
-	KeyHelperOf                         = "mitstack.dev/helper-of"
-	RoleHelper        controlplane.Role = "robot-helper"
-	HelperImage                         = "ubuntu-24.04"
-	emptyReadsAllowed                   = 3
-	helperUnreadable                    = "the helper's step left no answer the operator could read"
+	// KeyHelperOf labels a helper and its firewall with the subscription they serve. The helper stays outside the plane's
+	// selector, and its firewall also carries the plane's labels, so a read of the plane finds one left behind.
+	KeyHelperOf       = "mitstack.dev/helper-of"
+	RoleHelper        = controlplane.RoleHelper
+	HelperImage       = "ubuntu-24.04"
+	emptyReadsAllowed = 3
+	helperUnreadable  = "the helper's step left no answer the operator could read"
 )
 
 // HelperSelector selects the helpers, and their firewalls, of subscription subID of block.
@@ -53,11 +57,15 @@ type helperCloud struct {
 	api   controlplane.API
 	block string
 	subID string
+	// step holds the labels that tell which step a helper runs and where its answer comes, nil for a cloud that creates none.
+	step map[string]string
 }
 
 func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (int64, netip.Addr, error) {
 	labels := helperLabels(h.block, h.subID)
-	fw, err := h.api.CreateFirewall(ctx, controlplane.FirewallSpec{Name: s.Name, Labels: labels, Outbound: s.Outbound})
+	firewallLabels := controlplane.Plane{Block: h.block, Subscription: h.subID}.Labels(RoleHelper)
+	maps.Copy(firewallLabels, labels)
+	fw, err := h.api.CreateFirewall(ctx, controlplane.FirewallSpec{Name: s.Name, Labels: firewallLabels, Outbound: s.Outbound})
 	if err != nil {
 		return 0, netip.Addr{}, err
 	}
@@ -66,6 +74,7 @@ func (h helperCloud) CreateHelper(ctx context.Context, s robot.HelperServer) (in
 	if err != nil {
 		return 0, netip.Addr{}, errors.Join(err, h.api.DeleteFirewall(ctx, fw.ID))
 	}
+	maps.Copy(labels, h.step)
 	servers, err := h.api.CreateServers(ctx, controlplane.ServerSpec{
 		Name: s.Name, ServerType: serverType, Location: s.Location, Image: HelperImage, UserData: s.UserData,
 		Labels: labels, FirewallIDs: []int64{fw.ID}, PublicIPv4: true,
@@ -133,11 +142,46 @@ func (k *Cluster) helperCloud(p controlplane.Plane) helperCloud {
 
 // Helper is the robot helper that runs the kit's rescue script on the plane's dedicated server through client.
 func (k *Cluster) Helper(ctx context.Context, p controlplane.Plane, client *robot.Client) (robot.Helper, error) {
+	return k.helperFor(ctx, p, client, "")
+}
+
+// helperFor is Helper whose helper servers carry their step, status, and its mailbox, so a call that ends before it
+// records the step leaves it for the next one to find.
+func (k *Cluster) helperFor(ctx context.Context, p controlplane.Plane, client *robot.Client, status string) (robot.Helper, error) {
 	boxes, err := k.cfg.Mailboxes(ctx, p.Subscription)
 	if err != nil {
 		return robot.Helper{}, err
 	}
-	return robot.Helper{Robot: client, Cloud: k.helperCloud(p), Mailboxes: boxes, Script: robotworker.Script()}, nil
+	cloud := k.helperCloud(p)
+	cloud.step = map[string]string{KeyWorkerInstall: status}
+	return robot.Helper{Robot: client, Cloud: cloud, Mailboxes: namedBox{boxes, cloud.step}, Script: robotworker.Script()}, nil
+}
+
+// namedBox writes the id of the mailbox it opens into step.
+type namedBox struct {
+	robot.Mailboxes
+	step map[string]string
+}
+
+func (b namedBox) Open(ctx context.Context) (mailbox.Box, error) {
+	box, err := b.Mailboxes.Open(ctx)
+	if controlplane.ValidLabelValue(box.ID) {
+		b.step[KeyWorkerMailbox] = box.ID
+	}
+	return box, err
+}
+
+// unrecordedStep is what a helper standing on status records of its step, which no call recorded on the network.
+func (h helperCloud) unrecordedStep(ctx context.Context, status string) (map[string]string, error) {
+	servers, err := h.api.ListServers(ctx, HelperSelector(h.block, h.subID))
+	if err != nil {
+		return nil, fmt.Errorf("listing the helpers: %w", err)
+	}
+	if len(servers) != 1 || servers[0].Labels[KeyWorkerInstall] != status || servers[0].Labels[KeyWorkerMailbox] == "" {
+		return nil, nil
+	}
+	return map[string]string{KeyWorkerHelper: strconv.FormatInt(servers[0].ID, 10), KeyWorkerMailbox: servers[0].Labels[KeyWorkerMailbox],
+		KeyWorkerBooted: bootUnknown}, nil
 }
 
 // pendingStep is the step the network's labels record begun and not yet taken.

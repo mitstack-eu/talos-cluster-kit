@@ -61,6 +61,10 @@ const (
 	RoleWorkerImage   Role = "worker-image"
 	// RoleCloudWorker labels each server of the Cloud pool, which boots from the worker image.
 	RoleCloudWorker Role = "cloud-worker"
+	// RoleWorkerClaim labels the firewall by which one call at a time claims the dedicated server.
+	RoleWorkerClaim Role = "worker-claim"
+	// RoleHelper labels the short-lived server that works on the dedicated server, and that helper's firewall.
+	RoleHelper Role = "robot-helper"
 )
 
 var labelValueRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)

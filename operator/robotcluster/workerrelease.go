@@ -45,7 +45,8 @@ func writeMayStand(labels map[string]string) bool {
 	case WorkerRunning, WorkerLost:
 		return true
 	case WorkerFailed:
-		return labels[KeyWorkerMAC] != ""
+		// The read records both, and a server once recorded written keeps the location alone.
+		return labels[KeyWorkerMAC] != "" || labels[KeyWorkerLocation] != ""
 	}
 	return false
 }
@@ -153,12 +154,16 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}
-	return controlplane.Step{What: "release dedicated server " + server + " and cancel its vSwitch", Run: func(ctx context.Context) error {
+	return c.claimed(network, controlplane.Step{What: "release dedicated server " + server + " and cancel its vSwitch", Run: func(ctx context.Context) error {
 		if err := target.release(ctx); err != nil {
 			return settlingWait(err, true)
 		}
-		return setNetworkLabels(ctx, c.plane, network.ID, forgetServer)
-	}}, true, nil
+		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
+			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
+				delete(labels, key)
+			}
+		})
+	}}), true, nil
 }
 
 // forgetServer drops the record of a released dedicated server.

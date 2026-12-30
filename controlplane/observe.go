@@ -390,7 +390,7 @@ func (p Plane) Delete(ctx context.Context) error {
 			return fmt.Errorf("deleting the cluster snapshot %d: %w", snap.ID, err)
 		}
 	}
-	for _, fw := range st.Firewalls {
+	for _, fw := range slices.Concat(st.Firewalls, st.WorkerFirewalls) {
 		if err := p.API.DeleteFirewall(ctx, fw.ID); err != nil {
 			return fmt.Errorf("deleting the cluster firewall %d: %w", fw.ID, err)
 		}

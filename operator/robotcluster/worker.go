@@ -117,17 +117,31 @@ func awaitingWorker(p controlplane.Plane, st controlplane.State) controlplane.Pl
 	return p
 }
 
-// beginStep deletes any helper a lost step left, or else begins a read or a write on a helper and records it under
-// status, or records a helper whose clean-up failed for the next call to delete.
+// beginStep records the helper that a cut-off call left running this step, deletes any other a lost step left, or else
+// begins a read or a write on a helper and records it under status, or records a helper whose clean-up failed for the
+// next call to delete.
 func (c convergence) beginStep(network controlplane.Network, what, status string, args []string) controlplane.Step {
 	server := c.req.params.robotServer
-	return controlplane.Step{What: fmt.Sprintf("%s dedicated server %d from a helper in its rescue system", what, server), Run: func(ctx context.Context) error {
-		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
+	return c.claimed(network, controlplane.Step{What: fmt.Sprintf("%s dedicated server %d from a helper in its rescue system", what, server), Run: func(ctx context.Context) error {
+		h, err := c.req.k.helperFor(ctx, c.plane, c.req.robot, status)
 		if err != nil {
 			return err
 		}
+		cloud := c.req.k.helperCloud(c.plane)
+		unrecorded, err := cloud.unrecordedStep(ctx, status)
+		if err != nil {
+			return err
+		}
+		if unrecorded != nil {
+			// Taking the step's answer writes the server's firewall, which another subscription may have named since.
+			if err := c.robotTarget().admits(ctx); err != nil {
+				return err
+			}
+			unrecorded[KeyWorkerServer] = strconv.FormatInt(server, 10)
+			return setWorkerProgress(ctx, c.plane, network.ID, status, unrecorded)
+		}
 		// A helper deleted here is this call's one wait on Hetzner, so the step begins in the next call.
-		if swept, err := c.req.k.helperCloud(c.plane).sweep(ctx); err != nil || swept > 0 {
+		if swept, err := cloud.sweep(ctx); err != nil || swept > 0 {
 			return err
 		}
 		if status == WorkerReading && (network.Labels[KeyWorkerServer] == "" || workerProgress(network) == "") {
@@ -158,7 +172,7 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 			return errors.Join(err, abandoned, recordLeftBegun(ctx, c.plane, network.ID, left, abandoned))
 		}
 		return nil
-	}}
+	}})
 }
 
 // recordLeftBegun records the step labels name, whose clean-up in left failed, with no read status beside it, so the
@@ -196,6 +210,8 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		what = "write"
 	}
 	return controlplane.Step{What: fmt.Sprintf("take the answer of the helper running dedicated server %d's %s", server, what), Run: func(ctx context.Context) error {
+		ctx, end := withinVerb(ctx)
+		defer end()
 		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
 		if err != nil {
 			return err
@@ -213,7 +229,7 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		if progress == WorkerReading {
 			status, labels, err = c.readTaken(ctx, network, out, err)
 		} else {
-			status, labels, err = c.writeTaken(err)
+			status, labels, err = c.writeTaken(network, err)
 		}
 		if err := c.recordTaken(ctx, network, status, labels, err); err != nil || status != WorkerFailed || c.imageServerStands() {
 			return err
@@ -242,7 +258,7 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 	stepErr, left := splitFinish(finished)
 	var failed *robot.StepFailed
 	switch {
-	case errors.As(stepErr, &failed):
+	case errors.As(stepErr, &failed) && !shutOut(network.Labels, failed):
 		return WorkerFailed, nil, c.logFailure("hardware read", stepErr, left)
 	case stepErr != nil:
 		empty, _ := strconv.Atoi(network.Labels[KeyWorkerEmpty])
@@ -271,10 +287,10 @@ func (c convergence) readTaken(ctx context.Context, network controlplane.Network
 	}, left
 }
 
-// writeTaken records a write written, lost when its helper never answered, read again while the image server is young
-// and did not answer, and failed otherwise, leaving a written or failed write's image server to a later call since the
-// helper's delete is this call's one wait on Hetzner.
-func (c convergence) writeTaken(finished error) (string, map[string]string, error) {
+// writeTaken records a write written, lost when its helper never answered or was shut out, read again while the image
+// server is young and did not answer, and failed otherwise, leaving a written or failed write's image server to a later
+// call since the helper's delete is this call's one wait on Hetzner.
+func (c convergence) writeTaken(network controlplane.Network, finished error) (string, map[string]string, error) {
 	stepErr, left := splitFinish(finished)
 	var failed *robot.StepFailed
 	var labels map[string]string
@@ -286,7 +302,7 @@ func (c convergence) writeTaken(finished error) (string, map[string]string, erro
 	case errors.As(stepErr, &failed) && failed.Status == robotworker.StatusCardChanged:
 		status, left = WorkerFailed, c.logFailure("write", stepErr, left)
 		labels = map[string]string{KeyWorkerFailure: failureCardChanged}
-	case errors.As(stepErr, &failed):
+	case errors.As(stepErr, &failed) && !shutOut(network.Labels, failed):
 		status, left = WorkerFailed, c.logFailure("write", stepErr, left)
 	case stepErr != nil:
 		c.logWarning("write", stepErr)
@@ -324,6 +340,9 @@ func (c convergence) recordTaken(ctx context.Context, network controlplane.Netwo
 			delete(l, KeyWorkerEmpty)
 		}
 		delete(l, KeyWorkerFailure)
+		if status == WorkerWritten {
+			dropRead(l)
+		}
 		l[KeyWorkerInstall], l[KeyWorkerInstallAt] = status, strconv.FormatInt(c.plane.Now().Unix(), 10)
 		maps.Copy(l, labels)
 	}, left)
@@ -340,6 +359,11 @@ func recordStep(ctx context.Context, p controlplane.Plane, networkID int64, chan
 		return errors.Join(err, recordLeft(ctx, p, networkID, left))
 	}
 	return nil
+}
+
+// shutOut is whether failed is the login of a helper whose call may have ended before it let the helper in.
+func shutOut(labels map[string]string, failed *robot.StepFailed) bool {
+	return failed.Status == loginFailed && labels[KeyWorkerBooted] == bootUnknown
 }
 
 // splitFinish parts what Finish answered into the step's own failure and a clean-up that failed after it.
@@ -372,7 +396,7 @@ func (c convergence) logWarning(what string, err error) {
 // abandonStep deletes the helper and mailbox the labels name and returns the server's firewall and boot, recording an
 // abandoned write lost, since it may have landed.
 func (c convergence) abandonStep(network controlplane.Network, t robotTarget) controlplane.Step {
-	return controlplane.Step{What: fmt.Sprintf("delete the helper of dedicated server %d and return its firewall and boot", t.server), Run: func(ctx context.Context) error {
+	return c.claimed(network, controlplane.Step{What: fmt.Sprintf("delete the helper of dedicated server %d and return its firewall and boot", t.server), Run: func(ctx context.Context) error {
 		h, err := c.req.k.Helper(ctx, c.plane, t.robot)
 		if err != nil {
 			return err
@@ -390,7 +414,7 @@ func (c convergence) abandonStep(network controlplane.Network, t robotTarget) co
 				l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(c.plane.Now().Unix(), 10)
 			}
 		})
-	}}
+	}})
 }
 
 // setWorkerProgress records status and when, with labels beside it; a read keeps the labels an earlier one recorded.
@@ -500,6 +524,22 @@ func (c convergence) leaveServer(network controlplane.Network) string {
 func (c convergence) workerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	server := c.req.params.robotServer
 	progress := workerProgress(network)
+	joined, reported := false, false
+	if progress != "" && progress != WorkerFailed {
+		var err error
+		if joined, reported, err = c.workerJoined(ctx, network); err != nil {
+			return controlplane.Step{}, false, err
+		}
+		helper := slices.ContainsFunc(c.state.WorkerFirewalls, func(fw controlplane.Firewall) bool { return fw.Labels[KeyHelperOf] != "" })
+		switch {
+		case joined && progress == WorkerLost:
+			return c.recordWritten(network), true, nil
+		case joined && !helper:
+			// A request carried out late can put back the labels of an earlier step, which must not begin on a node that
+			// runs. A helper that stands still owes the server its boot, so its step is taken first.
+			return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
+		}
+	}
 	if p, ok := pendingStep(network.Labels); ok && taking(network.Labels) {
 		return c.takeStep(network, p), true, nil
 	}
@@ -513,12 +553,8 @@ func (c convergence) workerStep(ctx context.Context, network controlplane.Networ
 	case WorkerRunning:
 		return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
 	case WorkerLost:
-		joined, reported, err := c.workerJoined(ctx, network)
-		switch {
-		case err != nil || !reported:
-			return controlplane.Step{}, false, err
-		case joined:
-			return c.recordWritten(network), true, nil
+		if !reported {
+			return controlplane.Step{}, false, nil
 		}
 	}
 	box, ok := readBox(network, c.plane)
@@ -574,14 +610,19 @@ func (c convergence) leftHelperStep(network controlplane.Network) (controlplane.
 	return c.abandonStep(network, t), true, nil
 }
 
-// recordLost records lost a write whose step the network no longer records, since it may have landed.
+// recordLost records lost a write that may have landed, with the labels of a step whose helper is gone.
 func (c convergence) recordLost(network controlplane.Network, server string) controlplane.Step {
 	return controlplane.Step{What: "record the write of dedicated server " + server + " lost, for the node reports of the next 15 minutes to judge", Run: func(ctx context.Context) error {
-		return setWorkerProgress(ctx, c.plane, network.ID, WorkerLost, nil)
+		return setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+			if taking(l) {
+				clearStep(l)
+			}
+			l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(c.plane.Now().Unix(), 10)
+		})
 	}}
 }
 
-// workerJoined is whether the newest node report received after the write was recorded lost or failed lists the worker, and
+// workerJoined is whether the newest node report received after the step's progress was recorded lists the worker, and
 // reported false while no report has come since, or while every report that leaves it out came within workerJoinWindow.
 func (c convergence) workerJoined(ctx context.Context, network controlplane.Network) (joined, reported bool, err error) {
 	at, err := strconv.ParseInt(network.Labels[KeyWorkerInstallAt], 10, 64)
@@ -612,8 +653,29 @@ func (c convergence) recordWritten(network controlplane.Network) controlplane.St
 				return fmt.Errorf("deleting image server %d: %w", s.ID, err)
 			}
 		}
-		return setWorkerProgress(ctx, c.plane, network.ID, WorkerWritten, nil)
+		location := network.Labels[KeyWorkerLocation]
+		if location == "" && !c.req.params.cloudOnly {
+			st, err := c.robotTarget().identify(ctx)
+			if err != nil {
+				return err
+			}
+			location = st.server.Location()
+		}
+		return setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+			dropRead(l)
+			delete(l, KeyWorkerEmpty)
+			l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerWritten, strconv.FormatInt(c.plane.Now().Unix(), 10)
+			if location != "" {
+				l[KeyWorkerLocation] = location
+			}
+		})
 	}}
+}
+
+// dropRead deletes what only the write needed of the hardware read, so a record made without that read holds the same.
+func dropRead(l map[string]string) {
+	delete(l, KeyWorkerMAC)
+	delete(l, KeyWorkerVLAN)
 }
 
 // readAgain records the read anew, so the next Job under a new key orders the image server again.
@@ -930,7 +992,7 @@ func (t robotTarget) repairStep(ctx context.Context, network controlplane.Networ
 			_, err := t.robot.Couple(ctx, t.name, t.server)
 			return err
 		}}, true, nil
-	case !HoldsWorkerRules(st.firewall, t.firewall()):
+	case !HoldsWorkerRules(st.firewall, t.firewall()) || slices.ContainsFunc(st.firewall.Input, func(r robot.Rule) bool { return r.Name == helperRule }):
 		return controlplane.Step{What: fmt.Sprintf("write the worker firewall of dedicated server %d again", t.server), Run: func(ctx context.Context) error {
 			return t.robot.WriteFirewall(ctx, t.server, t.firewall())
 		}}, true, nil

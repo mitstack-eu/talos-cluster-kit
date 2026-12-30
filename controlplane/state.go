@@ -12,11 +12,13 @@ import (
 // State is every Hetzner resource that carries a subscription's labels, sorted by role.
 type State struct {
 	// ListedAt is when the listing began, so a server that runs unlisted came up after it.
-	ListedAt      time.Time
-	Networks      []Network
-	Firewalls     []Firewall
-	Servers       map[Role][]Server
-	LoadBalancers map[Role][]LoadBalancer
+	ListedAt  time.Time
+	Networks  []Network
+	Firewalls []Firewall
+	// WorkerFirewalls stand only while a call works on the dedicated server: that call's claim, and its helper's firewall.
+	WorkerFirewalls []Firewall
+	Servers         map[Role][]Server
+	LoadBalancers   map[Role][]LoadBalancer
 	// Snapshots are the cluster's own images, and WorkerSnapshots the worker images.
 	Snapshots       []Snapshot
 	WorkerSnapshots []Snapshot
@@ -91,8 +93,16 @@ func (p Plane) list(ctx context.Context) (State, error) {
 	if st.Networks, err = p.listNetworks(ctx); err != nil {
 		return st, fmt.Errorf("listing the subscription's networks: %w", err)
 	}
-	if st.Firewalls, err = p.API.ListFirewalls(ctx, sel); err != nil {
+	firewalls, err := p.API.ListFirewalls(ctx, sel)
+	if err != nil {
 		return st, fmt.Errorf("listing the subscription's firewalls: %w", err)
+	}
+	for _, fw := range firewalls {
+		if role := Role(fw.Labels[KeyRole]); role == RoleHelper || role == RoleWorkerClaim || fw.Name == p.Name(RoleWorkerClaim) {
+			st.WorkerFirewalls = append(st.WorkerFirewalls, fw)
+		} else {
+			st.Firewalls = append(st.Firewalls, fw)
+		}
 	}
 	snapshots, err := p.API.ListSnapshots(ctx, sel)
 	if err != nil {
@@ -221,7 +231,7 @@ func (st State) HasServers() bool {
 }
 
 func (st State) Empty() bool {
-	count := len(st.Networks) + len(st.Firewalls) + len(st.Snapshots) + len(st.WorkerSnapshots)
+	count := len(st.Networks) + len(st.Firewalls) + len(st.WorkerFirewalls) + len(st.Snapshots) + len(st.WorkerSnapshots)
 	for _, s := range st.Servers {
 		count += len(s)
 	}

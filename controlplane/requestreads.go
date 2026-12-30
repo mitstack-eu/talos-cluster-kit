@@ -442,6 +442,7 @@ func (w *readOncePerRequest) ServerMetrics(ctx context.Context, id int64, start,
 func (st State) clone() State {
 	st.Networks = cloneEach(st.Networks, Network.clone)
 	st.Firewalls = cloneEach(st.Firewalls, Firewall.clone)
+	st.WorkerFirewalls = cloneEach(st.WorkerFirewalls, Firewall.clone)
 	st.Servers = cloneByRole(st.Servers, Server.clone)
 	st.LoadBalancers = cloneByRole(st.LoadBalancers, LoadBalancer.clone)
 	st.Snapshots = cloneEach(st.Snapshots, Snapshot.clone)

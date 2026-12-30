@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,7 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// heldFromClaim holds an instance before one of the changes it sends from its claim of the dedicated server on.
+// heldFromClaim holds an instance before one of the changes it sends from its claim of the dedicated server on, and
+// counts none at GitHub, which no step on that server waits for.
 type heldFromClaim struct {
 	// at numbers the change it holds, the claim being 1, and sent is how many of them the instance sent.
 	at, sent   int
@@ -28,7 +30,7 @@ func (h *heldFromClaim) change() {
 }
 
 func (h *heldFromClaim) RoundTrip(r *http.Request) (*http.Response, error) {
-	if h.sent > 0 {
+	if h.sent > 0 && !strings.HasPrefix(r.URL.Path, "/repos/") {
 		h.change()
 	}
 	return Providers.RoundTrip(r)
@@ -102,18 +104,23 @@ func (e *Env) RemembersRobot(path string, read func(*robot.Client) error) {
 	e.T.Fatalf("the operator never remembered its read of %s", path)
 }
 
-// before runs do before the request numbered at of those sent through it, unless over reports true by then.
+// before runs do before the request numbered at of those sent through it, unless over reports true by then. It counts
+// Hetzner Cloud lists that follow one another as one request, since the caller changes nothing between them.
 type before struct {
-	mu       sync.Mutex
-	at, sent int
-	ran      bool
-	over     func() bool
-	do       func()
+	mu          sync.Mutex
+	at, sent    int
+	listed, ran bool
+	over        func() bool
+	do          func()
 }
 
 func (b *before) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	again := b.listed && r.URL.Path == cloudLists
+	if b.listed = r.URL.Path == cloudLists; again {
+		return Providers.RoundTrip(r)
+	}
 	if b.sent++; b.sent == b.at && !b.over() {
 		b.ran = true
 		b.do()

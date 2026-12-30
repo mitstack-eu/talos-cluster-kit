@@ -334,34 +334,41 @@ func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInsta
 	}
 }
 
-func TestUnsubscribe_BesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
-	for name, number := range map[string]string{"naming no server": "", "naming its server": fmt.Sprint(dedicatedServer)} {
-		for held := 1; held <= 25; held++ {
-			t.Run(fmt.Sprintf("%s, the subscribe held before change %d", name, held), func(t *testing.T) {
-				t.Parallel()
-				for at, ran := 1, true; ran; at++ {
-					e := addingServer(t)
-					goOn, standing := e.SubscribeHeld(held)
-					if !standing {
-						t.Skip("the subscribe sends fewer changes")
-					}
-					e.Params[robotcluster.ParamRobotServer] = number
+func TestUnsubscribe_NamingNoServerBesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
+	releasedBesideASubscribe(t, "")
+}
 
-					var err error
-					ran, err = e.UnsubscribeRunning(at, goOn)
-					goOn()
+func TestUnsubscribe_NamingItsServerBesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
+	releasedBesideASubscribe(t, fmt.Sprint(dedicatedServer))
+}
 
-					when := fmt.Sprintf("the subscribe ended before call %d of the unsubscribe", at)
-					if err != nil {
-						require.True(t, robotclustertest.Waiting(err), "%s: the unsubscribe's answer: %v", when, err)
-						require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", when)
-					}
-					assertReleased(t, e, when)
-					assert.Zero(t, e.Mail.Open(), "%s: the mailboxes left open", when)
-					assert.Empty(t, e.Robot.Keys(), "%s: the rescue keys left in Robot", when)
+func releasedBesideASubscribe(t *testing.T, number string) {
+	t.Helper()
+	for held := 1; held <= 21; held++ {
+		t.Run(fmt.Sprintf("the subscribe held before change %d", held), func(t *testing.T) {
+			t.Parallel()
+			for at, ran := 1, true; ran; at++ {
+				e := addingServer(t)
+				goOn, standing := e.SubscribeHeld(held)
+				if !standing {
+					t.Skip("the subscribe sends fewer changes")
 				}
-			})
-		}
+				e.Params[robotcluster.ParamRobotServer] = number
+
+				var err error
+				ran, err = e.UnsubscribeRunning(at, goOn)
+				goOn()
+
+				when := fmt.Sprintf("the subscribe ended before call %d of the unsubscribe", at)
+				if err != nil {
+					require.True(t, robotclustertest.Waiting(err), "%s: the unsubscribe's answer: %v", when, err)
+					require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", when)
+				}
+				assertReleased(t, e, when)
+				assert.Zero(t, e.Mail.Open(), "%s: the mailboxes left open", when)
+				assert.Empty(t, e.Robot.Keys(), "%s: the rescue keys left in Robot", when)
+			}
+		})
 	}
 }
 

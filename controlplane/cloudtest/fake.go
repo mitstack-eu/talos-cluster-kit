@@ -792,7 +792,26 @@ func (f *Fake) ListNetworks(_ context.Context, sel string) ([]controlplane.Netwo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListNetworks")
-	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, copiedNetwork, sel), nil
+	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, func(n controlplane.Network) controlplane.Network {
+		n = copiedNetwork(n)
+		n.InUse = f.holdsAny(n.ID)
+		return n
+	}, sel), nil
+}
+
+// holdsAny reports whether a server or a load balancer is on the network.
+func (f *Fake) holdsAny(networkID int64) bool {
+	for _, s := range f.Servers {
+		if s.PrivateIPs[networkID] != "" {
+			return true
+		}
+	}
+	for _, lb := range f.LoadBalancers {
+		if lb.PrivateIPs[networkID] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (controlplane.Network, error) {
@@ -1095,7 +1114,7 @@ func (f *Fake) StartSnapshot(_ context.Context, serverID int64, spec controlplan
 	}
 	f.write(false)
 	snap := &controlplane.Snapshot{ID: f.id(), Description: spec.Description, Status: "creating", Labels: maps.Clone(spec.Labels),
-		DiskGB: disk}
+		DiskGB: disk, MadeFrom: serverID}
 	if f.InstantBuild {
 		snap.Status = controlplane.SnapshotAvailable
 	}

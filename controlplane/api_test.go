@@ -429,6 +429,28 @@ func TestHetznerAdapter_ReadsTheDiskOfEachSnapshot(t *testing.T) {
 	assert.Equal(t, 160.0, snaps[0].DiskGB, "the snapshot's disk in GB")
 }
 
+func TestHetznerAdapter_ReadsWhichServerASnapshotWasMadeFromAndWhetherANetworkHoldsAServerOrALoadBalancer(t *testing.T) {
+	api, _ := recordHetzner(t, map[string]string{
+		"GET /images": `{"images": [
+			{"id": 9, "type": "snapshot", "status": "available", "created_from": {"id": 42, "name": "builder"}, "labels": {}},
+			{"id": 10, "type": "snapshot", "status": "available", "created_from": null, "labels": {}}]}`,
+		"GET /networks": `{"networks": [
+			{"id": 3, "name": "net", "ip_range": "10.0.0.0/16", "servers": [], "load_balancers": []},
+			{"id": 4, "name": "net", "ip_range": "10.0.0.0/16", "servers": [42], "load_balancers": []},
+			{"id": 5, "name": "net", "ip_range": "10.0.0.0/16", "servers": [], "load_balancers": [7]}]}`,
+	})
+
+	snaps, err := api.ListSnapshots(context.Background(), "")
+	require.NoError(t, err)
+	networks, err := api.ListNetworks(context.Background(), "")
+	require.NoError(t, err)
+
+	require.Len(t, snaps, 2, "the snapshots listed")
+	assert.Equal(t, []int64{42, 0}, []int64{snaps[0].MadeFrom, snaps[1].MadeFrom}, "the server each snapshot was made from")
+	require.Len(t, networks, 3, "the networks listed")
+	assert.Equal(t, []bool{false, true, true}, []bool{networks[0].InUse, networks[1].InUse, networks[2].InUse}, "whether each network is in use")
+}
+
 func TestHetznerAdapter_CouplesTheVSwitchThroughItsSubnetAndExposesTheNetworksRoutesToIt(t *testing.T) {
 	api, bodies := recordHetzner(t, map[string]string{
 		"GET /networks/3":                     `{"network": {"id": 3, "name": "net", "ip_range": "10.0.0.0/16", "subnets": []}}`,

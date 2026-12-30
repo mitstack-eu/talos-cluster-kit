@@ -453,9 +453,8 @@ func TestUpgrade_OnlyReplacesTheGatewaysOfARunningClusterAndGivesEachZoneInTurnT
 	t.Parallel()
 	e := builtHoldingLegacyFiles(t, trackMembers)
 	onEarlierRelease(e)
-	cloud, robotWrites, installs := e.Cloud.Resources(), len(e.Robot.Writes()), e.Installed()
+	cloud, before, old := e.Cloud.Resources(), madeSoFar(e), gatewayServerIDs(e)
 	reads, imageServerRuns := e.Reads(), len(e.ImageServerRuns())
-	old := gatewayServerIDs(e)
 	from := commitCount(e)
 
 	_, settled := e.Driven("upgrade")
@@ -474,12 +473,8 @@ func TestUpgrade_OnlyReplacesTheGatewaysOfARunningClusterAndGivesEachZoneInTurnT
 	}
 	assert.Empty(t, e.Earlier, "the nodes the newest report reads on an earlier machine configuration")
 	assert.False(t, settled.Pending, "the settle check once every node runs the release's machine configuration: %s", settled.Detail)
-	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
-	for _, loc := range controlplane.Locations {
-		assert.NotContains(t, old, gatewayIn(e, loc).ID, "the gateway in %s after the upgrade", loc)
-	}
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
-	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
+	assertOnlyGatewaysReplaced(t, e, cloud, old)
+	assertCreatedOnly(t, e, before, len(controlplane.Locations))
 	assert.Equal(t, reads, e.Reads(), "hardware reads of the written worker the upgrade started")
 	assert.Equal(t, imageServerRuns, len(e.ImageServerRuns()), "image server Job runs the upgrade started")
 	for _, c := range commits {
@@ -491,8 +486,7 @@ func TestUpgrade_AHostingClusterOfTheReleaseBeforeHoldingThreeRecoveryFilesTakes
 	t.Parallel()
 	e := builtEarlier(t, subscribedOnHel1(t, hostsPlatform(t), trackMembers))
 	require.False(t, holds(e, robotclustertest.TalosSecretsFile), "the cluster of the release before holds %s", robotclustertest.TalosSecretsFile)
-	cloud, creates, robotWrites, installs := e.Cloud.Resources(), len(e.Cloud.ServerSpecs), len(e.Robot.Writes()), e.Installed()
-	old := gatewayServerIDs(e)
+	cloud, before, old := e.Cloud.Resources(), madeSoFar(e), gatewayServerIDs(e)
 	from := commitCount(e)
 
 	e.SettledUpgrade()
@@ -507,13 +501,8 @@ func TestUpgrade_AHostingClusterOfTheReleaseBeforeHoldingThreeRecoveryFilesTakes
 	require.True(t, held, "the Talos secrets CronJobs committed no %s", robotclustertest.TalosSecretsFile)
 	obs := e.ObservePresent("once the upgrade settled")
 	assert.Equal(t, file, obs.Outputs["talosSecrets"], "the cluster's talosSecrets output")
-	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
-	for _, loc := range controlplane.Locations {
-		assert.NotContains(t, old, gatewayIn(e, loc).ID, "the gateway in %s after the upgrade", loc)
-	}
-	assert.Equal(t, creates+len(controlplane.Locations), len(e.Cloud.ServerSpecs), "servers the upgrade created, one gateway per location")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
-	assert.Equal(t, installs, e.Installed(), "worker installs the upgrade started")
+	assertOnlyGatewaysReplaced(t, e, cloud, old)
+	assertCreatedOnly(t, e, before, len(controlplane.Locations))
 	assert.Equal(t, controlplane.Locations, e.ZonesRun(), "the zones whose rollout Job gave its nodes the release's machine configuration, in turn")
 	assert.Empty(t, e.Earlier, "the nodes the newest report reads on an earlier machine configuration")
 }

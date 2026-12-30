@@ -98,9 +98,12 @@ holds the following parts, beside every component a cluster runs anyway:
   get cores of their own, as the next section explains. The figures of each
   size live only in `components/runner_sizes.go`, so read them there.
 
-  A small job's Docker daemon gets more CPU and memory than a medium or a
-  large job's, because a database the job's tests start runs in that daemon. On
-  a workstation, such tests take about twice as long at the smaller size.
+  A small and a large job's Docker daemon get more CPU and memory than a medium
+  job's, because a database the job's tests start runs in that daemon. On a
+  workstation, such tests take about twice as long at the medium job's figures.
+  A large job splits its pod almost evenly between its steps and its daemon,
+  so a step that needs more memory than its runner container has fails even
+  while the daemon's share stands unused.
 
   A small or a medium job fits on a cpx32, Hetzner's 4 vCPU and 8 GB server,
   and a large one on a cx43 of 8 vCPU and 16 GB. Each fits beside every
@@ -201,7 +204,7 @@ explains. The policy is a kubelet setting that splits the node's cores in two:
    the shared pool.
 
 `nproc` in a step then prints the number of whole cores the runner container
-asks for: 2 for a small job, 3 for a medium one and 7 for a large one, at the
+asks for: 2 for a small job, 3 for a medium one and 4 for a large one, at the
 requests `components/runner_sizes.go` sets. The Docker daemon asks for no whole
 number of cores at any size, and neither do the three init containers that run
 before the others start. `init-dind-externals` copies files from the runner
@@ -211,13 +214,21 @@ image into a shared volume, `npmrc` writes the npm configuration that names the 
 describes. The Docker daemon and these three therefore run in the shared pool,
 beside the node's other pods.
 
+Every job waits for the copy `init-dind-externals` makes, so the copy may use
+1500m of CPU, more than its single process can fill and less than the runner
+and the Docker daemon reserve together at every size. It asks for no whole
+number of cores, because the kubelet would then set cores apart for it on the
+job's server.
+
 Everything a job asks the Docker daemon to run, such as the instructions of a
 `docker build`, a `docker run` container or a service container, runs inside
 the daemon's own container. That work therefore never gets the runner
 container's whole cores. It shares the daemon container's CPU and memory
 limits, which each size's `dind` in `components/runner_sizes.go` sets with a
 request equal to its limit. Those limits are the most that all of it may use
-together.
+together. The work also never runs on more cores at once than the shared pool
+holds. A large job's runner takes four of a cx43's 8 cores, so its daemon has
+the other four to run on, up to its limit.
 
 A Docker daemon puts each container it starts under the root of the cgroup
 namespace it sees, the kernel's view of the resource groups that hold those
@@ -382,12 +393,13 @@ the fit test in `rendered_set_test.go` prints, which leaves 7450m and
 two, the memory two and the cores three, and a cx43 holds two small jobs. A
 Cloud pool of at most 20 that lists cx43 first therefore allows 40 small
 runners. By the same count a cx43 holds two medium jobs, of 3450m, 6144Mi and
-three whole cores, and one large job, of 7450m, 13312Mi and seven whole cores.
+three whole cores, and one large job, of 7450m, 13312Mi and four whole cores.
+A large job's CPU takes all a cx43 has left, though its whole cores would not.
 
 A cx53, with 16 cores and 32 GiB, leaves 15450m, 31406Mi and 15 whole cores
-by the same count, so it holds four small jobs. A pool listing cx43, cpx32,
-cx53 and cpx42 still allows 40 small runners, because the cx43 comes first. A
-dedicated node whose room holds ten small jobs makes it 50.
+by the same count, so it holds four small jobs or two large ones. A pool
+listing cx43, cpx32, cx53 and cpx42 still allows 40 small runners, because the
+cx43 comes first. A dedicated node whose room holds ten small jobs makes it 50.
 
 A runner cluster's status detail opens with every scale set's maximum and
 the servers behind it, in one short clause. The platform keeps only the first
@@ -471,6 +483,52 @@ serves the small and medium jobs.
 A size no server holds at all renders no scale set, so it still reads
 healthy. Its jobs wait at GitHub, with no pod in the cluster, so no health line
 names them.
+
+## Which server a job goes to
+
+Jobs fill one server before the next one is used. The servers a burst added
+then stand idle sooner, and the autoscaler can remove them. Kubernetes on its
+own does the opposite, since its scheduler prefers the server with the most
+room left. On a cluster that runs CI jobs, the scheduler picks in this order:
+
+1. Only servers with room for everything the job requests count. The taints
+   and the rule that keeps jobs off the control plane hold here too.
+2. Dedicated servers go first, then the steady servers, then the burst
+   members.
+3. Among servers of the same kind, the one that runs the most jobs goes first.
+   A server with one job therefore goes before an empty one, even when the
+   empty one is smaller.
+4. Between servers that run as many jobs, a fuller server scores higher. The
+   scheduler's other scores count here too, such as which server already holds
+   the job's images.
+
+Two parts make this work together. Each scale set in
+`components/runners/scale-set.yaml` names the preferences on its job pods.
+`fillingScheduler` in `nodeconfig/documents.go` gives them their weight, in the
+scheduler's configuration on each control-plane node.
+
+That configuration covers every pod of the cluster. Copies of a service that
+must stand apart still do, and a preference to stand apart still counts for
+more than filling a server. Two unrelated services may share a node more often.
+A pod that prefers certain nodes now gets them even where its copies would
+rather stand apart, while Kubernetes on its own weighs those two wishes the
+same. No pod the kit ships prefers nodes that way except a job's, so this
+concerns an app's own manifest. Copies that must not share a node need the
+required form of the rule.
+
+Filling the steady servers first also leaves less room on them. A pod such as
+istiod runs on no burst member. When one of the steady servers is drained
+while jobs fill the others, that pod waits until a job ends or a steady server
+joins, even while burst members have room.
+
+An Update brings both parts to a running cluster. The node rollout applies the
+scheduler's configuration to one control-plane node at a time without a
+reboot, and Talos restarts the scheduler there. A job already running stays
+where it is. A cluster installed without runner inputs keeps the scheduler as
+Kubernetes ships it, for the reason the next section gives for the kubelet.
+
+`apiserver_scheduler_test.go` runs the pinned scheduler on the rendered
+configuration against a real API server and checks this order.
 
 ## How each node comes to run the kubelet settings
 
@@ -1367,6 +1425,47 @@ If a live pod does not take `br-+`, the alternative is Istio's annotation
 disables inbound redirection". Calls into the pod would then skip the mesh's
 inbound redirect. The kit does not use it.
 
+### How a job's containers find each other by name
+
+A job can put its containers on a Docker network of its own and call one from
+another by its name, as in `http://srv:8080`. Docker answers those names
+itself, from a small name server at `127.0.0.11` in each such container. It
+passes any name it does not know on to the name server of the job's pod.
+
+Kubernetes gives each pod a list of search domains, such as
+`svc.cluster.local`, and a program tries a short name with each of them added.
+Docker copies that list into every container it starts. A container on a
+network made with `docker network create --internal` has no way out, and
+Docker's name server answers each name it does not know there with a failure.
+The first question of a container that looks for `srv` is then
+`srv.mitstack-runners.svc.cluster.local`, which fails.
+
+What happens next depends on the image's C library, the code its programs look
+names up with. An image built on the library glibc, such as Debian, goes on to
+plain `srv` and finds its neighbour. An image built on the library musl, such
+as Alpine, stops at the failure and reports `bad address 'srv'`.
+
+The daemon therefore starts with `--dns-search=.`, which gives its containers
+an empty search list. A container then asks for `srv` itself at once. The
+setting has two effects on a workflow:
+
+| Name a container looks up | What it finds |
+|---|---|
+| Another container on the same custom network, such as `srv` | That container, on musl and glibc alike |
+| A cluster Service by its short name, such as `go-cache.mitstack-runners.svc` | Nothing, so write the full name, `go-cache.mitstack-runners.svc.cluster.local` |
+
+The setting reaches every container the daemon starts that names no search
+domain of its own, and each `RUN` step of a `docker build`. A job whose
+workflow names a `container:` runs its steps in such a container, so those
+steps have no search domain either. Steps that run in the runner container
+itself, and the daemon, read the pod's own search list. A workflow that
+wants a search domain in one container passes `docker run --dns-search`, which
+Docker uses in place of the daemon's setting.
+
+`TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHasSearchDomains`
+in `dind_test.go` starts the rendered daemon with a job pod's search domains
+on a Docker host, and looks up a neighbour from a musl container.
+
 ### How a job's own calls reach its containers
 
 A job that starts a database in Docker, as with `docker run -p 5432:5432
@@ -1429,8 +1528,7 @@ same rules Istio wrote. On the test cluster, the `dind` container's
 `iptables -t nat -S OUTPUT` listed both rules ahead of `-j ISTIO_OUTPUT`.
 `docker-bridge-bypass` runs with a read-only root filesystem and only the
 Linux permission `NET_ADMIN`, which lets a container change the pod's network
-rules, and asks for 100m of CPU and 128Mi of memory, as the pod's other init
-containers do.
+rules, and asks for 100m of CPU and 128Mi of memory, as `npmrc` does.
 
 The rules match IPv4 packets alone. The kit sets no Docker `ipv6` option, so
 the default bridge and every network a job creates without `--ipv6` carry IPv4
@@ -1513,9 +1611,15 @@ gives its pod, so no workflow names a cache.
 
 | Cache | How a job reaches it | What it checks before it keeps an entry | Disk | Sweep limit |
 |---|---|---|---|---|
-| `go-cache` | `GOPROXY` on the runner container names `http://go-cache.mitstack-runners.svc:8080` first | A module's `go.mod` or zip matches the hash in the signed tree of `sum.golang.org` | 6 GiB | 5 GiB |
-| `npm-cache` | The global npmrc, which `npm_config_globalconfig` on the runner container names, holds `registry=http://npm-cache.mitstack-runners.svc:8080/` | A tarball matches the strongest `integrity` digest its package's metadata names, or its `shasum` | 4 GiB | 3 GiB |
-| `image-cache` | The Docker daemon's `--registry-mirror` names `http://image-cache.mitstack-runners.svc:5000` | The registry checks each blob it pulls against its digest | 12 GiB | 10 GiB |
+| `go-cache` | `GOPROXY` on the runner container names `http://go-cache.mitstack-runners.svc.cluster.local:8080` first | A module's `go.mod` or zip matches the hash in the signed tree of `sum.golang.org` | 6 GiB | 5 GiB |
+| `npm-cache` | The global npmrc, which `npm_config_globalconfig` on the runner container names, holds `registry=http://npm-cache.mitstack-runners.svc.cluster.local:8080/` | A tarball matches the strongest `integrity` digest its package's metadata names, or its `shasum` | 4 GiB | 3 GiB |
+| `image-cache` | The Docker daemon's `--registry-mirror` names `http://image-cache.mitstack-runners.svc.cluster.local:5000` | The registry checks each blob it pulls against its digest | 12 GiB | 10 GiB |
+
+Each address is the cache's full name. A workflow that hands `$GOPROXY` on to
+a container or to a `docker build` therefore gives it an address that needs no
+search domain, which a job's containers do not have.
+`packageCache.Address` in `components/runner_caches.go` writes all three, with
+the cluster domain Talos gives a cluster by default.
 
 The Go and npm caches run `package-cache`, a server the kit builds into its
 tools image from `cmd/package-cache`. Each passes through what no digest
@@ -2187,7 +2291,7 @@ controller starts each later job on the new image.
 | `components/gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml` | ARC's controller and its CRDs, which `scripts/render-components.sh` renders |
 | `controlplane/runners.go` and `controlplane/manifests/runner-token.yaml` | The runner token's Secret, the sweep's Secret and the lease CronJob |
 | `controlplane/scripts/cluster-tokens.sh` | The `runner-lease` verb the CronJob runs |
-| `nodeconfig/documents.go` | The kubelet's disk eviction settings, a worker's static CPU manager policy, and the two documents of a worker whose jobs run in their own user namespace |
+| `nodeconfig/documents.go` | The kubelet's disk eviction settings, a worker's static CPU manager policy, the scheduler's configuration that fills a server with jobs before the next one, and the two documents of a worker whose jobs run in their own user namespace |
 | `nodeconfig/rerender.go` | `Rerender`, which reads whether a running node carries the disk eviction settings and the `mitstack-job-isolation` document |
 | `report/members.go` | The reading of a node under disk pressure |
 | `report/report.yaml` and `report/scripts/report.sh` | The runner sweep's settings, its list of EphemeralRunners and its `sweep_runners` function |

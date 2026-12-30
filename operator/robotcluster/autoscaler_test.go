@@ -55,6 +55,13 @@ func sealedToken(e *robotclustertest.Env) (string, bool) {
 	return opened.Data[components.AutoscalerTokenItem], true
 }
 
+func assertHoldsTheConnectionsToken(t *testing.T, e *robotclustertest.Env) {
+	t.Helper()
+	token, held := sealedToken(e)
+	require.True(t, held, "the cluster repository holds the sealed token")
+	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
+}
+
 func TestAutoscaler_AClusterWhoseAutoscalerIsOnOrdersAndRecordsNoCloudWorker(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
@@ -74,10 +81,7 @@ func TestAutoscaler_SealsTheConnectionsTokenToTheCertificateItsOwnClusterReports
 	t.Parallel()
 	e := settledAutoscaled(t)
 
-	token, held := sealedToken(e)
-
-	require.True(t, held, "the cluster repository holds the sealed token")
-	assert.Equal(t, e.HetznerToken, token, "the Hetzner connection's own token, its one source")
+	assertHoldsTheConnectionsToken(t, e)
 	assert.NotContains(t, e.GitHub.RepoFiles(e.Repo())[tokenFile], e.HetznerToken, "no file carries the token in the clear")
 	for _, event := range e.EventsSoFar() {
 		assert.NotContains(t, event, e.HetznerToken, "no event carries the token")

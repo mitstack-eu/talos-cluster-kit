@@ -197,20 +197,15 @@ func TestUpgrade_AHostingClusterOfTheReleaseBeforeBoundToABackupBucketTakesTheSn
 		require.Nil(t, e.Argo.Object(testutil.ObjectRef{Group: "batch", Kind: "CronJob", Namespace: components.SnapshotNamespace, Name: name}),
 			"the cluster of the release before runs the snapshot CronJob %s", name)
 	}
-	cloud, creates, robotWrites := e.Cloud.Resources(), len(e.Cloud.ServerSpecs), len(e.Robot.Writes())
-	old := gatewayServerIDs(e)
+	cloud, before, old := e.Cloud.Resources(), madeSoFar(e), gatewayServerIDs(e)
 
 	e.SettledUpgrade()
 
 	for name, of := range snapshotCronJobs {
 		assert.Equal(t, of+"/"+hel1Sub+"/", snapshotTarget(e, name)["prefix"], "where the CronJob %s saves its snapshots", name)
 	}
-	assert.Equal(t, withoutResources(cloud, old), withoutResources(e.Cloud.Resources(), gatewayServerIDs(e)), "every Cloud resource but the gateways after the upgrade")
-	for _, loc := range controlplane.Locations {
-		assert.NotContains(t, old, gatewayIn(e, loc).ID, "the gateway in %s after the upgrade", loc)
-	}
-	assert.Equal(t, creates+len(controlplane.Locations), len(e.Cloud.ServerSpecs), "servers the upgrade created, one gateway per location")
-	assert.Equal(t, robotWrites, len(e.Robot.Writes()), "Robot writes the upgrade made")
+	assertOnlyGatewaysReplaced(t, e, cloud, old)
+	assertCreatedOnly(t, e, before, len(controlplane.Locations))
 }
 
 func TestUpgrade_AClusterOfTheReleaseBeforeThatHostsNoPlatformUpgradesWithNothingBoundAndCommitsNoSnapshotJob(t *testing.T) {

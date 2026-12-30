@@ -119,11 +119,24 @@ func (b *before) RoundTrip(r *http.Request) (*http.Response, error) {
 	return Providers.RoundTrip(r)
 }
 
-// UnsubscribeRunning sends one unsubscribe, which runs meanwhile before its provider call numbered at, and reports
-// false when it ended or deleted a server of the cluster before that call.
+// UnsubscribeRunning sends an unsubscribe until it waits on Robot no more, and runs meanwhile before the provider call
+// numbered at of all it sends. It reports false when the unsubscribe ended, met another call's claim or deleted a server
+// of the cluster before that call, and fails the test when an unsubscribe that waits has deleted a node.
 func (e *Env) UnsubscribeRunning(at int, meanwhile func()) (ran bool, err error) {
 	e.T.Helper()
 	calls := &before{at: at, do: meanwhile}
-	_, err = e.InstanceSending(calls).Delete(context.Background(), e.Desired())
+	instance, nodes := e.InstanceSending(calls), len(e.ByRole(controlplane.RoleNode))
+	for range rounds {
+		_, err = instance.Delete(context.Background(), e.Desired())
+		if !Waiting(err) {
+			return calls.ran, err
+		}
+		assert.Len(e.T, e.ByRole(controlplane.RoleNode), nodes, "the nodes left while the unsubscribe waits: %v", err)
+		if !calls.ran && len(e.Claims()) > 0 {
+			return false, err
+		}
+		e.Now = e.Now.Add(time.Minute)
+	}
+	e.T.Fatalf("the unsubscribe still waited after %d calls: %v", rounds, err)
 	return calls.ran, err
 }

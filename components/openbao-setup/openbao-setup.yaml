@@ -134,6 +134,8 @@ spec:
               env:
                 - name: MITSTACK_OPENBAO_ADDR
                   value: {{ .OpenBaoAddress }}
+                - name: MITSTACK_OPENBAO_MEMBERS
+                  value: {{ .Members }}
                 - name: MITSTACK_OPENBAO_CA
                   value: /etc/mitstack/openbao-ca/ca.crt
                 - name: MITSTACK_OPENBAO_JWT_FILE

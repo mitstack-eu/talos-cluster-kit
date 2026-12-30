@@ -6880,8 +6880,9 @@ The engine answers three paths and no others:
 OpenBao has the engine delete the robot when the lease ends. A robot Harbor no
 longer holds counts as deleted. When Harbor cannot be reached, OpenBao tries
 again up to five times over about ten minutes, and then keeps the lease as one
-it could not end. So each robot also carries Harbor's own expiry of two days, which
-ends a robot whose lease or answer was lost. The engine calls the configured
+it could not end. So each robot also carries Harbor's own expiry of two days,
+after which one whose lease or answer was lost logs in no more. Harbor keeps
+the expired record until someone deletes it. The engine calls the configured
 Harbor alone and follows no redirect. It checks the certificate of an `https`
 address, and waits ten seconds for each answer. Its errors carry Harbor's status
 and error code, and never a password, a robot's secret or Harbor's own text.
@@ -6897,6 +6898,12 @@ enables the `jwt` login before it registers the engine, so a run that ends
 partway always leaves the login for the next run to find and finish from.
 Emptying the list also has the engine account CronJob delete the engine's
 accounts in Harbor at its next run.
+
+A login that is open while its repository leaves the list can outlast its ten
+minutes. The engine's next account holds no rights in a project that no listed
+repository uses, so the engine can no longer delete that login's robot. The
+robot can pull from and push to the project until Harbor's expiry stops it two
+days after it was made. To stop it sooner, delete the robot in Harbor.
 
 A present registry reports how a run logs in and where, as
 [How a block offers Harbor's registry](#how-a-block-offers-harbors-registry)
@@ -6984,7 +6991,12 @@ a while, or not there yet:
 - The setup Job of the release before runs until Argo CD has synced the new one.
   A run of it inside the rollout writes the old hash back. The engine is then
   stopped on each member that starts after it, until the settle Job registers
-  the new hash and reloads the engine.
+  the new hash and reloads the engine. A run of it after the settle Job can move
+  the mount back to its own version, which stops the engine. The next hourly run
+  of the new setup Job moves the mount again. It does so only when each member
+  either runs the release's engine or answers that its engine is stopped, and
+  otherwise leaves the mount to the settle Job. A store restored from a snapshot
+  of the earlier release is moved the same way.
 - OpenBao 2.7.1 and 2.7.3 crash on a standby, a member that is not the active
   one, when its engine is stopped and the active member writes one of the
   engine's roles or its account. The hourly setup Job and the engine account

@@ -14,7 +14,7 @@ const (
 	roleKeys = "role/"
 	// harborName is the form Harbor takes for a project's and for a robot's name, and so for the role a robot is named by.
 	harborName = `[a-z0-9]+(?:[._-][a-z0-9]+)*`
-	// longestLease ends before the expiry Harbor puts on each robot, which only cleans up behind a lost lease.
+	// longestLease ends before robotDays do, so no robot stops logging in while its lease runs.
 	longestLease = 24 * time.Hour
 )
 

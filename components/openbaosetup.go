@@ -61,6 +61,7 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *H
 		"Image":              toolsImage,
 		"Script":             openbaoinit.SetupScript(),
 		"OpenBaoAddress":     OpenBaoActiveAddress,
+		"Members":            openBaoMemberAddresses(),
 		"Role":               openbaoinit.SetupRole,
 		"ServiceAccount":     openbaoinit.SetupServiceAccount,
 		"Declared":           openbaoinit.Declared(),

@@ -46,3 +46,49 @@ register_engine() {
     "$(jq -cn --arg sha256 "$hash" --arg command "$MITSTACK_HARBOR_ENGINE" --arg version "$version" \
       '{sha256: $sha256, command: $command, version: $version}')" > /dev/null
 }
+
+# on_member <address> <command> runs command with that member in place of the active one.
+on_member() {
+  # shellcheck disable=SC2034 # openbao-lib.sh, rendered in front of this script, calls the address it holds
+  local MITSTACK_OPENBAO_ADDR=$1
+  shift
+  "$@"
+}
+
+# running_hash prints the hash of the engine last started, which OpenBao keeps for one that has stopped since.
+running_hash() {
+  local mounts
+  mounts=$(bao GET sys/mounts) || return
+  printf '%s' "$mounts" | jq -er '(.data // .)["harbor/"].running_sha256'
+}
+
+# ask_members sets silent to the members whose engine does not answer, and stopped to those that answer it is stopped,
+# by the engine's help page, which OpenBao serves any valid token only while the engine runs there.
+ask_members() {
+  local member refused
+  silent="" stopped=""
+  for member in $MITSTACK_OPENBAO_MEMBERS; do
+    refused=0
+    on_member "$member" bao GET 'harbor/config?help=1' > /dev/null || refused=$?
+    [ "$refused" -eq 0 ] || silent+=" $member"
+    [ "$refused" -ne "$MISSING" ] || stopped+=" $member"
+  done
+}
+
+# reload_engine starts the engine anew on every member, since no scope but global reaches the standbys.
+reload_engine() {
+  bao POST sys/plugins/reload/backend '{"mounts":["harbor/"],"scope":"global"}' > /dev/null
+}
+
+# move_engine <version> moves the mount from that version to this release's. It deletes the earlier catalog entry first,
+# which OpenBao allows, so a run that ends partway leaves the mount the next run reads that version from.
+move_engine() {
+  local from=$1
+  if [ "$from" != unversioned ]; then
+    step "deleting the Harbor engine $from from the catalog" delete_absent "sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE?version=$from"
+  fi
+  step "moving the Harbor engine to $MITSTACK_HARBOR_ENGINE_VERSION" bao POST sys/mounts/harbor/tune \
+    "$(jq -cn --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{plugin_version: $version}')" > /dev/null
+  step "reloading the Harbor engine" reload_engine
+  say "moved the Harbor engine from $from to $MITSTACK_HARBOR_ENGINE_VERSION"
+}

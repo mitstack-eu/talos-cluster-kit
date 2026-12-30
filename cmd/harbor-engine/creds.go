@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 
 	"github.com/openbao/openbao/sdk/v2/framework"
 	"github.com/openbao/openbao/sdk/v2/logical"
@@ -73,8 +73,10 @@ func (b *backend) logIn(ctx context.Context, request *logical.Request, data *fra
 
 // revoke answers whatever left the robot standing as an error, since OpenBao tries again only after one.
 func (b *backend) revoke(ctx context.Context, request *logical.Request, _ *framework.FieldData) (*logical.Response, error) {
-	id, err := strconv.ParseInt(fmt.Sprint(request.Secret.InternalData["id"]), 10, 64)
-	if err != nil || id <= 0 {
+	// OpenBao hands the lease's numbers over as floats, which encoded again are whole numbers and never 1e+06.
+	var id int64
+	encoded, err := json.Marshal(request.Secret.InternalData["id"])
+	if err != nil || json.Unmarshal(encoded, &id) != nil || id <= 0 {
 		return nil, errors.New("the lease names no Harbor robot by its id")
 	}
 	held, err := load[harborAccount](ctx, request.Storage, accountKey)

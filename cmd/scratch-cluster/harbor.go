@@ -441,7 +441,7 @@ func settleMembers(ctx context.Context, run harborRun) error {
 		if log != "" {
 			say("the engine's settle Job's log:\n%s", log)
 		}
-		if strings.Contains(log, "reloading the Harbor engine") || strings.Contains(log, "moved the Harbor engine") {
+		if strings.Contains(log, "reloading the Harbor engine") || strings.Contains(log, "moved the Harbor engine") || strings.Contains(log, "moving the Harbor engine") {
 			return errors.New("the run's settle Job had to reload the engine, so the last sync left it stopped on a member or mounted at another version")
 		}
 		if err == nil {

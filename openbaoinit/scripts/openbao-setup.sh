@@ -285,8 +285,22 @@ drop_pusher() {
   say "removed the GitHub login of repository $id"
 }
 
-# keep_engine leaves a mount at another version to the Job after OpenBao's rollout, since moving it while the members
-# roll would stop the engine on each one that still holds the earlier file.
+# no_earlier_engine succeeds when each member runs this release's engine or answers that its engine is stopped, so a
+# move stops no engine that still serves logins.
+no_earlier_engine() {
+  local silent stopped member hash built
+  ask_members
+  built=$(engine_hash) || return
+  for member in $MITSTACK_OPENBAO_MEMBERS; do
+    [[ " $stopped " != *" $member "* ]] || continue
+    [[ " $silent " != *" $member "* ]] || return 1
+    hash=$(on_member "$member" running_hash) || return 1
+    [ "$hash" = "$built" ] || return 1
+  done
+}
+
+# keep_engine moves a mount at another version only once no member runs an earlier engine, as after a setup Job of the
+# earlier release moved it back, and else leaves it to the Job after OpenBao's rollout.
 keep_engine() {
   local running
   register_engine "$MITSTACK_HARBOR_ENGINE_VERSION"
@@ -294,13 +308,17 @@ keep_engine() {
   if [ -z "$running" ]; then
     step "mounting the Harbor engine" bao POST sys/mounts/harbor "$(jq -cn --arg type "$MITSTACK_HARBOR_ENGINE" \
       --arg version "$MITSTACK_HARBOR_ENGINE_VERSION" '{type: $type, plugin_version: $version}')" > /dev/null
-  elif [ "$running" != "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
-    say "left the Harbor engine mounted at $running, which the Job after OpenBao's rollout moves to $MITSTACK_HARBOR_ENGINE_VERSION"
+  elif [ "$running" = "$MITSTACK_HARBOR_ENGINE_VERSION" ]; then
+    return
+  elif no_earlier_engine; then
+    move_engine "$running"
+  else
+    say "left the Harbor engine mounted at $running, since a member runs an earlier engine or does not answer, and the Job after OpenBao's rollout moves it to $MITSTACK_HARBOR_ENGINE_VERSION"
   fi
 }
 
-# drop_engine deletes the catalog entries of the version the engine runs and of this release's before it unmounts the
-# engine, which OpenBao allows, so a run that ends between them leaves the mount the next run reads that version from.
+# drop_engine deletes the catalog entries of the mounted version and of this release's before it unmounts the engine,
+# which OpenBao allows, so a run that ends between them leaves the mount the next run reads that version from.
 drop_engine() {
   local catalog=sys/plugins/catalog/secret/$MITSTACK_HARBOR_ENGINE running
   running=$(step "reading the Harbor engine's mount from OpenBao's secrets engines" mounted_engine) || exit 1
@@ -417,7 +435,7 @@ drop_removed_apps() {
 
 main() {
   local name auths accessor
-  for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
+  for name in MITSTACK_OPENBAO_ADDR MITSTACK_OPENBAO_MEMBERS MITSTACK_OPENBAO_CA MITSTACK_OPENBAO_JWT_FILE MITSTACK_OPENBAO_SETUP_ROLE \
     MITSTACK_REPOSITORY_URL MITSTACK_RECIPIENT_FILE MITSTACK_KNOWN_HOSTS_FILE MITSTACK_DEPLOY_KEY_FILE \
     MITSTACK_ROOT_TOKEN_PATH MITSTACK_ROOT_TOKEN_FILE MITSTACK_CERTIFICATE_PATH MITSTACK_SEALED_TO_ANNOTATION GNUPGHOME \
     MITSTACK_KNOWN_VALUE_PATH MITSTACK_KNOWN_VALUE MITSTACK_HARBOR_PUSHERS MITSTACK_HARBOR_ISSUER MITSTACK_HARBOR_ENGINE MITSTACK_HARBOR_ENGINE_FILE \

@@ -13,7 +13,7 @@ import (
 	"github.com/openbao/openbao/sdk/v2/plugin"
 )
 
-// harborTimeout ends well before the 30 seconds a build waits for its login.
+// harborTimeout ends well inside a build's default wait for its login, so the build hears why Harbor failed.
 const harborTimeout = 10 * time.Second
 
 func main() {

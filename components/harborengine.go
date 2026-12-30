@@ -20,16 +20,15 @@ import (
 )
 
 const (
-	// HarborEngine is the engine's name in OpenBao's catalog, and its file in the tools image and the plugin directory.
-	// Another name would need an unmount, which deletes the account and the roles OpenBao stores for the engine.
+	// HarborEngine names the engine in OpenBao's catalog and its file, and another name would need an unmount, which
+	// deletes the account and the roles OpenBao stores for it.
 	HarborEngine = "vault-plugin-secrets-harbor"
-	// HarborEngineVersion is the version OpenBao's catalog and mount name the engine by. A rebuilt engine keeps it, since
-	// the Jobs around OpenBao's rollout register the new file's hash.
+	// HarborEngineVersion stays the same for a rebuilt engine, since the Jobs around OpenBao's rollout register the new
+	// file's hash under it.
 	HarborEngineVersion = "v2.0.0"
-	// harborEngineSource is where the tools image holds the engine it built.
-	harborEngineSource = tools.ScriptDir + "/" + HarborEngine
-	openBaoPluginDir   = "/openbao/plugins"
-	openBaoConfigKey   = "extraconfig-from-values.hcl"
+	harborEngineSource  = tools.ScriptDir + "/" + HarborEngine
+	openBaoPluginDir    = "/openbao/plugins"
+	openBaoConfigKey    = "extraconfig-from-values.hcl"
 	// HarborEngineRegisterJob and HarborEngineSettleJob run before and after OpenBao's rollout Job.
 	HarborEngineRegisterJob = "mitstack-openbao-engine-register"
 	HarborEngineSettleJob   = "mitstack-openbao-engine-settle"
@@ -87,11 +86,6 @@ func (s Set) RunningHarborEngine(in *HarborInputs, toolsImage string) (Set, erro
 // openBaoEngineJobs renders the Jobs that register the engine's hash before OpenBao's rollout Job moves the first
 // member, and that have every member answer with that engine once the last one moved.
 func openBaoEngineJobs(toolsImage string) ([]byte, error) {
-	var members []string
-	for i := range OpenBaoMembers {
-		_, host := OpenBaoMember(i)
-		members = append(members, "https://"+host+":8200")
-	}
 	return tmpl.Execute(openBaoEngine, map[string]any{
 		// OpenBao's rollout Job names no wave, so it runs in wave 0.
 		"Jobs":           []map[string]string{{"Name": HarborEngineRegisterJob, "Step": "register", "Wave": "-1"}, {"Name": HarborEngineSettleJob, "Step": "settle", "Wave": "1"}},
@@ -103,12 +97,22 @@ func openBaoEngineJobs(toolsImage string) ([]byte, error) {
 		"Image":          toolsImage,
 		"Script":         openbaoinit.EngineRolloutScript(),
 		"OpenBaoAddress": OpenBaoActiveAddress,
-		"Members":        strings.Join(members, " "),
+		"Members":        openBaoMemberAddresses(),
 		"Role":           openbaoinit.SetupRole,
 		"Engine":         HarborEngine,
 		"EngineFile":     harborEngineSource,
 		"EngineVersion":  HarborEngineVersion,
 	})
+}
+
+// openBaoMemberAddresses is each member's own address, by which a Job asks one member rather than the active one.
+func openBaoMemberAddresses() string {
+	var members []string
+	for i := range OpenBaoMembers {
+		_, host := OpenBaoMember(i)
+		members = append(members, "https://"+host+":8200")
+	}
+	return strings.Join(members, " ")
 }
 
 // engineCopier is the init container that copies the engine into the plugin directory, as OpenBao's own user, so

@@ -16,7 +16,7 @@ import (
 
 const (
 	robotsPath = "/api/v2.0/robots"
-	// robotDays is Harbor's own limit on a robot, which clears one whose answer or lease was lost.
+	// robotDays is the life the engine gives a robot, so one whose answer or lease was lost stops logging in.
 	robotDays = 2
 	// answerLimit holds any answer to the calls below many times over.
 	answerLimit = 1 << 20
@@ -51,8 +51,9 @@ func (e *harborError) Error() string {
 	return fmt.Sprintf("Harbor answered %s to %s", strings.TrimSpace(fmt.Sprintf("%d %s", e.status, e.code)), e.call)
 }
 
+// refusesAccount takes Harbor's own code, since a proxy's 401 or 403 says nothing of the account.
 func (e *harborError) refusesAccount() bool {
-	return e.status == http.StatusUnauthorized || e.status == http.StatusForbidden
+	return e.code == "UNAUTHORIZED" || e.code == "FORBIDDEN"
 }
 
 // robot is a robot account as Harbor answers its creation.
@@ -94,7 +95,7 @@ func (c *harborClient) createRobot(ctx context.Context, as harborAccount, name, 
 	}
 	var made robot
 	if json.Unmarshal(answer, &made) != nil || made.ID <= 0 {
-		return robot{}, fmt.Errorf("Harbor's answer to creating %s holds no robot, so one it made stays for %d days", name, robotDays)
+		return robot{}, fmt.Errorf("Harbor's answer to creating %s holds no robot, so one it made can log in for %d days", name, robotDays)
 	}
 	if made.Name == "" || made.Secret == "" {
 		unusable := fmt.Errorf("Harbor's answer to creating %s holds no name or secret", name)
@@ -103,7 +104,7 @@ func (c *harborClient) createRobot(ctx context.Context, as harborAccount, name, 
 	return made, nil
 }
 
-// deleteRobot succeeds once Harbor holds no robot of that id. Only Harbor's own code tells its 404 from a proxy's.
+// deleteRobot succeeds once Harbor holds no robot of that id, which only Harbor's own code in a 404 proves.
 func (c *harborClient) deleteRobot(ctx context.Context, as harborAccount, id int64) error {
 	_, err := c.call(ctx, as, http.MethodDelete, fmt.Sprintf("%s/%d", robotsPath, id), nil, http.StatusOK)
 	var answered *harborError

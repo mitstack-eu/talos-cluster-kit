@@ -206,20 +206,35 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := addingServer(t)
+			var remember time.Duration
+			client := func(e *robotclustertest.Env) *robot.Client {
+				c := e.Robot.Client()
+				c.ReadWindow = remember
+				return c
+			}
+			e := addingServer(t, func(e *robotclustertest.Env) {
+				e.Config.RobotClient = func(string, string) *robot.Client { return client(e) }
+			})
 			untilHelper(t, e, robotcluster.WorkerRunning)
+			require.Equal(t, "rescue", e.Robot.State(dedicatedServer).Booted, "the server's boot during the install")
 			e.Params[robotcluster.ParamRobotServer] = tc.number
 			if tc.takenBack {
 				vswitch := e.VSwitches()[0].ID
 				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
+				remember = robot.ReadWindow
+				_, err := client(e).GetServer(t.Context(), dedicatedServer)
+				require.NoError(t, err, "a read just before the owner renames the server")
 				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
 			}
 			writes, server, firewall := len(e.Robot.Writes()), e.Robot.State(dedicatedServer), e.Robot.Firewall(dedicatedServer)
 
 			require.NoError(t, e.Delete(), "the unsubscribe")
 
+			assert.Zero(t, e.Mail.Open(), "the install's mailboxes left open")
+			assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 			if !tc.takenBack {
 				assertReleased(t, e, name)
+				assert.Equal(t, "disk", e.Robot.State(dedicatedServer).Booted, "the released server's boot")
 				return
 			}
 			for _, write := range e.Robot.Writes()[writes:] {
@@ -228,10 +243,27 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 			assert.Equal(t, server, e.Robot.State(dedicatedServer), "the server its owner took back")
 			assert.Equal(t, firewall, e.Robot.Firewall(dedicatedServer), "that server's firewall")
 			assert.Zero(t, e.Count(dedicatedServer), "the resources left, the helper and the vSwitch among them")
-			assert.Zero(t, e.Mail.Open(), "the install's mailboxes left open")
-			assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 		})
 	}
+}
+
+func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoAnswer(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	untilHelper(t, e, robotcluster.WorkerRunning)
+	e.Robot.SetRateLimited(true)
+
+	require.Error(t, e.Delete(), "the unsubscribe Robot gives no answer to")
+
+	assert.Empty(t, e.Helpers(), "helpers standing")
+	assert.Zero(t, e.Mail.Open(), "mailboxes open")
+	assert.NotNil(t, e.Network(), "the network that records the server")
+
+	e.Robot.SetRateLimited(false)
+	require.NoError(t, e.Delete(), "the unsubscribe once Robot answers")
+	assertReleased(t, e, "once Robot answers")
+	assert.Equal(t, "disk", e.Robot.State(dedicatedServer).Booted, "the released server's boot")
+	assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 }
 
 // recordingServer is the least of a cluster that holds a server: the network that records it, its vSwitch, its name and

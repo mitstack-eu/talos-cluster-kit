@@ -135,6 +135,10 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		if unrecorded != nil {
 			// Taking the step's answer writes the server's firewall, which another subscription may have named since.
 			if err := c.robotTarget().admits(ctx); err != nil {
+				if errors.As(err, new(*handler.Refused)) {
+					_, swept := cloud.sweep(ctx)
+					err = errors.Join(err, swept)
+				}
 				return err
 			}
 			unrecorded[KeyWorkerServer] = strconv.FormatInt(server, 10)
@@ -209,9 +213,7 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 	if progress == WorkerRunning {
 		what = "write"
 	}
-	return controlplane.Step{What: fmt.Sprintf("take the answer of the helper running dedicated server %d's %s", server, what), Run: func(ctx context.Context) error {
-		ctx, end := withinVerb(ctx)
-		defer end()
+	return c.claimed(network, controlplane.Step{What: fmt.Sprintf("take the answer of the helper running dedicated server %d's %s", server, what), Run: func(ctx context.Context) error {
 		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
 		if err != nil {
 			return err
@@ -235,7 +237,7 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 			return err
 		}
 		return c.failedRefusal(network, labels[KeyWorkerFailure], c.plane.Now().UTC().Format(time.RFC3339))
-	}}
+	}})
 }
 
 // lookAgainAt is when the step's helper should have answered, a minute from now once that has passed.
@@ -524,23 +526,27 @@ func (c convergence) leaveServer(network controlplane.Network) string {
 func (c convergence) workerStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
 	server := c.req.params.robotServer
 	progress := workerProgress(network)
+	p, _ := pendingStep(network.Labels)
+	helper := slices.ContainsFunc(c.state.WorkerFirewalls, func(fw controlplane.Firewall) bool { return fw.Labels[KeyHelperOf] != "" })
+	if helper && taking(network.Labels) {
+		// The helper owes the server its boot, whatever the node reports say.
+		return c.takeStep(network, p), true, nil
+	}
 	joined, reported := false, false
 	if progress != "" && progress != WorkerFailed {
 		var err error
-		if joined, reported, err = c.workerJoined(ctx, network); err != nil {
-			return controlplane.Step{}, false, err
-		}
-		helper := slices.ContainsFunc(c.state.WorkerFirewalls, func(fw controlplane.Firewall) bool { return fw.Labels[KeyHelperOf] != "" })
+		joined, reported, err = c.workerJoined(ctx, network)
 		switch {
+		case err != nil:
+			return controlplane.Step{}, false, err
 		case joined && progress == WorkerLost:
 			return c.recordWritten(network), true, nil
-		case joined && !helper:
-			// A request carried out late can put back the labels of an earlier step, which must not begin on a node that
-			// runs. A helper that stands still owes the server its boot, so its step is taken first.
+		case joined:
+			// A request carried out late can put back the labels of an earlier step, which must not begin on a node that runs.
 			return c.recordLost(network, strconv.FormatInt(server, 10)), true, nil
 		}
 	}
-	if p, ok := pendingStep(network.Labels); ok && taking(network.Labels) {
+	if taking(network.Labels) {
 		return c.takeStep(network, p), true, nil
 	}
 	switch progress {

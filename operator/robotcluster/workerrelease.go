@@ -138,14 +138,12 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	if step, ok := c.deleteImageServerStep(); ok {
 		return step, true, nil
 	}
-	if writeMayStand(network.Labels) {
-		joined, reported, err := c.workerJoined(ctx, network)
-		switch {
-		case err != nil || !reported:
-			return controlplane.Step{}, false, err
-		case joined:
-			return c.recordWritten(network), true, nil
-		}
+	joined, reported, err := c.workerJoined(ctx, network)
+	switch {
+	case err != nil || !reported && writeMayStand(network.Labels):
+		return controlplane.Step{}, false, err
+	case joined:
+		return c.recordWritten(network), true, nil
 	}
 	if step, ok := c.uncoupleStep(network); ok {
 		return step, true, nil

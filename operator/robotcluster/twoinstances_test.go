@@ -153,6 +153,10 @@ func TestFirstOrder_StoppedInACallThatMakesTheVSwitchOrWritesTheServersDiskIsFin
 	o.TakenOverAtAnyChange(t)
 }
 
+func TestInstallWait_OutlastsTheCallThatMakesAnInstallAndOneThatBeganBeforeItsAnswerWasKept(t *testing.T) {
+	assert.Equal(t, 2*contract.VerbTimeout+time.Minute, controlplane.InstallWait, "the wait before a cut-off install is deleted")
+}
+
 func TestOrder_SentToTwoInstancesAtOnceLeavesWhatOneAloneWould(t *testing.T) {
 	for name, o := range ordersOf(dedicatedCluster) {
 		t.Run(name, func(t *testing.T) {

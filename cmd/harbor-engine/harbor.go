@@ -95,10 +95,10 @@ func (c *harborClient) createRobot(ctx context.Context, as harborAccount, name, 
 	}
 	var made robot
 	if json.Unmarshal(answer, &made) != nil || made.ID <= 0 {
-		return robot{}, fmt.Errorf("Harbor's answer to creating %s holds no robot, so one it made can log in for %d days", name, robotDays)
+		return robot{}, fmt.Errorf("creating %s: Harbor's answer holds no robot, so one it made can log in for %d days", name, robotDays)
 	}
 	if made.Name == "" || made.Secret == "" {
-		unusable := fmt.Errorf("Harbor's answer to creating %s holds no name or secret", name)
+		unusable := fmt.Errorf("creating %s: Harbor's answer holds no name or secret", name)
 		return robot{}, errors.Join(unusable, c.deleteRobot(ctx, as, made.ID))
 	}
 	return made, nil
@@ -134,7 +134,7 @@ func (c *harborClient) call(ctx context.Context, as harborAccount, method, path 
 	request.Header.Set("Content-Type", "application/json")
 	response, err := c.http.Do(request)
 	if err != nil {
-		return nil, fmt.Errorf("Harbor did not answer %s: %w", call, withoutURL(err))
+		return nil, fmt.Errorf("%s: Harbor did not answer: %w", call, withoutURL(err))
 	}
 	defer response.Body.Close()
 	answer, err := io.ReadAll(io.LimitReader(response.Body, answerLimit))

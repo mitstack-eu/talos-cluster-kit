@@ -49,6 +49,9 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		if err != nil {
 			return err
 		}
+		if err := awaitClaim(ctx, p); err != nil {
+			return err
+		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, t); err != nil {
 			return err

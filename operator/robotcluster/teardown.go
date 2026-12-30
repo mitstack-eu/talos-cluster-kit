@@ -40,11 +40,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	var own []robot.VSwitch
 	if reading.State != contract.Absent && readable {
-		standing, stands, err := standingClaim(ctx, p)
-		if err == nil && stands {
-			err = clearOldClaim(ctx, p, standing)
-		}
-		if err != nil {
+		if err := awaitClaim(ctx, p); err != nil {
 			return nil, err
 		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")

@@ -123,6 +123,15 @@ func clearOldClaim(ctx context.Context, p controlplane.Plane, fw controlplane.Fi
 	return nil
 }
 
+// awaitClaim lets an unsubscribe go on once no other call's claim stands, deleting one whose call has ended.
+func awaitClaim(ctx context.Context, p controlplane.Plane) error {
+	standing, stands, err := standingClaim(ctx, p)
+	if err != nil || !stands {
+		return err
+	}
+	return clearOldClaim(ctx, p, standing)
+}
+
 // stillPlanned waits when another call went on with the install after this one read network, since its step is then done.
 func (c convergence) stillPlanned(ctx context.Context, network controlplane.Network) error {
 	networks, err := c.plane.API.ListNetworks(ctx, c.plane.Selector())

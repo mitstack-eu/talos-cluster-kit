@@ -1,0 +1,137 @@
+package robotcluster
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+
+	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+)
+
+// releaseRecorded releases the dedicated server the cluster network records for an unsubscribe that names none, and
+// cancels its vSwitch, while the network that records it stands. It fails before anything is deleted when it cannot.
+func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p controlplane.Plane) error {
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return fmt.Errorf("reading the cluster network: %w", err)
+	}
+	if len(networks) == 0 {
+		return k.refuseLeftInRobot(ctx, d)
+	}
+	for _, n := range networks {
+		server := n.Labels[KeyWorkerServer]
+		if server == "" && workerProgress(n) == "" {
+			continue
+		}
+		if server == "" {
+			return leftInPlace("the cluster network records a dedicated server's install and not which server; name it in an Update, then unsubscribe again")
+		}
+		t, err := k.recordedTarget(d, server)
+		var refused *handler.Refused
+		if errors.As(err, &refused) {
+			return leftInPlace("the cluster still holds dedicated server %s, which cannot be released: %s", server, refused.Detail)
+		}
+		if err != nil {
+			return err
+		}
+		if err := t.refuseRenamed(ctx); err != nil {
+			return err
+		}
+		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
+		if err := k.abandonHelper(ctx, p, t); err != nil {
+			return err
+		}
+		k.narrate(ctx, d, "releasing the dedicated server and cancelling its vSwitch")
+		if err := uncouple(ctx, p, n.ID); err != nil {
+			return err
+		}
+		if err := t.release(ctx); err != nil {
+			return settlingWait(err, false)
+		}
+	}
+	return nil
+}
+
+func leftInPlace(detail string, args ...any) error {
+	return handler.Refuse("robot-left-in-place", "nothing was deleted: "+detail, args...)
+}
+
+// refuseRenamed refuses a server that carries another name while it is on the subscription's vSwitch. Off the vSwitch,
+// a server of another name is one an earlier call released.
+func (t robotTarget) refuseRenamed(ctx context.Context) error {
+	server, err := t.robot.GetServer(ctx, t.server)
+	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" || err == nil && server.Name == t.name {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading dedicated server %d: %w", t.server, err)
+	}
+	own, err := t.ownVSwitches(ctx)
+	if err != nil {
+		return err
+	}
+	for _, v := range own {
+		held, err := t.robot.GetVSwitch(ctx, v.ID)
+		if err != nil {
+			return fmt.Errorf("reading vSwitch %d: %w", v.ID, err)
+		}
+		if slices.ContainsFunc(held.Servers, func(s robot.VSwitchServer) bool { return s.Number == t.server }) {
+			return leftInPlace("dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s; name it %s in Robot to have it released, or take it off the vSwitch there to keep it, then unsubscribe again",
+				t.server, v.ID, server.Name, t.name, t.name)
+		}
+	}
+	return nil
+}
+
+// uncouple takes the worker out of the cluster's load balancers and the vSwitch's subnet off the network networkID.
+func uncouple(ctx context.Context, p controlplane.Plane, networkID int64) error {
+	for {
+		st, err := p.Read(ctx)
+		if err != nil {
+			return err
+		}
+		i := slices.IndexFunc(st.Networks, func(n controlplane.Network) bool { return n.ID == networkID })
+		if i < 0 {
+			return nil
+		}
+		step, ok := convergence{plane: p, state: st}.uncoupleStep(st.Networks[i])
+		if !ok {
+			return nil
+		}
+		if err := step.Run(ctx); err != nil {
+			return fmt.Errorf("%s: %w", step.What, err)
+		}
+	}
+}
+
+// refuseLeftInRobot refuses while a vSwitch of the subscription's name stands although the network is gone. A Robot
+// that cannot be read stops no unsubscribe, since a cluster that never had a server need not have a login that works.
+func (k *Cluster) refuseLeftInRobot(ctx context.Context, d contract.Desired) error {
+	user, password := d.Secrets["hetzner"]["robot_user"], d.Secrets["hetzner"]["robot_password"]
+	if user == "" || password == "" {
+		return nil
+	}
+	t := robotTarget{robot: k.cfg.RobotClient(user, password), name: RobotName(d.SubscriptionID)}
+	own, err := t.ownVSwitches(ctx)
+	if err != nil {
+		k.narrate(ctx, d, "going on without knowing whether Robot still holds a vSwitch named "+t.name+": "+err.Error())
+		return nil
+	}
+	if len(own) == 0 {
+		return nil
+	}
+	held, err := t.robot.GetVSwitch(ctx, own[0].ID)
+	if err != nil {
+		return fmt.Errorf("reading vSwitch %d: %w", own[0].ID, err)
+	}
+	var servers []int64
+	for _, s := range held.Servers {
+		servers = append(servers, s.Number)
+	}
+	return leftInPlace("the cluster network is gone, and vSwitch %d named %s still stands in Robot with dedicated servers %v on it; take each off it, clear its name and firewall, cancel the vSwitch, then unsubscribe again",
+		held.ID, t.name, servers)
+}

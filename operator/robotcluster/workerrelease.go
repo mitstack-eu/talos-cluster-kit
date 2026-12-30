@@ -26,9 +26,10 @@ func updateJob(ctx context.Context) string {
 	return key[2]
 }
 
-// unwrittenServer is the number the network records of a dedicated server whose install never read as written.
+// unwrittenServer is the number the network records of a dedicated server whose install never read as written, which
+// holds no progress once a step and its clean-up both failed.
 func unwrittenServer(labels map[string]string) string {
-	if progress := labels[KeyWorkerInstall]; progress == "" || progress == WorkerWritten {
+	if labels[KeyWorkerInstall] == WorkerWritten {
 		return ""
 	}
 	return labels[KeyWorkerServer]

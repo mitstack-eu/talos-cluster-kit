@@ -425,12 +425,12 @@ func workerProgress(n controlplane.Network) string { return n.Labels[KeyWorkerIn
 // serverDropped names a network that records a dedicated server's install although the request names no server, and
 // is empty otherwise.
 func serverDropped(n controlplane.Network) string {
-	if workerProgress(n) == "" {
-		return ""
-	}
 	if server := unwrittenServer(n.Labels); server != "" {
 		return fmt.Sprintf(`the cluster network records the install of dedicated server %s as %s, but params["robotServerNumber"] is empty; `+
-			"an Update that leaves it empty releases the server and its vSwitch, and an Update that names the server installs it again", server, workerProgress(n))
+			"an Update that leaves it empty releases the server and its vSwitch, and an Update that names the server installs it again", server, cmpOr(workerProgress(n), "begun"))
+	}
+	if workerProgress(n) == "" {
+		return ""
 	}
 	return fmt.Sprintf(`the cluster network records the install of a dedicated server as %s, but params["robotServerNumber"] is empty, `+
 		"so the server and its vSwitch would be left outside the cluster; name the server again, or unsubscribe with it named to release it",

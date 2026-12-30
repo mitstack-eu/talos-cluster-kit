@@ -16,7 +16,7 @@ import (
 // Delete removes the cluster's labelled Cloud resources, the snapshot holding its keys among them, and its repository, and
 // for a cluster with a dedicated server also stops its install and releases the server without cancelling it before the
 // Cloud delete, then cancels its vSwitch; a missing Robot login or GitHub connection leaves that part in place and
-// refuses, naming it.
+// refuses, naming it. A request that names no server deletes nothing while the cluster holds one it cannot release.
 func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]string, error) {
 	token, err := operator.HetznerToken(d)
 	if err != nil {
@@ -26,17 +26,24 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	if err != nil {
 		return nil, err
 	}
-	// The reading comes before the Cloud delete, since a dropped server is told by the network the delete removes.
-	server, reading, readable := k.robotReader(ctx, d)
 	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
 	p.Autoscaler = k.autoscalerPool(d)
+	var server robotTarget
+	reading, readable := contract.Observation{State: contract.Absent}, false
+	if k.cloudOnly(d) {
+		err = k.releaseRecorded(ctx, d, p)
+	} else {
+		server, reading, readable = k.robotReader(ctx, d)
+	}
+	if err != nil {
+		return nil, err
+	}
 	var own []robot.VSwitch
 	if reading.State != contract.Absent && readable {
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, server); err != nil {
 			return nil, err
 		}
-		// The server is released while the network that records it stands, since a later call finds it there alone.
 		k.narrate(ctx, d, "releasing the dedicated server")
 		if own, err = server.ownVSwitches(ctx); err != nil {
 			return nil, err

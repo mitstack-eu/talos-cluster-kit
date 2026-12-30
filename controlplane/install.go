@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/netip"
 	"slices"
@@ -46,7 +47,9 @@ type renderedGateway struct {
 }
 
 // install creates every server stopped and off the network, since Hetzner gives a server joining with no address the
-// first free one, which would be the gateway's own.
+// first free one, which would be the gateway's own. The first is the gateway in GatewayLocation, whose name Hetzner
+// gives one server alone, so of two installs at the same moment one makes no server. The network gets the cluster's
+// identity only once the servers exist, and CopyIdentityStep copies it from the gateways of an install cut off before.
 func (p Plane) install(ctx context.Context, st State, s site) error {
 	addr, err := netip.ParseAddr(s.apiAddress)
 	if err != nil {
@@ -60,6 +63,7 @@ func (p Plane) install(ctx context.Context, st State, s site) error {
 	if err != nil {
 		return err
 	}
+	identity := map[string]string{KeyEnrolmentSHA256: inst.enrolmentDigest, KeyIssuerBucket: inst.issuerBucket}
 	orderable := &OrderableTypes{API: p.API}
 	var specs []ServerSpec
 	for _, loc := range p.NodeLocations() {
@@ -67,6 +71,7 @@ func (p Plane) install(ctx context.Context, st State, s site) error {
 		if err != nil {
 			return err
 		}
+		maps.Copy(spec.Labels, identity)
 		specs = append(specs, spec)
 	}
 	for _, b := range []struct {
@@ -96,17 +101,20 @@ func (p Plane) install(ctx context.Context, st State, s site) error {
 			Stopped:     true,
 		})
 	}
-	identity := map[string]string{KeyEnrolmentSHA256: inst.enrolmentDigest, KeyIssuerBucket: inst.issuerBucket}
-	if err := p.setIdentity(ctx, s.network, identity); err != nil {
-		return fmt.Errorf("labelling network %d with the cluster's enrolment digest and issuer bucket: %w", s.network.ID, err)
+	mark := madeByInstall(inst.gatewayCA, len(specs))
+	for _, spec := range specs {
+		spec.Labels[KeyMadeBy] = mark
 	}
 	if _, err := p.API.CreateServers(ctx, specs...); err != nil {
-		return p.rollBackInstall(ctx, s.network, fmt.Errorf("creating the gateways and the builders: %w", err))
+		return p.deleteMadeBy(ctx, mark, fmt.Errorf("creating the gateways and the builders: %w", err))
 	}
 	if p.Installed != nil {
 		if err := p.Installed(ctx, s.network, inst.cluster, inst.gatewayCA); err != nil {
-			return p.rollBackInstall(ctx, s.network, err)
+			return p.deleteMadeBy(ctx, mark, err)
 		}
+	}
+	if err := p.setIdentity(ctx, s.network, identity); err != nil {
+		return p.deleteMadeBy(ctx, mark, fmt.Errorf("labelling network %d with the cluster's enrolment digest and issuer bucket: %w", s.network.ID, err))
 	}
 	for _, loc := range p.NodeLocations() {
 		p.notify(ctx, "%s", inst.gateways[loc].certificate.event)
@@ -159,31 +167,6 @@ func smallestDiskFirst(listed []ServerType, types []string) []string {
 	sorted := slices.Clone(types)
 	slices.SortStableFunc(sorted, func(a, b string) int { return cmp.Compare(disk(a), disk(b)) })
 	return sorted
-}
-
-// rollBackInstall deletes whatever servers a failed install made, whose keys are gone with this call, and takes the
-// identity labels off the network only once none is left, so a server it could not delete still reads with them.
-func (p Plane) rollBackInstall(ctx context.Context, network Network, cause error) error {
-	errs := []error{cause}
-	for _, r := range []Role{RoleGateway, RoleBuilder, RoleServing, RoleWorkerBuilder} {
-		servers, err := p.API.ListServers(ctx, p.RoleSelector(r))
-		if err != nil {
-			errs = append(errs, fmt.Errorf("listing the %s of the failed install: %w", r, err))
-			continue
-		}
-		for _, s := range servers {
-			if err := p.API.DeleteServer(ctx, s.ID); err != nil {
-				errs = append(errs, fmt.Errorf("deleting the %s %d of the failed install: %w", r, s.ID, err))
-			}
-		}
-	}
-	if len(errs) > 1 {
-		return errors.Join(errs...)
-	}
-	if err := p.setIdentity(ctx, network, nil); err != nil {
-		errs = append(errs, fmt.Errorf("taking the failed install's enrolment digest and issuer bucket off network %d: %w", network.ID, err))
-	}
-	return errors.Join(errs...)
 }
 
 // render mints the cluster's keys, gateway CA, enrolment token and issuer bucket, and renders every server's user data.

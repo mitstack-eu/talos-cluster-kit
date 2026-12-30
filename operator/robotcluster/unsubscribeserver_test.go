@@ -266,17 +266,27 @@ func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoA
 	assert.Empty(t, e.Robot.Keys(), "the install's rescue keys left in Robot")
 }
 
-type roundTrip func(*http.Request) (*http.Response, error)
+// inTimeCloud refuses a server's delete once the call's time ran out, as Hetzner's API does.
+type inTimeCloud struct {
+	controlplane.API
+}
 
-func (send roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return send(r) }
+func (c inTimeCloud) DeleteServer(ctx context.Context, id int64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return c.API.DeleteServer(ctx, id)
+}
 
 func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItAlsoOnceRobotUsedUpTheCallsTime(t *testing.T) {
 	t.Parallel()
-	e := addingServer(t)
+	e := addingServer(t, func(e *robotclustertest.Env) {
+		e.Config.CloudAPI = func(string) controlplane.API { return inTimeCloud{e.Cloud} }
+	})
 	untilHelper(t, e, robotcluster.WorkerRunning)
 	ctx, runOut := context.WithCancel(t.Context())
 	defer runOut()
-	instance := e.InstanceThrough(roundTrip(func(r *http.Request) (*http.Response, error) {
+	instance := e.InstanceThrough(transportFunc(func(*http.Request) (*http.Response, error) {
 		runOut()
 		return nil, context.DeadlineExceeded
 	}))

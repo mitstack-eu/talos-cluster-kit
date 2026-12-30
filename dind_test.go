@@ -82,6 +82,24 @@ func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHas
 	assert.NoError(t, err, "a musl container on an internal network looks up srv, a container beside it: %s", answer)
 }
 
+func TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge(t *testing.T) {
+	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
+	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	pod := renderedJobPod(t)
+	name := startDind(t, pod, emptyDirs(t, pod))
+	// Istio's own rule for a rerouted interface, here to a port nobody listens on, so a redirected call is refused.
+	testutil.Docker(t, "exec", name, "iptables", "-t", "nat", "-I", "PREROUTING", "-i", "br-+", "-p", "tcp", "-j", "REDIRECT", "--to-ports", "15001")
+	testutil.Docker(t, "exec", name, "docker", "network", "create", "own")
+	testutil.Docker(t, "exec", name, "docker", "run", "-d", "--name", "srv", "--hostname", "srv", "--network", "own", dindProbeTag, "httpd", "-f", "-p", "8080", "-h", "/etc")
+	require.NotEmpty(t, testutil.Docker(t, "exec", name, "cat", "/proc/sys/net/bridge/bridge-nf-call-iptables"), "the kernel can send a bridge's own traffic through iptables, or this test proves nothing")
+
+	answer, err := exec.Command("docker", "exec", name, "docker", "run", "--rm", "--network", "own", dindProbeTag,
+		"wget", "-T", "10", "-qO-", "http://srv:8080/hostname").CombinedOutput()
+
+	assert.NoError(t, err, "a container calls srv, a container beside it: %s", answer)
+	assert.Equal(t, "srv\n", string(answer), "what the container beside it answered")
+}
+
 // renderedJobPod is the pod of a small job in the scale set the kit renders with IsolateJobs off.
 func renderedJobPod(t *testing.T) any {
 	t.Helper()

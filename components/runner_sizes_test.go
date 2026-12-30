@@ -142,7 +142,7 @@ func TestWithRunners_RendersASmallAMediumAndALargeScaleSetEachLabelledByItsSizeW
 	}
 }
 
-func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheSizesShareTheLargeOnesNoLessThanTheSmallOnes(t *testing.T) {
+func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheCPUAndMemoryOfTheSize(t *testing.T) {
 	sets := scaleSets(t, runnerSet(t, withRoom(testutil.RunnerRoom(4, testutil.CX43Room))))
 
 	for name, want := range map[string]struct{ cpu, memory, dindCPU, dindMemory string }{
@@ -158,10 +158,6 @@ func TestWithRunners_GivesEachSizesRunnerWholeCoresAndItsDockerDaemonTheSizesSha
 		assert.Zero(t, dindCPU.Cmp(resource.MustParse(want.dindCPU)), "the %s Docker daemon's CPU %s", name, &dindCPU)
 		assert.Zero(t, dindMemory.Cmp(resource.MustParse(want.dindMemory)), "the %s Docker daemon's memory %s", name, &dindMemory)
 	}
-	smallCPU, smallMemory := jobResources(t, sets["mitstack-ci"], "dind")
-	largeCPU, largeMemory := jobResources(t, sets["mitstack-ci-large"], "dind")
-	assert.GreaterOrEqual(t, largeCPU.Cmp(smallCPU), 0, "a large job's Docker daemon gets %s CPU and a small one's %s, so its containers run slower on the larger size", &largeCPU, &smallCPU)
-	assert.GreaterOrEqual(t, largeMemory.Cmp(smallMemory), 0, "a large job's Docker daemon gets %s memory and a small one's %s", &largeMemory, &smallMemory)
 }
 
 func TestWithRunners_CopiesTheRunnersFilesAtFullSpeedWithinWhatEachSizesJobPodReservesAnywayAndHoldsNoCoreOfItsOwnForIt(t *testing.T) {

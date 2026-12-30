@@ -60,6 +60,8 @@ type Fake struct {
 	FailRunningAction, FailGetServer error
 	// FailCreate, when set, fails the next server create of that role with it.
 	FailCreate map[controlplane.Role]error
+	// LoseCreate, when set, answers the next server create of that role with it once the server is made.
+	LoseCreate map[controlplane.Role]error
 	// FailLBStep, when set, fails the next load balancer call of that name with it.
 	FailLBStep map[string]error
 	// LoadBalancerLimit, when set, is how many load balancers the project may hold before Hetzner refuses another.
@@ -376,6 +378,10 @@ func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec
 		}
 		f.Servers[s.ID], f.UserData[s.ID] = s, spec.UserData
 		f.ServerSpecs = append(f.ServerSpecs, spec)
+		if err := f.LoseCreate[role(spec.Labels)]; err != nil {
+			delete(f.LoseCreate, role(spec.Labels))
+			return created, err
+		}
 		created = append(created, *s)
 	}
 	return created, nil

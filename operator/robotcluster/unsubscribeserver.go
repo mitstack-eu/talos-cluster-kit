@@ -46,11 +46,11 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		if err != nil {
 			return err
 		}
+		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
+		if err := k.abandonHelper(ctx, p, t); err != nil {
+			return err
+		}
 		if holds {
-			k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
-			if err := k.abandonHelper(ctx, p, t); err != nil {
-				return err
-			}
 			k.narrate(ctx, d, "releasing the dedicated server")
 			if err := t.releaseServer(ctx, own); err != nil {
 				return settlingWait(err, false)
@@ -91,17 +91,58 @@ func (t robotTarget) holds(ctx context.Context, own []robot.VSwitch) (bool, erro
 	if server.Name == t.name {
 		return true, nil
 	}
+	vswitch, on, err := t.onVSwitch(ctx, own)
+	if on {
+		return false, leftInPlace("dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s; name it %s in Robot to have it released, or take it off the vSwitch there to keep it, then unsubscribe again",
+			t.server, vswitch, server.Name, t.name, t.name)
+	}
+	return false, err
+}
+
+// onVSwitch is the first of own the server is on.
+func (t robotTarget) onVSwitch(ctx context.Context, own []robot.VSwitch) (int64, bool, error) {
 	for _, v := range own {
-		on, err := t.robot.GetVSwitch(ctx, v.ID)
+		vswitch, err := t.robot.GetVSwitch(ctx, v.ID)
 		if err != nil {
-			return false, fmt.Errorf("reading vSwitch %d: %w", v.ID, err)
+			return 0, false, fmt.Errorf("reading vSwitch %d: %w", v.ID, err)
 		}
-		if slices.ContainsFunc(on.Servers, func(s robot.VSwitchServer) bool { return s.Number == t.server }) {
-			return false, leftInPlace("dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s; name it %s in Robot to have it released, or take it off the vSwitch there to keep it, then unsubscribe again",
-				t.server, v.ID, server.Name, t.name, t.name)
+		if slices.ContainsFunc(vswitch.Servers, func(s robot.VSwitchServer) bool { return s.Number == t.server }) {
+			return v.ID, true, nil
 		}
 	}
-	return false, nil
+	return 0, false, nil
+}
+
+// takenBack is whether the server's owner gave it another name and took it off the subscription's vSwitches.
+func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
+	server, err := t.robot.GetServer(ctx, t.server)
+	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("reading dedicated server %d: %w", t.server, err)
+	}
+	if server.Name == t.name {
+		return false, nil
+	}
+	own, err := t.ownVSwitches(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, on, err := t.onVSwitch(ctx, own)
+	return !on && err == nil, err
+}
+
+// abandonWithoutServer is h.Abandon less its calls to the server.
+func (t robotTarget) abandonWithoutServer(ctx context.Context, h robot.Helper, left robot.Pending) error {
+	var errs []error
+	if left.Helper != 0 {
+		errs = append(errs, h.Cloud.DeleteHelper(ctx, left.Helper))
+	}
+	if left.Mailbox != "" {
+		errs = append(errs, h.Mailboxes.Close(ctx, left.Mailbox))
+	}
+	return errors.Join(append(errs, h.Robot.DeleteKeys(ctx, t.name+"-"))...)
 }
 
 // uncouple takes the worker out of the cluster's load balancers and the vSwitch's subnet off the network networkID.

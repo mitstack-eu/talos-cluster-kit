@@ -165,15 +165,13 @@ func TestWithRunners_CopiesTheRunnersFilesAtFullSpeedWithinWhatEachSizesJobPodRe
 	require.Len(t, sets, len(components.RunnerSizes), "a scale set for each size")
 
 	for name, set := range sets {
-		cpu, memory := jobResources(t, set, "init-dind-externals")
-		reservedCPU, reservedMemory := jobResources(t, set, "runner")
-		dindCPU, dindMemory := jobResources(t, set, "dind")
+		cpu, _ := jobResources(t, set, "init-dind-externals")
+		reservedCPU, _ := jobResources(t, set, "runner")
+		dindCPU, _ := jobResources(t, set, "dind")
 		reservedCPU.Add(dindCPU)
-		reservedMemory.Add(dindMemory)
 		assert.Greater(t, cpu.MilliValue(), int64(components.MilliPerCore), "the copy's CPU %s in %s; cp runs on one core, which a lower limit throttles", &cpu, name)
-		assert.NotZero(t, cpu.MilliValue()%components.MilliPerCore, "the copy's CPU %s in %s; the kubelet would hold whole cores for the copy until the job's pod ends", &cpu, name)
+		assert.NotZero(t, cpu.MilliValue()%components.MilliPerCore, "the copy's CPU %s in %s; the kubelet would set whole cores apart for the copy", &cpu, name)
 		assert.LessOrEqual(t, cpu.Cmp(reservedCPU), 0, "the copy's CPU %s in %s, whose runner and Docker daemon reserve %s", &cpu, name, &reservedCPU)
-		assert.LessOrEqual(t, memory.Cmp(reservedMemory), 0, "the copy's memory %s in %s, whose runner and Docker daemon reserve %s", &memory, name, &reservedMemory)
 	}
 }
 

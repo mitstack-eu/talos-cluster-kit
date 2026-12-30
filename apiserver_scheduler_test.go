@@ -50,7 +50,7 @@ func (s *apiServer) startScheduler(t *testing.T) {
 		"--entrypoint", "/usr/local/bin/kube-scheduler", talosImage(t, "registry.k8s.io/kube-scheduler"), "--config", "/keys/scheduler.yaml")
 }
 
-// server is a worker of the cluster that already runs some jobs.
+// server is a worker of the cluster and the jobs it already runs.
 type server struct {
 	name             string
 	room             components.ServerRoom
@@ -125,7 +125,7 @@ func TestAPIServer_TheSchedulerOfAClusterThatRunsCIJobsFillsTheDedicatedServerTh
 		RunnerImage: runnerImageRef, DindImage: dindImageRef, Room: room, LeaseResource: "runner-token"}, testutil.ToolsImage)
 	require.NoError(t, err)
 	scaleSets := testutil.Documents(t, testutil.Manifest(t, components.RunnerScaleSetName, set.Inline).Bytes)
-	api := startAPIServer(t, "--disable-admission-plugins=TaintNodesByCondition") // no kubelet lifts the taint it gives a new node
+	api := startAPIServer(t, "--disable-admission-plugins=TaintNodesByCondition") // no node controller lifts the taint it gives a new node
 	api.create(t, map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": components.RunnersNamespace}},
 		map[string]any{"apiVersion": "v1", "kind": "Namespace", "metadata": map[string]any{"name": "app-shop"}})
 	for _, account := range testutil.Kind(scaleSets, "ServiceAccount") {

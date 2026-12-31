@@ -113,8 +113,8 @@ jobs:
       race: true
       # The control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
       setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
-      # The robot cluster's race run does not fit that timeout on fewer runners.
-      test-shards: 7
+      # The robot cluster's race run does not fit that timeout on seven runners.
+      test-shards: 14
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true
       third-party-files: >-

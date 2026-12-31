@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -20,9 +21,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/cloud"
+	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -338,6 +341,81 @@ func TestKitForward_RefusesAKitThatSentItNoCall(t *testing.T) {
 
 	assert.ErrorContains(t, unused, "none of the kit's calls", "only the run's own check call went through")
 	assert.NoError(t, used, "the kit sent a call through the forward")
+}
+
+func TestStartForward_EndsWithinAMinuteOfLosingTheJumpHost(t *testing.T) {
+	options := filepath.Join(t.TempDir(), "options")
+	stubSSH(t, `echo "$*" > `+options+"\necho "+tunnelReady+"\nexec sleep 600")
+
+	forward, err := startForward(t.Context(), jumpHost{address: "203.0.113.9"}, "-D", "127.0.0.1:1")
+
+	require.NoError(t, err)
+	defer endForward(forward)
+	given, err := os.ReadFile(options)
+	require.NoError(t, err)
+	assert.Contains(t, string(given), "-o ServerAliveInterval=15 -o ServerAliveCountMax=4", "what ssh was started with")
+}
+
+func TestKitForward_KnowsWhenItsSSHHasEnded(t *testing.T) {
+	path := newClusterPath(t, byTheNetwork, defaultByGate, false)
+	forward, err := path.open(t.Context(), t)
+	require.NoError(t, err)
+	standing := forward.stands()
+
+	require.NoError(t, forward.ssh.Process.Kill())
+	<-forward.ended
+
+	assert.True(t, standing, "the forward before its ssh ended")
+	assert.False(t, forward.stands(), "the forward after its ssh ended")
+}
+
+func TestKitFailures_AsksAgainAfterATemporaryErrorAsAnOperatorsCallerDoes(t *testing.T) {
+	temporary := fmt.Errorf("the kit's Ensure: %w", &net.OpError{Op: "dial", Err: errors.New("connection timed out")})
+	synctest.Test(t, func(t *testing.T) {
+		failures := kitFailures{through: &kitForward{ended: make(chan struct{})}}
+		began := time.Now()
+		var asked []time.Duration
+		for range 5 {
+			require.NoError(t, failures.next(t.Context(), temporary))
+			asked = append(asked, time.Since(began))
+		}
+
+		last := failures.next(t.Context(), temporary)
+
+		assert.Equal(t, []time.Duration{time.Second, 3 * time.Second, 7 * time.Second, 15 * time.Second, 30 * time.Second}, asked,
+			"when the kit was asked again")
+		require.ErrorIs(t, last, temporary, "the sixth failure in a row ends the run")
+		assert.ErrorContains(t, last, "6 times in a row")
+		failures.answered()
+		assert.NoError(t, failures.next(t.Context(), temporary), "a failure after the kit answered counts as the first")
+	})
+}
+
+func TestKitFailures_EndsTheRunAtOnceWhenAskingAgainProvesNothing(t *testing.T) {
+	timeout := errors.New("connection timed out")
+	ended := make(chan struct{})
+	close(ended)
+	for name, c := range map[string]struct {
+		through *kitForward
+		err     error
+		says    string
+	}{
+		"a run whose calls leave directly":     {nil, timeout, "connection timed out"},
+		"a refusal, which stands":              {&kitForward{ended: make(chan struct{})}, handler.Refuse("invalid-param", "no such type"), "no such type"},
+		"a forward whose ssh ended, which cut": {&kitForward{ended: ended}, timeout, "says nothing about the cluster"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+
+				err := (&kitFailures{through: c.through}).next(t.Context(), c.err)
+
+				require.ErrorIs(t, err, c.err)
+				assert.ErrorContains(t, err, c.says)
+				assert.Zero(t, time.Since(began), "the wait before the run ended")
+			})
+		})
+	}
 }
 
 func TestRun_RefusesCallsThroughAClusterThatNoEarlierRunLeftStanding(t *testing.T) {

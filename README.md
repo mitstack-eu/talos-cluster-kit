@@ -110,10 +110,12 @@ router to forward to it.
 
 A gateway answers a TCP packet of a connection it never saw begin with a reset.
 Such a packet arrives when the cluster's default route moves to another gateway
-while a program holds a connection open. The connection cannot go on, since its
-far side knows it by the first gateway's address. Without the reset, a program
-whose far side stays silent waits until its own time limit. With it, the program
-learns at its next packet that the connection has ended, and can open a new one.
+while a program holds a connection open. The connection cannot go on there, since
+its far side knows it by the first gateway's address. Without the reset, a
+program whose far side stays silent waits until its own time limit. With it, the
+program learns at its next packet that the connection has ended, and can open a
+new one. A gateway that restarts forgets its connections too, so it also resets
+those that were open, some of which could have gone on without the reset.
 
 The outbound ports a block opens also decide when a gateway is replaced. Each
 gateway is built from a gateway list, the images it mirrors and the manifests

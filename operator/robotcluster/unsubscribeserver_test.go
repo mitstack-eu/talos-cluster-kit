@@ -300,11 +300,33 @@ func TestUnsubscribe_DuringAnInstallOfAServerRenamedOnTheClustersVSwitchLeavesIt
 			require.NoError(t, e.Delete(), "the unsubscribe once its owner decided")
 			if before.Name == robotclustertest.OwnersName {
 				assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner kept")
+				assert.Contains(t, strings.Join(e.EventsSoFar(), "\n"), "reset it in Robot", "what the unsubscribe asks of the server's owner")
 				return
 			}
 			assertReleased(t, e, name)
 		})
 	}
+}
+
+func TestUnsubscribe_AndSubscribesClearTheRescueBootOfAServerRenamedDuringItsInstallOnceAndItsNameLetsTheInstallGoOn(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.UntilWrite()
+	e.NameServer(dedicatedServer, robotclustertest.OwnersName)
+	writes, resets := len(e.Robot.Writes()), e.InRobot(dedicatedServer).Resets
+
+	for _, send := range []func() error{e.Ensure, e.Ensure, e.Delete} {
+		e.Robot.Settle()
+		assertRefused(t, send(), "dedicated-server-renamed")
+	}
+
+	clears := slices.DeleteFunc(e.WritesTo(dedicatedServer, writes), func(w string) bool { return w != fmt.Sprintf("DELETE /boot/%d/rescue", dedicatedServer) })
+	assert.Len(t, clears, 1, "the rescue boots cleared")
+	e.NameServer(dedicatedServer, robotcluster.RobotName(e.Sub))
+	e.Progress()
+	e.SettlePresent()
+	assert.Greater(t, e.InRobot(dedicatedServer).Resets, resets, "the resets once the server is the cluster's")
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
 }
 
 func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoAnswer(t *testing.T) {

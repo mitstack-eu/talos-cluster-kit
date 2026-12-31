@@ -47,20 +47,48 @@ func (e *Env) untilNamed(server int64) {
 // UntilNamedAsRobotStopsAnswering drives a subscribe until it named server, whose Robot refused every call after that.
 func (e *Env) UntilNamedAsRobotStopsAnswering(server int64) {
 	e.T.Helper()
-	e.Cluster, e.hooks = e.InstanceThrough(limitedOnceNamed{e.Robot}), nil
-	e.untilNamed(server)
-	require.Equal(e.T, robotcluster.RobotName(e.Sub), e.InRobot(server).Name, "the server's name before Robot stopped answering")
+	e.untilRobotStopsAnsweringAtTheName(server, robotcluster.RobotName(e.Sub))
+}
+
+// UntilReleasedButItsVSwitch drives a release of server until it cleared the server's name, whose Robot refused every call after that.
+func (e *Env) UntilReleasedButItsVSwitch(server int64) {
+	e.T.Helper()
+	e.untilRobotStopsAnsweringAtTheName(server, "")
+	require.Len(e.T, e.VSwitches(), 1, "the vSwitch the release did not cancel")
+}
+
+func (e *Env) untilRobotStopsAnsweringAtTheName(server int64, name string) {
+	e.T.Helper()
+	e.Cluster, e.hooks = e.InstanceThrough(afterCall(func(r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/server/") {
+			e.Robot.SetRateLimited(true)
+		}
+	})), nil
+	e.DrivenUntil("subscribe", func() bool { return e.InRobot(server).Name == name })
+	require.Equal(e.T, name, e.InRobot(server).Name, "the server's name before Robot stopped answering")
 	e.Robot.SetRateLimited(false)
 	e.Restart()
 }
 
-type limitedOnceNamed struct{ fake *robottest.Fake }
+// EnsureWhileRobotIsLimited sends a subscribe all of whose Robot calls are refused past the request limit, or only those up to
+// its first read of server when the limit ends there.
+func (e *Env) EnsureWhileRobotIsLimited(server int64, endsAtTheRead bool) error {
+	e.T.Helper()
+	e.Robot.SetRateLimited(true)
+	defer e.Robot.SetRateLimited(false)
+	_, _, err := e.InstanceThrough(afterCall(func(r *http.Request) {
+		if endsAtTheRead && r.URL.Path == fmt.Sprintf("/server/%d", server) {
+			e.Robot.SetRateLimited(false)
+		}
+	})).EnsureResourcesOwning(context.Background(), e.Desired())
+	return err
+}
 
-func (l limitedOnceNamed) RoundTrip(r *http.Request) (*http.Response, error) {
+type afterCall func(r *http.Request)
+
+func (after afterCall) RoundTrip(r *http.Request) (*http.Response, error) {
 	answer, err := http.DefaultTransport.RoundTrip(r)
-	if r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/server/") {
-		l.fake.SetRateLimited(true)
-	}
+	after(r)
 	return answer, err
 }
 

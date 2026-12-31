@@ -1,4 +1,4 @@
-// Each object of a cluster is judged by what it serves, and a reason says why in words of the watcher's own.
+// Each object of a cluster is judged by what it serves, and a reason says why.
 package watcher_test
 
 import (
@@ -368,8 +368,11 @@ func TestStates_AScheduledJobIsDegradedOnceItsLastFinishedRunFailed(t *testing.T
 
 func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSee(t *testing.T) {
 	later := noon.Add(time.Hour)
-	full := node("node-c", corev1.ConditionTrue, later)
-	full.Status.Conditions = append(full.Status.Conditions, corev1.NodeCondition{Type: corev1.NodeDiskPressure, Status: corev1.ConditionTrue})
+	twoWithOne := func(condition corev1.NodeConditionType) watcher.Objects {
+		unwell := node("node-c", corev1.ConditionTrue, later)
+		unwell.Status.Conditions = append(unwell.Status.Conditions, corev1.NodeCondition{Type: condition, Status: corev1.ConditionTrue})
+		return watcher.Objects{Nodes: []*corev1.Node{node("node-a", corev1.ConditionTrue, later), unwell}}
+	}
 	leaving := node("pool-2", corev1.ConditionUnknown, later)
 	leaving.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler"}}
 	labeller := meta("", "")
@@ -393,7 +396,10 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 		reason  string
 	}{
 		"all is well":          {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue)}, contract.StateOK, ""},
-		"a disk is full":       {watcher.Objects{Nodes: []*corev1.Node{node("node-a", corev1.ConditionTrue, later), full}}, contract.StateDegraded, "1 of 2 nodes is short of disk space: node-c"},
+		"a disk is full":       {twoWithOne(corev1.NodeDiskPressure), contract.StateDegraded, "1 of 2 nodes is short of disk space: node-c"},
+		"memory runs out":      {twoWithOne(corev1.NodeMemoryPressure), contract.StateDegraded, "1 of 2 nodes is short of memory: node-c"},
+		"process ids run out":  {twoWithOne(corev1.NodePIDPressure), contract.StateDegraded, "1 of 2 nodes is short of process ids: node-c"},
+		"a network is missing": {twoWithOne(corev1.NodeNetworkUnavailable), contract.StateDegraded, "1 of 2 nodes is without a network: node-c"},
 		"no node is ready":     {watcher.Objects{Nodes: []*corev1.Node{node("node-a", corev1.ConditionUnknown, later), node("node-b", corev1.ConditionFalse, later)}}, contract.StateDown, "None of the 2 nodes is ready"},
 		"a pool's node joins":  {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), node("pool-1", corev1.ConditionFalse, noon))}, contract.StateOK, ""},
 		"a pool's node leaves": {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), leaving)}, contract.StateOK, ""},

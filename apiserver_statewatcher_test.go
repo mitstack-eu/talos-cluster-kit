@@ -251,7 +251,7 @@ func TestAPIServer_ALostNodeOfThreeDegradesTheClusterAndSendsNothingOfAnAppThatS
 	server.createPod(t, "web-1", "node-a", "registry.k8s.io/pause:3.10")
 	server.setPod(t, "web-1", "True")
 	server.setReady(t, 1, "rolled out")
-	// The node was created a moment ago, and only one that ran for over a minute counts as lost.
+	// The node was created a moment ago, and it counts as lost only if its readiness changed over a minute after that.
 	ran := joined.Add(5 * time.Minute)
 
 	watcher := server.startWatcher(t)

@@ -15,7 +15,6 @@ import (
 
 func TestSystemNamespaces_AreEachNamespaceTheReleaseOfAClusterWithEveryComponentOnRunsPodsInOrCreatesForThem(t *testing.T) {
 	t.Parallel()
-	threeServers := func(e *robotclustertest.Env) { e.Config.DeclaredSize, e.Params["controlPlaneSize"] = 3, "3" }
 	alsoBoundToACockpit := func(e *robotclustertest.Env) { e.Bindings["scaleway.cockpit"] = cockpitOutputs }
 	e := settleWithRelease(robotclustertest.New(t, cloudOnlySub, autoscaled, threeServers, hostsPlatform(t),
 		withRunners(sharedPool), harborOn, bindBucket, bindHarborBucket, alsoBoundToACockpit))

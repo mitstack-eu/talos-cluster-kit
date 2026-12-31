@@ -223,32 +223,36 @@ func TestWorkerClaim_OfAnotherCallHoldsBackEveryOtherUntilItIsFiveMinutesOld(t *
 		require.NoError(t, e.Delete(), "the unsubscribe sent again")
 		assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
 	}
+	settled := func(t *testing.T, e *robotclustertest.Env) {
+		t.Helper()
+		e.SettlePresent()
+		assert.Equal(t, 1, e.Installed(), "the writes of the dedicated server")
+		assertNothingLeft(t, e, hel1Server)
+		assert.NotContains(t, strings.Join(e.OwnersKeys(), "\n"), "false", "the owner's keys")
+	}
 	for name, tc := range map[string]struct {
 		begun func(e *robotclustertest.Env)
 		call  func(e *robotclustertest.Env) error
 		ended func(t *testing.T, e *robotclustertest.Env)
 	}{
-		"a subscribe that writes": {(*robotclustertest.Env).UntilWriteIsNext, (*robotclustertest.Env).Ensure, func(t *testing.T, e *robotclustertest.Env) {
-			t.Helper()
-			e.SettlePresent()
-			assert.Equal(t, 1, e.Installed(), "the writes of the dedicated server")
-			assertNothingLeft(t, e, hel1Server)
-		}},
+		"a subscribe that installs":           {(*robotclustertest.Env).UntilInstallIsNext, (*robotclustertest.Env).Ensure, settled},
+		"a subscribe that writes":             {(*robotclustertest.Env).UntilWriteIsNext, (*robotclustertest.Env).Ensure, settled},
 		"an unsubscribe while the write runs": {(*robotclustertest.Env).UntilWrite, unsubscribe, unsubscribed},
 		"an unsubscribe that names no server": {writingThenUnnamed, unsubscribe, unsubscribed},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			e := onHel1Server(t, instantBuild, optionalServer)
+			e := onHel1Server(t, instantBuild, optionalServer, hostsPlatform(t))
 			tc.begun(e)
 			e.ClaimAt(e.Now, nil)
-			before := e.Robot.Writes()
+			before, files := e.Robot.Writes(), e.GitHub.RepoFiles(e.Repo())
 
 			for _, wait := range []time.Duration{0, controlplane.InstallWait - time.Second} {
 				e.Now = e.Now.Add(wait)
 				err := tc.call(e)
 				require.True(t, robotclustertest.Waiting(err), "the answer beside a claim %s old: %v", wait, err)
 				assert.Equal(t, before, e.Robot.Writes(), "the changes sent to Robot beside a claim %s old", wait)
+				assert.Equal(t, files, e.GitHub.RepoFiles(e.Repo()), "the repository's files beside a claim %s old", wait)
 				assert.Len(t, e.Claims(), 1, "the claims standing after %s", wait)
 			}
 			e.Now = e.Now.Add(time.Second)

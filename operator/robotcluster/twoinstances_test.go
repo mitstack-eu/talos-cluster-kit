@@ -134,13 +134,7 @@ func TestEnsure_WhichKeepsNoGatewayCAInstallsOnceAndThenNamesTheCAItLacks(t *tes
 	}
 
 	assert.ErrorContains(t, err, "under the gateway CA, and the plane holds none")
-	builders := 0
-	for _, spec := range e.Cloud.ServerSpecs {
-		if spec.Labels[controlplane.KeyRole] == string(controlplane.RoleBuilder) {
-			builders++
-		}
-	}
-	assert.Equal(t, 1, builders, "installs")
+	assert.Equal(t, 1, e.Ordered(controlplane.RoleBuilder), "installs")
 }
 
 func TestRemoval_StoppedAtAnyChangeIsFinishedByAnotherInstance(t *testing.T) {
@@ -157,11 +151,55 @@ func TestInstallWait_OutlastsTheCallThatMakesAnInstallAndOneThatBeganBeforeItsAn
 	assert.Equal(t, 2*contract.VerbTimeout+time.Minute, controlplane.InstallWait, "the wait before a cut-off install is deleted")
 }
 
-func TestOrder_SentToTwoInstancesAtOnceLeavesWhatOneAloneWould(t *testing.T) {
-	for name, o := range ordersOf(dedicatedCluster) {
+func eachOrderSentToTwoAtOnce(t *testing.T, made func(t *testing.T) *robotclustertest.Env) {
+	for name, o := range ordersOf(made) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			o.SentToTwoAtOnce(t)
+		})
+	}
+}
+
+func TestOrder_SentToTwoInstancesAtOnceLeavesWhatOneAloneWould(t *testing.T) {
+	eachOrderSentToTwoAtOnce(t, dedicatedCluster)
+}
+
+func TestOrder_OfAClusterThatHostsThePlatformSentToTwoInstancesAtOnceKeepsTheKeysTheClusterRunsWith(t *testing.T) {
+	eachOrderSentToTwoAtOnce(t, func(t *testing.T) *robotclustertest.Env { return onHel1Server(t, instantBuild, hostsPlatform(t)) })
+}
+
+func threeServers(e *robotclustertest.Env) {
+	e.Config.DeclaredSize, e.Params["controlPlaneSize"] = 3, "3"
+}
+
+func hostingOnCloud(t *testing.T) *robotclustertest.Env {
+	return robotclustertest.New(t, cloudOnlySub, cloudOnly, instantBuild, hostsPlatform(t), threeServers)
+}
+
+func TestFirstOrder_OfAClusterThatHostsThePlatformStoppedAtAnyChangeOfItsInstallIsFinishedWithTheKeysTheClusterRunsWith(t *testing.T) {
+	robotclustertest.Order{Operation: "subscribe", New: hostingOnCloud, Kinds: []string{robotclustertest.DeployKeyKind}, GoesOnInTime: true}.TakenOverAtAnyChange(t)
+}
+
+func TestFirstOrder_OfAClusterThatHostsThePlatformStoppedAtAnyChangeOfItsInstallIsRemovedByAnotherInstance(t *testing.T) {
+	robotclustertest.Order{Operation: "subscribe", New: hostingOnCloud, Kinds: []string{robotclustertest.DeployKeyKind}, Then: "unsubscribe"}.TakenOverAtAnyChange(t)
+}
+
+func TestSubscribe_OfAClusterThatHostsThePlatformInstallsItUnlessItsClaimFindsAServerOfAnotherInstall(t *testing.T) {
+	for role, keys := range map[controlplane.Role]int{controlplane.RoleGateway: 0, controlplane.RoleCloudWorker: 2} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			e, claimed := hostingOnCloud(t), 0
+			e.UntilInstallIsNext()
+			e.Watch(robotclustertest.Watched{BeforeClaim: func() {
+				claimed++
+				e.ServerOfAnotherCall(role)
+			}})
+
+			e.EnsureOrWait("the subscribe that installs the cluster")
+
+			assert.Equal(t, 1, claimed, "the claims the call made")
+			assert.Len(t, e.GitHub.DeployKeys(e.Repo()), keys, "the deploy keys")
+			assert.Empty(t, e.Claims(), "the claims standing")
 		})
 	}
 }

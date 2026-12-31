@@ -126,6 +126,8 @@ var recipientKey struct {
 	sync.Once
 	entity  *openpgp.Entity
 	armored []byte
+	// private is written once, since writing a private key signs the key anew, which no test beside another may do.
+	private []byte
 }
 
 // Recipient returns a throwaway OpenPGP key, which decrypts what the init Job encrypts, and its armored public key.
@@ -141,6 +143,7 @@ func Recipient(t *testing.T) (*openpgp.Entity, []byte) {
 			key.Precomputed = rsa.PrecomputedValues{}
 			key.Precompute()
 		}
+		recipientKey.private = ArmoredPrivateKey(t, entity, openpgp.PrivateKeyType)
 		recipientKey.entity, recipientKey.armored = entity, ArmoredPublicKey(t, entity)
 	})
 	return recipientKey.entity, recipientKey.armored
@@ -159,7 +162,7 @@ func ArmoredPublicKey(t *testing.T, entity *openpgp.Entity) []byte {
 // RecipientDecryptions returns what gpg, holding Recipient's private key, decrypts each armored PGP message in file to.
 func RecipientDecryptions(t *testing.T, file string) []string {
 	t.Helper()
-	owner, _ := Recipient(t)
+	Recipient(t)
 	home := t.TempDir()
 	gpg := func(stdin string, args ...string) string {
 		cmd := exec.Command("gpg", append([]string{"--batch", "--quiet", "--homedir", home}, args...)...)
@@ -170,7 +173,7 @@ func RecipientDecryptions(t *testing.T, file string) []string {
 		require.NoError(t, err, "gpg %v: %s", args, &stderr)
 		return string(out)
 	}
-	gpg(string(ArmoredPrivateKey(t, owner, openpgp.PrivateKeyType)), "--import")
+	gpg(string(recipientKey.private), "--import")
 	var plain []string
 	for _, m := range regexp.MustCompile(`(?s)-----BEGIN PGP MESSAGE-----\n.*?-----END PGP MESSAGE-----\n`).FindAllString(file, -1) {
 		plain = append(plain, gpg(m, "--decrypt"))

@@ -4106,8 +4106,8 @@ carries two labels, so a reader can tell what a failed run belongs to:
 
 - `mitstack.dev/subscription` holds the subscription's id.
 - `mitstack.dev/resource` holds the name the block's manifest gives the
-  resource the job is part of. A job no other resource stands for names the
-  cluster itself.
+  resource the job is part of. Where the block declares its registry, Harbor's
+  jobs name that registry. Every other job names the cluster.
 
 The Jobs a CronJob starts, and their pods, carry both labels too. A Job that
 Argo CD runs once at a sync is no scheduled job, so its own labels name

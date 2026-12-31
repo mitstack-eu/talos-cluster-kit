@@ -89,10 +89,10 @@ var (
 
 var snapshots = tmpl.Must("the cluster snapshots", snapshotsTemplate)
 
-// Snapshots renders the hourly Jobs that save the cluster's etcd and, where the set runs OpenBao, OpenBao's raft
-// storage to t's bucket under a prefix naming subscription, each deleting its own snapshots older than 90 days. Each
-// run leases the bucket's key for an hour from the platform at platformURL, into its pod's memory alone. The Jobs carry
-// subscription and resource, the name the block's manifest declares the cluster by, as labels.
+// Snapshots renders the hourly Jobs, labelled with subscription and with resource, the name the block's manifest
+// declares the cluster by, that save the cluster's etcd and, where the set runs OpenBao, OpenBao's raft storage to t's
+// bucket under a prefix naming subscription, each deleting its own snapshots older than 90 days. Each run leases the
+// bucket's key for an hour from the platform at platformURL, into its pod's memory alone.
 func (s Set) Snapshots(t SnapshotTarget, subscription, resource, toolsImage, platformURL string) ([]Manifest, error) {
 	if t.IsZero() {
 		return nil, nil

@@ -24,7 +24,7 @@ type Plane struct {
 	Block        string
 	Subscription string
 	// Resource is the name the block's manifest declares the cluster by, which every scheduled job carries as its
-	// mitstack.dev/resource label beside its subscription.
+	// mitstack.dev/resource label beside its subscription, save Harbor's where Harbor names its registry.
 	Resource string
 	AppName  string
 	// Size is how many control-plane nodes the plane runs, 1 or 3, the first Size of Locations; zero runs DefaultSize.

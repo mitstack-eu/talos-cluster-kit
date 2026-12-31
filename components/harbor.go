@@ -68,8 +68,8 @@ const (
 type HarborInputs struct {
 	Host, Bucket, Region, Endpoint, LeaseResource string
 	Pushers                                       []HarborPusher
-	// Resource is the name the block's manifest declares the registry by, which Harbor's Jobs carry as a label; a plane
-	// fills an empty one with its own, for a block that declares no registry.
+	// Resource is the name the block's manifest declares the registry by, which Harbor's CronJobs carry as a label; a
+	// plane fills an empty one with its own, for a block that declares no registry.
 	Resource string
 }
 

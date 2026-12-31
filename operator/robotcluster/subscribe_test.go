@@ -441,9 +441,9 @@ func TestSubscribe_ARepairOfASecondVSwitchStoppedAtAnyCallIsFinishedByTheNextSub
 
 		stop.Between(notRefused(e.InstanceThrough(stop)), notRefused(e.Cluster))
 
-		require.NoError(t, e.Ensure(), "%s: the subscribe sent again", stop)
-		require.Equal(t, want, e.VSwitches(), "%s: the vSwitches left", stop)
-		e.ObservePresent(stop.String())
+		e.Now = e.Now.Add(controlplane.InstallWait)
+		e.SettlePresent()
+		require.Equal(t, want, e.VSwitches(), "%s: the vSwitches left once the stopped call's claim is old", stop)
 	}
 }
 

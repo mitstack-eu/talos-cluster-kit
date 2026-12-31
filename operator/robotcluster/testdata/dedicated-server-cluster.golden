@@ -525,13 +525,17 @@ python3
 
 ## robot requests to absent
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 DELETE /vswitch/12345/server server%5B%5D=1000042
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
@@ -539,18 +543,23 @@ GET /key
 GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=false&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bname%5D=allow+all&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
 GET /key
 GET /firewall/1000042
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
 GET /key
 GET /firewall/1000042
 POST /server/1000042 server_name=
+GET /server/1000042
+GET /vswitch
+GET /vswitch/12345
 DELETE /vswitch/12345 cancellation_date=now
 
 ## progress to absent

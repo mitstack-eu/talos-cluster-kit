@@ -294,7 +294,7 @@ type hcloudAPI struct {
 	backoff func(retries int) time.Duration
 }
 
-// A 503 is repeated this often and no longer than this after the first, which fits the route keeper's lock.
+// A 503 is repeated this often, and no later than this after the first, a third of the route keeper's lock.
 const (
 	unavailableRepeats = 5
 	unavailableLimit   = 10 * time.Second
@@ -323,7 +323,8 @@ func (a *hcloudAPI) repeated(ctx context.Context, call func() error) error {
 	}
 }
 
-// written repeats a write only once stands has read that a 503 did not carry it out.
+// written repeats a write only once stands has not read it carried out, and reads again when Hetzner refuses the repeat
+// for a change under way, which can be the first write's own.
 func (a *hcloudAPI) written(ctx context.Context, write func() error, stands func() (bool, error)) error {
 	var failed error
 	return a.repeated(ctx, func() error {
@@ -336,15 +337,19 @@ func (a *hcloudAPI) written(ctx context.Context, write func() error, stands func
 				return nil
 			}
 		}
-		failed = write()
-		return failed
+		err := write()
+		if failed != nil && (overlapsRoute(err) || hcloud.IsError(err, hcloud.ErrorCodeLocked)) {
+			return fmt.Errorf("%w, and its repeat: %v", failed, err)
+		}
+		failed = err
+		return err
 	})
 }
 
 // unavailable reads the status from the text of an answer with no error body, since hcloud-go keeps it nowhere else.
 func unavailable(err error) bool {
 	return answeredStatus(err) == http.StatusServiceUnavailable ||
-		errors.Is(err, hcloud.ErrStatusCode) && strings.HasSuffix(err.Error(), strconv.Itoa(http.StatusServiceUnavailable))
+		errors.Is(err, hcloud.ErrStatusCode) && strings.Contains(err.Error(), fmt.Sprintf("%v %d", hcloud.ErrStatusCode, http.StatusServiceUnavailable))
 }
 
 // answeredStatus is the HTTP status of the error Hetzner answered, zero when err holds none.

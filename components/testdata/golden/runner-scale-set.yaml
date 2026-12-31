@@ -275,11 +275,13 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
-          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it. The kernel
+          # sends a call between two containers on one bridge through iptables too, where Istio's redirect would answer
+          # for a container that is down, so the pod's network turns that off.
           lifecycle:
             postStart:
               exec:
-                command: [chmod, "1777", /tmp]
+                command: ["sh", "-c", "set -e; chmod 1777 /tmp; for table in iptables ip6tables; do setting=/proc/sys/net/bridge/bridge-nf-call-$table; if [ -e \"$setting\" ]; then echo 0 > \"$setting\"; fi; done"]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
@@ -608,11 +610,13 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
-          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it. The kernel
+          # sends a call between two containers on one bridge through iptables too, where Istio's redirect would answer
+          # for a container that is down, so the pod's network turns that off.
           lifecycle:
             postStart:
               exec:
-                command: [chmod, "1777", /tmp]
+                command: ["sh", "-c", "set -e; chmod 1777 /tmp; for table in iptables ip6tables; do setting=/proc/sys/net/bridge/bridge-nf-call-$table; if [ -e \"$setting\" ]; then echo 0 > \"$setting\"; fi; done"]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work

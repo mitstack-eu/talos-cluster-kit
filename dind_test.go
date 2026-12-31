@@ -1,8 +1,8 @@
 //go:build dind
 
 // A job's privileged Docker daemon, started in its node's cgroup namespace as containerd starts the dind container
-// the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's /tmp
-// and keeps the pod's search domains out of its containers.
+// the scale set renders, runs each container it starts on the cores of its own container alone, shares the job's
+// /tmp, gives its containers no search domain of the pod's, and keeps their calls to each other past the mesh's redirect.
 package talosclusterkit
 
 import (
@@ -80,6 +80,24 @@ func TestDind_AContainerOnAnInternalNetworkFindsAnotherByNameThoughTheJobsPodHas
 
 	require.Contains(t, podResolvConf, "search "+components.RunnersNamespace+".svc.cluster.local", "the resolv.conf of the job's pod")
 	assert.NoError(t, err, "a musl container on an internal network looks up srv, a container beside it: %s", answer)
+}
+
+func TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge(t *testing.T) {
+	require.DirExists(t, "/sys/module/br_netfilter", "the module that sends a bridge's own traffic through iptables: load it with modprobe br_netfilter, or this test proves nothing")
+	testutil.Docker(t, "pull", "--quiet", dindProbeImage)
+	testutil.Docker(t, "tag", dindProbeImage, dindProbeTag)
+	pod := renderedJobPod(t)
+	name := startDind(t, pod, emptyDirs(t, pod))
+	// Istio's own rule for a rerouted interface, here to a port nobody listens on, so a redirected call is refused.
+	testutil.Docker(t, "exec", name, "iptables", "-t", "nat", "-I", "PREROUTING", "-i", "br-+", "-p", "tcp", "-j", "REDIRECT", "--to-ports", "15001")
+	testutil.Docker(t, "exec", name, "docker", "network", "create", "own")
+	testutil.Docker(t, "exec", name, "docker", "run", "-d", "--name", "srv", "--hostname", "srv", "--network", "own", dindProbeTag, "httpd", "-f", "-p", "8080", "-h", "/etc")
+
+	answer, err := exec.Command("docker", "exec", name, "docker", "run", "--rm", "--network", "own", dindProbeTag,
+		"wget", "-T", "10", "-qO-", "http://srv:8080/hostname").CombinedOutput()
+
+	assert.NoError(t, err, "a container calls srv, a container beside it: %s", answer)
+	assert.Equal(t, "srv\n", string(answer), "what the container beside it answered")
 }
 
 // renderedJobPod is the pod of a small job in the scale set the kit renders with IsolateJobs off.

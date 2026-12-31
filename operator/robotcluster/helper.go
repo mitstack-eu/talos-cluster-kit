@@ -31,7 +31,7 @@ const (
 	bootUnknown = "unknown"
 	// loginFailed is the exit status of a helper whose own login failed, before or in the middle of its step.
 	loginFailed = 255
-	// KeyWorkerEmpty counts the reads whose mailbox expired empty, which end in failed at emptyReadsAllowed.
+	// KeyWorkerEmpty counts the reads whose mailbox expired empty, from "0" once a step gave the server the cluster's name.
 	KeyWorkerEmpty = "mitstack.dev/worker-empty"
 	// KeyHelperOf labels a helper and its firewall with the subscription they serve. The helper stays outside the plane's
 	// selector, and its firewall also carries the plane's labels, so a read of the plane finds one left behind.

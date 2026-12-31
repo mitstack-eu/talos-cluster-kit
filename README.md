@@ -12647,6 +12647,12 @@ A server you renamed and took off the cluster's vSwitch in Robot is yours
 again. The module neither releases nor restarts it, and leaves its firewall as
 it is.
 
+If you only renamed it during its install, the module cannot tell whose it is.
+An unsubscribe that names the server then stops the install, leaves the server
+alone and refuses with `dedicated-server-renamed`. Give the server the name in
+the refusal to have it released, or take it off the vSwitch to keep it. Then
+unsubscribe again.
+
 A server whose install failed can still leave a running cluster.
 [How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
 describes how.
@@ -12818,6 +12824,20 @@ stops before it touches the disk, and the clean-up puts back the server's
 firewall. The network label `mitstack.dev/worker-failure` holds
 `card-changed`, so the platform's retries keep that class. An Update that
 names the same server reads the card again before it writes.
+
+You can also take the server back in Robot while its install runs. Once the
+module has given the server the cluster's name, it reads that name again before
+each step that restarts the server:
+
+| What Robot says of the server | What the module does |
+|---|---|
+| It has another name and is off the cluster's vSwitch, or is gone from the account, or carries another subscription's name | It stops the install, leaves the server alone and refuses with `dedicated-server-taken-back`. Any later Update that still names the server installs it again and erases its disks, whatever else it changes |
+| It has another name and is still on the cluster's vSwitch | It stops the install, leaves the server alone and refuses with `dedicated-server-renamed`. The refusal gives the name to set in Robot for the install to go on |
+| It gives no answer | It sends the server nothing and tries again on a later call |
+
+A server that is left alone may still run its rescue system behind the
+cluster's firewall. Restart it in Robot to boot its own disk, and set its
+firewall there.
 
 Hetzner can refuse the helper because the customer's project holds as many
 servers as its limit allows. The subscribe then refuses with the class

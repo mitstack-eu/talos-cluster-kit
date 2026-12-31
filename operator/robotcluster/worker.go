@@ -54,6 +54,7 @@ const (
 	// KeyWorkerFailure names why a failed install failed when its refusal has a class of its own.
 	KeyWorkerFailure   = "mitstack.dev/worker-failure"
 	failureCardChanged = "card-changed"
+	failureTakenBack   = "server-taken-back"
 )
 
 const (
@@ -148,6 +149,11 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		if swept, err := cloud.sweep(ctx); err != nil || swept > 0 {
 			return err
 		}
+		if adopted(network.Labels) {
+			if takenBack, err := c.robotTarget().takenBack(ctx); takenBack || err != nil {
+				return c.leaveAlone(ctx, h, network, c.robotTarget(), robot.Pending{}, err)
+			}
+		}
 		if status == WorkerReading && (network.Labels[KeyWorkerServer] == "" || workerProgress(network) == "") {
 			// Begin's first call already changes the server in Robot, so a release must find it recorded.
 			if err := setWorkerProgress(ctx, c.plane, network.ID, status, map[string]string{KeyWorkerServer: strconv.FormatInt(server, 10)}); err != nil {
@@ -156,6 +162,9 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 		}
 		p, err := h.Begin(ctx, c.robotTarget().target(), args...)
 		if err != nil && !cleanUpFailed(err) {
+			if recordErr := c.recordAdopted(ctx, network); recordErr != nil {
+				err = errors.Join(err, recordErr)
+			}
 			return settlingWait(err, true)
 		}
 		labels, labelErr := pendingLabels(p)
@@ -187,7 +196,35 @@ func recordLeftBegun(ctx context.Context, p controlplane.Plane, networkID int64,
 			delete(l, KeyWorkerInstall)
 		}
 		maps.Copy(l, labels)
+		markAdopted(l)
 	}, left)
+}
+
+// adopted is whether a step since the last Update to name the server gave it the cluster's name.
+func adopted(labels map[string]string) bool {
+	return labels[KeyWorkerMAC] != "" || labels[KeyWorkerEmpty] != ""
+}
+
+func markAdopted(labels map[string]string) {
+	if !adopted(labels) {
+		labels[KeyWorkerEmpty] = "0"
+	}
+}
+
+// recordAdopted marks the server adopted when a Begin that did not finish gave it the cluster's name.
+func (c convergence) recordAdopted(ctx context.Context, network controlplane.Network) error {
+	if adopted(network.Labels) {
+		return nil
+	}
+	t := c.robotTarget().afresh()
+	server, err := t.robot.GetServer(ctx, t.server)
+	if err != nil {
+		return fmt.Errorf("reading dedicated server %d: %w", t.server, err)
+	}
+	if server.Name != t.name {
+		return nil
+	}
+	return setNetworkLabels(ctx, c.plane, network.ID, markAdopted)
 }
 
 // settlingWait asks the platform to call again while Robot still applies a change, and returns any other error as it is.
@@ -215,6 +252,14 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 	}
 	return c.claimed(network, controlplane.Step{What: fmt.Sprintf("take the answer of the helper running dedicated server %d's %s", server, what), Run: func(ctx context.Context) error {
 		h, err := c.req.k.Helper(ctx, c.plane, c.req.robot)
+		if err != nil {
+			return err
+		}
+		// Finish takes an answer that no later call can read again, so an unread server leaves the step as it is.
+		takenBack, err := c.robotTarget().takenBack(ctx)
+		if takenBack || errors.As(err, new(*handler.Refused)) {
+			return c.leaveAlone(ctx, h, network, c.robotTarget(), p, err)
+		}
 		if err != nil {
 			return err
 		}
@@ -338,7 +383,7 @@ func (c convergence) recordTaken(ctx context.Context, network controlplane.Netwo
 		if stepLabels == nil {
 			clearStep(l)
 		}
-		if status != WorkerReading {
+		if status == WorkerRead || status == WorkerWritten {
 			delete(l, KeyWorkerEmpty)
 		}
 		delete(l, KeyWorkerFailure)
@@ -395,8 +440,29 @@ func (c convergence) logWarning(what string, err error) {
 	log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d left no answer: %v", c.req.k.cfg.Block, c.req.subID, what, c.req.params.robotServer, err), c.req.secrets...))
 }
 
-// abandonStep deletes the helper and mailbox the labels name and returns the server's firewall and boot, recording an
-// abandoned write lost, since it may have landed.
+// leaveAlone ends p with no call to the server, and fails the install unless unsure says why its owner is unknown.
+func (c convergence) leaveAlone(ctx context.Context, h robot.Helper, network controlplane.Network, t robotTarget, p robot.Pending, unsure error) error {
+	if err := errors.Join(unsure, t.abandonWithoutServer(ctx, h, p)); err != nil {
+		return err
+	}
+	now := c.plane.Now()
+	err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {
+		clearStep(l)
+		l[KeyWorkerInstall], l[KeyWorkerInstallAt] = WorkerFailed, strconv.FormatInt(now.Unix(), 10)
+		l[KeyWorkerFailure] = failureTakenBack
+		if c.req.job != "" {
+			// The platform retries this Update, which must not read as a new one that asks for the install again.
+			l[KeyWorkerJob] = c.req.job
+		}
+	})
+	if err != nil || c.req.params.cloudOnly || c.imageServerStands() {
+		return err
+	}
+	return c.failedRefusal(network, failureTakenBack, now.UTC().Format(time.RFC3339))
+}
+
+// abandonStep deletes the helper and mailbox the labels name and returns the firewall and boot of a server that is still
+// the cluster's, recording an abandoned write lost, since it may have landed.
 func (c convergence) abandonStep(network controlplane.Network, t robotTarget) controlplane.Step {
 	return c.claimed(network, controlplane.Step{What: fmt.Sprintf("delete the helper of dedicated server %d and return its firewall and boot", t.server), Run: func(ctx context.Context) error {
 		h, err := c.req.k.Helper(ctx, c.plane, t.robot)
@@ -406,6 +472,14 @@ func (c convergence) abandonStep(network controlplane.Network, t robotTarget) co
 		p, err := leftPending(network.Labels)
 		if err != nil {
 			return err
+		}
+		// A written worker that owes no reset runs in the cluster, which repairs its name and vSwitch, and an Update that
+		// starts the install over has the server's owner ask for the reset.
+		written := workerProgress(network) == WorkerWritten
+		if written && p.Booted || !written && adopted(network.Labels) {
+			if takenBack, err := t.takenBack(ctx); takenBack || err != nil {
+				return c.leaveAlone(ctx, h, network, t, p, err)
+			}
 		}
 		if err := h.Abandon(ctx, t.target(), p); err != nil {
 			return errors.Join(err, recordLeft(ctx, c.plane, network.ID, err))
@@ -424,6 +498,9 @@ func setWorkerProgress(ctx context.Context, p controlplane.Plane, networkID int6
 	err := setNetworkLabels(ctx, p, networkID, func(labels map[string]string) {
 		labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = status, strconv.FormatInt(p.Now().Unix(), 10)
 		maps.Copy(labels, extra)
+		if extra[KeyWorkerHelper] != "" {
+			markAdopted(labels)
+		}
 	})
 	if err != nil {
 		return fmt.Errorf("recording the worker install as %s: %w", status, err)
@@ -503,10 +580,16 @@ func (c convergence) workerRefusal(ctx context.Context) error {
 }
 
 func (c convergence) failedRefusal(network controlplane.Network, failure, at string) error {
-	if failure == failureCardChanged {
+	switch failure {
+	case failureCardChanged:
 		return handler.Refuse("worker-card-changed",
 			"the network card of dedicated server %d is not the one its hardware read found at %s, so the write stopped before it touched the disk; send an Update that names the server to read and install it again, %s",
 			c.req.params.robotServer, at, c.leaveServer(network))
+	case failureTakenBack:
+		return handler.Refuse("dedicated-server-taken-back",
+			"at %s dedicated server %d was no longer this cluster's in Robot, so its install stopped and the server was left as it is, possibly still in its rescue system; "+
+				"to keep it for yourself, restart it and set its firewall in Robot; any Update that still names it installs it again and erases its disks, so send one only for that, %s",
+			at, c.req.params.robotServer, c.leaveServer(network))
 	}
 	return handler.Refuse("worker-install-failed",
 		"the install of dedicated server %d as the cluster's worker failed at %s, and the operator's log says why; send an Update that names the server to install it again, %s",

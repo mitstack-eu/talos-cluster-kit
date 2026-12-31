@@ -94,7 +94,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 
 // abandonHelper ends the step the cluster network records a helper running, returning the server's boot, closing its
 // mailbox and clearing the record, before the network that records it is deleted. It leaves the firewall to the release
-// that follows, which writes the released server's own, and never touches a server its owner took back.
+// that follows, which writes the released server's own, and never touches a server its owner took back or renamed.
 func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t robotTarget) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
@@ -102,6 +102,11 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 	}
 	for _, n := range networks {
 		if n.Labels[KeyWorkerHelper] == "" && n.Labels[KeyWorkerMailbox] == "" {
+			if unwrittenServer(n.Labels) != "" && adopted(n.Labels) {
+				if _, err := t.takenBack(ctx); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		h, err := k.Helper(ctx, p, t.robot)

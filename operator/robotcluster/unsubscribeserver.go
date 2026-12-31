@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
@@ -180,31 +182,40 @@ func (t robotTarget) afresh() robotTarget {
 	return t
 }
 
-// takenBack is whether the server's owner gave it another name and took it off the subscription's vSwitches.
+// takenBack is whether a server this subscription adopted is its own no more, and refuses one renamed and still on the
+// subscription's vSwitches, since only its owner can say whose it is.
 func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 	t = t.afresh()
 	server, err := t.robot.GetServer(ctx, t.server)
-	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
-		return false, nil
-	}
-	if err != nil {
+	switch {
+	case robot.ErrorCode(err) == "SERVER_NOT_FOUND":
+		return true, nil
+	case err != nil:
 		return false, fmt.Errorf("reading dedicated server %d: %w", t.server, err)
-	}
-	if server.Name == t.name {
+	case server.Name == t.name:
 		return false, nil
+	case strings.HasPrefix(server.Name, robot.NamePrefix):
+		return true, nil
 	}
 	own, err := t.ownVSwitches(ctx)
 	if err != nil {
 		return false, err
 	}
-	_, on, err := t.onVSwitch(ctx, own)
-	return !on && err == nil, err
+	vswitch, on, err := t.onVSwitch(ctx, own)
+	if err != nil || !on || lostName(server) {
+		return !on && err == nil, err
+	}
+	return false, handler.Refuse("dedicated-server-renamed",
+		"dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s, so its install was stopped and the server left as it is, possibly still in its rescue system; "+
+			"name it %s in Robot to let the cluster go on with it, or take it off that vSwitch there to keep it, then send this request again",
+		t.server, vswitch, server.Name, t.name, t.name)
 }
 
 // abandonWithoutServer is h.Abandon less its calls to the server, and like it goes on after ctx ended.
 func (t robotTarget) abandonWithoutServer(ctx context.Context, h robot.Helper, left robot.Pending) error {
 	ctx, cancel := claim.CleanUp(ctx, 2*time.Minute)
 	defer cancel()
+	log.Printf("%s: dedicated server %d is left as it is, possibly in its rescue system, since Robot does not name it the cluster's", t.name, t.server)
 	var errs []error
 	if left.Helper != 0 {
 		errs = append(errs, h.Cloud.DeleteHelper(ctx, left.Helper))

@@ -52,13 +52,18 @@ exec cp $sources "$dest"
 	return remote, calls
 }
 
-// certificatePair is a certificate naming address that ends at notAfter, and its key.
+// certificatePair is a certificate naming address, an IP address or a host name, that ends at notAfter, and its key.
 func certificatePair(t *testing.T, address string, notAfter time.Time) (cert, key []byte) {
 	t.Helper()
 	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	require.NoError(t, err)
 	template := &x509.Certificate{SerialNumber: big.NewInt(3), Subject: pkix.Name{CommonName: address},
-		IPAddresses: []net.IP{net.ParseIP(address)}, NotBefore: notAfter.Add(-160 * time.Hour), NotAfter: notAfter}
+		NotBefore: notAfter.Add(-160 * time.Hour), NotAfter: notAfter}
+	if ip := net.ParseIP(address); ip != nil {
+		template.IPAddresses = []net.IP{ip}
+	} else {
+		template.DNSNames = []string{address}
+	}
 	der, err := x509.CreateCertificate(rand.Reader, template, template, &private.PublicKey, private)
 	require.NoError(t, err)
 	keyDER, err := x509.MarshalECPrivateKey(private)

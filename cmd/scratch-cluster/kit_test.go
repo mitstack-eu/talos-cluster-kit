@@ -63,6 +63,15 @@ func TestCommitRunArgs_PassesEachSwitchedOnComponentToTheRunInsideTheCommitsTree
 	}
 }
 
+func TestCommitRunArgs_PassesTheCallsThroughTheClusterBesideTheUpdatesReadings(t *testing.T) {
+	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
+		everyLocation: true, updateReadings: true, callsThroughCluster: true}
+
+	got := commitRunArgs(in)
+
+	assert.ElementsMatch(t, []string{"-every-location", "-update-readings", "-calls-through-cluster"}, got[len(got)-3:], "commitRunArgs(%+v)", in)
+}
+
 func TestCommitRunArgs_PassesTheSlowPushBesideItsHarbor(t *testing.T) {
 	in := inputs{label: "mit7286", commit: "bb5dd48190a03ab21ee8e357951686313f2761e7", toolsImage: testToolsImage,
 		harbor: true, harborOnDisk: true, harborSlowPush: 90 * time.Second}

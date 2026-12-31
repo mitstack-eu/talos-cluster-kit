@@ -350,7 +350,7 @@ func threeZoneRelease(t *testing.T) []components.Manifest {
 	three := []string{"fsn1", "hel1", "nbg1"}
 	set, err := components.HostingServed().ControllersAcrossZones(three, three)
 	require.NoError(t, err)
-	harbor, err := set.Harbor(&components.HarborInputs{Host: "registry.example.com"}, "sub_0123456789ab", testutil.ToolsImage, "https://api.mitstack.dev")
+	harbor, err := set.Harbor(&components.HarborInputs{Host: "registry.example.com", Resource: "example.registry"}, "sub_0123456789ab", testutil.ToolsImage, "https://api.mitstack.dev")
 	require.NoError(t, err)
 	harbor, err = components.HarborAcrossZones(harbor, three)
 	require.NoError(t, err)

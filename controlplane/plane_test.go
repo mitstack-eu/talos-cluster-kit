@@ -110,7 +110,7 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 	h := &harness{t: t, now: testStart, buildTakes: 10 * time.Minute, imageTakes: 3 * time.Minute}
 	h.cloud = cloudtest.New(func() time.Time { return h.now })
 	h.plane = controlplane.Plane{
-		API: h.cloud, Block: testBlock, Subscription: testSub, AppName: testApp, ServerTypes: []string{controlplane.DefaultServerType},
+		API: h.cloud, Block: testBlock, Subscription: testSub, Resource: testResource, AppName: testApp, ServerTypes: []string{controlplane.DefaultServerType},
 		Boundary: "mitstack-test-boundary", PlatformURL: platformURL, RepoURL: testRepoURL, ReportProofScript: proofScript,
 		Now: func() time.Time { return h.now }, Guard: redundanttest.Guard, MintSecrets: testutil.SharedSecrets,
 		Installed: func(_ context.Context, _ controlplane.Network, c nodeconfig.Cluster, ca gateway.CA) error {

@@ -77,6 +77,9 @@ kind: CronJob
 metadata:
   name: mitstack-runner-lease
   namespace: mitstack-node
+  labels:
+    mitstack.dev/subscription: sub_0123456789ab
+    mitstack.dev/resource: example.cluster
 spec:
   # The GitHub token lives an hour, so a lease each half hour keeps one valid through a failed run.
   schedule: "*/30 * * * *"
@@ -87,9 +90,15 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: sub_0123456789ab
+        mitstack.dev/resource: example.cluster
     spec:
       backoffLimit: 0
       template:
+        metadata:
+          labels:
+            mitstack.dev/subscription: sub_0123456789ab
+            mitstack.dev/resource: example.cluster
         # The lease job writes the runner token, so it runs on the control plane, where no CI job's pod runs.
         spec:
           nodeSelector:

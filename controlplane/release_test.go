@@ -1096,6 +1096,23 @@ func withHarbor(h *harness) {
 		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}
 }
 
+func TestRelease_EachScheduledJobNamesTheClusterAndHarborsNameTheRegistryWhereTheBlockDeclaresOne(t *testing.T) {
+	for declared, harbors := range map[string]string{"example.registry": "example.registry", "": testResource} {
+		t.Run(fmt.Sprintf("the block declares the registry %q", declared), func(t *testing.T) {
+			release, _ := carriedRelease(t, slices.Concat(everyComponent, []func(*harness){func(h *harness) { h.plane.Harbor.Resource = declared }})...)
+
+			for _, m := range release.Components {
+				want := map[bool]string{true: harbors, false: testResource}[m.Name == components.HarborName]
+				for _, job := range testutil.Kind(testutil.Documents(t, m.Bytes), "CronJob") {
+					labels := testutil.Labels(t, job, "metadata", "labels")
+					assert.Equal(t, []string{testSub, want}, []string{labels["mitstack.dev/subscription"], labels["mitstack.dev/resource"]},
+						"the subscription and the resource of %s/%s", m.Name, testutil.Field(t, job, "metadata", "name"))
+				}
+			}
+		})
+	}
+}
+
 // carriedRelease is the release of a hosting plane built with opts, as the block commits it, and the files it commits
 // by their path.
 func carriedRelease(t *testing.T, opts ...func(*harness)) (rollout.Release, map[string][]byte) {

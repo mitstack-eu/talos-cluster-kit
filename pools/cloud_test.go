@@ -84,7 +84,7 @@ func imagedOn(serverType string) func(*controlplane.ServerSpec) {
 
 // newPlane is the plane a block builds afresh on each call, so a test that replaces it stands in for a restart.
 func (s *site) newPlane() controlplane.Plane {
-	return controlplane.Plane{API: s.cloud, Block: "hcloud-hrobot-talos-cluster", Subscription: "sub_0123456789ab", AppName: "shop",
+	return controlplane.Plane{API: s.cloud, Block: "hcloud-hrobot-talos-cluster", Subscription: "sub_0123456789ab", Resource: "example.cluster", AppName: "shop",
 		Now: s.tick, ReadReport: s.readReport, Guard: redundanttest.Guard}
 }
 

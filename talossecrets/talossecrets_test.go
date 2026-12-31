@@ -146,9 +146,13 @@ func (c *cluster) mountConfigMap() {
 	}
 }
 
+func inputs() talossecrets.Inputs {
+	return talossecrets.Inputs{ToolsImage: testutil.ToolsImage, Repository: testutil.InitRepository, Subscription: "sub_0123456789ab", Resource: "example.cluster"}
+}
+
 func rendered(t *testing.T) []map[string]any {
 	t.Helper()
-	out, err := talossecrets.Manifests(talossecrets.Inputs{ToolsImage: testutil.ToolsImage, Repository: testutil.InitRepository})
+	out, err := talossecrets.Manifests(inputs())
 	require.NoError(t, err)
 	return testutil.Documents(t, out)
 }
@@ -492,15 +496,20 @@ func TestManifests_RenderAConfigMapWithNoDataSoAnApplyNeverEmptiesTheSealedMessa
 
 func TestManifests_RefuseInputsTheCronJobsCannotRunWith(t *testing.T) {
 	cases := map[string]struct {
-		in   talossecrets.Inputs
-		want string
+		change func(*talossecrets.Inputs)
+		want   string
 	}{
-		"a tools image named by tag alone": {talossecrets.Inputs{ToolsImage: "ghcr.io/x/tools:v1", Repository: testutil.InitRepository}, "tools image"},
-		"a repository with no owner":       {talossecrets.Inputs{ToolsImage: testutil.ToolsImage, Repository: "shop-cluster"}, `repository "shop-cluster" is not owner/name`},
+		"a tools image named by tag alone": {func(in *talossecrets.Inputs) { in.ToolsImage = "ghcr.io/x/tools:v1" }, "tools image"},
+		"a repository with no owner":       {func(in *talossecrets.Inputs) { in.Repository = "shop-cluster" }, `repository "shop-cluster" is not owner/name`},
+		"no subscription":                  {func(in *talossecrets.Inputs) { in.Subscription = "" }, "subscription"},
+		"no resource":                      {func(in *talossecrets.Inputs) { in.Resource = "" }, "resource"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			_, err := talossecrets.Manifests(tc.in)
+			in := inputs()
+			tc.change(&in)
+
+			_, err := talossecrets.Manifests(in)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)

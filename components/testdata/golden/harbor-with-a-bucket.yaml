@@ -509,6 +509,7 @@ metadata:
   namespace: mitstack-node
   labels:
     mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
 spec:
   schedule: "6 */6 * * *"
   concurrencyPolicy: Replace
@@ -518,6 +519,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: cluster-0a1b2c
+        mitstack.dev/resource: example.registry
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 600
@@ -525,6 +528,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: mitstack-harbor-bucket-key
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-bucket-key
           restartPolicy: Never
@@ -686,6 +691,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: mitstack-harbor-bucket-key
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-bucket-key
           restartPolicy: Never
@@ -957,6 +964,7 @@ metadata:
   namespace: harbor
   labels:
     mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
 spec:
   schedule: "6 7,19 * * *"
   concurrencyPolicy: Replace
@@ -966,6 +974,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: cluster-0a1b2c
+        mitstack.dev/resource: example.registry
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 600
@@ -974,6 +984,8 @@ spec:
           labels:
             app.kubernetes.io/name: mitstack-harbor-pull-account
             mitstack.dev/app: mitstack-harbor-pull-account
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-pull-account
           restartPolicy: Never
@@ -1118,6 +1130,8 @@ spec:
           labels:
             app.kubernetes.io/name: mitstack-harbor-pull-account
             mitstack.dev/app: mitstack-harbor-pull-account
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-pull-account
           restartPolicy: Never
@@ -1375,6 +1389,7 @@ metadata:
   namespace: harbor
   labels:
     mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
 spec:
   schedule: "6 * * * *"
   concurrencyPolicy: Replace
@@ -1384,6 +1399,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: cluster-0a1b2c
+        mitstack.dev/resource: example.registry
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 600
@@ -1392,6 +1409,8 @@ spec:
           labels:
             app.kubernetes.io/name: mitstack-harbor-check
             mitstack.dev/app: mitstack-harbor-check
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-check
           automountServiceAccountToken: false
@@ -1732,6 +1751,7 @@ metadata:
   namespace: harbor
   labels:
     mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
 spec:
   schedule: "30 * * * *"
   concurrencyPolicy: Replace
@@ -1741,6 +1761,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: cluster-0a1b2c
+        mitstack.dev/resource: example.registry
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 600
@@ -1749,6 +1771,8 @@ spec:
           labels:
             app.kubernetes.io/name: mitstack-harbor-engine-account
             mitstack.dev/app: mitstack-harbor-engine-account
+            mitstack.dev/subscription: cluster-0a1b2c
+            mitstack.dev/resource: example.registry
         spec:
           serviceAccountName: mitstack-harbor-engine-account
           automountServiceAccountToken: false

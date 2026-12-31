@@ -312,7 +312,8 @@ func writeServerCA(t *testing.T, server *httptest.Server) string {
 }
 
 func inputs(url string) report.Inputs {
-	return report.Inputs{URL: url, ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
+	return report.Inputs{URL: url, ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", Resource: "example.cluster",
+		ToolsImage: testutil.ToolsImage, ProofScript: proofScript}
 }
 
 const reportURL, listsURL = "https://api.mitstack.dev/v1/cluster-reports", "https://api.mitstack.dev" + listsPath
@@ -1723,9 +1724,21 @@ func TestManifests_GivesTheReportTheListsURLAndRefusesOneThatIsNotHTTPS(t *testi
 }
 
 func TestManifests_RefusesInputsWithoutAProofScript(t *testing.T) {
-	_, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: listsURL, SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage})
+	in := inputs("https://api.mitstack.dev/v1/cluster-reports")
+	in.ProofScript = ""
+
+	_, err := report.Manifests(in)
 
 	require.ErrorContains(t, err, "proof script")
+}
+
+func TestManifests_RefusesInputsWithoutTheResourceItsCronJobsAreLabelledWith(t *testing.T) {
+	in := inputs("https://api.mitstack.dev/v1/cluster-reports")
+	in.Resource = ""
+
+	_, err := report.Manifests(in)
+
+	require.ErrorContains(t, err, "resource")
 }
 
 func TestManifests_RefusesAProofScriptOneByteOverItsLimit(t *testing.T) {

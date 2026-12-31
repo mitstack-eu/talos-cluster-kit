@@ -67,7 +67,7 @@ func renderManifests(t *testing.T) map[string][]byte {
 	require.NoError(t, err)
 	addSet("hosting", hosting)
 	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers",
-		Region: "nl-ams", Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"},
+		Region: "nl-ams", Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket", Resource: "example.registry"},
 		"cluster-0a1b2c", testutil.ToolsImage, "https://platform.example.com")
 	require.NoError(t, err)
 	out["harbor"] = harbor[0].Bytes
@@ -79,12 +79,12 @@ func renderManifests(t *testing.T) map[string][]byte {
 	coreDNS, err := components.CoreDNS([]string{"fsn1", "nbg1", "hel1"}, []string{"fsn1", "nbg1", "hel1"})
 	require.NoError(t, err)
 	out["coredns"] = coreDNS[0].Bytes
-	reportManifests, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+	reportManifests, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab", Resource: "example.cluster",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n"})
 	require.NoError(t, err)
 	out["report"] = reportManifests
 	reportRunners := runnerInputs()
-	runnerReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+	runnerReport, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab", Resource: "example.cluster",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n", Runners: &reportRunners})
 	require.NoError(t, err)
 	out["report with runners"] = documentsBeyond(t, testutil.Documents(t, reportManifests), runnerReport)
@@ -133,7 +133,7 @@ func tokenAndLeasePlane(t *testing.T, now time.Time) controlplane.Plane {
 	t.Helper()
 	ca, err := gateway.NewCA(now, time.Hour, []netip.Addr{netip.MustParseAddr("10.0.0.2")})
 	require.NoError(t, err)
-	return controlplane.Plane{Subscription: "sub_0123456789ab", PlatformURL: "https://api.mitstack.dev", RepoURL: "https://github.com/acme/cluster",
+	return controlplane.Plane{Subscription: "sub_0123456789ab", Resource: "example.cluster", PlatformURL: "https://api.mitstack.dev", RepoURL: "https://github.com/acme/cluster",
 		ReportProofScript: "echo report-proof\n", GatewayCA: &ca, Telemetry: testutil.TelemetryExport()}
 }
 

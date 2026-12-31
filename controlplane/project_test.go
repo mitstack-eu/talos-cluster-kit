@@ -23,7 +23,7 @@ func autoscaledPool() *components.AutoscalerPool {
 func projectPlane(t *testing.T) (controlplane.Plane, *cloudtest.Fake) {
 	t.Helper()
 	cloud := cloudtest.New(nil)
-	return controlplane.Plane{API: cloud, Block: testBlock, Subscription: testSub, AppName: testApp, Autoscaler: autoscaledPool()}, cloud
+	return controlplane.Plane{API: cloud, Block: testBlock, Subscription: testSub, Resource: testResource, AppName: testApp, Autoscaler: autoscaledPool()}, cloud
 }
 
 func putServer(cloud *cloudtest.Fake, name string, labels map[string]string) controlplane.Server {

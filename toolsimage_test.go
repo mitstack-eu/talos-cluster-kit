@@ -58,18 +58,6 @@ func TestToolsImage_AGatewaysPreparationCopiesTalosctlKubectlAndEveryServedManif
 	}
 }
 
-// OpenBao refuses to start a plugin whose file has another hash than the catalog entry the kit registers.
-func TestToolsImage_CarriesTheHarborEngineOfThePinnedHashAsAnExecutable(t *testing.T) {
-	built := os.Getenv("TOOLS_IMAGE")
-	require.NotEmpty(t, built, "TOOLS_IMAGE names the tools image to read, as the Go template's image gate passes it to scripts/image-check.sh")
-	engine := tools.ScriptDir + "/" + components.HarborEngine
-
-	out, err := exec.Command("docker", "run", "--rm", "--network", "none", built, "sh", "-c", `test -x "$0" && sha256sum "$0"`, engine).Output()
-
-	require.NoError(t, err, "%s is an executable file in %s", engine, built)
-	assert.Equal(t, components.HarborEngineSHA256()+"  "+engine+"\n", string(out))
-}
-
 // gatewayFiles is each file a gateway serving set writes, by its path, with toolsImage its tools image.
 func gatewayFiles(t *testing.T, set components.Set, toolsImage string) map[string]string {
 	t.Helper()

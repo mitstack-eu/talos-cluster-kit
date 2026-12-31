@@ -30,12 +30,6 @@ var scanEnv string
 //go:embed crun.env
 var crunEnv string
 
-// harborEngineEnv is harbor-engine.env, which names the source commit OpenBao's Harbor engine was built from and pins the
-// hash of the binary the tools image carries.
-//
-//go:embed harbor-engine.env
-var harborEngineEnv string
-
 // ScriptDir is where the tools image carries the scripts the kit's Jobs and CronJobs run, so a node's machine
 // configuration, which the builder's user data caps, carries none of them.
 const ScriptDir = "/usr/local/lib/mitstack"
@@ -105,9 +99,9 @@ func CrunInstallers() (map[string]string, error) {
 	return out, nil
 }
 
-// Pin returns the value tools.env, jq.env, scan.env, crun.env or harbor-engine.env gives name, or "" when none names it.
+// Pin returns the value tools.env, jq.env, scan.env or crun.env gives name, or "" when none names it.
 func Pin(name string) string {
-	for _, line := range strings.Split(Env+jqEnv+scanEnv+crunEnv+harborEngineEnv, "\n") {
+	for _, line := range strings.Split(Env+jqEnv+scanEnv+crunEnv, "\n") {
 		key, value, ok := strings.Cut(line, "=")
 		if ok && key == name {
 			return value

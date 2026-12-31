@@ -26,23 +26,28 @@
 # policy, deny list and token. egress-report is a module of its own, since it decides by block-kit's names and rules and
 # the kit's root module takes nothing of block-kit, and it builds against the kit's source beside it. The stage builds
 # run-with-lease too, which runs a controller with no election of its own under a Lease. It is a module of its own, since
-# it takes client-go, and the pods of other images copy its binary out of this one.
+# it takes client-go, and the pods of other images copy its binary out of this one. So does each OpenBao member with
+# harbor-engine, OpenBao's Harbor secrets engine, a module of its own since it takes OpenBao's plugin SDK. No hash of it
+# is pinned here: the Jobs that register it with OpenBao read the hash from this image's own copy.
 FROM docker.io/library/golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS machine-config
 
 WORKDIR /src
 COPY go.mod go.sum ./
 COPY cmd/egress-report/go.mod cmd/egress-report/go.sum cmd/egress-report/
 COPY cmd/run-with-lease/go.mod cmd/run-with-lease/go.sum cmd/run-with-lease/
-RUN go mod download && go mod download -C cmd/egress-report && go mod download -C cmd/run-with-lease
+COPY cmd/harbor-engine/go.mod cmd/harbor-engine/go.sum cmd/harbor-engine/
+RUN go mod download && go mod download -C cmd/egress-report && go mod download -C cmd/run-with-lease && go mod download -C cmd/harbor-engine
 COPY cmd/run-with-lease/ cmd/run-with-lease/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/run-with-lease -trimpath -ldflags="-s -w" -o /run-with-lease .
+COPY cmd/harbor-engine/ cmd/harbor-engine/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/harbor-engine -trimpath -ldflags="-s -w" -o /vault-plugin-secrets-harbor .
 COPY cmd/machine-config/ cmd/machine-config/
 COPY components/ components/
 COPY internal/ internal/
 COPY nodeconfig/ nodeconfig/
 COPY openbaoinit/ openbaoinit/
 COPY talossecrets/ talossecrets/
-COPY tools/tools.go tools/tools.env tools/jq.env tools/scan.env tools/crun.env tools/harbor-engine.env tools/
+COPY tools/tools.go tools/tools.env tools/jq.env tools/scan.env tools/crun.env tools/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /machine-config ./cmd/machine-config
 COPY cmd/package-cache/ cmd/package-cache/
 COPY packagecache/ packagecache/
@@ -71,16 +76,6 @@ RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -trimpath -ldflags="-s -w" -o /push
 COPY cmd/egress-report/ cmd/egress-report/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/egress-report -trimpath -ldflags="-s -w" -o /egress-report .
 RUN find components -name "*.go" -delete
-
-# harbor-engine takes OpenBao's Harbor secrets engine out of a released tools image, since its source repository is not
-# publicly reachable. The build fails unless the binary has the hash harbor-engine.env pins, which OpenBao's catalog registers
-# the engine by.
-FROM ghcr.io/mitstack-eu/talos-cluster-kit-tools:9cc6b5ac4920b6afc681fb83769887e65e0eff25@sha256:eb842f92476c4eabb47b9bd70be5fa4755a8ecbf3d06a17a0e4e835e2e8fb1e3 AS harbor-engine
-
-COPY tools/harbor-engine.env /tmp/
-RUN . /tmp/harbor-engine.env \
- && carried=$(sha256sum /usr/local/lib/mitstack/vault-plugin-secrets-harbor | cut -d' ' -f1) \
- && { [ "$carried" = "$HARBOR_ENGINE_SHA256" ] || { echo "the Harbor engine in the released tools image has sha256 $carried, and harbor-engine.env pins $HARBOR_ENGINE_SHA256" >&2; exit 1; }; }
 
 FROM docker.io/library/alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f
 
@@ -130,6 +125,6 @@ COPY --from=machine-config /route-keeper /usr/local/bin/route-keeper
 COPY --from=machine-config /push-listener /usr/local/bin/push-listener
 COPY --from=machine-config /egress-report /usr/local/bin/egress-report
 COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease
-COPY --from=harbor-engine --chmod=0755 /usr/local/lib/mitstack/vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
+COPY --from=machine-config /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

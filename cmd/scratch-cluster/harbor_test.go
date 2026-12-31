@@ -113,11 +113,14 @@ func (run harborRun) syncOf(component string, synced lastSync, err error) harbor
 	return run
 }
 
-// settledOn is the settle Job's log once each of members runs the engine the kit pins.
+// engineHash is the SHA-256 of the engine file the release's tools image carries.
+const engineHash = "c683ecb3be84a586b7b5e8b9d72f23c6d807e2c1ff2aea7610a0c156a9ee29cd"
+
+// settledOn is the settle Job's log once each of members runs the engine the release carries.
 func settledOn(members ...string) string {
 	var log strings.Builder
 	for _, m := range members {
-		fmt.Fprintf(&log, "openbao-engine: https://%s.openbao-internal.openbao.svc:8200 runs the Harbor engine of SHA-256 %s\n", m, components.HarborEngineSHA256())
+		fmt.Fprintf(&log, "openbao-engine: https://%s.openbao-internal.openbao.svc:8200 runs the Harbor engine of SHA-256 %s\n", m, engineHash)
 	}
 	return log.String()
 }
@@ -297,7 +300,7 @@ func TestCheckHarbor_AnUpgradeFailsUnlessASyncSinceItBeganRanBothEngineJobsToThe
 	}
 }
 
-func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload(t *testing.T) {
+func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsTheOneEngineWithNoReload(t *testing.T) {
 	const reloading = "openbao-engine: reloading the Harbor engine on every member, since it is stopped on https://openbao-1.openbao-internal.openbao.svc:8200\n"
 	const refused = "openbao-engine: OpenBao refused this Job's login\n"
 	everywhere := settledOn("openbao-0", "openbao-1", "openbao-2")
@@ -313,11 +316,14 @@ func TestCheckHarbor_FailsUnlessEachOpenBaoMemberRunsThePinnedEngineWithNoReload
 		{name: "no Job reaches them", logs: []string{refused, refused}, errs: []error{noLogin, noLogin}, says: "BackoffLimitExceeded"},
 		{name: "a Job failed with no log to say whether it reloaded", logs: []string{"", everywhere}, errs: []error{noLogin, nil}, says: "BackoffLimitExceeded"},
 		{name: "one member has no line", logs: []string{settledOn("openbao-0", "openbao-2")}, errs: []error{nil}, says: "openbao-1"},
-		{name: "one member runs another engine", logs: []string{strings.Replace(everywhere, components.HarborEngineSHA256(), strings.Repeat("0", 64), 1)},
-			errs: []error{nil}, says: "openbao-0"},
+		{name: "one member runs another engine", logs: []string{strings.Replace(everywhere, engineHash, strings.Repeat("0", 64), 1)},
+			errs: []error{nil}, says: "more than one Harbor engine"},
+		{name: "a member's line holds no hash", logs: []string{strings.Replace(everywhere, engineHash, "null", 1)}, errs: []error{nil}, says: "openbao-0"},
 		{name: "the engine was stopped on one", logs: []string{reloading + everywhere}, errs: []error{nil}, says: "had to reload the engine"},
-		{name: "the mount was at another version", logs: []string{"openbao-engine: moved the Harbor engine from v1.4.0 to v1.4.1\n" + everywhere},
+		{name: "the mount was at another version", logs: []string{"openbao-engine: moved the Harbor engine from v1.4.1 to v2.0.0\n" + everywhere},
 			errs: []error{nil}, says: "had to reload the engine"},
+		{name: "a Job that failed had begun to move the mount", logs: []string{"openbao-engine: moving the Harbor engine to v2.0.0 failed, so this run ends and the next one tries again\n", everywhere},
+			errs: []error{noLogin, nil}, says: "had to reload the engine"},
 		{name: "a Job that failed had reloaded it", logs: []string{reloading, everywhere}, errs: []error{noLogin, nil}, says: "had to reload the engine"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

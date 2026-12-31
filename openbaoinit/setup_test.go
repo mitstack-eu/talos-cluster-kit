@@ -48,8 +48,10 @@ func (f *fakes) runSetup(t *testing.T, recipient []byte) (string, error) {
 	t.Helper()
 	dir := t.TempDir()
 	set := map[string]string{
-		"MITSTACK_OPENBAO_JWT_FILE": writeFile(t, dir, "jwt", []byte(fakeSetupJWT)),
-		"MITSTACK_ROOT_TOKEN_FILE":  filepath.Join(dir, "unopened", openbaoinit.RootTokenItem),
+		"MITSTACK_OPENBAO_MEMBERS":    f.bao.URL + f.otherMember,
+		"MITSTACK_OPENBAO_JWT_FILE":   writeFile(t, dir, "jwt", []byte(fakeSetupJWT)),
+		"MITSTACK_ROOT_TOKEN_FILE":    filepath.Join(dir, "unopened", openbaoinit.RootTokenItem),
+		"MITSTACK_HARBOR_ENGINE_FILE": writeFile(t, dir, "engine", []byte("the engine of this release\n")),
 	}
 	if f.opened != "" {
 		set["MITSTACK_ROOT_TOKEN_FILE"] = writeFile(t, dir, openbaoinit.RootTokenItem, []byte(f.opened))
@@ -148,7 +150,7 @@ func held(calls []call, holder string) []string {
 }
 
 // assertSetUpWithTheSetupTokenAlone checks every call but the login carried the setup token, which the fake refuses
-// on any path but the three its policy grants.
+// on any path its policy does not grant.
 func assertSetUpWithTheSetupTokenAlone(t *testing.T, calls []call) {
 	t.Helper()
 	require.NotEmpty(t, calls, "the setup Job reached no OpenBao")
@@ -402,7 +404,7 @@ func assertJSON(t *testing.T, want map[string]any, got, what string) {
 	assert.Equal(t, want, decoded, what)
 }
 
-// GitHub's login takes only a token addressed to Harbor's host, and the engine is registered at the pinned hash.
+// GitHub's login takes only a token addressed to Harbor's host, and the engine is registered by its file's SHA-256.
 func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarborRoleThatPushesToItsProjectForTenMinutes(t *testing.T) {
 	_, recipient := testutil.Recipient(t)
 	f := setUpWith(t, recipient, nil)
@@ -416,9 +418,9 @@ func TestSetup_AListedRepositoryGetsALoginBoundToPushesToItsMainBranchAndAHarbor
 	issuer := "https://token.actions.githubusercontent.com"
 	assertJSON(t, map[string]any{"type": "jwt"}, f.stored["sys/auth/jwt"], "GitHub's login")
 	assertJSON(t, map[string]any{"oidc_discovery_url": issuer, "bound_issuer": issuer}, f.stored["auth/jwt/config"], "the login's issuer")
-	assertJSON(t, map[string]any{"sha256": "396e183bc8d830fcce9fc09eebd46a2c51183f4c157c649e972c2024196a6a59", "command": "vault-plugin-secrets-harbor",
-		"version": "v1.4.1"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
-	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v1.4.1"}, f.stored["sys/mounts/harbor"], "the engine's mount")
+	assertJSON(t, map[string]any{"sha256": "c683ecb3be84a586b7b5e8b9d72f23c6d807e2c1ff2aea7610a0c156a9ee29cd", "command": "vault-plugin-secrets-harbor",
+		"version": "v2.0.0"}, f.stored["sys/plugins/catalog/secret/vault-plugin-secrets-harbor"], "the engine's catalog entry")
+	assertJSON(t, map[string]any{"type": "vault-plugin-secrets-harbor", "plugin_version": "v2.0.0"}, f.stored["sys/mounts/harbor"], "the engine's mount")
 	assertJSON(t, map[string]any{"project": "shop", "push": true, "ttl": "10m", "max_ttl": "10m"}, f.stored["harbor/roles/github-123456789"],
 		"the robot the repository's run reads")
 	assertJSON(t, map[string]any{"role_type": "jwt", "user_claim": "repository", "bound_audiences": []any{"https://registry.example.com"},
@@ -442,7 +444,7 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 		endsAtUnmount             bool
 	}{
 		{name: "one of two repositories dropped", then: pushing(shopPusher), stored: everything,
-			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}, catalog: []string{"v1.4.1"}},
+			policies: []string{components.HarborEngineRole, "harbor-push-123456789"}, catalog: []string{"v2.0.0"}},
 		{name: "the list emptied", then: pushing()},
 		{name: "Harbor switched off"},
 		{name: "the list emptied while the engine runs an earlier version than the one registered", then: pushing(), running: "v1.4.0"},
@@ -451,7 +453,7 @@ func TestSetup_ADroppedRepositoryLosesItsRolesAndAnEmptiedListOrHarborSwitchedOf
 		t.Run(tc.name, func(t *testing.T) {
 			f := setUpWith(t, recipient, pushing(shopPusher, toolsPusher))
 			if tc.running != "" {
-				f.engineAt(tc.running)
+				f.engineAt(tc.running, "")
 			}
 			f.harbor = tc.then
 			if tc.endsAtUnmount {
@@ -494,34 +496,42 @@ func TestSetup_ARefusedGitHubLoginLeavesTheHarborEngineUnregistered(t *testing.T
 	assert.NotContains(t, f.stored, "sys/mounts/harbor", "the engine's mount")
 }
 
-// engineAt has OpenBao hold the Harbor engine mounted at version and its catalog register it, empty meaning none.
-func (f *fakes) engineAt(version string) {
-	f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,"plugin_version":%q}`, components.HarborEngine, version)
+// engineAt has OpenBao hold the Harbor engine mounted and registered at version, running a file of the hash running.
+func (f *fakes) engineAt(version, running string) {
+	f.stored["sys/mounts/harbor"] = fmt.Sprintf(`{"type":%q,"plugin_version":%q,"running_sha256":%q}`, components.HarborEngine, version, running)
 	f.catalog[version] = true
 }
 
-// The second run finds neither the hash nor the version changed, and so reloads nothing.
-func TestSetup_AnEngineMountedAtAnotherVersionOrNoneIsTunedToThePinnedOneAndReloadedInPlace(t *testing.T) {
-	_, recipient := testutil.Recipient(t)
-	for _, from := range []string{"v1.4.0", ""} {
-		t.Run("from "+cmp.Or(from, "no version"), func(t *testing.T) {
+// A reload while OpenBao's members roll would stop the engine on each one that still holds the earlier file, while a
+// mount an earlier release's setup Job moved back after the rollout has no other Job to move it until the next one.
+func TestSetup_AnEngineMountedAtAnEarlierVersionMovesOnlyOnceNoMemberRunsAnEarlierEngine(t *testing.T) {
+	const built, earlier = "c683ecb3be84a586b7b5e8b9d72f23c6d807e2c1ff2aea7610a0c156a9ee29cd", "1111"
+	moved := []string{"POST " + engineCatalog, "DELETE " + engineCatalog + "?version=v1.4.1", "POST sys/mounts/harbor/tune", "POST sys/plugins/reload/backend"}
+	for _, tc := range []struct {
+		name, running, otherMember, mounted string
+		stopped                             bool
+		changes                             []string
+	}{
+		{name: "a member runs the earlier engine", running: earlier, mounted: "v1.4.1", changes: moved[:1]},
+		{name: "a member does not answer", running: built, otherMember: " https://127.0.0.1:1", mounted: "v1.4.1", changes: moved[:1]},
+		{name: "each member runs this release's engine", running: built, mounted: "v2.0.0", changes: moved},
+		{name: "the engine is stopped since the mount was moved back", running: earlier, stopped: true, mounted: "v2.0.0", changes: moved},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, recipient := testutil.Recipient(t)
 			f := setUpWith(t, recipient, pushing(shopPusher))
-			f.engineAt(from)
-			moved, left := []string{"POST sys/mounts/harbor/tune", "POST sys/plugins/reload/backend"}, []string{"", "v1.4.1"}
-			if from != "" {
-				moved, left = append(moved, "DELETE "+engineCatalog+"?version="+from), left[1:]
-			}
-			for run, want := range [][]string{moved, {}} {
-				before := len(f.callsSoFar())
-				out, err := f.runSetup(t, recipient)
-				require.NoError(t, err, out)
-				assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
-				assert.Equal(t, want, slices.DeleteFunc(held(f.callsSoFar()[before:], "setup"), func(c string) bool {
-					return !strings.HasPrefix(c, "POST sys/mounts/harbor") && !strings.HasPrefix(c, "POST sys/plugins/reload/") && !strings.HasPrefix(c, "DELETE "+engineCatalog)
-				}), "run %d's engine mount, reload and catalog calls", run+1)
-			}
-			assert.Equal(t, "v1.4.1", f.mountedVersion(), "the version the engine is mounted at")
-			assert.ElementsMatch(t, left, slices.Collect(maps.Keys(f.catalog)), "the engine's catalog entries")
+			f.engineAt("v1.4.1", tc.running)
+			f.catalog["v1.4.1"], f.otherMember = !tc.stopped, tc.otherMember
+			before := len(f.callsSoFar())
+
+			out, err := f.runSetup(t, recipient)
+
+			require.NoError(t, err, out)
+			assertSetUpWithTheSetupTokenAlone(t, f.callsSoFar()[before:])
+			assert.Equal(t, tc.changes, slices.DeleteFunc(held(f.callsSoFar()[before:], "setup"), func(c string) bool {
+				return strings.HasPrefix(c, "GET ") || !strings.Contains(c, " sys/mounts/harbor") && !strings.Contains(c, " sys/plugins/")
+			}), "the calls that change the engine's mount, processes and catalog")
+			assert.Equal(t, tc.mounted, f.mountedVersion(), "the version the engine is mounted at")
 		})
 	}
 }

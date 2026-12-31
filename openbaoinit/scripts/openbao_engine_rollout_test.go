@@ -33,8 +33,13 @@ const (
 	registerJob = "mitstack-openbao-engine-register"
 	settleJob   = "mitstack-openbao-engine-settle"
 	catalogPath = "sys/plugins/catalog/secret/" + components.HarborEngine
-	// earlierEngine is the hash of the engine an earlier tools image built at the version the kit still pins.
-	earlierEngine = "1111111111111111111111111111111111111111111111111111111111111111"
+	// engineFile is the engine the tools image of this release carries, and builtEngine its SHA-256.
+	engineFile  = "the engine of this release\n"
+	builtEngine = "c683ecb3be84a586b7b5e8b9d72f23c6d807e2c1ff2aea7610a0c156a9ee29cd"
+	// earlierEngine is the hash of the engine an earlier tools image carried, and earlierVersion the version an earlier
+	// release mounted it at.
+	earlierEngine  = "1111111111111111111111111111111111111111111111111111111111111111"
+	earlierVersion = "v1.4.1"
 	// stoppedEngine is what OpenBao answers on the path of an engine it could not start.
 	stoppedEngine = `{"errors":["no handler for route \"harbor/config\". route entry found, but backend is nil."]}`
 	globalReload  = `POST sys/plugins/reload/backend {"mounts":["harbor/"],"scope":"global"}`
@@ -55,12 +60,15 @@ type member struct {
 type store struct {
 	mu sync.Mutex
 	// catalog holds the hash each version of the engine is registered under, and mounted the version the engine is
-	// mounted at, empty for no mount.
-	catalog map[string]string
-	mounted string
-	members []*member
-	granted []grant
-	refuses bool
+	// mounted at, empty for a mount made with none, unless unmounted.
+	catalog   map[string]string
+	mounted   string
+	unmounted bool
+	members   []*member
+	granted   []grant
+	refuses   bool
+	// dropsAfter is the change after which the store answers nothing more, as when a Job's pod is lost there.
+	dropsAfter string
 	// changes is each call that changed OpenBao or reloaded an engine.
 	changes []string
 }
@@ -70,8 +78,8 @@ type grant struct {
 	Capabilities []string
 }
 
-// storeRunning is a store whose members run the engine of hash file, registered under it at the pinned version.
-func storeRunning(t *testing.T, file string) *store {
+// storeRunning is a store whose members run the engine of hash file, registered under it and mounted at version.
+func storeRunning(t *testing.T, version, file string) *store {
 	t.Helper()
 	var declared struct {
 		Policies []struct {
@@ -80,7 +88,7 @@ func storeRunning(t *testing.T, file string) *store {
 		}
 	}
 	require.NoError(t, json.Unmarshal([]byte(openbaoinit.Declared()), &declared))
-	s := &store{mounted: components.HarborEngineVersion(), catalog: map[string]string{components.HarborEngineVersion(): file}}
+	s := &store{mounted: version, catalog: map[string]string{version: file}}
 	for _, policy := range declared.Policies {
 		if policy.Name == openbaoinit.SetupRole {
 			s.granted = policy.Paths
@@ -104,10 +112,10 @@ func (s *store) start(m *member, file string) {
 	}
 }
 
-// roll starts each member anew with the pinned engine file, the active member last, as OpenBao's rollout Job does.
+// roll starts each member anew with this release's engine file, the active member last, as OpenBao's rollout Job does.
 func (s *store) roll() {
 	for _, m := range slices.Backward(s.members) {
-		s.start(m, components.HarborEngineSHA256())
+		s.start(m, builtEngine)
 	}
 }
 
@@ -139,6 +147,9 @@ func (s *store) serve(m *member) http.HandlerFunc {
 		}
 		_ = json.Unmarshal(raw, &sent)
 		switch {
+		case s.dropsAfter != "" && slices.ContainsFunc(s.changes, func(c string) bool { return strings.HasPrefix(c, s.dropsAfter) }):
+			testutil.Reply(w, http.StatusBadGateway, "")
+			return
 		case m.starting > 0:
 			m.starting--
 			testutil.Reply(w, http.StatusServiceUnavailable, `{"errors":["Vault is sealed"]}`)
@@ -158,13 +169,13 @@ func (s *store) serve(m *member) http.HandlerFunc {
 			return
 		case r.Method == http.MethodGet && path == "sys/mounts":
 			mounts := map[string]any{}
-			if s.mounted != "" {
+			if !s.unmounted {
 				mounts["harbor/"] = map[string]any{"type": components.HarborEngine, "plugin_version": s.mounted, "running_sha256": m.running}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"data": mounts})
 			return
 		}
-		s.changes = append(s.changes, strings.TrimSpace(r.Method+" "+path+" "+string(raw)))
+		s.changes = append(s.changes, strings.TrimSpace(r.Method+" "+strings.TrimPrefix(r.URL.RequestURI(), "/v1/")+" "+string(raw)))
 		switch r.Method + " " + path {
 		case "POST " + catalogPath:
 			s.catalog[sent.Version] = sent.SHA256
@@ -225,14 +236,16 @@ func (s *store) runEngineJob(t *testing.T, name string) (string, []string, error
 	ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: s.members[0].server.Certificate().Raw})
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "ca.crt"), ca, 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "jwt"), []byte(setupJWT), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "engine"), []byte(engineFile), 0o600))
 	job := engineJob(t, name)
 	container := testutil.Field(t, job, "spec", "template", "spec", "containers", "0")
 	env := testutil.ContainerEnv(t, container)
 	set := map[string]string{
-		"MITSTACK_OPENBAO_ADDR":     addresses[0],
-		"MITSTACK_OPENBAO_MEMBERS":  strings.Join(addresses, " "),
-		"MITSTACK_OPENBAO_CA":       filepath.Join(dir, "ca.crt"),
-		"MITSTACK_OPENBAO_JWT_FILE": filepath.Join(dir, "jwt"),
+		"MITSTACK_OPENBAO_ADDR":       addresses[0],
+		"MITSTACK_OPENBAO_MEMBERS":    strings.Join(addresses, " "),
+		"MITSTACK_OPENBAO_CA":         filepath.Join(dir, "ca.crt"),
+		"MITSTACK_OPENBAO_JWT_FILE":   filepath.Join(dir, "jwt"),
+		"MITSTACK_HARBOR_ENGINE_FILE": filepath.Join(dir, "engine"),
 	}
 	for variable := range set {
 		require.Contains(t, env, variable, "the container names no %s for the test to set", variable)
@@ -262,39 +275,38 @@ func (s *store) runEngineJob(t *testing.T, name string) (string, []string, error
 	return string(out), s.changes, err
 }
 
-func pinnedRegistration() string {
-	return fmt.Sprintf(`POST %s {"sha256":%q,"command":%q,"version":%q}`, catalogPath, components.HarborEngineSHA256(), components.HarborEngine,
-		components.HarborEngineVersion())
+// registration is the call that registers this release's engine file at version.
+func registration(version string) string {
+	return fmt.Sprintf(`POST %s {"sha256":%q,"command":%q,"version":%q}`, catalogPath, builtEngine, components.HarborEngine, version)
 }
 
 func everywhere(hash string) []string { return []string{hash, hash, hash} }
 
 func TestEngineJobs_AnEngineRebuiltAtTheSameVersionAnswersOnEachMemberAsItRollsAndNeitherItNorAnUnchangedOneIsReloaded(t *testing.T) {
-	pinned := components.HarborEngineSHA256()
-	for name, was := range map[string]string{"rebuilt": earlierEngine, "unchanged": pinned} {
+	for name, was := range map[string]string{"rebuilt": earlierEngine, "unchanged": builtEngine} {
 		t.Run(name, func(t *testing.T) {
-			s := storeRunning(t, was)
+			s := storeRunning(t, components.HarborEngineVersion, was)
 
 			out, changes, err := s.runEngineJob(t, registerJob)
 			require.NoError(t, err, out)
-			assert.Equal(t, []string{pinnedRegistration()}, changes, "the register Job's changes")
+			assert.Equal(t, []string{registration(components.HarborEngineVersion)}, changes, "the register Job's changes")
 			assert.Equal(t, everywhere(was), s.running(), "the engine each member runs before any member rolls")
 
 			s.roll()
-			assert.Equal(t, everywhere(pinned), s.running(), "the engine each member runs once it rolled")
+			assert.Equal(t, everywhere(builtEngine), s.running(), "the engine each member runs once it rolled")
 
 			out, changes, err = s.runEngineJob(t, settleJob)
 			require.NoError(t, err, out)
-			assert.Equal(t, []string{pinnedRegistration()}, changes, "the settle Job's changes, with no reload")
+			assert.Equal(t, []string{registration(components.HarborEngineVersion)}, changes, "the settle Job's changes, with no reload")
 			for _, m := range s.members {
-				assert.Contains(t, out, m.server.URL+" runs the Harbor engine of SHA-256 "+pinned)
+				assert.Contains(t, out, m.server.URL+" runs the Harbor engine of SHA-256 "+builtEngine)
 			}
 		})
 	}
 }
 
 func TestEngineJobs_ARolloutStoppedAfterItsRegisterJobAndRunAgainStartsNoEngineOnAMismatch(t *testing.T) {
-	s := storeRunning(t, earlierEngine)
+	s := storeRunning(t, components.HarborEngineVersion, earlierEngine)
 	for range 2 {
 		out, _, err := s.runEngineJob(t, registerJob)
 		require.NoError(t, err, out)
@@ -303,55 +315,99 @@ func TestEngineJobs_ARolloutStoppedAfterItsRegisterJobAndRunAgainStartsNoEngineO
 
 	s.roll()
 
-	assert.Equal(t, everywhere(components.HarborEngineSHA256()), s.running(), "the engines once every member rolled")
+	assert.Equal(t, everywhere(builtEngine), s.running(), "the engines once every member rolled")
 }
 
 func TestEngineJobs_AnEngineStoppedOnSomeMembersIsStartedAgainOnEachByOneGlobalReload(t *testing.T) {
-	pinned := components.HarborEngineSHA256()
+	registered := registration(components.HarborEngineVersion)
 	for _, tc := range []struct {
 		name    string
 		spoil   func(s *store)
 		changes []string
 	}{
 		{"an earlier release's setup Job wrote the earlier hash back before the members started", func(s *store) { s.roll() },
-			[]string{pinnedRegistration(), globalReload}},
+			[]string{registered, globalReload}},
 		{"one standby's engine is stopped and the other serves no read until the Job's next try", func(s *store) {
-			s.catalog[s.mounted] = pinned
+			s.catalog[s.mounted] = builtEngine
 			s.roll()
 			s.members[1].running, s.members[2].starting = "", 2
-		}, []string{pinnedRegistration(), globalReload, pinnedRegistration()}},
+		}, []string{registered, globalReload, registered}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := storeRunning(t, earlierEngine)
+			s := storeRunning(t, components.HarborEngineVersion, earlierEngine)
 			tc.spoil(s)
 
 			out, changes, err := s.runEngineJob(t, settleJob)
 
 			require.NoError(t, err, out)
 			assert.Equal(t, tc.changes, changes, "the settle Job's changes")
-			assert.Equal(t, everywhere(pinned), s.running(), "the engine each member runs")
+			assert.Equal(t, everywhere(builtEngine), s.running(), "the engine each member runs")
 		})
 	}
 }
 
-func TestEngineJobs_AnotherEngineVersionIsMovedToThePinnedOneOnEveryMemberOnlyOnceTheyRolled(t *testing.T) {
-	pinned := components.HarborEngineSHA256()
-	s := storeRunning(t, earlierEngine)
-	s.mounted, s.catalog = "v1.4.0", map[string]string{"v1.4.0": earlierEngine}
+// The members start this release's file at the version still mounted, so no login waits for the settle Job to move it.
+func TestEngineJobs_AnEarlierEngineVersionGivesWayToThisReleasesOnEachMemberAsItRollsAndLeavesNoCatalogEntry(t *testing.T) {
+	s := storeRunning(t, earlierVersion, earlierEngine)
 
 	out, changes, err := s.runEngineJob(t, registerJob)
 	require.NoError(t, err, out)
-	assert.Equal(t, []string{pinnedRegistration()}, changes, "the register Job leaves the mount at the version the members still hold")
+	assert.Equal(t, []string{registration(components.HarborEngineVersion), registration(earlierVersion)}, changes, "the register Job's changes")
+	s.roll()
+	assert.Equal(t, everywhere(builtEngine), s.running(), "the engine each member runs once it rolled")
+	out, changes, err = s.runEngineJob(t, settleJob)
+
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{registration(components.HarborEngineVersion), "DELETE " + catalogPath + "?version=" + earlierVersion,
+		`POST sys/mounts/harbor/tune {"plugin_version":"` + components.HarborEngineVersion + `"}`, globalReload}, changes, "the settle Job's changes")
+	s.assertMoved(t)
+}
+
+// The kit never registered such an engine, so its catalog entry stays.
+func TestEngineJobs_AMountMadeWithNoVersionMovesToThisReleasesOnceTheMembersRolled(t *testing.T) {
+	s := storeRunning(t, "", earlierEngine)
+	out, changes, err := s.runEngineJob(t, registerJob)
+	require.NoError(t, err, out)
+	assert.Equal(t, []string{registration(components.HarborEngineVersion)}, changes, "the register Job's changes")
 	s.roll()
 
 	out, _, err = s.runEngineJob(t, settleJob)
 
 	require.NoError(t, err, out)
-	assert.Equal(t, components.HarborEngineVersion(), s.mounted, "the version the engine is mounted at")
-	assert.Equal(t, everywhere(pinned), s.running(), "the engine each member runs")
+	assert.Equal(t, components.HarborEngineVersion, s.mounted, "the version the engine is mounted at")
+	assert.Equal(t, map[string]string{"": earlierEngine, components.HarborEngineVersion: builtEngine}, s.catalog, "the engine's catalog entries")
+	assert.Equal(t, everywhere(builtEngine), s.running(), "the engine each member runs")
 }
 
-func TestEngineJobs_TheSettleJobFailsNamingTheMemberThatDoesNotAnswerWithThePinnedEngine(t *testing.T) {
+// assertMoved checks that the store mounts this release's engine alone, on every member.
+func (s *store) assertMoved(t *testing.T) {
+	t.Helper()
+	assert.Equal(t, components.HarborEngineVersion, s.mounted, "the version the engine is mounted at")
+	assert.Equal(t, map[string]string{components.HarborEngineVersion: builtEngine}, s.catalog, "the engine's catalog entries")
+	assert.Equal(t, everywhere(builtEngine), s.running(), "the engine each member runs")
+}
+
+func TestEngineJobs_AMoveToThisReleasesVersionStoppedAfterAnyStepIsFinishedByTheNextRun(t *testing.T) {
+	for _, last := range []string{"POST " + catalogPath, "DELETE " + catalogPath, "POST sys/mounts/harbor/tune", "POST sys/plugins/reload/backend"} {
+		t.Run("stopped after "+last, func(t *testing.T) {
+			s := storeRunning(t, earlierVersion, earlierEngine)
+			out, _, err := s.runEngineJob(t, registerJob)
+			require.NoError(t, err, out)
+			s.roll()
+			s.dropsAfter = last
+			out, _, err = s.runEngineJob(t, settleJob)
+			require.Error(t, err, out)
+			s.dropsAfter = ""
+
+			out, _, err = s.runEngineJob(t, settleJob)
+
+			require.NoError(t, err, out)
+			s.assertMoved(t)
+		})
+	}
+}
+
+func TestEngineJobs_TheSettleJobFailsNamingTheMemberThatDoesNotAnswerWithThisReleasesEngine(t *testing.T) {
 	const silent = "the Harbor engine does not answer on %s\n"
 	for _, tc := range []struct {
 		name  string
@@ -361,10 +417,10 @@ func TestEngineJobs_TheSettleJobFailsNamingTheMemberThatDoesNotAnswerWithThePinn
 		{"it holds another engine file", func(s *store, last *member) { s.start(last, earlierEngine) }, silent},
 		{"it cannot be reached", func(_ *store, last *member) { last.server.Close() }, silent},
 		{"it never rolled", func(_ *store, last *member) { last.file, last.running = earlierEngine, earlierEngine },
-			"%s runs the Harbor engine of SHA-256 " + earlierEngine + ", not the pinned " + components.HarborEngineSHA256()},
+			"%s runs the Harbor engine of SHA-256 " + earlierEngine + ", not this release's " + builtEngine},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := storeRunning(t, components.HarborEngineSHA256())
+			s := storeRunning(t, components.HarborEngineVersion, builtEngine)
 			tc.spoil(s, s.members[2])
 
 			out, _, err := s.runEngineJob(t, settleJob)
@@ -379,8 +435,8 @@ func TestEngineJobs_TheSettleJobFailsNamingTheMemberThatDoesNotAnswerWithThePinn
 func TestEngineJobs_AStoreThatMountsNoEngineYetIsLeftAsItIs(t *testing.T) {
 	for _, name := range []string{registerJob, settleJob} {
 		t.Run(name, func(t *testing.T) {
-			s := storeRunning(t, components.HarborEngineSHA256())
-			s.mounted = ""
+			s := storeRunning(t, components.HarborEngineVersion, builtEngine)
+			s.unmounted = true
 
 			out, changes, err := s.runEngineJob(t, name)
 
@@ -392,7 +448,7 @@ func TestEngineJobs_AStoreThatMountsNoEngineYetIsLeftAsItIs(t *testing.T) {
 }
 
 func TestEngineJobs_ARefusedLoginFailsTheJobBeforeItChangesAnything(t *testing.T) {
-	s := storeRunning(t, earlierEngine)
+	s := storeRunning(t, earlierVersion, earlierEngine)
 	s.refuses = true
 
 	out, changes, err := s.runEngineJob(t, registerJob)

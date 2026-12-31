@@ -134,6 +134,8 @@ spec:
               env:
                 - name: MITSTACK_OPENBAO_ADDR
                   value: {{ .OpenBaoAddress }}
+                - name: MITSTACK_OPENBAO_MEMBERS
+                  value: {{ .Members }}
                 - name: MITSTACK_OPENBAO_CA
                   value: /etc/mitstack/openbao-ca/ca.crt
                 - name: MITSTACK_OPENBAO_JWT_FILE
@@ -170,8 +172,8 @@ spec:
                   value: {{ .Issuer }}
                 - name: MITSTACK_HARBOR_ENGINE
                   value: {{ .Engine }}
-                - name: MITSTACK_HARBOR_ENGINE_SHA256
-                  value: {{ printf "%q" .EngineSHA256 }}
+                - name: MITSTACK_HARBOR_ENGINE_FILE
+                  value: {{ .EngineFile }}
                 - name: MITSTACK_HARBOR_ENGINE_VERSION
                   value: {{ .EngineVersion }}
                 - name: MITSTACK_HARBOR_ENGINE_ACCOUNT

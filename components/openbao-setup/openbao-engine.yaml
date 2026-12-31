@@ -65,8 +65,8 @@ spec:
               value: {{ $.Role }}
             - name: MITSTACK_HARBOR_ENGINE
               value: {{ $.Engine }}
-            - name: MITSTACK_HARBOR_ENGINE_SHA256
-              value: {{ printf "%q" $.EngineSHA256 }}
+            - name: MITSTACK_HARBOR_ENGINE_FILE
+              value: {{ $.EngineFile }}
             - name: MITSTACK_HARBOR_ENGINE_VERSION
               value: {{ $.EngineVersion }}
           resources:

@@ -12,10 +12,13 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 // The CI template builds and tests on the toolchain line's release, so the shipped programs match what CI proved.
-func TestToolsDockerfile_BuildsTheKitsProgramsWithTheToolchainTheModuleNamesPinnedByDigest(t *testing.T) {
+func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedByDigest(t *testing.T) {
 	mod, err := os.ReadFile("go.mod")
 	require.NoError(t, err)
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
@@ -23,10 +26,12 @@ func TestToolsDockerfile_BuildsTheKitsProgramsWithTheToolchainTheModuleNamesPinn
 	toolchain := regexp.MustCompile(`(?m)^toolchain go(\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, toolchain, "go.mod names the Go release it builds with on its toolchain line")
 
-	builder := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(\S+)-alpine@sha256:[0-9a-f]{64} AS machine-config$`).FindSubmatch(dockerfile)
-
-	require.NotNil(t, builder, "tools/Dockerfile builds the kit's programs in a golang stage pinned by its digest")
-	assert.Equal(t, string(toolchain[1]), string(builder[1]), "the stage runs the Go release go.mod's toolchain line names")
+	builders := regexp.MustCompile(`(?m)^FROM docker\.io/library/golang:(.*)$`).FindAllSubmatch(dockerfile, -1)
+	require.NotEmpty(t, builders, "tools/Dockerfile builds the kit's programs in a golang stage")
+	for _, builder := range builders {
+		assert.Regexp(t, `^`+regexp.QuoteMeta(string(toolchain[1]))+`-alpine@sha256:[0-9a-f]{64} AS \S+$`, string(builder[1]),
+			"each golang stage is pinned by its digest and runs the Go release go.mod's toolchain line names")
+	}
 	goDirective := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, goDirective, "go.mod names the oldest Go a block importing the kit may build with")
 	for _, command := range []string{"egress-report", "run-with-lease"} {
@@ -35,16 +40,6 @@ func TestToolsDockerfile_BuildsTheKitsProgramsWithTheToolchainTheModuleNamesPinn
 		assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
 			"%s's module asks for the root's Go, so the stage builds it with no toolchain download", command)
 	}
-}
-
-// A tag can move to another image, so only a digest keeps the engine's origin the same on every build.
-func TestToolsDockerfile_TakesTheHarborEngineOutOfAToolsImageOfTheKitPinnedByItsDigest(t *testing.T) {
-	dockerfile, err := os.ReadFile("tools/Dockerfile")
-	require.NoError(t, err)
-
-	stage := regexp.MustCompile(`(?m)^FROM ghcr\.io/mitstack-eu/talos-cluster-kit-tools:[0-9a-f]{40}@sha256:[0-9a-f]{64} AS harbor-engine$`).Find(dockerfile)
-
-	assert.NotNil(t, stage, "tools/Dockerfile takes the Harbor engine out of a tools image of the kit pinned by its digest")
 }
 
 // The settings scan refuses an image that runs as root unless its Dockerfile names the user, even when its base names one.
@@ -93,22 +88,28 @@ func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceB
 	assert.NotContains(t, string(root), "github.com/mitstack-eu/block-kit", "the kit's root module takes nothing of block-kit")
 }
 
-// Other images run run-with-lease too, so it must need no library of the image it was built in.
-func TestToolsDockerfile_BuildsRunWithLeaseStaticallyFromItsOwnModuleAndInstallsItOnThePath(t *testing.T) {
+// Other images run run-with-lease and OpenBao's Harbor engine too, so neither may need a library of the image it was
+// built in.
+func TestToolsDockerfile_BuildsEachProgramAnotherImageRunsStaticallyFromItsOwnModule(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 	root, err := os.ReadFile("go.mod")
 	require.NoError(t, err)
 
-	for _, line := range []string{
-		`COPY cmd/run-with-lease/go\.mod cmd/run-with-lease/go\.sum cmd/run-with-lease/`,
-		`RUN .*go mod download -C cmd/run-with-lease\b.*`,
-		`RUN CGO_ENABLED=0 .*go build -C cmd/run-with-lease .*-o /run-with-lease \.`,
-		`COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease`,
+	for _, program := range []struct{ module, binary, installed, takes string }{
+		{"run-with-lease", "run-with-lease", "/usr/local/bin/run-with-lease", "k8s.io/client-go"},
+		{"harbor-engine", components.HarborEngine, tools.ScriptDir + "/" + components.HarborEngine, "github.com/openbao/openbao"},
 	} {
-		assert.Regexp(t, `(?m)^`+line+`$`, string(dockerfile))
+		for _, line := range []string{
+			`COPY cmd/` + program.module + `/go\.mod cmd/` + program.module + `/go\.sum cmd/` + program.module + `/`,
+			`RUN .*go mod download -C cmd/` + program.module + `\b.*`,
+			`RUN CGO_ENABLED=0 .*go build -C cmd/` + program.module + ` .*-o /` + program.binary + ` \.`,
+			`COPY --from=machine-config /` + program.binary + ` ` + program.installed,
+		} {
+			assert.Regexp(t, `(?m)^`+line+`$`, string(dockerfile))
+		}
+		assert.NotContains(t, string(root), program.takes, "the kit's root module takes nothing %s alone needs", program.module)
 	}
-	assert.NotContains(t, string(root), "k8s.io/client-go", "the kit's root module takes no client-go")
 }
 
 func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPackagesEachBinaryOfTheGoStageImports(t *testing.T) {
@@ -142,7 +143,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 8, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, push-listener, egress-report and run-with-lease")
+	assert.Equal(t, 9, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, push-listener, egress-report, run-with-lease and harbor-engine")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

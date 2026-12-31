@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hetznercloud/hcloud-go/v2/hcloud"
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
@@ -33,6 +34,8 @@ type Fake struct {
 	ServerSpecs   []controlplane.ServerSpec
 	LBSpecs       []controlplane.LoadBalancerSpec
 	NetworkSpecs  []controlplane.NetworkSpec
+	// ImagedFrom is the server each snapshot was made of, whose UserData stays once it is deleted.
+	ImagedFrom map[int64]controlplane.Server
 	// NodesPerCreate holds how many nodes each server create made.
 	NodesPerCreate []int
 	now            func() time.Time
@@ -58,6 +61,8 @@ type Fake struct {
 	FailRunningAction, FailGetServer error
 	// FailCreate, when set, fails the next server create of that role with it.
 	FailCreate map[controlplane.Role]error
+	// LoseCreate, when set, answers the next server create of that role with it once the server is made.
+	LoseCreate map[controlplane.Role]error
 	// FailLBStep, when set, fails the next load balancer call of that name with it.
 	FailLBStep map[string]error
 	// LoadBalancerLimit, when set, is how many load balancers the project may hold before Hetzner refuses another.
@@ -66,6 +71,12 @@ type Fake struct {
 	FailAttach map[controlplane.Role]error
 	// FailRoute, when set, fails the next route call of that name, "add" or "delete", with it.
 	FailRoute map[string]error
+	// BeforeAddRoute, when set, runs once before the next add of a route, as a caller whose own add comes first.
+	BeforeAddRoute func(controlplane.Route)
+	// UnlistedRoutes lists every network without its routes, as while Hetzner still runs an add, and FailNetworks, when
+	// set, fails each list of the networks with it.
+	UnlistedRoutes bool
+	FailNetworks   error
 	// SoldOut holds the server types no location can order, and SoldOutIn the types each location cannot.
 	SoldOut   []string
 	SoldOutIn map[string][]string
@@ -124,7 +135,7 @@ func New(now func() time.Time) *Fake {
 		nextID: 1000, now: now,
 		Servers: map[int64]*controlplane.Server{}, UserData: map[int64]string{}, Networks: map[int64]*controlplane.Network{},
 		Firewalls: map[int64]*controlplane.Firewall{}, LoadBalancers: map[int64]*controlplane.LoadBalancer{},
-		Snapshots: map[int64]*controlplane.Snapshot{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
+		Snapshots: map[int64]*controlplane.Snapshot{}, ImagedFrom: map[int64]controlplane.Server{}, started: map[int64]time.Time{}, imaging: map[int64]time.Time{},
 		FailCreate: map[controlplane.Role]error{}, FailLBStep: map[string]error{}, FailAttach: map[controlplane.Role]error{},
 		Metrics: map[int64]controlplane.Metrics{}, FailRoute: map[string]error{}, powerActions: map[int64][]powerAction{}, forgottenActions: map[int64]int{},
 		HoldNext: map[controlplane.Role]string{}, running: map[int64]heldAction{}, sent: map[int64][]string{},
@@ -230,11 +241,12 @@ func matches(labels map[string]string, selector string) bool {
 	return true
 }
 
-func selected[T any](items map[int64]*T, labels func(*T) map[string]string, selector string) []T {
+// selected holds a copy of each item selector selects, since a later call changes the item a caller still reads.
+func selected[T any](items map[int64]*T, labels func(*T) map[string]string, copyOf func(T) T, selector string) []T {
 	var out []T
 	for _, id := range slices.Sorted(maps.Keys(items)) {
 		if matches(labels(items[id]), selector) {
-			out = append(out, *items[id])
+			out = append(out, copyOf(*items[id]))
 		}
 	}
 	return out
@@ -257,10 +269,7 @@ func (f *Fake) ListServers(_ context.Context, sel string) ([]controlplane.Server
 		f.FailNext = nil
 		return nil, err
 	}
-	servers := selected(f.Servers, func(s *controlplane.Server) map[string]string { return s.Labels }, sel)
-	for i := range servers {
-		servers[i] = copied(servers[i])
-	}
+	servers := selected(f.Servers, func(s *controlplane.Server) map[string]string { return s.Labels }, copied, sel)
 	for id := range f.EndAfterList {
 		f.finish(id)
 	}
@@ -298,6 +307,33 @@ func copied(s controlplane.Server) controlplane.Server {
 	return s
 }
 
+func copiedNetwork(n controlplane.Network) controlplane.Network {
+	n.Labels, n.Routes, n.VSwitchSubnets = maps.Clone(n.Labels), slices.Clone(n.Routes), maps.Clone(n.VSwitchSubnets)
+	return n
+}
+
+func copiedFirewall(fw controlplane.Firewall) controlplane.Firewall {
+	fw.Labels, fw.Outbound = maps.Clone(fw.Labels), slices.Clone(fw.Outbound)
+	return fw
+}
+
+func copiedLoadBalancer(lb controlplane.LoadBalancer) controlplane.LoadBalancer {
+	lb.Labels, lb.PrivateIPs = maps.Clone(lb.Labels), maps.Clone(lb.PrivateIPs)
+	lb.Services, lb.TargetSelectors, lb.TargetIPs = slices.Clone(lb.Services), slices.Clone(lb.TargetSelectors), slices.Clone(lb.TargetIPs)
+	return lb
+}
+
+func copiedSnapshot(s controlplane.Snapshot) controlplane.Snapshot {
+	s.Labels = maps.Clone(s.Labels)
+	return s
+}
+
+// taken is whether a resource holds name, which Hetzner's reference promises to be unique among servers and among
+// firewalls alone.
+func taken[T any](all map[int64]*T, nameOf func(*T) string, name string) bool {
+	return slices.ContainsFunc(slices.Collect(maps.Values(all)), func(have *T) bool { return nameOf(have) == name })
+}
+
 func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec) ([]controlplane.Server, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -327,6 +363,14 @@ func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec
 				return created, fmt.Errorf("creating server %s: image disk is bigger than server type disk (service_error)", spec.Name)
 			}
 		}
+		if taken(f.Servers, func(s *controlplane.Server) string { return s.Name }, spec.Name) {
+			return created, fmt.Errorf("creating server %s: server name is already used (uniqueness_error)", spec.Name)
+		}
+		for _, id := range spec.FirewallIDs {
+			if f.Firewalls[id] == nil {
+				return created, fmt.Errorf("creating server %s: firewall %d not found (not_found)", spec.Name, id)
+			}
+		}
 		s := &controlplane.Server{
 			ID: f.id(), Name: spec.Name, Location: spec.Location, ServerType: spec.ServerType, Status: controlplane.ServerRunning,
 			Labels: maps.Clone(spec.Labels), PrivateIPs: map[int64]string{}, FirewallIDs: slices.Clone(spec.FirewallIDs),
@@ -346,6 +390,10 @@ func (f *Fake) CreateServers(_ context.Context, specs ...controlplane.ServerSpec
 		}
 		f.Servers[s.ID], f.UserData[s.ID] = s, spec.UserData
 		f.ServerSpecs = append(f.ServerSpecs, spec)
+		if err := f.LoseCreate[role(spec.Labels)]; err != nil {
+			delete(f.LoseCreate, role(spec.Labels))
+			return created, err
+		}
 		created = append(created, *s)
 	}
 	return created, nil
@@ -407,8 +455,11 @@ func (f *Fake) RunningAction(_ context.Context, id int64) (string, error) {
 	return f.running[id].command, nil
 }
 
-// locked refuses an action at a server Hetzner still runs one on, as Hetzner answers, and counts no write.
+// locked refuses an action at a server that is gone or that Hetzner still runs one on, as Hetzner answers, and counts no write.
 func (f *Fake) locked(doing string, id int64) error {
+	if _, ok := f.Servers[id]; !ok {
+		return fmt.Errorf("%s server %d: server not found (not_found)", doing, id)
+	}
 	if _, ok := f.running[id]; !ok {
 		return nil
 	}
@@ -666,6 +717,10 @@ func (f *Fake) StopServer(id int64) {
 // AddRoute refuses a destination another route holds, and a gateway outside the network's range or at its first
 // address, as Hetzner's add_route reference says it does.
 func (f *Fake) AddRoute(_ context.Context, networkID int64, r controlplane.Route) error {
+	if before := f.BeforeAddRoute; before != nil {
+		f.BeforeAddRoute = nil
+		before(r)
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	n, ok := f.Networks[networkID]
@@ -677,7 +732,8 @@ func (f *Fake) AddRoute(_ context.Context, networkID int64, r controlplane.Route
 		delete(f.FailRoute, "add")
 		return err
 	case slices.ContainsFunc(n.Routes, func(have controlplane.Route) bool { return have.Destination == r.Destination }):
-		return fmt.Errorf("adding the route %s to network %d: route destination overlaps (invalid_input)", r.Destination, networkID)
+		return fmt.Errorf("adding the route %s to network %d: %w", r.Destination, networkID,
+			hcloud.Error{Code: hcloud.ErrorCodeInvalidInput, Message: "ip range overlaps with existing subnetwork or route"})
 	case !strings.HasPrefix(r.Gateway, "10.0.") || r.Gateway == "10.0.0.1":
 		return fmt.Errorf("adding the route via %s to network %d: invalid gateway (invalid_input)", r.Gateway, networkID)
 	}
@@ -753,7 +809,31 @@ func (f *Fake) ListNetworks(_ context.Context, sel string) ([]controlplane.Netwo
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListNetworks")
-	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, sel), nil
+	if f.FailNetworks != nil {
+		return nil, f.FailNetworks
+	}
+	return selected(f.Networks, func(n *controlplane.Network) map[string]string { return n.Labels }, func(n controlplane.Network) controlplane.Network {
+		n = copiedNetwork(n)
+		n.InUse = f.holdsAny(n.ID)
+		if f.UnlistedRoutes {
+			n.Routes = nil
+		}
+		return n
+	}, sel), nil
+}
+
+func (f *Fake) holdsAny(networkID int64) bool {
+	for _, s := range f.Servers {
+		if s.PrivateIPs[networkID] != "" {
+			return true
+		}
+	}
+	for _, lb := range f.LoadBalancers {
+		if lb.PrivateIPs[networkID] != "" {
+			return true
+		}
+	}
+	return false
 }
 
 func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (controlplane.Network, error) {
@@ -766,7 +846,7 @@ func (f *Fake) CreateNetwork(_ context.Context, spec controlplane.NetworkSpec) (
 	}
 	f.Networks[n.ID] = n
 	f.NetworkSpecs = append(f.NetworkSpecs, spec)
-	return *n, nil
+	return copiedNetwork(*n), nil
 }
 
 func (f *Fake) SetNetworkLabels(_ context.Context, id int64, labels map[string]string) error {
@@ -841,17 +921,20 @@ func (f *Fake) ListFirewalls(_ context.Context, sel string) ([]controlplane.Fire
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListFirewalls")
-	return selected(f.Firewalls, func(fw *controlplane.Firewall) map[string]string { return fw.Labels }, sel), nil
+	return selected(f.Firewalls, func(fw *controlplane.Firewall) map[string]string { return fw.Labels }, copiedFirewall, sel), nil
 }
 
 func (f *Fake) CreateFirewall(_ context.Context, spec controlplane.FirewallSpec) (controlplane.Firewall, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if taken(f.Firewalls, func(fw *controlplane.Firewall) string { return fw.Name }, spec.Name) {
+		return controlplane.Firewall{}, fmt.Errorf("creating firewall %s: name is already used (uniqueness_error)", spec.Name)
+	}
 	// Hetzner answers the create of a firewall applied to nothing with its rules already set, so the adapter's wait polls nothing.
 	f.write(false)
 	fw := &controlplane.Firewall{ID: f.id(), Name: spec.Name, Labels: maps.Clone(spec.Labels), RuleCount: len(spec.Outbound), Outbound: slices.Clone(spec.Outbound)}
 	f.Firewalls[fw.ID] = fw
-	return *fw, nil
+	return copiedFirewall(*fw), nil
 }
 
 func (f *Fake) DeleteFirewall(_ context.Context, id int64) error {
@@ -865,7 +948,7 @@ func (f *Fake) ListLoadBalancers(_ context.Context, sel string) ([]controlplane.
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListLoadBalancers")
-	return selected(f.LoadBalancers, func(lb *controlplane.LoadBalancer) map[string]string { return lb.Labels }, sel), nil
+	return selected(f.LoadBalancers, func(lb *controlplane.LoadBalancer) map[string]string { return lb.Labels }, copiedLoadBalancer, sel), nil
 }
 
 func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalancerSpec) (controlplane.LoadBalancer, error) {
@@ -888,7 +971,7 @@ func (f *Fake) CreateLoadBalancer(_ context.Context, spec controlplane.LoadBalan
 	lb.AssignedPublicIPv4 = fmt.Sprintf("198.51.100.%d", lb.ID%250)
 	f.LoadBalancers[lb.ID] = lb
 	f.LBSpecs = append(f.LBSpecs, spec)
-	return *lb, nil
+	return copiedLoadBalancer(*lb), nil
 }
 
 // lbStep fails a load balancer call FailLBStep names, once, and otherwise returns the load balancer it acts on.
@@ -1034,7 +1117,7 @@ func (f *Fake) ListSnapshots(_ context.Context, sel string) ([]controlplane.Snap
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.read("ListSnapshots")
-	return selected(f.Snapshots, func(s *controlplane.Snapshot) map[string]string { return s.Labels }, sel), nil
+	return selected(f.Snapshots, func(s *controlplane.Snapshot) map[string]string { return s.Labels }, copiedSnapshot, sel), nil
 }
 
 func (f *Fake) StartSnapshot(_ context.Context, serverID int64, spec controlplane.SnapshotSpec) (controlplane.Snapshot, error) {
@@ -1053,12 +1136,12 @@ func (f *Fake) StartSnapshot(_ context.Context, serverID int64, spec controlplan
 	}
 	f.write(false)
 	snap := &controlplane.Snapshot{ID: f.id(), Description: spec.Description, Status: "creating", Labels: maps.Clone(spec.Labels),
-		DiskGB: disk}
+		DiskGB: disk, MadeFrom: serverID}
 	if f.InstantBuild {
 		snap.Status = controlplane.SnapshotAvailable
 	}
-	f.Snapshots[snap.ID], f.imaging[snap.ID] = snap, f.now()
-	return *snap, nil
+	f.Snapshots[snap.ID], f.imaging[snap.ID], f.ImagedFrom[snap.ID] = snap, f.now(), copied(*f.Servers[serverID])
+	return copiedSnapshot(*snap), nil
 }
 
 func (f *Fake) DeleteSnapshot(_ context.Context, id int64) error {

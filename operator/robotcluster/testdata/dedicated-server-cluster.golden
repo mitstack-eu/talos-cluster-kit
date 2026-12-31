@@ -50,10 +50,10 @@ attach the node in hel1 to the network before its first boot (took)
 power on the node in hel1 (took)
 delete the worker builder beside its snapshot (took)
 commit Job mitstack-robot-image-ddf303649587, which orders the worker's image server, to acme/shop-cluster (took)
-write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1019 (took)
+write the worker onto dedicated server 1000042 from a helper in its rescue system, streaming from image server 1023 (took)
 take the answer of the helper running dedicated server 1000042's write (took)
 take out the image server Job of the written worker from acme/shop-cluster (took)
-delete image server 1019, which no dedicated server waits for (took)
+delete image server 1023, which no dedicated server waits for (took)
 
 ## created
 api-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1003
@@ -69,14 +69,14 @@ hetzner.network hetzner.network networkId=1001
 ingress-load-balancer-fsn1 hetzner.load-balancer loadBalancerId=1004
 ingress-load-balancer-hel1 hetzner.load-balancer loadBalancerId=1006
 ingress-load-balancer-nbg1 hetzner.load-balancer loadBalancerId=1005
-node-fsn1 hetzner.server serverId=1016
-node-hel1 hetzner.server serverId=1018
-node-nbg1 hetzner.server serverId=1017
+node-fsn1 hetzner.server serverId=1020
+node-hel1 hetzner.server serverId=1022
+node-nbg1 hetzner.server serverId=1021
 robot-firewall hetzner.robot-firewall serverNumber=1000042
 vswitch hetzner.vswitch vswitchId=12345
 
 ## observed
-present: health checks guard its way out, nodes 1016 in fsn1 at 10.0.0.99, 1017 in nbg1 at 10.0.0.97, 1018 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 358 objects
+present: health checks guard its way out, nodes 1020 in fsn1 at 10.0.0.99, 1021 in nbg1 at 10.0.0.97, 1022 in hel1 at 10.0.0.98 are on network 1001 behind gateways 1007 in fsn1, 1008 in nbg1, 1009 in hel1, its default route via 10.0.0.2, and an API load balancer in fsn1 reaches them, and its ingress load balancer in fsn1, nbg1, hel1 the workers at 10.0.1.2, the Robot worker is written, and the newest node report reads every node Ready, and every node runs the release's machine configuration, and Argo CD's component Applications hold each of the release's 361 objects
 
 ## robot requests
 GET /server/1000042
@@ -222,7 +222,7 @@ DELETE /boot/1000042/rescue
 POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 POST /reset/1000042 type=hw
-POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.13%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.16%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
 GET /key
@@ -284,7 +284,7 @@ DELETE /boot/1000042/rescue
 POST /boot/1000042/rescue authorized_key%5B%5D=KEY&os=linux
 GET /server/1000042
 POST /reset/1000042 type=hw
-POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.21%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
+POST /firewall/1000042 filter_ipv6=true&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B0%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B0%5D%5Bname%5D=tcp+replies+v4&rules%5Binput%5D%5B0%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B0%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B1%5D%5Baction%5D=accept&rules%5Binput%5D%5B1%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B1%5D%5Bip_version%5D=ipv6&rules%5Binput%5D%5B1%5D%5Bname%5D=tcp+replies+v6&rules%5Binput%5D%5B1%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B1%5D%5Btcp_flags%5D=ack&rules%5Binput%5D%5B2%5D%5Baction%5D=accept&rules%5Binput%5D%5B2%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B2%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B2%5D%5Bname%5D=dns+replies+v4&rules%5Binput%5D%5B2%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B2%5D%5Bsrc_port%5D=53&rules%5Binput%5D%5B3%5D%5Baction%5D=accept&rules%5Binput%5D%5B3%5D%5Bdst_port%5D=32768-65535&rules%5Binput%5D%5B3%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B3%5D%5Bname%5D=ntp+replies+v4&rules%5Binput%5D%5B3%5D%5Bprotocol%5D=udp&rules%5Binput%5D%5B3%5D%5Bsrc_port%5D=123&rules%5Binput%5D%5B4%5D%5Baction%5D=accept&rules%5Binput%5D%5B4%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B4%5D%5Bname%5D=icmp+from+network&rules%5Binput%5D%5B4%5D%5Bprotocol%5D=icmp&rules%5Binput%5D%5B4%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B5%5D%5Baction%5D=accept&rules%5Binput%5D%5B5%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B5%5D%5Bname%5D=cluster+network&rules%5Binput%5D%5B5%5D%5Bsrc_ip%5D=10.0.0.0%2F16&rules%5Binput%5D%5B6%5D%5Baction%5D=accept&rules%5Binput%5D%5B6%5D%5Bdst_ip%5D=203.0.113.50%2F32&rules%5Binput%5D%5B6%5D%5Bdst_port%5D=22&rules%5Binput%5D%5B6%5D%5Bip_version%5D=ipv4&rules%5Binput%5D%5B6%5D%5Bname%5D=rescue+ssh&rules%5Binput%5D%5B6%5D%5Bprotocol%5D=tcp&rules%5Binput%5D%5B6%5D%5Bsrc_ip%5D=203.0.113.26%2F32&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /server/1000042
 GET /vswitch
 GET /key
@@ -525,13 +525,17 @@ python3
 
 ## robot requests to absent
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 DELETE /vswitch/12345/server server%5B%5D=1000042
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
@@ -539,18 +543,23 @@ GET /key
 GET /firewall/1000042
 POST /firewall/1000042 filter_ipv6=false&rules%5Binput%5D%5B0%5D%5Baction%5D=accept&rules%5Binput%5D%5B0%5D%5Bname%5D=allow+all&rules%5Boutput%5D%5B0%5D%5Baction%5D=accept&rules%5Boutput%5D%5B0%5D%5Bname%5D=Allow+all&status=active&whitelist_hos=true
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
 GET /key
 GET /firewall/1000042
 GET /vswitch
+GET /server/1000042
 GET /vswitch/12345
 GET /server/1000042
 DELETE /boot/1000042/rescue
 GET /key
 GET /firewall/1000042
 POST /server/1000042 server_name=
+GET /server/1000042
+GET /vswitch
+GET /vswitch/12345
 DELETE /vswitch/12345 cancellation_date=now
 
 ## progress to absent

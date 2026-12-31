@@ -24,10 +24,7 @@ const (
 )
 
 // Cloud is all of Hetzner's Cloud API a keeper calls.
-type Cloud interface {
-	ListNetworks(ctx context.Context, labelSelector string) ([]controlplane.Network, error)
-	controlplane.RouteAPI
-}
+type Cloud interface{ controlplane.RouteAPI }
 
 // Keeper sets the default route of the one network Selector finds only once it is missing or its gateway stops answering,
 // and then only to one of Gateways.
@@ -138,7 +135,7 @@ func (k *Keeper) read(ctx context.Context, cloud Cloud) error {
 }
 
 // moveTo reads the network again once it holds the lock, so it changes only the route it judged and leaves one an
-// operator or another keeper set meanwhile to the next pass.
+// operator or another keeper set meanwhile, up to its own add, to the next pass.
 func (k *Keeper) moveTo(ctx context.Context, target netip.Addr, fault error) error {
 	until, err := k.Hold(ctx)
 	if err != nil {
@@ -180,10 +177,16 @@ func (k *Keeper) adopt() error {
 // replace has the next pass read the network again when a change fails, since that may have left it without a route.
 func (k *Keeper) replace(ctx context.Context, cloud Cloud, target netip.Addr) error {
 	k.readAt = time.Time{}
-	if err := controlplane.RouteVia(ctx, cloud, k.networkID, k.route, target.String()); err != nil {
+	route, err := controlplane.RouteVia(ctx, cloud, k.networkID, k.route, target.String())
+	if errors.Is(err, controlplane.ErrRouteUnlisted) {
+		k.failures = 0
+	}
+	if err != nil {
 		return err
 	}
-	k.route = controlplane.Route{Destination: controlplane.DefaultRoute, Gateway: target.String()}
-	k.readAt, k.failures = k.Now(), 0
+	k.route, k.readAt, k.failures = route, k.Now(), 0
+	if route.Gateway != target.String() {
+		return k.adopt()
+	}
 	return nil
 }

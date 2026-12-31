@@ -146,12 +146,7 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 	t.Run("RefusesAReleaseWhileOneIstioComponentRunsTwoMinorReleasesBehindTheOthers", func(t *testing.T) {
 		earlier, oldest := istioMinors(t, pinned, -1), istioMinors(t, pinned, -2)
 		plantIstio(e, held, pinned, earlier)
-		runs(func(image components.Image) string {
-			if strings.HasSuffix(image.Name, "/ztunnel") {
-				return oldest
-			}
-			return earlier
-		})
+		runs(oneOn("ztunnel", oldest, earlier))
 		landed := len(e.GitHub.Landed(e.Repo()))
 
 		err := e.Ensure()
@@ -188,11 +183,11 @@ func TestUpdate_CarriesAReleaseOnAnotherIstioOnlyOneMinorReleaseFromTheOldestIst
 	})
 }
 
-// istiodOn is the Istio release a cluster runs each image on while istiod runs istiod's and every other image runs rest.
-func istiodOn(istiod, rest string) func(components.Image) string {
+// oneOn is the Istio release a cluster runs each image on while the image called name runs version and every other rest.
+func oneOn(name, version, rest string) func(components.Image) string {
 	return func(image components.Image) string {
-		if strings.HasSuffix(image.Name, "/pilot") {
-			return istiod
+		if strings.HasSuffix(image.Name, "/"+name) {
+			return version
 		}
 		return rest
 	}
@@ -248,7 +243,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 
 	t.Run("WaitsWhileTheNewestReportWasMadeBeforeTheIstiodCommit", func(t *testing.T) {
 		report := e.Report()
-		report["images"] = istioListing(images, pinned, istiodOn(pinned, earlier))
+		report["images"] = istioListing(images, pinned, oneOn("pilot", pinned, earlier))
 		sendReportMadeAt(e, report, e.Now.Add(-time.Minute))
 
 		obs := waitsCommittingNothing(t, e, earlier, "on a report made before the istiod commit")
@@ -259,7 +254,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 	})
 
 	t.Run("WaitsWhileComponentIstiodReadsHealthyOnTheRevisionBeforeTheIstiodCommit", func(t *testing.T) {
-		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+		e.Images = istioListing(images, pinned, oneOn("pilot", pinned, earlier))
 		e.AppRevision = map[string]string{"component-istiod": before}
 		defer func() { e.AppRevision = nil }()
 		passAMinute(e)
@@ -272,7 +267,7 @@ func TestUpdate_CommitsIstiodAndHoldsZtunnelAndIstioCNIUntilANewerReportShowsIst
 	})
 
 	t.Run("KeepsZtunnelAndIstioCNIHeldThroughSeveralReportsWhileComponentIstiodReadsProgressing", func(t *testing.T) {
-		e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+		e.Images = istioListing(images, pinned, oneOn("pilot", pinned, earlier))
 		e.AppHealth = map[string]string{"component-istiod": "Progressing"}
 
 		for range 3 {
@@ -315,7 +310,7 @@ func TestUpdate_TakesIstiodReadyOnARevisionThatDiffersFromMainOnlyByTheRequestFo
 	e.EnsureOrWait("the subscribe that commits istiod")
 	assert.Equal(t, []string{"component-istiod"}, slices.Collect(maps.Keys(e.AwaitedApplications())), "the Applications the request beside istiod waits on while the node agents wait")
 	synced, asked := e.GitHub.Head(e.Repo()), e.GitHub.RepoFiles(e.Repo())[report.AskFile]
-	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+	e.Images = istioListing(images, pinned, oneOn("pilot", pinned, earlier))
 	plant(report.AskFile, asked+"# a later request\n")
 
 	unknown, stays := strings.Repeat("a", 40), func() {}
@@ -371,12 +366,7 @@ func TestUpdate_CommitsAReleaseMovingOnlyZtunnelInOneCommitWhileIstiodRunsTheRel
 	earlier := istioMinors(t, pinned, -1)
 	ztunnel := rollout.ComponentFile("ztunnel")
 	plantIstio(e, map[string]string{ztunnel: heldIstio(t, e, pinned)[ztunnel]}, pinned, earlier)
-	e.Images = istioListing(images, pinned, func(image components.Image) string {
-		if strings.HasSuffix(image.Name, "/ztunnel") {
-			return earlier
-		}
-		return pinned
-	})
+	e.Images = istioListing(images, pinned, oneOn("ztunnel", earlier, pinned))
 	reportAMinuteOn(e)
 	landed := len(e.GitHub.Landed(e.Repo()))
 
@@ -491,7 +481,7 @@ func TestUpdate_NamesTheLocationAnIstiodInstanceWaitsForWhileItHoldsTheNodeAgent
 	e.Instances = []string{"istiod"}
 	earlier := istioMinors(t, pinned, -1)
 	plantIstio(e, heldIstio(t, e, pinned), pinned, earlier)
-	e.Images = istioListing(images, pinned, istiodOn(pinned, earlier))
+	e.Images = istioListing(images, pinned, oneOn("pilot", pinned, earlier))
 	reportAMinuteOn(e)
 	e.EnsureOrWait("the subscribe that commits istiod")
 	progressAMinute(e)

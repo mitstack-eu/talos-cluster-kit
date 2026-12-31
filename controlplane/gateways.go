@@ -420,39 +420,64 @@ func (p Plane) moveRoute(network Network, from Route, to Server, why string) Ste
 	}}
 }
 
+// routeVia leaves a route another caller set meanwhile to the next call, which judges the network afresh.
 func (p Plane) routeVia(ctx context.Context, network Network, from Route, to Server, why string) error {
 	address := gatewayAddressOf(to)
-	if err := RouteVia(ctx, p.API, network.ID, from, address); err != nil {
+	route, err := RouteVia(ctx, p.API, network.ID, from, address)
+	if errors.Is(err, ErrRouteUnlisted) {
+		p.notify(ctx, "left the network's default route to another caller, since %v", err)
+		return nil
+	}
+	if err != nil {
 		return err
+	}
+	if route.Gateway != address {
+		p.notify(ctx, "left the network's default route via %s, which another caller set before this one could route it via gateway %d in %s at %s",
+			route.Gateway, to.ID, to.Location, address)
+		return nil
 	}
 	p.notify(ctx, "routed the network's default route via gateway %d in %s at %s, since %s", to.ID, to.Location, address, why)
 	return nil
 }
 
-// RouteAPI is the part of Hetzner's Cloud API that changes a network's routes.
+// RouteAPI is the part of Hetzner's Cloud API that reads and changes a network's routes.
 type RouteAPI interface {
+	ListNetworks(ctx context.Context, labelSelector string) ([]Network, error)
 	AddRoute(ctx context.Context, networkID int64, r Route) error
 	DeleteRoute(ctx context.Context, networkID int64, r Route) error
 }
 
-// RouteVia gives the network a default route via gateway and deletes from first, zero when the network has none, since
-// Hetzner refuses a second route to the same destination.
-func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) error {
+// RouteVia replaces from, zero when the network has no default route, by one via gateway, deleting from first since
+// Hetzner refuses a second default route, and returns the route the network then has, which another caller may have set.
+func RouteVia(ctx context.Context, api RouteAPI, networkID int64, from Route, gateway string) (Route, error) {
 	had := from != Route{}
 	if had {
 		if err := api.DeleteRoute(ctx, networkID, from); err != nil {
-			return fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
+			return Route{}, fmt.Errorf("deleting the default route via %s: %w", from.Gateway, err)
 		}
 	}
-	err := api.AddRoute(ctx, networkID, Route{Destination: DefaultRoute, Gateway: gateway})
-	switch {
-	case err != nil && had:
-		return fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: adding the default route via %s: %w",
-			from.Gateway, gateway, err)
-	case err != nil:
-		return fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	wanted := Route{Destination: DefaultRoute, Gateway: gateway}
+	err := api.AddRoute(ctx, networkID, wanted)
+	if err == nil {
+		return wanted, nil
 	}
-	return nil
+	err = fmt.Errorf("adding the default route via %s: %w", gateway, err)
+	networks, unread := api.ListNetworks(ctx, "")
+	if unread != nil {
+		return Route{}, fmt.Errorf("%w, and reading whether the network has another: %w", err, unread)
+	}
+	for _, n := range networks {
+		if route, has := DefaultRouteOf(n); has && n.ID == networkID {
+			return route, nil
+		}
+	}
+	if overlapsRoute(err) {
+		return Route{}, fmt.Errorf("%w: %w", ErrRouteUnlisted, err)
+	}
+	if had {
+		return Route{}, fmt.Errorf("the default route via %s is deleted and the network has none until the next call adds it: %w", from.Gateway, err)
+	}
+	return Route{}, err
 }
 
 func poweredOnAt(gw Server) (time.Time, bool) {
@@ -813,7 +838,6 @@ func (p Plane) recordGatewayList(ctx context.Context, st State, network Network,
 	return nil
 }
 
-// nextToReplace is the gateway built from an earlier list that an upgrade replaces next.
 func (p Plane) nextToReplace(ctx context.Context, r replacement, network Network) (Server, error) {
 	ordered, err := p.notServingFirst(ctx, r.stale, network)
 	if err != nil {
@@ -1027,7 +1051,6 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 	return p.createGatewayAs(ctx, st, s, loc, k, nil)
 }
 
-// createGatewayAs creates the gateway, as the successor of a running one when succ is set.
 func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
 	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {
@@ -1058,9 +1081,12 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 			spec.Name = p.Name(Role(string(RoleGateway) + "-" + loc + "-next"))
 		}
 	}
+	// The user data holds the key of a certificate issued in this call, so no other call's gateway carries its digest.
+	mark := labelDigest(spec.UserData)
+	spec.Labels[KeyMadeBy] = mark
 	created, err := p.API.CreateServers(ctx, spec)
 	if err != nil {
-		return errors.Join(fmt.Errorf("creating the gateway in %s: %w", loc, err), p.deleteUnattachedGateway(ctx, loc, s))
+		return p.deleteMadeBy(ctx, mark, fmt.Errorf("creating the gateway in %s: %w", loc, err))
 	}
 	p.notify(ctx, "%s", rendered.certificate.event)
 	if k != nil {
@@ -1070,22 +1096,6 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 			address = succ.standby
 		}
 		p.successorCreated(ctx, created[0], address)
-	}
-	return nil
-}
-
-// deleteUnattachedGateway deletes a gateway whose create failed after Hetzner made it, so the next call creates it anew.
-func (p Plane) deleteUnattachedGateway(ctx context.Context, loc string, s site) error {
-	servers, err := p.API.ListServers(ctx, p.RoleSelector(RoleGateway))
-	if err != nil {
-		return err
-	}
-	for _, gw := range ServersIn(servers, loc) {
-		if gw.PrivateIPs[s.network.ID] == "" {
-			if err := p.API.DeleteServer(ctx, gw.ID); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

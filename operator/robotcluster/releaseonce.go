@@ -77,7 +77,8 @@ func (k *Cluster) releaseOf(ctx context.Context, p controlplane.Plane, st contro
 // of them, even in place behind a pointer, names another release. It leaves out p's Cloud API and every function,
 // since a release renders with neither, and one call's reads hand the release different functions.
 func releaseInputs(p controlplane.Plane, st controlplane.State, repository string) renderingID {
-	p.API = nil
+	// A subscribe sets KeepsGatewayCA and a status read does not, and a release renders the same for both.
+	p.API, p.KeepsGatewayCA = nil, false
 	var f inputHash
 	for i, seed := range renderingSeeds {
 		f.h[i].SetSeed(seed)
@@ -174,7 +175,6 @@ func (f *inputHash) value(v reflect.Value) {
 			f.value(v.Field(i))
 		}
 	default:
-		// A channel or an unsafe pointer counts as present or absent.
 		if v.IsNil() {
 			f.uint(0)
 		} else {

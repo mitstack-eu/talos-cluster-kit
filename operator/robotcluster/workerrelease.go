@@ -26,9 +26,10 @@ func updateJob(ctx context.Context) string {
 	return key[2]
 }
 
-// unwrittenServer is the number the network records of a dedicated server whose install never read as written.
+// unwrittenServer is the number the network records of a dedicated server whose install never read as written, which
+// holds no progress once a step and its clean-up both failed.
 func unwrittenServer(labels map[string]string) string {
-	if progress := labels[KeyWorkerInstall]; progress == "" || progress == WorkerWritten {
+	if labels[KeyWorkerInstall] == WorkerWritten {
 		return ""
 	}
 	return labels[KeyWorkerServer]
@@ -44,7 +45,8 @@ func writeMayStand(labels map[string]string) bool {
 	case WorkerRunning, WorkerLost:
 		return true
 	case WorkerFailed:
-		return labels[KeyWorkerMAC] != ""
+		// The read records both, and a server once recorded written keeps the location alone.
+		return labels[KeyWorkerMAC] != "" || labels[KeyWorkerLocation] != ""
 	}
 	return false
 }
@@ -136,14 +138,12 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	if step, ok := c.deleteImageServerStep(); ok {
 		return step, true, nil
 	}
-	if writeMayStand(network.Labels) {
-		joined, reported, err := c.workerJoined(ctx, network)
-		switch {
-		case err != nil || !reported:
-			return controlplane.Step{}, false, err
-		case joined:
-			return c.recordWritten(network), true, nil
-		}
+	joined, reported, err := c.workerJoined(ctx, network)
+	switch {
+	case err != nil || !reported && writeMayStand(network.Labels):
+		return controlplane.Step{}, false, err
+	case joined:
+		return c.recordWritten(network), true, nil
 	}
 	if step, ok := c.uncoupleStep(network); ok {
 		return step, true, nil
@@ -152,19 +152,20 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}
-	return controlplane.Step{What: "release dedicated server " + server + " and cancel its vSwitch", Run: func(ctx context.Context) error {
+	return c.claimed(network, controlplane.Step{What: "release dedicated server " + server + " and cancel its vSwitch", Run: func(ctx context.Context) error {
 		if err := target.release(ctx); err != nil {
 			return settlingWait(err, true)
 		}
-		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
-			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
-				delete(labels, key)
-			}
-		})
-	}}, true, nil
+		return setNetworkLabels(ctx, c.plane, network.ID, forgetServer)
+	}}), true, nil
 }
 
-// deleteImageServerStep deletes an image server a Job ordered as it was taken out of the repository.
+func forgetServer(labels map[string]string) {
+	for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
+		delete(labels, key)
+	}
+}
+
 func (c convergence) deleteImageServerStep() (controlplane.Step, bool) {
 	servers := c.state.Servers[RoleImageServer]
 	if len(servers) == 0 {
@@ -175,7 +176,6 @@ func (c convergence) deleteImageServerStep() (controlplane.Step, bool) {
 	}}, true
 }
 
-// uncoupleStep takes the worker's address out of each ingress load balancer, then the vSwitch's subnet off the network.
 func (c convergence) uncoupleStep(network controlplane.Network) (controlplane.Step, bool) {
 	address := workerAddress.Addr().String()
 	for _, lb := range c.state.LoadBalancers[controlplane.RoleIngress] {

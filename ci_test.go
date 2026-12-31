@@ -145,7 +145,7 @@ func TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtIts
 	assert.Equal(t, true, job.With["race"], "the suites run under the race detector")
 	assert.Contains(t, job.With["setup"], `echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"`,
 		"the control plane's and the robot cluster's race runs take longer than go test's default ten minutes")
-	assert.EqualValues(t, 4, job.With["test-shards"], "the robot cluster's race run does not fit that timeout on one runner")
+	assert.EqualValues(t, 14, job.With["test-shards"], "the robot cluster's race run does not fit that timeout on seven runners")
 	assert.Equal(t, map[string]string{"contents": "read", "packages": "write", "id-token": "write"}, job.Permissions,
 		"the template pushes with the run's token and signs keyless")
 	assert.NotRegexp(t, `go vet|golangci-lint|govulncheck`, string(raw), "the template alone vets, lints and scans the Go")
@@ -352,21 +352,9 @@ func TestCI_HandsTheTemplatesReportTheFindingsOfEveryInstalledImageEvenOnceOneIs
 	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
 	upload := slices.IndexFunc(steps, func(s ciStep) bool { return strings.HasPrefix(s.Uses, "actions/upload-artifact@") })
 	require.Greater(t, upload, scan, "the job uploads what the scans found")
-	work := t.TempDir()
 	images := []string{"registry.example.com/a/proxy:1@sha256:aa", "registry.example.com/b/proxy:1@sha256:aa"}
-	for name, script := range map[string]string{
-		"bin/docker":            "exit 0",
-		"bin/go":                `if [ "$1" = mod ]; then echo "{\"Dir\": \"$RUNNER_TEMP\"}"; else printf '%s\n' ` + strings.Join(images, " ") + `; fi`,
-		"scripts/scan-image.sh": `echo "$1" > "$FINDINGS_FILE"; [ "$1" != "` + images[0] + `" ]`,
-	} {
-		path := filepath.Join(work, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
-		require.NoError(t, os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700))
-	}
-	run := exec.Command("bash", "-c", steps[scan].Run)
-	run.Env = append(os.Environ(), "RUNNER_TEMP="+work, "PATH="+filepath.Join(work, "bin")+":"+os.Getenv("PATH"))
 
-	out, err := run.CombinedOutput()
+	work, out, err := runInstalledImagesScan(t, steps[scan].Run, images, "exit 0", `echo "$1" > "$FINDINGS_FILE"; [ "$1" != "`+images[0]+`" ]`)
 
 	require.Error(t, err, "a refused image fails the job: %s", out)
 	files, err := filepath.Glob(strings.Replace(steps[upload].With["path"].(string), "${{ runner.temp }}", work, 1))
@@ -383,6 +371,47 @@ func TestCI_HandsTheTemplatesReportTheFindingsOfEveryInstalledImageEvenOnceOneIs
 	assert.Equal(t, "findings-installed-images", steps[upload].With["name"], "the template's report reads every artifact named findings-")
 	assert.Equal(t, "error", steps[upload].With["if-no-files-found"], "a job that scanned nothing is no clean one")
 	assert.Contains(t, ciJobs(t)["go"].Needs, "installed-images", "the findings are there before the template writes its report")
+}
+
+// Amazon's public registry limits what one address downloads, and Docker's official images come from Docker Hub, so the
+// job reads each of them, and its predecessor, there by the same digest. An image neither registry serves still fails it.
+func TestCI_ScansDockersOfficialImagesByTheirDigestFromDockerHubWhenAmazonsRegistryRefuses(t *testing.T) {
+	steps := ciJobSteps(t, "installed-images")
+	scan := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, "scan-image.sh") })
+	const pinned = "public.ecr.aws/docker/library/redis:8@sha256:aa public.ecr.aws/docker/library/redis:7@sha256:bb"
+	const refusesAmazon = `case "$*" in *public.ecr.aws*) exit 1 ;; esac`
+
+	work, out, err := runInstalledImagesScan(t, steps[scan].Run, []string{pinned}, refusesAmazon, `echo "$*" > "$RUNNER_TEMP/scanned"`)
+
+	require.NoError(t, err, "the job reads the image where Amazon's registry has no say: %s", out)
+	scanned, err := os.ReadFile(filepath.Join(work, "scanned"))
+	require.NoError(t, err)
+	assert.Equal(t, "docker.io/library/redis:8@sha256:aa docker.io/library/redis:7@sha256:bb", strings.TrimSpace(string(scanned)),
+		"the image and its predecessor keep their tags and digests")
+
+	_, out, err = runInstalledImagesScan(t, steps[scan].Run, []string{pinned}, `[ "$1" != pull ]`, "exit 0")
+
+	require.Error(t, err, "an image no registry serves fails the job: %s", out)
+}
+
+// runInstalledImagesScan runs the job's scan step on a kit that installs images, with docker and scan-image.sh replaced
+// by the scripts given, and returns the runner's folder and the output.
+func runInstalledImagesScan(t *testing.T, step string, images []string, docker, scanImage string) (string, []byte, error) {
+	t.Helper()
+	work := t.TempDir()
+	for name, script := range map[string]string{
+		"bin/docker":            docker,
+		"bin/go":                `if [ "$1" = mod ]; then echo "{\"Dir\": \"$RUNNER_TEMP\"}"; else printf '%s\n' '` + strings.Join(images, "' '") + `'; fi`,
+		"scripts/scan-image.sh": scanImage,
+	} {
+		path := filepath.Join(work, name)
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+		require.NoError(t, os.WriteFile(path, []byte("#!/usr/bin/env bash\n"+script+"\n"), 0o700))
+	}
+	run := exec.Command("bash", "-c", step)
+	run.Env = append(os.Environ(), "RUNNER_TEMP="+work, "PATH="+filepath.Join(work, "bin")+":"+os.Getenv("PATH"))
+	out, err := run.CombinedOutput()
+	return work, out, err
 }
 
 // A layer the runner's own images already unpacked is never fetched by a pull, and Docker then saves the pulled image

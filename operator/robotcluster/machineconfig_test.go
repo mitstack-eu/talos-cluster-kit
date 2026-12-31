@@ -273,11 +273,8 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 			e.EarlierTalos[nodeNames(e)[0]] = "unknown"
 		})
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a node whose Talos release names no release")
+		waitsNaming(t, e, "on a node whose Talos release names no release", "gives node "+nodeNames(e)[0]+` the Talos release "unknown"`)
 
-		assert.Equal(t, contract.Unknown, obs.State, "the observe on a node whose Talos release names no release")
-		assert.Contains(t, obs.StatusDetail, "gives node "+nodeNames(e)[0]+` the Talos release "unknown"`, "the observe names the node")
 		assert.Empty(t, rollouts(e), "no rollout is written")
 	})
 
@@ -294,12 +291,8 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 	t.Run("WritesNoRolloutAndNamesANodeTheReportListsButTheClusterDoesNotNameThatReadsNotReady", func(t *testing.T) {
 		strayIn(first, false, earlierRelease, tools.Pin("TALOS_VERSION"))
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe while an unnamed node of a zone reads not Ready")
+		waitsNaming(t, e, "while an unnamed node of a zone, which the zone's Job would change, reads not Ready", "stray-node", "not Ready")
 
-		assert.Equal(t, contract.Unknown, obs.State, "the observe while a node the zone's Job would change does not serve")
-		assert.Contains(t, obs.StatusDetail, "stray-node", "the observe names the node")
-		assert.Contains(t, obs.StatusDetail, "not Ready", "the observe names why no zone starts")
 		assert.Empty(t, rollouts(e), "no zone starts a Job that could not change the node")
 	})
 
@@ -357,13 +350,22 @@ func TestUpdate_WritesNoRolloutToAClusterOnTheReleaseOrOneItRefusesOrHoldsAndThe
 		delete(nodes[0], "zone")
 		sendAMinuteOn(e, body)
 
-		obs := e.Observe()
-		e.EnsureOrWait("the subscribe on a report that gives a node no zone")
+		waitsNaming(t, e, "on a report that gives a node no zone", "gives no zone of node "+unplaced)
 
-		assert.Equal(t, contract.Unknown, obs.State, "the observe on a report that gives a node no zone")
-		assert.Contains(t, obs.StatusDetail, "gives no zone of node "+unplaced, "the observe names the node")
 		assert.True(t, holds(e, path), "the rollout stays while the report gives a node no zone")
 	})
+}
+
+// waitsNaming checks an observe reads unknown naming each of why, and that a subscribe is not refused.
+func waitsNaming(t *testing.T, e *robotclustertest.Env, when string, why ...string) contract.Observation {
+	t.Helper()
+	obs := e.Observe()
+	e.EnsureOrWait("the subscribe " + when)
+	assert.Equal(t, contract.Unknown, obs.State, "the observe %s", when)
+	for _, part := range why {
+		assert.Contains(t, obs.StatusDetail, part, "what the observe names %s", when)
+	}
+	return obs
 }
 
 // holdsTheNextZoneWhileTheGateAfterItFails takes down an etcd member of the next zone once the first zone ran, checks
@@ -815,11 +817,8 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportThatOmitsANodeTheClusterRunsAn
 	nodes[0]["name"] = "a-node-the-cluster-does-not-run"
 	sendAMinuteOn(e, report)
 
-	obs := e.Observe()
-	e.EnsureOrWait("the subscribe on a report that omits a node")
+	waitsNaming(t, e, "on a report that omits a node", omitted)
 
-	assert.Equal(t, contract.Unknown, obs.State, "the observe on a report that omits a node")
-	assert.Contains(t, obs.StatusDetail, omitted, "the observe names the node the report omits")
 	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the report omits a node")
 }
 
@@ -830,11 +829,8 @@ func TestUpdate_ReadsNoNodeOnTheReleaseFromAReportMadeBeforeTheClustersNewestSer
 	madeAt := newestCreated(e).Add(-time.Minute)
 	sendReportMadeAt(e, e.Report(), madeAt)
 
-	obs := e.Observe()
-	e.EnsureOrWait("the subscribe on a report made before the newest server")
+	obs := waitsNaming(t, e, "on a report made before the newest server", madeAt.UTC().Format(time.RFC3339))
 
-	assert.Equal(t, contract.Unknown, obs.State, "the observe on a report made before the newest server")
-	assert.Contains(t, obs.StatusDetail, madeAt.UTC().Format(time.RFC3339), "the observe names when the report was made")
 	assert.True(t, holds(e, noderollout.Path(e.Release(), first)), "the rollout stays while the newest report predates the newest server")
 	assert.NotContains(t, obs.StatusDetail, "every node runs", "no node is read on the release")
 }
@@ -1215,7 +1211,9 @@ func TestUpgrade_GivesEveryZoneThePinnedTalosWhileAComponentTheReleaseDroppedIsG
 		"Argo CD pruned a component the release dropped": func(e *robotclustertest.Env) { delete(e.Apps, dropped) },
 		"an OpenBao member reads sealed": func(e *robotclustertest.Env) {
 			e.EditReport = func(report map[string]any) {
-				member := func(name string, sealed bool) map[string]any { return map[string]any{"name": name, "initialized": true, "sealed": sealed} }
+				member := func(name string, sealed bool) map[string]any {
+					return map[string]any{"name": name, "initialized": true, "sealed": sealed}
+				}
 				report["openbao"] = map[string]any{"members": []map[string]any{member("openbao-0", false), member("openbao-1", true), member("openbao-2", false)}}
 			}
 		},

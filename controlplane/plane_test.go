@@ -119,6 +119,7 @@ func newHarness(t *testing.T, opts ...func(*harness)) *harness {
 			}
 			return h.installErr
 		},
+		KeepsGatewayCA:     true,
 		Notify:             func(_ context.Context, detail string) { h.events = append(h.events, detail) },
 		AwaitReport:        func(since time.Time, gateway string) { h.asked = append(h.asked, awaitedReport{since, gateway}) },
 		WorkerImageApplied: true,
@@ -144,30 +145,69 @@ func (h *harness) read() controlplane.State {
 }
 
 func (h *harness) ensure() error {
-	ctx := context.Background()
 	h.cutReportsWithoutAGateway()
 	before := h.cloud.Waits()
 	defer func() { h.waits = append(h.waits, h.cloud.Waits()-before) }()
-	st, err := h.plane.Read(ctx)
-	if err != nil {
+	step, ok, err := h.next()
+	if err != nil || !ok {
 		return err
 	}
+	return h.take(step)
+}
+
+// next is the step a call that reads the cluster now takes, which a test may take after another call changed it.
+func (h *harness) next() (controlplane.Step, bool, error) {
+	ctx := context.Background()
+	st, err := h.plane.Read(ctx)
+	if err != nil {
+		return controlplane.Step{}, false, err
+	}
+	st, spares := st.WithoutSpares(h.cloud)
 	if !h.lostCA {
 		h.plane.GatewayCA = h.ca
 	}
 	if err := h.plane.Refusal(st); err != nil {
-		return err
+		return controlplane.Step{}, false, err
+	}
+	if len(spares) > 0 {
+		return spares[0], true, nil
 	}
 	network, err := h.plane.EnsureNetwork(ctx, st)
 	if err != nil {
-		return err
+		return controlplane.Step{}, false, err
 	}
-	step, ok, err := h.plane.NextStep(ctx, st, network)
-	if err != nil || !ok {
-		return err
-	}
+	return h.plane.NextStep(ctx, st, network)
+}
+
+func (h *harness) take(step controlplane.Step) error {
 	h.steps = append(h.steps, step.What)
-	return step.Take(ctx, testBlock, testSub)
+	return step.Take(context.Background(), testBlock, testSub)
+}
+
+// nextOfTwo is the step of each of two calls that read the cluster at one moment, once a call's step is what.
+func (h *harness) nextOfTwo(what string) (first, second controlplane.Step) {
+	h.t.Helper()
+	for range 100 {
+		step, ok, err := h.next()
+		require.NoError(h.t, err)
+		if ok && step.What == what {
+			second, _, err := h.next()
+			require.NoError(h.t, err)
+			return step, second
+		}
+		if ok {
+			require.NoError(h.t, h.take(step))
+		}
+		h.now = h.now.Add(time.Minute)
+		h.cloud.Advance(h.buildTakes, h.imageTakes)
+	}
+	h.t.Fatalf("no call's step was %q, only %q", what, h.steps)
+	return controlplane.Step{}, controlplane.Step{}
+}
+
+// servers is every server that carries the subscription's labels.
+func (h *harness) servers() []controlplane.Server {
+	return h.cloud.Selected(h.t, h.plane.Selector())
 }
 
 func (h *harness) cutReportsWithoutAGateway() {
@@ -211,13 +251,9 @@ func oneLocation(h *harness) {
 func (h *harness) builtByAnEarlierRelease() (digest, bucket string) {
 	h.t.Helper()
 	digest, bucket = "earlier-enrolment-digest", "mitstack-oidc-earlierbucket"
-	network := h.network()
-	labels := maps.Clone(network.Labels)
-	delete(labels, controlplane.KeyEnrolmentSHA256)
-	delete(labels, controlplane.KeyIssuerBucket)
-	require.NoError(h.t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+	h.labelNetwork("", controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
-		labels := maps.Clone(gw.Labels)
+		labels := withLabel(gw.Labels, "", controlplane.KeyMadeBy)
 		labels[controlplane.KeyEnrolmentSHA256], labels[controlplane.KeyIssuerBucket] = digest, bucket
 		require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
 	}
@@ -482,10 +518,7 @@ func TestPlane_RefusesASizeOtherThanTheOneTheClusterWasSubscribedWithNamingThatS
 		t.Run(tc.name, func(t *testing.T) {
 			h := builtHarness(t, func(h *harness) { h.plane.Size = tc.built })
 			if tc.dropRecordedSize {
-				network := h.network()
-				labels := maps.Clone(network.Labels)
-				delete(labels, controlplane.KeySize)
-				require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+				h.labelNetwork("", controlplane.KeySize)
 			}
 			h.plane.Size = tc.asked
 			before := h.cloud.Writes()
@@ -1550,16 +1583,58 @@ func TestPlane_DeletesABuilderLeftBesideTheSnapshotWhoseDeleteFailed(t *testing.
 }
 
 func TestPlane_AnInstallThatFailsAfterTheGatewayExistsLeavesNothingTheNextCallRefuses(t *testing.T) {
+	failed := map[controlplane.Role]error{controlplane.RoleBuilder: errors.New("hetzner answered 503 to the builder's create")}
+	for _, tc := range []struct {
+		name string
+		opt  func(h *harness)
+	}{
+		{"Hetzner refuses the builder", func(h *harness) { h.cloud.FailCreate = maps.Clone(failed) }},
+		{"Hetzner makes the builder and its answer is lost", func(h *harness) { h.cloud.LoseCreate = maps.Clone(failed) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t, tc.opt)
+			require.Error(t, h.converge(), "the call whose builder create fails")
+			assert.Empty(t, h.servers(), "the servers of a failed install")
+
+			require.NoError(t, h.converge())
+
+			assert.Len(t, h.byRole(controlplane.RoleGateway), len(controlplane.Locations), "gateways after the retry")
+			assert.Len(t, h.byRole(controlplane.RoleBuilder), 1, "builders after the retry")
+		})
+	}
+}
+
+func TestPlane_AnInstallThatMeetsAnothersGatewayDeletesNoServerAndLeavesTheNetworkTheOthersIdentity(t *testing.T) {
 	h := newHarness(t)
-	h.cloud.FailCreate[controlplane.RoleBuilder] = errors.New("hetzner answered 503 to the builder's create")
-	require.Error(t, h.converge(), "the call whose builder create fails")
-	assert.Empty(t, h.byRole(controlplane.RoleGateway), "the gateway of a failed install")
-	assert.Empty(t, h.byRole(controlplane.RoleBuilder), "the builder of a failed install")
+	first, second := h.nextOfTwo("create the gateway and the builders")
+	require.NoError(t, h.take(first))
+	installed := h.servers()
 
+	require.ErrorContains(t, h.take(second), "server name is already used")
+
+	assert.Equal(t, installed, h.servers(), "the servers of the first install")
 	require.NoError(t, h.converge())
+	gateway := h.byRole(controlplane.RoleGateway)[0]
+	for _, key := range []string{controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket} {
+		assert.NotEmpty(t, gateway.Labels[key], "the gateway's %s", key)
+		assert.Equal(t, gateway.Labels[key], h.network().Labels[key], "the network's %s", key)
+	}
+}
 
-	assert.Len(t, h.byRole(controlplane.RoleGateway), len(controlplane.Locations), "gateways after the retry")
-	assert.Len(t, h.byRole(controlplane.RoleBuilder), 1, "builders after the retry")
+func TestPlane_ARollbackLeavesEveryServerOfAnInstallWhoseGatewayJoinedTheNetworkAndNamesIt(t *testing.T) {
+	h := newHarness(t)
+	failed := errors.New("the worker's install could not start")
+	h.plane.Installed = func(ctx context.Context, network controlplane.Network, _ nodeconfig.Cluster, _ gateway.CA) error {
+		return errors.Join(failed, h.cloud.AttachServerToNetwork(ctx, h.byRole(controlplane.RoleGateway)[0].ID, network.ID, controlplane.GatewayAddress))
+	}
+
+	err := h.converge()
+
+	require.ErrorIs(t, err, failed)
+	gateways := h.byRole(controlplane.RoleGateway)
+	require.Len(t, gateways, len(controlplane.Locations), "gateways left")
+	assert.Len(t, h.byRole(controlplane.RoleBuilder), 1, "builders left")
+	assert.ErrorContains(t, err, fmt.Sprintf("server %d", gateways[0].ID), "the server that joined")
 }
 
 func TestPlane_TheGatewayTakesTheFirstTypeTheLocationCanOrder(t *testing.T) {
@@ -1669,7 +1744,7 @@ func TestPlane_AnInstalledHookThatFailsRollsTheInstallBack(t *testing.T) {
 	assert.NotContains(t, h.network().Labels, controlplane.KeyIssuerBucket, "the network's labels after a rolled-back install")
 }
 
-func TestPlane_ARollbackThatCannotDeleteEveryServerKeepsTheNetworksEnrolmentAndIssuerLabelsBesideTheServersLeft(t *testing.T) {
+func TestPlane_ARollbackThatCannotDeleteEveryServerNamesTheRefusalAndTheNextCallGivesTheNetworkTheIdentityOfTheServersLeft(t *testing.T) {
 	h := newHarness(t)
 	h.installErr = errors.New("the worker's install could not start")
 	refused := errors.New("Hetzner refused the delete")
@@ -1680,6 +1755,7 @@ func TestPlane_ARollbackThatCannotDeleteEveryServerKeepsTheNetworksEnrolmentAndI
 	require.ErrorIs(t, err, h.installErr)
 	require.ErrorIs(t, err, refused)
 	require.True(t, h.read().HasServers(), "servers left by the rollback")
+	require.NoError(t, h.ensure(), "the next call")
 	digest, gap := h.read().EnrolmentDigest()
 	assert.NotEmpty(t, digest, "the enrolment digest beside the servers left")
 	assert.Empty(t, gap, "the enrolment gap beside the servers left")
@@ -1770,6 +1846,36 @@ func TestPlane_CopyIdentityStepCopiesTheEnrolmentAndIssuerLabelsOfAClusterBuiltE
 	assert.Equal(t, bucket, network.Labels[controlplane.KeyIssuerBucket], "the network's issuer bucket")
 	_, again := h.plane.CopyIdentityStep(h.read(), network)
 	assert.False(t, again, "a second step once the network holds both labels")
+}
+
+func TestPlane_ANetworkThatHoldsAnotherIdentityTakesTheOneOfAnInstallsGatewayButNeverOfAGatewayBuiltEarlier(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		opt   func(h *harness)
+		takes bool
+	}{
+		{"an install that found the identity of one before it", func(*harness) {}, true},
+		{"a cluster of a release that named no install on its gateways", func(h *harness) {
+			for _, gw := range h.byRole(controlplane.RoleGateway) {
+				h.label(gw, "", controlplane.KeyMadeBy)
+			}
+		}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := builtHarness(t)
+			installed := h.network().Labels
+			h.labelNetwork("another", controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket)
+			want := h.network().Labels
+			tc.opt(h)
+
+			require.NoError(t, h.converge())
+
+			if tc.takes {
+				want = installed
+			}
+			assert.Equal(t, want, h.network().Labels, "the network's labels")
+		})
+	}
 }
 
 // A module that requires neither framework cannot import either, so a block on any framework release can use the plane.

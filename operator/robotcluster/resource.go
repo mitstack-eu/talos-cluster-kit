@@ -226,7 +226,8 @@ type ensureRequest struct {
 	job string
 	// minted receives the gateway CA the call's install mints, which the answer keeps as the block's own secret.
 	minted *gateway.CA
-	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
+	// dropsCA is set on a call whose answer cannot carry that CA, so its missing CA does not mean a cut-off install.
+	dropsCA bool
 	reports *GatewayReports
 	// awaited are the node reports the call's steps wait on, which the call asks the cluster for as it ends.
 	awaited *report.Ask
@@ -282,6 +283,7 @@ func (req ensureRequest) plane(ctx context.Context, api controlplane.API) contro
 		*req.minted = ca
 		return nil
 	}
+	p.KeepsGatewayCA = !req.dropsCA
 	return p
 }
 
@@ -293,10 +295,11 @@ func (req ensureRequest) ownSecrets() map[string]string {
 }
 
 type convergence struct {
-	plane controlplane.Plane
-	state controlplane.State
-	req   ensureRequest
-	repo  clusterrepo.Read
+	plane  controlplane.Plane
+	state  controlplane.State
+	spares []controlplane.Step
+	req    ensureRequest
+	repo   clusterrepo.Read
 }
 
 // Ensure takes one step that waits on Hetzner, so each call ends well inside the platform's two-minute verb timeout, and
@@ -304,28 +307,32 @@ type convergence struct {
 // a dedicated server it may not adopt. The network and the repository need no wait, so they come first. The handler
 // calls EnsureResourcesOwning instead, which keeps the gateway CA an install mints.
 func (k *Cluster) Ensure(ctx context.Context, d contract.Desired) error {
-	_, err := k.ensure(ctx, d)
+	_, err := k.ensure(ctx, d, true)
 	return WaitOutRobotLimit(err)
 }
 
 // EnsureOwning is Ensure answering with the gateway CA an install minted, which the block keeps as its own secret, and
 // without waiting out Robot's request limit.
 func (k *Cluster) EnsureOwning(ctx context.Context, d contract.Desired) (map[string]string, error) {
-	return k.ensure(ctx, d)
+	return k.ensure(ctx, d, false)
 }
 
-func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]string, error) {
+func (k *Cluster) ensure(ctx context.Context, d contract.Desired, dropsCA bool) (map[string]string, error) {
 	req, err := k.readEnsureRequest(d)
 	if err != nil {
 		return nil, err
 	}
-	req.job = updateJob(ctx)
+	req.job, req.dropsCA = updateJob(ctx), dropsCA
 	c, err := readConvergence(ctx, req.plane(ctx, k.cfg.CloudAPI(req.token)), req)
 	if err != nil {
 		return nil, err
 	}
 	if err := refusePredatingZones(c.state); err != nil {
 		return nil, err
+	}
+	// An upgrade's own call must record what it replaces, which no later call can, so a spare waits for the next one.
+	if len(c.spares) > 0 && !c.plane.Upgrading {
+		return nil, c.spares[0].Take(ctx, k.cfg.Block, req.subID)
 	}
 	c.plane.ReplaceNodes = namedNodes(d.Replace)
 	c.plane.Records = []controlplane.Record{pools.ReplaceWorkers(req.params.cloud, namedWorkers(d.Replace)), c.recordServerChange}
@@ -370,10 +377,11 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired) (map[string]st
 }
 
 func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRequest) (convergence, error) {
-	st, err := plane.Read(ctx)
+	read, err := plane.Read(ctx)
 	if err != nil {
 		return convergence{}, err
 	}
+	st, spares := read.WithoutSpares(plane.API)
 	if err := fillRunnerRoom(ctx, plane, req.d, st, req.reports); err != nil {
 		return convergence{}, err
 	}
@@ -381,7 +389,7 @@ func readConvergence(ctx context.Context, plane controlplane.Plane, req ensureRe
 	if err != nil {
 		return convergence{}, err
 	}
-	c := convergence{plane: awaitingWorker(plane, st), state: st, req: req, repo: repo}
+	c := convergence{plane: awaitingWorker(plane, st), state: st, spares: spares, req: req, repo: repo}
 	return c, c.refusal(ctx)
 }
 
@@ -447,12 +455,18 @@ func (c convergence) settledServerStep(ctx context.Context, network controlplane
 		if step, ok := c.deleteImageServerStep(); ok {
 			return step, true, nil
 		}
-		return c.robotTarget().repairStep(ctx, network)
+		if step, ok := c.leftFirewallStep(); ok {
+			return step, true, nil
+		}
+		return c.claimedRepair(ctx, network)
 	}
 	if releaseAsked(network) {
 		return c.releaseStep(ctx, network)
 	}
-	step, ok := c.deleteImageServerStep()
+	if step, ok := c.deleteImageServerStep(); ok {
+		return step, true, nil
+	}
+	step, ok := c.leftFirewallStep()
 	return step, ok, nil
 }
 

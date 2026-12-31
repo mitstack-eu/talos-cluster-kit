@@ -175,6 +175,9 @@ func TestCreateImageServer_OrdersOnceWithThePinLabelsBesideTheOrdersOwn(t *testi
 	pin := "sha256//" + base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x5a}, 32))
 	order := dedicatedBuild().Order
 	order.Types, order.Locations = []string{"cx23"}, []string{"fsn1"}
+	for _, id := range order.Spec.FirewallIDs {
+		cloud.Firewalls[id] = &controlplane.Firewall{ID: id}
+	}
 
 	for range 2 {
 		_, err := workerimage.CreateImageServer(t.Context(), cloud, encoded(t, order), "#cloud-config\n", pin)

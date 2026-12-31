@@ -1,13 +1,12 @@
 package operator_test
 
-// The start-up wiring and the request reads both Talos cluster operators share.
+// The request reads the Talos cluster operators share.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
@@ -17,40 +16,11 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
 )
 
-func env(values map[string]string) func(string) string {
-	return func(key string) string { return values[key] }
-}
-
 func refusalClass(t *testing.T, err error) string {
 	t.Helper()
 	var refused *handler.Refused
 	require.ErrorAs(t, err, &refused, "the error is a block-kit refusal: %v", err)
 	return refused.Class
-}
-
-func TestReadSettings_ListensOnTheAddressItIsGivenOrPort8080(t *testing.T) {
-	jwks := "https://api.mitstack.test/jwks"
-
-	byDefault, err := operator.ReadSettings(env(map[string]string{"MITSTACK_JWKS_URL": jwks}))
-	require.NoError(t, err)
-	given, err := operator.ReadSettings(env(map[string]string{"MITSTACK_JWKS_URL": jwks, "LISTEN_ADDR": ":9090"}))
-	require.NoError(t, err)
-
-	assert.Equal(t, operator.Settings{JWKSURL: jwks, Addr: ":8080"}, byDefault, "an operator given no LISTEN_ADDR")
-	assert.Equal(t, operator.Settings{JWKSURL: jwks, Addr: ":9090"}, given, "an operator given a LISTEN_ADDR")
-}
-
-func TestReadSettings_RefusesToStartWithoutTheJWKSURLTheTrustBoundaryReadsItsKeyFrom(t *testing.T) {
-	_, err := operator.ReadSettings(env(map[string]string{"LISTEN_ADDR": ":9090"}))
-
-	assert.EqualError(t, err, "MITSTACK_JWKS_URL is required: the trust boundary resolves mitstack's signing key from it")
-}
-
-func TestNewServer_ServesTheMuxOnTheAddressAndBoundsTheTimeToReadARequestsHeaders(t *testing.T) {
-	srv := operator.NewServer(":9090", nil)
-
-	assert.Equal(t, ":9090", srv.Addr)
-	assert.Equal(t, 10*time.Second, srv.ReadHeaderTimeout, "the server bounds the time a client may take to send its headers")
 }
 
 func TestRefusalDetail_DropsTheRefusedPrefixAValidateAnswerDoesNotCarry(t *testing.T) {

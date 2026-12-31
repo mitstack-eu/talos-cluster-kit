@@ -2,6 +2,7 @@ package nodeconfig_test
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -779,6 +780,30 @@ func TestAdminTalosconfig_HoldsTheAdminRoleForItsTTLAlone(t *testing.T) {
 	assert.Equal(t, now.Add(10*time.Minute), cert.NotAfter.UTC())
 }
 
+func TestAdminKubeconfig_HoldsAClusterAdminTheClustersOwnAuthoritySignedForItsTTLAlone(t *testing.T) {
+	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+
+	got, err := testutil.Secrets(t).AdminKubeconfig("https://10.0.0.3:6443", 10*time.Minute, now)
+
+	require.NoError(t, err)
+	config := testutil.Documents(t, got)[0]
+	decoded := func(path ...string) []byte {
+		data, err := base64.StdEncoding.DecodeString(testutil.Field(t, config, path...).(string))
+		require.NoError(t, err)
+		return data
+	}
+	authority := x509.NewCertPool()
+	require.True(t, authority.AppendCertsFromPEM(decoded("clusters", "0", "cluster", "certificate-authority-data")))
+	pair, err := tls.X509KeyPair(decoded("users", "0", "user", "client-certificate-data"), decoded("users", "0", "user", "client-key-data"))
+	require.NoError(t, err)
+	_, err = pair.Leaf.Verify(x509.VerifyOptions{Roots: authority, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	assert.NoError(t, err, "the certificate as the API server checks it")
+	assert.Equal(t, []string{"system:masters"}, pair.Leaf.Subject.Organization)
+	assert.Equal(t, now.Add(10*time.Minute), pair.Leaf.NotAfter.UTC())
+	assert.Equal(t, "https://10.0.0.3:6443", testutil.Field(t, config, "clusters", "0", "cluster", "server"))
+	assert.Equal(t, testutil.Field(t, config, "contexts", "0", "name"), config["current-context"], "the context kubectl takes")
+}
+
 func vswitchNode(t *testing.T) nodeconfig.Node {
 	t.Helper()
 	mac, err := net.ParseMAC("9c:6b:00:55:d8:f5")
@@ -1312,6 +1337,61 @@ func TestRerender_RefusesARunningConfigurationItCannotReadBackWholeNamingWhatItC
 			assert.Nil(t, got)
 		})
 	}
+}
+
+// fillsServers is the scheduler's profile of a cluster that runs CI jobs.
+var fillsServers = map[string]any{"profiles": []any{map[string]any{
+	"schedulerName": "default-scheduler",
+	"pluginConfig": []any{map[string]any{"name": "NodeResourcesFit", "args": map[string]any{"scoringStrategy": map[string]any{
+		"type":      "MostAllocated",
+		"resources": []any{map[string]any{"name": "cpu", "weight": 1}, map[string]any{"name": "memory", "weight": 1}},
+	}}}},
+	"plugins": map[string]any{"score": map[string]any{"enabled": []any{
+		map[string]any{"name": "NodeAffinity", "weight": 1000},
+		map[string]any{"name": "InterPodAffinity", "weight": 100},
+	}}},
+}}}
+
+func TestRenderAndRerender_GiveOnlyTheControlPlaneOfAClusterThatRunsCIJobsASchedulerThatFillsServers(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		ciJobs  bool
+		cluster func(*testing.T) nodeconfig.Cluster
+		render  func(nodeconfig.Cluster) ([]byte, error)
+		want    []any
+	}{
+		{"a Cloud control-plane node of a cluster that runs CI jobs fills servers", true, cloudCluster, controlPlane(nodeconfig.Node{}), []any{fillsServers}},
+		{"a dedicated control-plane node of a cluster that runs CI jobs fills servers", true, robotCluster, controlPlane(nodeconfig.Node{Hostname: "cp-fsn1"}), []any{fillsServers}},
+		{"a control-plane node of a cluster that runs no CI job keeps Kubernetes's own spreading", false, cloudCluster, controlPlane(nodeconfig.Node{}), []any{map[string]any{}}},
+		{"a worker of a cluster that runs CI jobs runs no scheduler", true, cloudCluster, worker(nodeconfig.Node{}), nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cluster := tc.cluster(t)
+			cluster.RunsCIJobs = tc.ciJobs
+
+			rendered, err := tc.render(cluster)
+			require.NoError(t, err)
+			running := editDocuments(t, rendered, func(doc map[string]any) {
+				if doc["kind"] == "KubeSchedulerConfig" {
+					doc["config"] = map[string]any{}
+				}
+			})
+			rerendered, err := nodeconfig.Rerender(running, release)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.want, schedulerSettings(t, rendered), "a new node's scheduler")
+			assert.Equal(t, tc.want, schedulerSettings(t, rerendered), "the scheduler of a node that ran on Kubernetes's own spreading")
+		})
+	}
+}
+
+func schedulerSettings(t *testing.T, config []byte) []any {
+	t.Helper()
+	var settings []any
+	for _, doc := range testutil.Kind(testutil.Documents(t, config), "KubeSchedulerConfig") {
+		settings = append(settings, doc["config"])
+	}
+	return settings
 }
 
 // withDocument adds doc to a multi-document configuration.

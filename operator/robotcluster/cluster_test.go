@@ -64,10 +64,7 @@ func TestRobotName_KeepsTheWholeSubscriptionIdSoNoOtherSubscriptionsNameMatches(
 func TestPlanReplacements_NamesOnlyTheNodesAndCloudWorkersTheRequestNamesThatTheClusterRuns(t *testing.T) {
 	ctx := context.Background()
 	cloud := cloudtest.New(time.Now)
-	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary",
-		CloudAPI: func(string) controlplane.API { return cloud },
-	})
+	k := clusterOn(cloud, 0)
 	plane := k.NewPlane(cloud, "sub_0123456789ab", "shop")
 	worker := plane.Labels(pools.RoleCloudWorker)
 	worker[pools.KeyMember] = "w1"
@@ -362,7 +359,10 @@ func sizeRequest(params map[string]string) contract.Desired {
 }
 
 func sizedCluster(declared int) *robotcluster.Cluster {
-	cloud := cloudtest.New(time.Now)
+	return clusterOn(cloudtest.New(time.Now), declared)
+}
+
+func clusterOn(cloud controlplane.API, declared int) *robotcluster.Cluster {
 	return robotcluster.New(robotcluster.Config{
 		Block: testBlock, Boundary: "test-boundary", DeclaredSize: declared,
 		CloudAPI: func(string) controlplane.API { return cloud },
@@ -396,12 +396,8 @@ func TestPlanReplacements_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForNa
 
 func TestEnsure_RefusesAControlPlaneSizeTheBlockDeclaresNoServersForBeforeAnyChange(t *testing.T) {
 	cloud := cloudtest.New(time.Now)
-	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary", DeclaredSize: 3,
-		CloudAPI: func(string) controlplane.API { return cloud },
-	})
 
-	err := k.Ensure(context.Background(), sizeRequest(map[string]string{"controlPlaneSize": "1", robotcluster.ParamRobotServer: "1234567"}))
+	err := clusterOn(cloud, 3).Ensure(context.Background(), sizeRequest(map[string]string{"controlPlaneSize": "1", robotcluster.ParamRobotServer: "1234567"}))
 
 	assertRefused(t, err, "control-plane-size-undeclared")
 	assert.Zero(t, cloud.Writes(), "a refused subscribe changes nothing in Hetzner Cloud")
@@ -427,10 +423,7 @@ func TestPlanReplacements_RefusesASignerListThePolicyCannotHoldNamingTheEntry(t 
 func TestPlanReplacements_RefusesAControlPlaneSizeOtherThanTheOneTheRunningClusterWasSubscribedWith(t *testing.T) {
 	ctx := context.Background()
 	cloud := cloudtest.New(time.Now)
-	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary",
-		CloudAPI: func(string) controlplane.API { return cloud },
-	})
+	k := clusterOn(cloud, 0)
 	plane, err := k.PlaneFor(cloud, sizeRequest(map[string]string{}))
 	require.NoError(t, err)
 	labels := plane.Labels("network")
@@ -459,12 +452,8 @@ func (n networksFail) ListNetworks(context.Context, string) ([]controlplane.Netw
 
 func TestPlanReplacements_ReturnsAFailedNetworkReadRatherThanPassingTheSize(t *testing.T) {
 	failed := errors.New("hetzner answered 503")
-	k := robotcluster.New(robotcluster.Config{
-		Block: testBlock, Boundary: "test-boundary",
-		CloudAPI: func(string) controlplane.API { return networksFail{cloudtest.New(time.Now), failed} },
-	})
 
-	_, err := k.PlanReplacements(context.Background(), sizeRequest(map[string]string{"controlPlaneSize": "1"}))
+	_, err := clusterOn(networksFail{cloudtest.New(time.Now), failed}, 0).PlanReplacements(context.Background(), sizeRequest(map[string]string{"controlPlaneSize": "1"}))
 
 	assert.ErrorIs(t, err, failed, "an upgrade whose network read fails")
 }

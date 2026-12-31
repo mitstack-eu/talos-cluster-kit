@@ -495,6 +495,10 @@ func keptRecipient(dir string) ([]byte, error) {
 // adminKubeconfig signs a short-lived system:masters certificate with the cluster's Kubernetes CA, for server reached
 // through the tunnel and checked under serverName.
 func adminKubeconfig(bundle []byte, server, serverName string, now time.Time) ([]byte, error) {
+	return adminKubeconfigFor(adminCertificateLifetime, bundle, server, serverName, now)
+}
+
+func adminKubeconfigFor(lifetime time.Duration, bundle []byte, server, serverName string, now time.Time) ([]byte, error) {
 	var b secrets.Bundle
 	if err := yaml.Unmarshal(bundle, &b); err != nil {
 		return nil, fmt.Errorf("reading the cluster's secrets: %w", err)
@@ -527,7 +531,7 @@ func adminKubeconfig(bundle []byte, server, serverName string, now time.Time) ([
 		SerialNumber: serial,
 		Subject:      pkix.Name{CommonName: "scratch-cluster-admin", Organization: []string{"system:masters"}},
 		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(adminCertificateLifetime),
+		NotAfter:     now.Add(lifetime),
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
 	}

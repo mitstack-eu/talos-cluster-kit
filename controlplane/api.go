@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
@@ -133,6 +134,8 @@ type Network struct {
 	// VSwitchSubnets maps the id of each vSwitch coupled to the network to its subnet's range.
 	VSwitchSubnets        map[int64]string
 	ExposeRoutesToVSwitch bool
+	// InUse is whether a server or a load balancer is on the network.
+	InUse bool
 }
 
 // Route sends Destination to Gateway, a server inside the network.
@@ -215,6 +218,8 @@ type Snapshot struct {
 	Status      string
 	Labels      map[string]string
 	DiskGB      float64
+	// MadeFrom is the server whose disk the snapshot holds, as Hetzner records it, or 0 when it names none.
+	MadeFrom int64
 }
 
 type SnapshotSpec struct {
@@ -279,13 +284,81 @@ func NewAPIAt(endpoint, token, application string, calls Calls) API {
 		hcloud.WithApplication(application, ""),
 		hcloud.WithHTTPClient(calls.HTTP),
 		hcloud.WithPollOpts(hcloud.PollOpts{BackoffFunc: calls.PollBackoff}),
-	)}
+	), backoff: calls.PollBackoff}
 }
 
 // hcloudAPI waits for each Hetzner action a call starts until the call's deadline, and an action that outlives it still
 // locks its server, which the plane reads through RunningAction before it acts on that server again.
 type hcloudAPI struct {
-	client *hcloud.Client
+	client  *hcloud.Client
+	backoff func(retries int) time.Duration
+}
+
+// A 503 is repeated this often, and no later than this after the first, a third of the route keeper's lock.
+const (
+	unavailableRepeats = 5
+	unavailableLimit   = 10 * time.Second
+)
+
+// repeated calls again while Hetzner answers with a 503, the one passing answer hcloud-go does not repeat itself.
+func (a *hcloudAPI) repeated(ctx context.Context, call func() error) error {
+	var until time.Time
+	for repeats := 0; ; repeats++ {
+		err := call()
+		if repeats == unavailableRepeats || !unavailable(err) {
+			return err
+		}
+		if repeats == 0 {
+			until = time.Now().Add(unavailableLimit)
+		}
+		pause := a.backoff(repeats)
+		if time.Now().Add(pause).After(until) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("%w: %w", ctx.Err(), err)
+		case <-time.After(pause):
+		}
+	}
+}
+
+// written repeats a write only once stands has not read it carried out, and reads again when Hetzner refuses the repeat
+// for a change under way, which can be the first write's own.
+func (a *hcloudAPI) written(ctx context.Context, write func() error, stands func() (bool, error)) error {
+	var failed error
+	return a.repeated(ctx, func() error {
+		if failed != nil {
+			done, err := stands()
+			if err != nil {
+				return fmt.Errorf("%v, and reading whether it was carried out: %w", failed, err)
+			}
+			if done {
+				return nil
+			}
+		}
+		err := write()
+		if failed != nil && (overlapsRoute(err) || hcloud.IsError(err, hcloud.ErrorCodeLocked)) {
+			return fmt.Errorf("%w, and its repeat: %v", failed, err)
+		}
+		failed = err
+		return err
+	})
+}
+
+// unavailable reads the status from the text of an answer with no error body, since hcloud-go keeps it nowhere else.
+func unavailable(err error) bool {
+	return answeredStatus(err) == http.StatusServiceUnavailable ||
+		errors.Is(err, hcloud.ErrStatusCode) && strings.Contains(err.Error(), fmt.Sprintf("%v %d", hcloud.ErrStatusCode, http.StatusServiceUnavailable))
+}
+
+// answeredStatus is the HTTP status of the error Hetzner answered, zero when err holds none.
+func answeredStatus(err error) int {
+	var apiErr hcloud.Error
+	if !errors.As(err, &apiErr) || apiErr.Response() == nil || apiErr.Response().Response == nil {
+		return 0
+	}
+	return apiErr.Response().StatusCode
 }
 
 func listOpts(labelSelector string) hcloud.ListOpts {
@@ -318,7 +391,7 @@ func (a *hcloudAPI) CreateServers(ctx context.Context, specs ...ServerSpec) ([]S
 		created = append(created, serverFromHcloud(res.Server))
 		actions = append(append(actions, res.Action), res.NextActions...)
 	}
-	if err := a.client.Action.WaitFor(ctx, actions...); err != nil {
+	if err := a.waitFor(ctx, actions...); err != nil {
 		errs = append(errs, fmt.Errorf("waiting for %d servers to be created: %w", len(created), err))
 	}
 	return created, errors.Join(errs...)
@@ -326,12 +399,18 @@ func (a *hcloudAPI) CreateServers(ctx context.Context, specs ...ServerSpec) ([]S
 
 // RefusedByHetzner is whether err holds Hetzner answering a call with a 4xx other than 429, which the same call meets again.
 func RefusedByHetzner(err error) bool {
-	var apiErr hcloud.Error
-	if !errors.As(err, &apiErr) || apiErr.Response() == nil || apiErr.Response().Response == nil {
-		return false
-	}
-	status := apiErr.Response().StatusCode
+	status := answeredStatus(err)
 	return status >= 400 && status < 500 && status != http.StatusTooManyRequests
+}
+
+// ErrRouteUnlisted is Hetzner refusing a default route for another one it does not list, as while it still runs that
+// one's add.
+var ErrRouteUnlisted = errors.New("another default route stands at Hetzner, which lists none yet")
+
+// overlapsRoute reads Hetzner's message too, since it answers a gateway it cannot route to with the same code.
+func overlapsRoute(err error) bool {
+	var apiErr hcloud.Error
+	return errors.As(err, &apiErr) && apiErr.Code == hcloud.ErrorCodeInvalidInput && strings.Contains(apiErr.Message, "overlaps")
 }
 
 // createServerError refuses a create Hetzner cannot place now, naming its reason, since a retry of the same call fails alike.
@@ -456,8 +535,15 @@ func (a *hcloudAPI) SetAliasIPs(ctx context.Context, serverID, networkID int64, 
 	for _, ip := range ips {
 		aliases = append(aliases, net.ParseIP(ip))
 	}
-	action, _, err := a.client.Server.ChangeAliasIPs(ctx, &hcloud.Server{ID: serverID},
-		hcloud.ServerChangeAliasIPsOpts{Network: &hcloud.Network{ID: networkID}, AliasIPs: aliases})
+	var action *hcloud.Action
+	err := a.written(ctx, func() (err error) {
+		action, _, err = a.client.Server.ChangeAliasIPs(ctx, &hcloud.Server{ID: serverID},
+			hcloud.ServerChangeAliasIPsOpts{Network: &hcloud.Network{ID: networkID}, AliasIPs: aliases})
+		return err
+	}, func() (bool, error) {
+		server, _, err := a.GetServer(ctx, serverID)
+		return slices.Equal(slices.Sorted(slices.Values(server.AliasIPs[networkID])), slices.Sorted(slices.Values(ips))), err
+	})
 	if err != nil {
 		return fmt.Errorf("setting the alias addresses of server %d on network %d to %v: %w", serverID, networkID, ips, err)
 	}
@@ -492,10 +578,14 @@ func (a *hcloudAPI) DeleteServer(ctx context.Context, id int64) error {
 }
 
 func (a *hcloudAPI) wait(ctx context.Context, action *hcloud.Action, what string) error {
-	if err := a.client.Action.WaitFor(ctx, action); err != nil {
+	if err := a.waitFor(ctx, action); err != nil {
 		return fmt.Errorf("waiting for %s: %w", what, err)
 	}
 	return nil
+}
+
+func (a *hcloudAPI) waitFor(ctx context.Context, actions ...*hcloud.Action) error {
+	return a.repeated(ctx, func() error { return a.client.Action.WaitFor(ctx, actions...) })
 }
 
 func (a *hcloudAPI) ListNetworks(ctx context.Context, labelSelector string) ([]Network, error) {
@@ -551,7 +641,25 @@ func (a *hcloudAPI) AddRoute(ctx context.Context, networkID int64, r Route) erro
 	if err != nil {
 		return err
 	}
-	action, _, err := a.client.Network.AddRoute(ctx, &hcloud.Network{ID: networkID}, hcloud.NetworkAddRouteOpts{Route: route})
+	var action *hcloud.Action
+	err = a.written(ctx, func() (err error) {
+		action, _, err = a.client.Network.AddRoute(ctx, &hcloud.Network{ID: networkID}, hcloud.NetworkAddRouteOpts{Route: route})
+		return err
+	}, func() (bool, error) {
+		network, _, err := a.client.Network.GetByID(ctx, networkID)
+		if err != nil || network == nil {
+			return false, err
+		}
+		for _, stands := range networkFromHcloud(network).Routes {
+			if stands.Destination == r.Destination && stands != r {
+				return false, fmt.Errorf("another caller routed it via %s", stands.Gateway)
+			}
+			if stands == r {
+				return true, nil
+			}
+		}
+		return false, nil
+	})
 	if err != nil {
 		return fmt.Errorf("adding the route %s via %s to network %d: %w", r.Destination, r.Gateway, networkID, err)
 	}
@@ -696,7 +804,7 @@ func (a *hcloudAPI) CreateFirewall(ctx context.Context, spec FirewallSpec) (Fire
 	if err != nil {
 		return Firewall{}, fmt.Errorf("creating firewall %s: %w", spec.Name, err)
 	}
-	if err := a.client.Action.WaitFor(ctx, res.Actions...); err != nil {
+	if err := a.waitFor(ctx, res.Actions...); err != nil {
 		return Firewall{}, fmt.Errorf("waiting for firewall %s to be created: %w", spec.Name, err)
 	}
 	return firewallOf(res.Firewall), nil
@@ -946,7 +1054,8 @@ func serverFromHcloud(s *hcloud.Server) Server {
 }
 
 func networkFromHcloud(n *hcloud.Network) Network {
-	out := Network{ID: n.ID, Name: n.Name, Labels: n.Labels, ExposeRoutesToVSwitch: n.ExposeRoutesToVSwitch, VSwitchSubnets: map[int64]string{}}
+	out := Network{ID: n.ID, Name: n.Name, Labels: n.Labels, ExposeRoutesToVSwitch: n.ExposeRoutesToVSwitch, VSwitchSubnets: map[int64]string{},
+		InUse: len(n.Servers)+len(n.LoadBalancers) > 0}
 	for _, s := range n.Subnets {
 		if s.Type == hcloud.NetworkSubnetTypeVSwitch && s.IPRange != nil {
 			out.VSwitchSubnets[s.VSwitchID] = s.IPRange.String()
@@ -993,6 +1102,10 @@ func loadBalancerFromHcloud(lb *hcloud.LoadBalancer) LoadBalancer {
 }
 
 func snapshotFromHcloud(img *hcloud.Image) Snapshot {
-	return Snapshot{ID: img.ID, Description: img.Description, Status: string(img.Status), Labels: img.Labels,
+	out := Snapshot{ID: img.ID, Description: img.Description, Status: string(img.Status), Labels: img.Labels,
 		DiskGB: float64(img.DiskSize)}
+	if img.CreatedFrom != nil {
+		out.MadeFrom = img.CreatedFrom.ID
+	}
+	return out
 }

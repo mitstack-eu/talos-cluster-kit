@@ -145,12 +145,36 @@ spec:
     metadata:
       labels:
         mitstack.dev/app: mitstack-runners
+        mitstack.dev/runner-job: "true"
       annotations:
         istio.io/reroute-virtual-interfaces: "docker0,br-+"
     # A job that escapes its pod reaches its node, so a job never runs on the control plane beside the runner token.
+    # Of the servers with room, it prefers a dedicated one, which meets both weighted terms, to a steady Cloud server,
+    # which meets one, to a burst one, and of a kind the server that runs most jobs, so an idle burst server can go.
     spec:
       affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    mitstack.dev/runner-job: "true"
         nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+                  - key: mitstack.dev/steady
+                    operator: DoesNotExist
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
@@ -167,10 +191,10 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
             limits:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
           volumeMounts:
             - name: dind-externals
@@ -182,7 +206,7 @@ spec:
           command: ["sh", "-c", "printf 'registry=%s\\n' \"$NPM_REGISTRY\" > \"$npm_config_globalconfig\""]
           env:
             - name: NPM_REGISTRY
-              value: "http://npm-cache.mitstack-runners.svc:8080/"
+              value: "http://npm-cache.mitstack-runners.svc.cluster.local:8080/"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -226,7 +250,10 @@ spec:
             - dockerd
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
-            - "--registry-mirror=http://image-cache.mitstack-runners.svc:5000"
+            - "--registry-mirror=http://image-cache.mitstack-runners.svc.cluster.local:5000"
+            # Docker's own name server fails on the pod's search domains in an --internal network, and Alpine then gives
+            # up on a neighbour's name, so a container gets no search domain.
+            - --dns-search=.
           env:
             - name: DOCKER_GROUP_GID
               value: "123"
@@ -248,11 +275,13 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
-          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it. The kernel
+          # sends a call between two containers on one bridge through iptables too, where Istio's redirect would answer
+          # for a container that is down, so the pod's network turns that off.
           lifecycle:
             postStart:
               exec:
-                command: [chmod, "1777", /tmp]
+                command: ["sh", "-c", "set -e; chmod 1777 /tmp; for table in iptables ip6tables; do setting=/proc/sys/net/bridge/bridge-nf-call-$table; if [ -e \"$setting\" ]; then echo 0 > \"$setting\"; fi; done"]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
@@ -275,7 +304,7 @@ spec:
               value: "120"
             # The go command turns to the internet on any error of the Go cache, and npm has no such fallback.
             - name: GOPROXY
-              value: "http://go-cache.mitstack-runners.svc:8080|https://proxy.golang.org,direct"
+              value: "http://go-cache.mitstack-runners.svc.cluster.local:8080|https://proxy.golang.org,direct"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -451,12 +480,36 @@ spec:
     metadata:
       labels:
         mitstack.dev/app: mitstack-runners
+        mitstack.dev/runner-job: "true"
       annotations:
         istio.io/reroute-virtual-interfaces: "docker0,br-+"
     # A job that escapes its pod reaches its node, so a job never runs on the control plane beside the runner token.
+    # Of the servers with room, it prefers a dedicated one, which meets both weighted terms, to a steady Cloud server,
+    # which meets one, to a burst one, and of a kind the server that runs most jobs, so an idle burst server can go.
     spec:
       affinity:
+        podAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    mitstack.dev/runner-job: "true"
         nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+            - weight: 1
+              preference:
+                matchExpressions:
+                  - key: mitstack.dev/burst
+                    operator: DoesNotExist
+                  - key: mitstack.dev/steady
+                    operator: DoesNotExist
           requiredDuringSchedulingIgnoredDuringExecution:
             nodeSelectorTerms:
               - matchExpressions:
@@ -473,10 +526,10 @@ spec:
           args: ["-r", "/home/runner/externals/.", "/home/runner/tmpDir/"]
           resources:
             requests:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
             limits:
-              cpu: 100m
+              cpu: 1500m
               memory: 128Mi
           volumeMounts:
             - name: dind-externals
@@ -488,7 +541,7 @@ spec:
           command: ["sh", "-c", "printf 'registry=%s\\n' \"$NPM_REGISTRY\" > \"$npm_config_globalconfig\""]
           env:
             - name: NPM_REGISTRY
-              value: "http://npm-cache.mitstack-runners.svc:8080/"
+              value: "http://npm-cache.mitstack-runners.svc.cluster.local:8080/"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:
@@ -532,7 +585,10 @@ spec:
             - dockerd
             - --host=unix:///var/run/docker.sock
             - --group=$(DOCKER_GROUP_GID)
-            - "--registry-mirror=http://image-cache.mitstack-runners.svc:5000"
+            - "--registry-mirror=http://image-cache.mitstack-runners.svc.cluster.local:5000"
+            # Docker's own name server fails on the pod's search domains in an --internal network, and Alpine then gives
+            # up on a neighbour's name, so a container gets no search domain.
+            - --dns-search=.
           env:
             - name: DOCKER_GROUP_GID
               value: "123"
@@ -554,11 +610,13 @@ spec:
             initialDelaySeconds: 0
             failureThreshold: 24
             periodSeconds: 5
-          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it.
+          # An emptyDir starts without the sticky bit, which some tools ask of a shared /tmp before they use it. The kernel
+          # sends a call between two containers on one bridge through iptables too, where Istio's redirect would answer
+          # for a container that is down, so the pod's network turns that off.
           lifecycle:
             postStart:
               exec:
-                command: [chmod, "1777", /tmp]
+                command: ["sh", "-c", "set -e; chmod 1777 /tmp; for table in iptables ip6tables; do setting=/proc/sys/net/bridge/bridge-nf-call-$table; if [ -e \"$setting\" ]; then echo 0 > \"$setting\"; fi; done"]
           volumeMounts:
             - name: work
               mountPath: /home/runner/_work
@@ -581,7 +639,7 @@ spec:
               value: "120"
             # The go command turns to the internet on any error of the Go cache, and npm has no such fallback.
             - name: GOPROXY
-              value: "http://go-cache.mitstack-runners.svc:8080|https://proxy.golang.org,direct"
+              value: "http://go-cache.mitstack-runners.svc.cluster.local:8080|https://proxy.golang.org,direct"
             - name: npm_config_globalconfig
               value: /home/runner/npmrc/npmrc
           resources:

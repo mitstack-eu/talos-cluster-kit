@@ -33,6 +33,9 @@ const (
 	// RunnerScaleSetName names the manifest of the org's runner scale sets, one for each RunnerSize, and their accounts.
 	RunnerScaleSetName = "mitstack-runner-scale-set"
 
+	// runnerJobLabel marks a job's pod of any size and no other pod of RunnersNamespace, so jobs can gather on a server.
+	runnerJobLabel = "mitstack.dev/runner-job"
+
 	runnersName          = "mitstack-runners"
 	runnerControllerName = "gha-runner-scale-set-controller"
 	runnerControllerPath = "gha-runner-scale-set-controller/gha-runner-scale-set-controller.yaml"
@@ -52,8 +55,13 @@ var scaleSet = tmpl.Must("the runner scale set", scaleSetTemplate)
 // containerSize is the CPU and memory a container requests and is limited to, equal so its pod is Guaranteed.
 type containerSize struct{ CPU, Memory string }
 
-// jobInitSize is the size of a job pod's init containers, the same for every block and every RunnerSize.
+// jobInitSize is the size of a job pod's init containers but the copy and the Docker daemon, the same for every block
+// and every RunnerSize.
 var jobInitSize = containerSize{CPU: "100m", Memory: "128Mi"}
+
+// jobCopySize is the size of the init container that copies the runner's files, above the one core its cp can fill and
+// no whole number of cores, for which the kubelet would set cores apart.
+var jobCopySize = containerSize{CPU: "1500m", Memory: jobInitSize.Memory}
 
 // dockerBridges are Docker's default bridge and the pattern matching each custom network's bridge, whose traffic
 // Istio's ambient redirect would catch both ways: Istio reroutes what enters from them, and the bypass init container
@@ -217,8 +225,11 @@ func (s Set) WithRunners(in RunnerInputs, cacheImage string) (Set, error) {
 		"ControllerVersion": controller.Tag,
 		"ControllerAccount": account,
 		"BurstLabel":        BurstLabel,
+		"SteadyLabel":       SteadyLabel,
+		"JobLabel":          runnerJobLabel,
 		"ControlPlaneLabel": ControlPlaneLabel,
 		"InitSize":          jobInitSize,
+		"CopySize":          jobCopySize,
 		"IsolateJobs":       in.IsolateJobs,
 		"DockerBridges":     strings.Join(dockerBridges, ","),
 		"DockerBridgeList":  dockerBridges,

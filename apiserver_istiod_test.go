@@ -388,7 +388,7 @@ func TestAPIServer_ANewInstanceTakesNoZoneThatHoldsOneOfItsReleaseWhileOldInstan
 	require.NoError(t, err)
 	spread, _, err = spread.OneActiveAcrossZones(nodeZones, nodeZones, nil, testutil.ToolsImage)
 	require.NoError(t, err)
-	dns, err := components.CoreDNS(nodeZones)
+	dns, err := components.CoreDNS(nodeZones, nil)
 	require.NoError(t, err)
 	docs := append(harborOverZones(t), testutil.Documents(t, dns[0].Bytes)...)
 	for _, manifest := range slices.Concat(spread.Served, spread.Inline) {

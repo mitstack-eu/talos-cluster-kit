@@ -2,10 +2,13 @@ package nodeconfig
 
 import (
 	"bytes"
+	stdx509 "crypto/x509"
+	"encoding/base64"
 	"fmt"
 	"net/netip"
 	"time"
 
+	"github.com/siderolabs/crypto/x509"
 	"github.com/siderolabs/talos/pkg/machinery/client/config"
 	machineryconfig "github.com/siderolabs/talos/pkg/machinery/config"
 	"github.com/siderolabs/talos/pkg/machinery/config/generate/secrets"
@@ -63,4 +66,34 @@ func (s *Secrets) AdminTalosconfig(node netip.Addr, ttl time.Duration, now time.
 	cfg := config.NewConfig("admin", []string{node.String()}, s.bundle.Certs.OS.Crt, cert)
 	cfg.Contexts["admin"].Nodes = []string{node.String()}
 	return cfg.Bytes()
+}
+
+// clusterAdmins is the group Kubernetes itself lets do anything, before any role exists or is restored.
+const clusterAdmins = "system:masters"
+
+// AdminKubeconfig returns a kubeconfig for the API at server, as a URL, with a cluster admin's certificate the
+// cluster's own authority signs, valid from now for ttl.
+func (s *Secrets) AdminKubeconfig(server string, ttl time.Duration, now time.Time) ([]byte, error) {
+	authority := s.bundle.Certs.K8s
+	signer, err := x509.NewCertificateAuthorityFromCertificateAndKey(authority)
+	if err != nil {
+		return nil, fmt.Errorf("read the cluster's Kubernetes authority: %w", err)
+	}
+	pair, err := x509.NewKeyPair(signer, x509.CommonName("admin"), x509.Organization(clusterAdmins),
+		x509.NotBefore(now), x509.NotAfter(now.Add(ttl)), x509.KeyUsage(stdx509.KeyUsageDigitalSignature),
+		x509.ExtKeyUsage([]stdx509.ExtKeyUsage{stdx509.ExtKeyUsageClientAuth}))
+	if err != nil {
+		return nil, fmt.Errorf("issue an admin certificate for %s: %w", server, err)
+	}
+	admin := x509.NewCertificateAndKeyFromKeyPair(pair)
+	const name = "admin"
+	return yaml.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "Config", "current-context": name,
+		"clusters": []any{map[string]any{"name": name, "cluster": map[string]any{
+			"server": server, "certificate-authority-data": base64.StdEncoding.EncodeToString(authority.Crt)}}},
+		"users": []any{map[string]any{"name": name, "user": map[string]any{
+			"client-certificate-data": base64.StdEncoding.EncodeToString(admin.Crt),
+			"client-key-data":         base64.StdEncoding.EncodeToString(admin.Key)}}},
+		"contexts": []any{map[string]any{"name": name, "context": map[string]any{"cluster": name, "user": name}}},
+	})
 }

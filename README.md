@@ -32,9 +32,9 @@ install in one module means a fix to the boot, to etcd recovery or to the
 Cloud control plane lands once and reaches every block.
 
 The `operator/` directory is not part of this module and does import
-block-kit. It is a Go module of its own, holding the start-up and repository
-code both Talos cluster operators run, as
-[How an operator shares its start-up and repository code](#how-an-operator-shares-its-start-up-and-repository-code)
+block-kit. It is a Go module of its own, holding the request and repository
+code the Talos cluster operators share, as
+[How the operators share their request and repository code](#how-the-operators-share-their-request-and-repository-code)
 describes.
 
 ## What a cluster is built from
@@ -52,7 +52,7 @@ The table names the parts in the order a block uses them.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS Deployment that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
+| `components` | Holds the pinned component set: Cilium, the custom resource definition (CRD) of Cilium's cluster-wide policy, Argo CD, the policy that keeps pods from Hetzner's metadata service at `169.254.169.254`, Istio's ambient mesh with its mesh-wide mutual TLS policy and the mesh probe's target, Kyverno with the admission policies [How a cluster isolates each app](#how-a-cluster-isolates-each-app) lists, the CloudNativePG operator with the database-slice policy, the local path provisioner behind the default StorageClass, and the approver of each kubelet's serving certificate. It also holds the boot set of a cluster that hosts the platform, and the telemetry Collector of a cluster that requires an OTLP backend, which [ships its events, metrics and app logs](#how-a-cluster-ships-its-events-metrics-and-app-logs). It also holds the [dashboards and alert rules](#the-dashboards-and-alert-rules-the-kit-keeps) that such a backend shows for every cluster. It renders the CoreDNS that [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location), and the Jobs that [save the cluster's etcd and OpenBao snapshots](#how-a-cluster-saves-its-etcd-and-openbao-snapshots) to a backup bucket. It renders OpenBao's setup Job, an hourly CronJob that [keeps OpenBao's policies and roles](#how-openbaos-policies-and-roles-are-kept) at the declared set. It also seals the root token an owner hands that Job once, OpenBao's token that holds every right, to the cluster's Sealed Secrets certificate, so only the cluster can open it. It exports the address of OpenBao's active member, the one member that writes, for [each SecretStore to name](#how-a-secretstore-reaches-openbao). It exports the egress guard's address and image, renders the guard's flows from the guard-only label a block hands in, and holds the signer list a cluster that runs the guard checks, as [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes | `Default`, `Hosting`, `HostingServed`, `Set.PublishingIngress`, `Manifest` (whose `Name` is a component's name), `Set.Images`, `Set.TelemetryCollector`, `TelemetryExport`, `TelemetryDashboards`, `TelemetryRules`, `CoreDNS`, `TalosSecrets`, `ParseImage`, `Set.Snapshots`, `SnapshotTarget`, `Lease`, `CheckBucket`, `Set.OpenBaoSetup`, `Set.ServiceProbe`, `ServiceProbeNamespace`, `SealRootToken`, `OpenBaoActiveAddress`, `EgressGuardAddress`, `EgressGuardImage`, `EgressGuardFlows`, `EgressGuardFlowsName`, `EgressGuardSigner`, `HostingSigners` |
 | `nodeconfig` | Renders a control-plane node's or a worker node's machine configuration with Talos's own `machinery` module and validates it against Talos's schema | `Render`, `RenderWorker`, `Rerender`, `Cluster`, `Node`, `NewSecrets`, `ParseSecrets`, `Secrets.AdminTalosconfig` |
 | `image` | Runs imager, Sidero Labs' open-source image builder, with the `hcloud` or the `metal` profile, and discards its output | `Run`, `Build` |
 | `mirror` | Lists every image the nodes pull, each by digest | `List`, `Render` |
@@ -400,7 +400,9 @@ call reads the gate again.
 Most kit components run three instances, one per zone, on the workers. When a
 location has no worker, the instance that belongs there waits, and Argo CD
 reads the component Progressing. A component that may also run on the
-control-plane nodes finds a place there instead. An Update is needed most in
+control-plane nodes finds a place there instead. The Deployment
+`coredns-workers` never does, since each control-plane node's location already
+has an instance of `coredns`. An Update is needed most in
 that state, so the gate goes on while all of these hold in the same report:
 
 - The Application reads Synced, and either Progressing, or Degraded only
@@ -812,6 +814,7 @@ plane := controlplane.Plane{
 	RepoURL:           "https://github.com/acme/shop-cluster", // the Git repository Argo CD applies to the cluster
 	Installed:         install,                                // the block's own func(ctx, controlplane.Network, nodeconfig.Cluster, gateway.CA) error
 	GatewayCA:         kept,                                   // the CA the block keeps, nil before the install
+	KeepsGatewayCA:    true,                                   // the block keeps that CA, so an install whose CA it lacks was cut off
 	Upgrading:         operation == "upgrade",                 // starts replacing gateways built from an earlier list
 	ReadGateway:       readGateway,                            // reads a gateway from the newest node report since a time
 	ReadReport:        readReport,                             // returns the newest node report since a time, for removals and kept images
@@ -1159,7 +1162,7 @@ since OpenBao's data would then sit on that one server alone.
 
 A block reads the size from its request with the operator module's
 `operator.ControlPlaneSize`, which the section on
-[the operator module](#how-an-operator-shares-its-start-up-and-repository-code) describes.
+[the operator module](#how-the-operators-share-their-request-and-repository-code) describes.
 
 ### How the nodes reach the API when a location is lost
 
@@ -1604,16 +1607,47 @@ would leave the pods that run them unable to start again.
 
 The network holds the cluster's enrolment digest,
 `mitstack.dev/enrolment-sha256`, and its issuer bucket,
-`mitstack.dev/issuer-bucket`, for the cluster's whole life. The install writes
-both before it creates a server, and `Outputs`, `State.EnrolmentDigest` and
-`Problems` read them only from the network. A successor therefore needs no
-gateway left standing to copy them from. On a cluster an earlier release
-built, which holds both only on its gateways, the plane's first call copies
-them onto the network. Only an upgrade's first write, which records the
-upgrade on the network, comes before that copy. A block takes the same copy
-through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
+`mitstack.dev/issuer-bucket`, for the cluster's whole life. `Outputs`,
+`State.EnrolmentDigest` and `Problems` read them there, so a
+successor needs no gateway left standing to copy them from. After a second
+install the network carries the first one's until that install ends, so the
+first two read the gateway's instead when the two differ. The install puts
+both on the gateways it creates, and onto the network once every server exists.
+An install that created no server therefore never names its own there. When
+the install is cut off between the two, the next call copies them from the
+gateway. On a cluster an earlier release built, which holds both only on its
+gateways, the plane's first call makes the same copy. Only an upgrade's first write,
+which records the upgrade on the network, comes before that copy. A block takes
+it through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
 block itself makes, so a cluster the block refuses still keeps its outputs. Until that call,
-`Outputs` gives neither value. A plane in one location that
+`Outputs` gives neither value.
+
+Each server an install or a gateway's replacement creates carries
+`mitstack.dev/made-by`, a mark no other call uses. When the create or the
+block's `Installed` hook fails, the call deletes only the servers that carry its
+own mark. Once one of them has joined the network, another call has gone on
+with the install, so the failed call deletes none of them and its error names
+the server that joined.
+
+The mark of an install also says how many servers it makes. An install that
+stopped before it made them all, or before the block kept its gateway CA, cannot
+be finished, since only the call that made it held the keys. The plane judges
+the CA only for a block that sets `Plane.KeepsGatewayCA`. For five minutes
+`NextStep` returns no change, because that call may still run. It then deletes
+the first gateway of that install, and the next calls install anew. It does so only
+while the cluster has no node, no snapshot and no gateway on the network, and
+never for a gateway that carries no mark.
+
+Hetzner takes a second network, load balancer or snapshot of the same name, so
+two calls at the same moment may each create one. `State.WithoutSpares` leaves
+such a second one out of the state and returns a step that deletes it. A block
+takes the first of these steps before any other change, except in an upgrade's
+own call. Its status names that delete as the next subscribe's step. The plane
+keeps the one in use, or the oldest while none is in use. It deletes nothing
+when two are in use, or when it cannot tell that both were made for the same
+purpose, and the cluster then refuses with class `ambiguous-cluster` as before.
+
+A plane in one location that
 lost its gateway before the copy refuses with class `gateway-labels-lost`,
 since no successor can carry the cluster's identity, and its message says to
 unsubscribe and subscribe again. A plane in three locations that lost every
@@ -2337,6 +2371,22 @@ answers, in location order:
 - **A missing route counts as a failing one.** Hetzner refuses a second default
   route, so a move deletes the old one first. When the add then fails, the next
   check adds the route. The cluster has no way out between the two.
+- **A route that appears between a move's delete and its add stays.** An
+  upgrade moves the route too, and its delete and add take seconds. A keeper
+  that reads the network in between finds no route, and it can add one before
+  the upgrade does. A keeper's own move can meet an upgrade's the same way.
+  Hetzner refuses the later add, and whoever is refused reads the network
+  again:
+
+  | The route it then finds | What the upgrade does | What the keeper does |
+  |---|---|---|
+  | One through the gateway it wanted | The move is done | The same |
+  | One through another gateway | It leaves the route, and its next call judges that route before it deletes any gateway | It leaves the route, and moves it only once that gateway fails three checks in a row |
+  | None, although Hetzner refused the add because of another route, as while Hetzner still runs the other add | It leaves the route to its next call | It leaves the route, and adds one only once three checks in a row find none |
+
+  Any other failed add that leaves no default route fails the call. When the
+  move deleted the old route first, the error also says that the network has
+  none until the next call adds it.
 
 Four cases add to the keeper's minute:
 
@@ -2766,66 +2816,166 @@ nodes could pull no newer tools image either.
 CoreDNS is the cluster's DNS server, which every pod asks to find a Service by
 name. This section is for an engineer who changes where a cluster's system
 pods run. A cluster whose nodes span more than one Hetzner location, such as
-`fsn1`, `nbg1` and `hel1`, runs one CoreDNS replica in each, so the pods left
-running keep resolving names while one location is down.
+`fsn1`, `nbg1` and `hel1`, runs one CoreDNS replica on a control-plane node of
+each location. It runs a second one on a worker of each location that has a
+steady worker, which is any worker but a
+[burst member](#steady-and-burst-members) of a Cloud pool. A pod asks the
+replicas of its own location, so that the loss of another location leaves its
+lookups alone.
 
 Talos creates CoreDNS itself at a cluster's first build, as a Deployment of
-two replicas that prefers two different nodes. A Talos v1.14.4 machine
+two replicas that prefers two different nodes, with a Service named `kube-dns`
+that holds the address every pod asks. A Talos v1.14.4 machine
 configuration can turn that Deployment on or off and choose its image, and
 nothing else, as
 [`KubeCoreDNSConfig`](https://github.com/siderolabs/talos/blob/v1.14.4/website/content/v1.14/reference/configuration/kubernetes/kubecorednsconfig.md)
-says. Talos never applies the Deployment again, as
+says. Talos never applies the Deployment or the Service again, as
 [the section on a running cluster](#how-a-running-cluster-takes-a-releases-components)
 explains, and a running node never takes a new machine configuration.
 
-The kit therefore carries CoreDNS as a release component named `coredns`. A
-release is the set of components one kit version carries, and a component is
-a group of manifests. A block, which the top of this file defines, commits
-them to the cluster's repository at each upgrade. Argo CD, the tool in the
-cluster that applies what that repository holds, applies each component
-through an Application of its own, here `component-coredns`.
+The kit therefore carries CoreDNS as two release components, `coredns` and
+`kube-dns`. A release is the set of components one kit version carries, and a
+component is a group of manifests. A block, which the top of this file defines,
+commits them to the cluster's repository at each upgrade. Argo CD, the tool in
+the cluster that applies what that repository holds, applies each component
+through an Application of its own, here `component-coredns` and
+`component-kube-dns`.
 [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components)
 describes that path.
 
-`components.CoreDNS` renders the Deployment that `CoreDNSDeployment` in
-Talos's
+`components.CoreDNS` renders both. The component `coredns` holds two
+Deployments: `coredns` runs on the control-plane nodes, and `coredns-workers`
+runs on the workers. The component `kube-dns` holds the Service of that name,
+which sends lookups to the replicas of both. The Deployment `coredns` is the
+one that `CoreDNSDeployment` in Talos's
 [`coredns.go`](https://github.com/siderolabs/talos/blob/v1.14.4/internal/app/machined/pkg/controllers/k8s/internal/k8stemplates/coredns.go)
-renders, with five fields changed:
+renders, with these fields changed:
 
 | Field | Talos | The kit | Why |
 |---|---|---|---|
-| `replicas` | 2 | One for each distinct location it is given | Each location holds one replica |
-| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | The scheduler places no second replica of a release in a location while another location has none, also while that other location has no node left |
+| `replicas` | 2 | One for each distinct location of the control-plane nodes | Each location holds one replica |
+| `nodeAffinity` | A Linux node that is no burst member | Also a control-plane node | The replica of `coredns-workers` in the same location then always runs on another server |
+| `topologySpreadConstraints` | None | `maxSkew: 1` over `topology.kubernetes.io/zone`, `whenUnsatisfiable: DoNotSchedule`, counting the pods labelled `k8s-app: kube-dns` of one pod template, which `matchLabelKeys: [pod-template-hash]` sets, and `minDomains: 3` for three locations | During one rollout the scheduler places no second new replica in a location while another location has none, also while that other location has no node left |
 | `strategy.rollingUpdate.maxSurge` | Unset, which Kubernetes reads as 25 percent, one pod | 0 | A rollout never runs more replicas than locations, and the spread puts each new one in a location that has no new one yet |
-| `image` | The tag | The tag with the digest `components/image.go` pins | Each node pulls the exact image the gateway's mirror holds |
+| `image` | The tag | The tag with the digest `components/image.go` pins | Each gateway keeps a copy of every image the nodes need, and each node pulls exactly that copy |
 | `securityContext` of the pod | None | `runAsNonRoot: true` | The image runs as user 65532, and the kubelet refuses to start one that would run as root |
+| `lifecycle.preStop` of the container and `terminationGracePeriodSeconds` | None, and unset, which Kubernetes reads as 30 seconds | A wait of 10 seconds, and 40 seconds, which the release adds to [each part with a Service](#how-a-stopping-pod-takes-its-last-requests) | A replica that stops still answers the lookups sent to it before every node knows that it leaves |
 
-`Plane.Release` adds the component for `controlplane.Locations`, the three
-locations the control-plane nodes run in. A Cloud pool may list only those
-locations, so every cluster the `controlplane` package builds runs three
-replicas. `components.CoreDNS` renders nothing for a cluster in one location,
-which keeps the Deployment Talos created. The build applies none of this.
-Talos's own CoreDNS manifest applies before every manifest of the kit and
-creates the Deployment first, so Talos would skip a copy of the kit's. A new
-cluster runs Talos's two replicas until the block commits its first release.
+The Deployment `coredns-workers` differs from `coredns` in these fields:
 
-Every location holds a control-plane node, and CoreDNS tolerates the taint a
-cluster that runs its apps on workers keeps on those nodes. Each location
-therefore always has a node that can take its replica, and the kit pins no
-replica to a control-plane node.
+| Field | Its value | Why |
+|---|---|---|
+| `replicas` | One for each distinct location with a steady worker. A worker outside Hetzner Cloud, such as a dedicated server you rent whole, is a steady worker too. It counts in the location that `WorkerLocations` gives it, a field of `controlplane.Plane`, the value in which a block describes its cluster to the kit. A cluster without a steady worker gets no `coredns-workers` | A location without one has no second server that stays |
+| `nodeAffinity` | No control-plane node | See `coredns` |
+| `selector` and the pod's labels | `app.kubernetes.io/component: workers` beside `k8s-app: kube-dns` | The spread and the rollout count its own pods alone, and the Service finds the pods of both |
+| `tolerations` | The taint `mitstack.dev/job-isolation-unproven` in place of the control plane's | A worker that has yet to prove it isolates runner jobs answers lookups too |
+| `minDomains` | 3 when workers stand in three locations | As for `coredns` |
 
-When a block commits the first release that carries the component, a running
+The selector of `coredns` stays Talos's, which also matches the pods of
+`coredns-workers`, so read logs by a pod's name and not by
+`deployment/coredns`.
+
+`Plane.Release` adds both components with the three locations of
+`controlplane.Locations`, in which the control-plane nodes run, and with the
+locations of the cluster's steady workers. `components.CoreDNS` renders nothing
+for a cluster in one location, which keeps CoreDNS as Talos created it. The
+build applies none of this. Talos's own CoreDNS manifests apply before every
+manifest of the kit and create the objects first, so Talos would skip a copy of
+the kit's. A new cluster runs Talos's two replicas until the block commits its
+first release.
+
+### Why each location has two replicas on two servers
+
+A pod asks only its own location, so a location with one replica would lose
+every lookup while the server of that replica is down. The control-plane nodes
+and the workers therefore each have a Deployment. One Deployment with two
+replicas for each location would not keep them apart. A drain of one server
+moves its replica to the other, and nothing moves it back. A rule that forbids
+two replicas on one server leaves a replica Pending in a location with one
+server.
+
+A location whose only workers are burst members keeps one replica, on its
+control-plane node. Burst members come and go between two releases, so a replica
+counted for one would wait as Pending once the last of them left. A DaemonSet
+would not wait, but it would take its share of processor time and memory on
+every worker of the cluster. A dedicated server whose location the plane does
+not name [counts toward no location](#how-the-controllers-run-one-replica-in-each-zone)
+either.
+
+Each replica asks for 100m of processor time and 70 MiB of memory, and may use
+170 MiB. Both Deployments keep the priority `system-cluster-critical` of
+Talos's, so on a worker without that room Kubernetes stops an app's pod to make
+it.
+
+### How a lookup stays in its location
+
+Two settings work together:
+
+- The Service carries `trafficDistribution: PreferClose`. Kubernetes then notes
+  at each replica that it serves the pods of its own zone, and a node's zone is
+  its Hetzner location.
+- Cilium, the cluster's network, follows that note once
+  `loadBalancer.serviceTopology` is on in
+  `components/render/cilium-values.yaml`. Without it Cilium sends each lookup
+  to any replica of the cluster. Cilium v1.19.12 knows `PreferClose` and not
+  the newer value `PreferSameZone`.
+
+The release states the whole Service, since
+[the handover](#how-a-running-cluster-takes-a-releases-components) takes away
+each field of an object that only Talos set. It leaves out the Service's
+address and address families, which the API server keeps as Talos set them.
+
+While no replica of a location is ready, its pods ask the replicas of every
+location, as `DefaultSelectBackends` in
+[Cilium's `writer.go`](https://github.com/cilium/cilium/blob/v1.19.12/pkg/loadbalancer/writer/writer.go#L453-L481)
+decides. A node whose zone label arrives late starts the same way. Cilium
+[watches the label](https://github.com/cilium/cilium/blob/v1.19.12/pkg/loadbalancer/writer/zones.go#L38)
+and picks again once it is there, with no restart.
+
+The setting holds for every Service of the cluster. An app's own Service with
+`trafficDistribution: PreferClose` therefore keeps its calls in one location
+too.
+
+### What a lookup does while a server or a location is down
+
+A replica on a lost server stays in the Service's list until Kubernetes marks
+the node as not ready, and a question sent to it meanwhile gets no answer. A
+lookup often asks several questions, one for each kind of address and each
+search domain, and it can fail when one of them goes unanswered. A larger
+share of lookups than of questions can therefore fail. The table is worked out
+from how Cilium picks a replica, and is not measured:
+
+| What is lost | The pods left in the lost server's location | The pods of the other locations |
+|---|---|---|
+| A whole location, or its only server | No pod is left there | Every question goes to a replica that runs |
+| One of the two servers that carry a location's replicas | About half of the questions go unanswered until the replica leaves the list | Every question goes to a replica that runs |
+| The control-plane node of a location that has no steady worker, while a burst member there runs on | Every question goes unanswered until the replica leaves the list, and then the other locations answer | Every question goes to a replica that runs |
+| A server without a replica | Nothing changes | Nothing changes |
+
+A pod's own repeat of a lookup often cannot help. The C libraries glibc and
+musl repeat an unanswered question from the port they first sent it from.
+Cilium keeps the packets of one port on the same replica until that replica
+leaves the list, as `lb4_local` in
+[its `lb.h`](https://github.com/cilium/cilium/blob/v1.19.12/bpf/lib/lb.h#L2114-L2148)
+does. A new lookup, and each repeat by Go's own resolver, uses a new port, so
+it can reach the other replica.
+
+### How a running cluster takes the kit's CoreDNS
+
+When a block commits the first release that carries both components, a running
 cluster in three locations changes in these steps:
 
-1. Argo CD's `component-coredns` Application applies the Deployment over the
-   one Talos created. It applies by server-side apply, where the API server
+1. Argo CD's `component-coredns` Application applies the Deployment `coredns`
+   over the one Talos created, and creates `coredns-workers`. Its
+   `component-kube-dns` Application applies the Service over Talos's.
+   Both apply by server-side apply, where the API server
    records which writer, its field manager, set each field. Argo CD v3.5.5
    forces conflicts on such an apply, as line 486 of gitops-engine's
    [`resource_ops.go`](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/utils/kube/resource_ops.go#L486)
    sets, so it takes `replicas` and the image over from Talos's field
-   manager. The component's handover Job then removes Talos's field manager
-   from the Deployment, so Talos owns no field of it and Argo CD owns the
-   Deployment from then on.
+   manager. Each component's handover Job then removes Talos's field manager
+   from its object, so Talos owns no field of it and Argo CD owns it from then
+   on.
 2. The pod template is the part of a Deployment that says how each pod runs.
    The kit's template adds the spread and names the image by digest, so the
    Deployment rolls, replacing its pods with pods built from the new template.
@@ -2837,27 +2987,50 @@ cluster in three locations changes in these steps:
 3. Once that replica is Ready, the Deployment stops one of Talos's replicas
    and starts the next new one in a location that has no new one yet. It does
    the same for the last.
-4. At least two replicas answer throughout. A replica that stops waits five
-   seconds before it shuts down, the `lameduck 5s` of the Corefile Talos
-   created, and reads not ready meanwhile, as
-   [CoreDNS's health plugin](https://github.com/coredns/coredns/blob/v1.14.7/plugin/health/README.md)
-   says. The Service then sends it no new lookup while it still runs.
+4. At least two replicas of `coredns` answer throughout, and those of
+   `coredns-workers` start beside them. A replica that stops answers on for 10
+   seconds first, as every
+   [part with a Service](#how-a-stopping-pod-takes-its-last-requests) does.
+   CoreDNS then waits five seconds more, the `lameduck 5s` of the Corefile
+   Talos created, as
+   [its health plugin](https://github.com/coredns/coredns/blob/v1.14.7/plugin/health/README.md)
+   says. The Service sends it no new lookup meanwhile.
 
-No other workload restarts. A later release that renders the same Deployment
-restarts no CoreDNS pod.
+A later release that renders the same component restarts no CoreDNS pod. One
+that changes a pod template rolls both Deployments, each one replica at a time.
+Cilium's agents roll as well when a release changes their settings, as
+[the section on Cilium](#how-a-changed-cilium-setting-reaches-the-nodes) says.
 
 The scheduler counts a location while a node in it carries the zone label,
 even while that node is down or cordoned. A node without the zone label yet,
 such as a new pool worker before the labeller's next run, takes no replica.
 `minDomains: 3` tells the scheduler that three locations exist, so a location
 whose last Node object is gone still counts. Its replica waits for a node there
-and never starts beside another one, where it would stay. For two locations the
-kit sets no `minDomains`, so there the replica of a location without a Node
-object starts beside the other one.
+and never starts beside another one, where it would stay. A Deployment over two
+locations has no `minDomains`, so there the replica of a location without a
+Node object starts beside the other one.
 
-When a location's nodes all go down, the replacement for its replica waits as
-Pending, the replicas of the other two locations answer, and it starts there
-once a node is Ready again. The Deployment meanwhile keeps `Progressing` with
+When the only worker of a location goes down, the replica of `coredns-workers`
+there waits as Pending until a worker runs again, and the control-plane node's
+replica answers alone. Argo CD reads the component as Progressing meanwhile.
+[The gate of a node rollout](#when-the-gate-passes-a-waiting-instance) passes
+such a replica only when both of these hold, and an Update waits otherwise:
+
+- The release counts steady workers in three locations.
+- The location that lost its steady worker has no Ready burst member either.
+  The gate takes a location with any Ready worker as able to run every part,
+  and this Deployment runs on no burst member.
+
+When a location loses only its control-plane node, the replica of `coredns`
+there waits as Pending until that node runs again, since it runs on no worker.
+In a location with a steady worker, the replica on that worker answers alone.
+In a location without one, pods ask the other locations once the lost node is
+marked not ready. Argo CD reads the component as Progressing meanwhile, and the
+gate of a node rollout does not pass this replica, so an Update waits.
+
+When a location's nodes all go down, the replacements for its replicas wait as
+Pending, the replicas of the other two locations answer, and they start there
+once their nodes are Ready again. Each Deployment meanwhile keeps `Progressing` with
 reason `NewReplicaSetAvailable`, which Kubernetes never times out, as line 794
 of
 [`deployment_util.go`](https://github.com/kubernetes/kubernetes/blob/v1.37.1/pkg/controller/deployment/util/deployment_util.go#L794)
@@ -2865,35 +3038,80 @@ shows. Argo CD reads it as `Progressing` while fewer replicas are available
 than updated.
 
 When a release changes the pod template while one location takes no new pod,
-the rollout stops that location's replica too, and its replacement waits as
-Pending. The other two replicas answer throughout, and a cluster reads as
-follows:
+the rollout stops that location's replicas too, and their replacements wait as
+Pending. The replicas of the other two locations answer throughout, and each
+Deployment reads as follows:
 
 | When | The Deployment reads | Argo CD reads |
 |---|---|---|
 | Until the progress deadline | `Available=True`, and `Progressing=True` with reason `ReplicaSetUpdated`, with two replicas Ready | `Progressing` |
 | 600 seconds without progress, the default `progressDeadlineSeconds` that Talos's Deployment keeps | `Progressing=False` with reason `ProgressDeadlineExceeded` | `Degraded`, as lines 39 to 58 of gitops-engine's [`health_deployment.go`](https://github.com/argoproj/argo-cd/blob/v3.5.5/gitops-engine/pkg/health/health_deployment.go#L39-L58) decide |
 
-The block's read-back checks from
+After an upgrade, the block checks that the cluster runs each component as the
+release states it. That check is the read-back, `ReadBack` in
+`rollout/rollout.go`. It reads
 [the node report](#what-the-node-report-carries), which the cluster posts to
-the platform, that the cluster runs each component as the release states it. `ReadBack` in `rollout/rollout.go` wants
-every Application Healthy, so it keeps reporting `component-coredns` with
-that health. Once a node of that location is Ready again, the replica starts
-there and the rollout finishes, and the read-back then succeeds.
+the platform, and it wants every Application Healthy. So it names
+`component-coredns` as the problem until the location's nodes are Ready again.
+The replicas then start there, the rollout finishes and the read-back
+succeeds.
 
-No release may drop the component from a cluster that carries it. Argo CD's
-resources finalizer, the marker that has Argo CD delete every object an
-Application applied before the Application itself goes, would delete the
-Deployment, and Talos would not create it again.
+### What going back to an earlier release does
+
+An earlier release may carry the component `coredns` and no `kube-dns`. A
+cluster that goes back to it loses the Application `component-kube-dns` and
+keeps the Service, with its address and with `trafficDistribution:
+PreferClose`. Two things keep it:
+
+- The Service is a component of its own. When a release drops an object from a
+  component it still carries, Argo CD prunes that object, which means that it
+  deletes it.
+- The Service carries the annotation
+  `argocd.argoproj.io/sync-options: Delete=false`. When a release drops a whole
+  component, Argo CD deletes every object the component's Application applied,
+  except those with this annotation.
+
+Without either, every lookup in the cluster would fail for good. Talos does
+not create the Service again, and a new one gets another address than the one
+each pod asks.
+
+Go back to 0.275.1, not to an earlier release. The Update that goes back is
+judged by
+[the gate of the release it goes back to](#how-the-rollout-job-gives-each-node-the-release).
+Release 0.275.1 is the first whose gate does not wait for `component-kube-dns`
+once Argo CD has deleted that Application. With an earlier release, the Update
+gives the first zone that release and then stops.
+
+The value `PreferClose` that stays does nothing once Cilium's service topology
+is off again. When the cluster takes a newer release later,
+`component-kube-dns` takes the same Service over again.
+
+No release may drop the component `coredns` from a cluster that carries it.
+Its Deployments carry no such annotation, so Argo CD would delete them, and
+Talos would not create its own again.
+
+`TestRelease_GoingBackToAReleaseWithoutTheDNSServiceKeepsTheClustersOwnAndBothWaysReadBack`
+in `rendered_set_test.go` takes a stand-in cluster forward, back and forward
+again, and finds the Service and a successful read-back at each step.
+
+### What tests the kit's CoreDNS
 
 Two tests check the render against golden files, the recordings of the
 expected render in `components/testdata/golden/`.
-`TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation`
-in `controlplane/release_test.go` finds in a release the Deployment that
-`coredns-3-locations.yaml` records, with its spread and its `maxSurge: 0`.
-`TestCoreDNS_RunsTalossDeploymentWithOneReplicaInEachLocationAndLeavesAClusterInOneLocationToTalos`
+`TestCoreDNS_RunsOnAControlPlaneNodeAndAWorkerOfEachLocationAndLeavesAClusterInOneLocationToTalos`
 in `components/components_test.go` compares the render for two and three
 locations with those recordings byte for byte, and finds none for one.
+`TestRelease_RunsCoreDNSInEachLocationAndOnASecondServerWhereASteadyWorkerRuns`
+in `controlplane/release_test.go` finds in a release the render for the
+locations of the plane's control-plane nodes and steady workers.
+
+Two more tests run it on a real API server.
+`TestAPIServer_TheDNSServiceTalosCreatedKeepsItsAddressAndPortsAndPrefersAPodsOwnLocationOnceArgoCDTakesItOver`
+in `apiserver_handover_test.go` reads the Service after Argo CD and the
+handover took it over from Talos.
+`TestAPIServer_CoreDNSRunsOnTwoServersOfEachLocationWithAWorkerAfterEachServerDrainsAndAfterARollout`
+in `apiserver_harbor_test.go` drains servers in turn, one of them the only
+server of its location, and rolls CoreDNS out once.
 
 ## How the controllers run one replica in each zone
 
@@ -3224,12 +3442,13 @@ raises that by the same 10 seconds, so the pod keeps all the time its maker
 gave it.
 
 The rule covers each Deployment and StatefulSet of a release whose pods a
-Service in the same manifest selects. These parts need none of it:
+Service of that release selects. These parts need none of it:
 
 - OpenBao has a `preStop` hook of its own, which waits 5 seconds. The release
   leaves a pod with such a hook as it is.
-- CoreDNS waits by itself, as
-  [its own chapter](#how-coredns-keeps-a-replica-in-each-location) says.
+- The CoreDNS of a cluster in one location, which Talos keeps, waits five
+  seconds by itself. The kit's own CoreDNS follows the rule, as
+  [its chapter](#how-coredns-keeps-a-replica-in-each-location) says.
 - A part no Service selects, such as Cilium's operator, takes no request this
   way.
 - Traefik runs as a DaemonSet, which the rule leaves out.
@@ -3476,6 +3695,22 @@ chart's templates fix `hostNetwork: true` for the agent and for envoy, and its
 agent's pod runs with no seccomp and no AppArmor profile, the chart's
 `podSecurityContext` default. The agent and envoy mount the host paths that
 `components/cilium/cilium.yaml` lists under each DaemonSet's `volumes`.
+
+### How a changed Cilium setting reaches the nodes
+
+Cilium's agent reads its settings from the ConfigMap `cilium-config` once, as
+it starts. With `rollOutCiliumPods: true` the chart writes a checksum of that
+ConfigMap into the agent's pod template, so a release that changes a setting
+restarts the agents, on up to two nodes at a time. A release that changes none
+restarts no agent for it.
+
+While an agent restarts, the connections of its node go on, since the kernel
+holds Cilium's programs and maps. Lookups under a network policy with DNS rules
+are the exception. They pass
+[the DNS proxy inside the agent](https://docs.cilium.io/en/v1.19/security/dns/),
+so such a pod gets no answer until its node's agent is back.
+
+### How a test checks what Cilium holds
 
 `TestManifests_NoCiliumContainerRunsPrivilegedOrAddsACapabilityBeyondTheReadmesList`
 in `rendered_set_test.go` reads the table above. It fails when a Cilium
@@ -7650,7 +7885,7 @@ everything a control-plane node boots with.
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
 | The push listener | From the cluster repository, since only a release carries it |
-| The CoreDNS Deployment of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
+| The CoreDNS Deployments and DNS Service of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
 
 A node configuration carries each inline manifest without its YAML comments,
 because no node and no API server reads a comment. The manifest files keep
@@ -8217,11 +8452,11 @@ drive it. `MITSTACK_EGRESS_GUARD` holds the guard's address as `host:port`,
 such as `egress-guard.mitstack-egress:4750`, and `MITSTACK_EGRESS_TOKEN_FILE`
 names the file holding the copy's token for the guard. The forwarder dials
 only that address, and each tunnel it opens carries the token, which it reads
-from the file afresh. A Talos operator built on the `operator` package gets
-the forwarder from `operator.Main`. That function starts the forwarder before
-any call out whenever `MITSTACK_EGRESS_GUARD` is set, and stops with an error
-when the forwarder cannot start. When the setting is unset, `operator.Main`
-starts no forwarder and the operator calls out directly. block-kit's
+from the file afresh. An operator that starts through block-kit's
+`operator.Main` gets the forwarder from it. That function starts the forwarder
+before any call out whenever `MITSTACK_EGRESS_GUARD` is set, and stops with an
+error when the forwarder cannot start. When the setting is unset,
+`operator.Main` starts no forwarder and the operator calls out directly. block-kit's
 [guide to its helpers](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md)
 describes the forwarder in full.
 
@@ -8437,7 +8672,7 @@ manifests, since only an install's keys render them, and it leaves out the
 also holds three manifests the build never applies. One is the telemetry
 Collector, `mitstack-telemetry`, of a plane whose `Telemetry` names an OTLP
 backend. A builder's user data has no room for it, so a new cluster runs it
-from its first release. The second is `coredns`, the CoreDNS Deployment that
+from its first release. The second is `coredns`, the CoreDNS that
 [keeps a replica in each location](#how-coredns-keeps-a-replica-in-each-location).
 The third is `mitstack-talos-secrets`, the CronJobs of a plane whose `Hosting`
 is set, which
@@ -8613,7 +8848,9 @@ applied before the Application itself goes. The effects:
 - The finalizer deletes a component's objects once a release drops the
   component. Those objects include its resource definitions, and Kubernetes
   then deletes every custom resource of those definitions too. Deleting a
-  `component-` Application by hand does the same.
+  `component-` Application by hand does the same. Only an object that carries
+  the annotation `argocd.argoproj.io/sync-options: Delete=false`, as the
+  cluster's DNS Service does, stays.
 
 Argo CD applies over an object Talos created and tracks it from then on. A
 release that changes a field's value changes the live object, and a release
@@ -8815,6 +9052,11 @@ MiB. It now runs one on every node, and each asks for 25m and 128 MiB. That is
 50m and 384 MiB more on a cluster of four nodes, and 100m and 640 MiB more on
 one of six. The last row of the table already counts it for six nodes, and the
 other rows leave it out.
+
+No row counts
+[the second CoreDNS replica](#how-coredns-keeps-a-replica-in-each-location) of
+each location that has a steady worker. Each asks for 100m and 70 MiB on a
+worker, so steady workers in three locations give 300m and 210 MiB more.
 
 The largest single request is that of istiod's third instance, 500m and 2,048
 MiB, which one node must have free. The autoscaler's three instances, the route
@@ -9857,11 +10099,425 @@ refusal renders nothing and names each member with its reading. Its Talos identi
 `os:admin`, the only role Talos accepts for a member removal, and its
 Kubernetes identity may delete that one Node.
 
-A restore onto new servers runs the gateway's script with `--recover-from`. It
+A restore onto new servers runs the script `etcd/scripts/bootstrap.sh` with
+`--recover-from`, on the gateway or on a recovery's helper server. It
 bootstraps etcd from the snapshot, waits for the API server, and deletes every
 Node object that `--keep` does not name. The fourth proof's restore stalled
 until the old Node objects went, because Argo CD's controller stayed bound to
 a dead server's Node.
+
+## How a cluster that lost its control servers comes back
+
+`cmd/recover-cluster` brings a cluster back that lost its three control-plane
+nodes, here called its control servers. It restores two stores, each from one
+snapshot. Here a snapshot of a store is called its copy. etcd holds the state
+of Kubernetes, and OpenBao holds the secrets. The command works for any
+cluster of the kit that has three control servers and OpenBao, once you have a
+copy of each store and the cluster's Talos secrets. Only a cluster that runs
+mitstack itself saves these three on its own, a copy of each store every hour.
+Any other cluster comes back this way only when someone saved all three by hand
+before the loss.
+
+You need it only when two or three control servers are gone for good. What the
+cluster wrote after the copies were taken is lost, also when one control server
+is still alive. One lost node is replaced as
+[How a control-plane node is replaced](#how-a-control-plane-node-is-replaced)
+describes.
+
+### What you prepare before a recovery
+
+You order and delete servers yourself. The command never does. Until the
+cluster is back, start no install or update of it on mitstack, the platform
+that built it, since each can order a missing control server too.
+
+Your workstation needs a checkout of this repository, the Go release `go.mod`
+names, `ssh`, `ssh-keyscan`, `gpg`, GNU coreutils and an S3 client such as
+`aws`. It also needs [`hcloud`](https://github.com/hetznercloud/cli), Hetzner's
+command-line tool, in release 1.68.0 or later. `hcloud` reads the token of the cluster's
+Hetzner project from the environment. This line in bash asks for the token
+without showing it or keeping it in the shell's history:
+
+```bash
+read -rsp 'Hetzner API token: ' HCLOUD_TOKEN && export HCLOUD_TOKEN
+```
+
+Everything the cluster has at Hetzner carries two labels.
+`mitstack.dev/block` names the cluster's block, the unit on mitstack whose
+program built the cluster. `mitstack.dev/subscription` holds the id mitstack
+gave this one cluster. The first command below shows both, on a load balancer
+whose name starts with the name of the cluster's app. Put them in the second
+line, since the later commands use it:
+
+```bash
+hcloud load-balancer list -o columns=name,labels
+cluster=mitstack.dev/block=<block>,mitstack.dev/subscription=<subscription>
+```
+
+One cluster can have several load balancers, and all of them carry the same two
+values. A name writes the app's name in small letters, with a `-` for every
+character other than `a` to `z` and `0` to `9`, and holds only the start of a
+long one. When no name fits the app, check that the token belongs to the
+cluster's Hetzner project.
+
+The cluster repository is the Git repository Argo CD installs the cluster's
+components from. For the app `shop` it is `shop-cluster`, in the GitHub account
+or organisation the cluster was connected to. You need two of its files below.
+
+Make a new folder outside every Git checkout, such as `~/recovery`, and work in
+it. It will hold the cluster's keys in plain text.
+
+Take the steps in this order. You delete the last old server only once you hold
+the secrets and both copies. When you saved these three by hand, put them in the
+folder as `talos-secrets.yaml`, `etcd.snapshot` and `openbao.snapshot`. Then run
+the check at the end of step 3 and go on with step 4:
+
+1. Clone the cluster repository into the folder, and decrypt the cluster's Talos
+   secrets from its file `talos-secrets.asc`. The key that opens it is the
+   private half of the one
+   [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner)
+   calls the recipient key, and the cluster's owner holds it:
+
+   ```bash
+   git clone https://github.com/<account>/<app>-cluster.git cluster-repository
+   gpg --decrypt cluster-repository/talos-secrets.asc > talos-secrets.yaml
+   ```
+
+2. Read where the copies are from the clone. The command below prints the backup
+   bucket's name as `MITSTACK_BUCKET`, its region as `MITSTACK_BUCKET_REGION`
+   and its endpoint as `MITSTACK_BUCKET_ENDPOINT`, each with its value on the
+   line after it:
+
+   ```bash
+   grep -A1 MITSTACK_BUCKET cluster-repository/components/cluster-snapshots/manifest.yaml
+   ```
+
+3. Download the newest copy of each store from that bucket. etcd's is under
+   `etcd/<subscription>/` and OpenBao's under `openbao/<subscription>/`, and
+   the name of each file is the time it was taken. The cluster's own key to the
+   bucket went with it, so make a new one that may read the bucket. You make it
+   at the storage provider the endpoint names, in the account that owns the
+   bucket. Any S3 client then downloads the files. This one reads the key from
+   the environment, as `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY`:
+
+   ```bash
+   aws s3 ls s3://<bucket>/etcd/<subscription>/ --endpoint-url <endpoint> --region <region>
+   aws s3 ls s3://<bucket>/openbao/<subscription>/ --endpoint-url <endpoint> --region <region>
+   aws s3 cp s3://<bucket>/etcd/<subscription>/<time>.snapshot etcd.snapshot --endpoint-url <endpoint> --region <region>
+   aws s3 cp s3://<bucket>/openbao/<subscription>/<time>.snapshot openbao.snapshot --endpoint-url <endpoint> --region <region>
+   ```
+
+   Check that both arrived whole before you delete a server. The first two
+   commands must print the same digest, and the third must print nothing. When
+   one is not whole, download it again or take the copy before it:
+
+   ```bash
+   head -c -32 etcd.snapshot | sha256sum
+   tail -c 32 etcd.snapshot | od -An -v -tx1 | tr -d ' \n'
+   gzip -t openbao.snapshot
+   ```
+
+   Hand both files to the command as they are, with nothing unpacked.
+4. Write down the private address of the cluster's API, which is its load
+   balancer's. `hcloud load-balancer list -l "$cluster,mitstack.dev/role=api"`
+   names the load balancer, and `hcloud load-balancer describe <name>` shows
+   the address under `Private Net`. The command refuses an address other than
+   the one the new control servers name.
+5. Write down the node name of every worker that still runs, since the restore
+   deletes any worker you leave out from Kubernetes. Leave out a worker that no
+   longer runs, since the recovery waits until each one you name is ready. The
+   etcd copy holds the name of every node, and this lists them:
+
+   ```bash
+   grep -aoE '/registry/minions/[a-z0-9.-]+' etcd.snapshot | sort -u
+   ```
+
+   The node's name is the part after `/registry/minions/`. Three names end in
+   `-node-` and a location. Those are the control servers', which step 8 needs.
+   Every other name is a worker's. The list can also name a worker that was
+   deleted before the copy was taken, so check that each still runs:
+
+   - A name that ends in `-worker`, such as `shop-1a2b3c4d-worker`, is a
+     dedicated server's. Look for it in Robot, Hetzner's site for dedicated
+     servers, which shows it as `mitstack-<subscription>`.
+   - A name such as `robot-1234567` is a dedicated server's too, and holds its
+     server number in Robot.
+   - Every other worker is a Cloud server of the same name, which
+     `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"` shows. A
+     server that only this second list shows joined after the copy was taken.
+     Leave it out too, since the command refuses a name the copy does not hold.
+     Write its name down apart, since you restart that server after the
+     recovery.
+
+6. List the control servers that are left with
+   `hcloud server list -l "$cluster,mitstack.dev/role=node"`. Write down what
+   `hcloud server describe <name>` shows of each. The table below says which
+   values you need, and where to find them for a server that is gone.
+7. Delete every server that list still shows, and no other, each with
+   `hcloud server delete <name>`. An old control server that comes back later
+   would run a second version of the cluster's state beside the new one.
+8. Order three new control servers, as
+   [How you order the control servers](#how-you-order-the-control-servers)
+   shows.
+9. Order the helper server, a small x86 server such as a `cx23` with Debian 12
+   on the same network. The recovery runs on it, since the control servers have
+   no public address. It receives the cluster's admin keys and both copies, so
+   its firewall lets only your workstation log in. Use an SSH key made for this
+   recovery alone. You also make the server's own host key and hand it over in
+   `helper.yaml`. That way the program knows the server by a key you made, and
+   sends nothing to another one that answers in its place. `<location>` is
+   `nbg1`, `hel1` or `fsn1`, and `<network id>` is the id you looked up for the
+   control servers in step 8. The command that creates the server prints its
+   public IPv4 address, which the last command takes:
+
+   ```bash
+   ssh-keygen -t ed25519 -N '' -f id_ed25519
+   ssh-keygen -t ed25519 -N '' -C '' -f host_ed25519
+   {
+     printf '#cloud-config\nssh_keys:\n  ed25519_private: |\n'
+     sed 's/^/    /' host_ed25519
+     printf '  ed25519_public: %s\n' "$(cat host_ed25519.pub)"
+   } > helper.yaml
+   hcloud ssh-key create --name recovery --public-key-from-file id_ed25519.pub
+   hcloud firewall create --name recovery-helper
+   hcloud firewall add-rule recovery-helper --direction in --protocol tcp --port 22 \
+     --source-ips <your workstation's public IPv4 address>/32
+   hcloud server create --name recovery-helper --type cx23 --image debian-12 \
+     --location <location> --network <network id> --firewall recovery-helper --ssh-key recovery \
+     --user-data-from-file helper.yaml
+   echo "<its public IPv4 address> $(cat host_ed25519.pub)" > known_hosts
+   ```
+
+   A server that still starts refuses the login, or shows another host key. The
+   program then says that nothing was sent, so run it again a few minutes later.
+   Never replace the key in `known_hosts` by one the server shows.
+
+| What a new control server gets | Where to find it when the old server is gone |
+|---|---|
+| Its name, which is also its node name | The list in step 5 holds all three. `shop-1a2b3c4d-node-nbg1` is the server in `nbg1` |
+| Its location | One server in each of `nbg1`, `hel1` and `fsn1` |
+| Its server type | `cx33`, unless the cluster's settings on mitstack name another as `serverType`. When mitstack is what you lost and you cannot read them, take a larger x86 type rather than a smaller one. The type's disk, which `hcloud server-type describe <type>` shows, must be at least as large as the image's |
+| Its private address | The same in every cluster: 10.0.0.97 in `nbg1`, 10.0.0.98 in `hel1` and 10.0.0.99 in `fsn1` |
+| Its image, network, firewall and labels | The commands below find them |
+
+### How you order the control servers
+
+A control server takes its name from Hetzner and its address from the network
+when it first starts. So you create it switched off, attach it to the network
+at its address, and only then switch it on.
+
+First look up the ids of the image, the network and the firewall:
+
+```bash
+hcloud image list -t snapshot -l "$cluster,mitstack.dev/role=image" -o columns=id,created,disk_size,labels
+hcloud network list -l "$cluster"
+hcloud firewall list -l "$cluster,mitstack.dev/role=firewall"
+```
+
+Take the newest image. A cluster has one network and one such firewall. When a
+command lists nothing, or a second network or firewall, check the two values in
+`cluster` before you go on.
+
+Then create each server. `hcloud server create` refuses a server that has no
+public address and no network yet, so this sends the request
+[Hetzner's API documents](https://docs.hetzner.cloud/reference/cloud#tag/servers/create_server)
+through `hcloud api`. The two ids are numbers and take no quotes. `<release>` is
+the value of the image's label `mitstack.dev/image-release`. When the image has
+no such label, take that label and the comma before it out of the request:
+
+```bash
+hcloud api -X POST /servers -d '{
+  "name": "<name>", "server_type": "<server type>", "location": "<location>",
+  "image": <image id>, "firewalls": [{"firewall": <firewall id>}],
+  "labels": {"mitstack.dev/block": "<block>", "mitstack.dev/subscription": "<subscription>",
+             "mitstack.dev/role": "node", "mitstack.dev/image-release": "<release>"},
+  "public_net": {"enable_ipv4": false, "enable_ipv6": false},
+  "start_after_create": false}'
+```
+
+Repeat the next command until it shows every new server as `off`:
+
+```bash
+hcloud server list -l "$cluster,mitstack.dev/role=node" -o columns=name,status,private_net,labels
+```
+
+Then attach each server, and list it again to check its name, address and
+labels:
+
+```bash
+hcloud server attach-to-network --network <network id> --ip <private address> <name>
+hcloud server list -l "$cluster,mitstack.dev/role=node" -o columns=name,status,private_net,labels
+```
+
+The error `ip_not_available` means that something else still holds the
+address, such as an old control server. When a value is wrong, delete the new
+server and create it again. Once the name, address and labels of all three
+servers are right, switch each server on:
+
+```bash
+hcloud server poweron <name>
+```
+
+A new server that waits for the recovery looks like any other running server
+at Hetzner. The recovery command of the next section checks first whether each
+one is ready. When it says that port 50000 of a server did not answer, or that
+it could not read the state of etcd there, that server may still be starting.
+The command has changed nothing then, so run it again a few minutes later.
+
+### How you run the recovery
+
+The program runs on your workstation, from the root of this repository, and
+logs in to the helper server itself. You type no command on that server. For
+example:
+
+```bash
+go run ./cmd/recover-cluster -helper 203.0.113.9 \
+  -ssh-key ~/recovery/id_ed25519 -known-hosts ~/recovery/known_hosts \
+  -secrets ~/recovery/talos-secrets.yaml \
+  -control shop-1a2b3c4d-node-nbg1=10.0.0.97 -control shop-1a2b3c4d-node-hel1=10.0.0.98 \
+  -control shop-1a2b3c4d-node-fsn1=10.0.0.99 \
+  -keep shop-1a2b3c4d-cloud-worker-nbg1-1 -keep shop-1a2b3c4d-worker -api 10.0.0.3:6443 \
+  -etcd-snapshot ~/recovery/etcd.snapshot -openbao-snapshot ~/recovery/openbao.snapshot
+```
+
+| Flag | What it takes |
+|---|---|
+| `-helper`, `-ssh-key`, `-known-hosts` | The helper server's public address, the file of its SSH key and the file of its host key |
+| `-secrets` | The decrypted Talos secrets |
+| `-control` | The name and private address of one new control server. Give it three times. The first one restores etcd |
+| `-keep` | The node name of one worker that still runs. Give it once for each |
+| `-api` | The private address of the cluster's API and its port, 6443 |
+| `-etcd-snapshot`, `-openbao-snapshot` | The two copies you downloaded |
+
+The helper server needs `bash`, `curl`, `openssl`, `grep`, `sed` and GNU
+coreutils, which Hetzner's Debian 12 image has. It also needs access to the
+internet, since it downloads the releases of `talosctl` and `kubectl` this
+repository pins. It checks each against `tools/tools.env`.
+
+The program prints the time each step took. It stops at the first step that
+fails and names it. A recovery that worked ends with these lines, here from a
+rehearsal in containers, and with exit status 0:
+
+```text
+recovery: all three OpenBao members are unsealed, openbao-0 leads them, and they hold the copy
+recovery: restart the OpenBao members: 61 s
+recovery: the whole recovery: 240 s
+```
+
+The program works in five stages:
+
+1. It checks the inputs on the workstation. Both copies must be whole, by the
+   digest each carries, and the etcd copy must know every node you name. Then
+   it logs in to the helper server once and sends nothing yet.
+2. It signs a Talos key and a Kubernetes key that are valid for at most eight
+   hours. It sends them with both copies to a folder in the helper server's
+   memory.
+3. It looks for an old control server. It refuses while the cluster's API
+   answers, and while a new server already runs etcd or holds etcd's files. It
+   also refuses while a control server that the etcd copy names still answers
+   at an address none of the new ones has. Each new server must name the API at
+   the address you gave, since no API answers at a mistyped one either.
+4. It restores etcd on the first server with `etcd/scripts/bootstrap.sh`, and
+   waits until all three servers are full members and every kept node is
+   ready.
+5. It starts OpenBao empty and gets a root token for that empty store alone.
+   With that token the program loads the copy into the member that leads. Then
+   it restarts the members one after another. From then on OpenBao holds the
+   lost cluster's secrets, policies and tokens. All three members must have
+   opened their store and name one leader. Last, OpenBao must refuse the empty
+   store's root token, which proves that the copy took the empty store's place.
+
+A refusal in the first three stages changed nothing on the cluster, so you
+repair the cause and run the command again. Stage 4 begins with the step the
+program calls `restore etcd`. After a failure in that step or a later one the
+new servers hold data, and the command refuses them. Delete those three, order
+three new ones and run it again. The same helper server serves each run, unless
+the program tells you to delete it or the connection to it broke. No flag skips
+a check.
+
+When the connection to the helper server breaks, the program stops what still
+runs there and cannot tell how far the recovery got. Both stores may be back,
+and nothing is left on your side to look with, since the program deleted its
+keys. Delete the helper server and the three new control servers, order all four
+again and run the command again. That loses only what the cluster wrote after
+the two copies were taken.
+
+When the program says that both stores are back but a folder is left, the
+recovery is done. Keep the three servers, and delete the helper server alone.
+
+However it ends, also on Ctrl-C or a lost connection, the program deletes the
+keys and copies from the helper server. When it cannot reach that server any
+more, or the recovery there does not stop when asked, it says so and names the
+folder that may be left. Part of the recovery may then still run there, so
+delete the helper server.
+
+Your own files stay. Once both stores are back, delete the helper server, its
+firewall and its SSH key at Hetzner, the folder `~/recovery` and the key you
+made to the bucket.
+
+Then restart each worker that joined after the copy was taken, which you wrote
+down in step 5 of the preparation, with `hcloud server reboot <name>`. The
+restored copy does not know that worker, and it joins the cluster again only
+when it starts. Do this before the update below, since the update waits while
+one of the cluster's servers is missing from Kubernetes. It names that server,
+so restart it once more when that happens.
+
+The new servers still miss the settings that the kit gives a node only while it
+runs, such as the check of each node's certificate by the API server. Once both
+stores are back and mitstack answers, start an update of the cluster on
+mitstack. The update gives each server these settings, one location after the
+other, and needs none of the files and servers you deleted.
+
+mitstack's console offers an update only to a newer version. When the cluster
+already runs the newest one, ask mitstack's API for an update to that same
+version. Send `POST /v1/subscriptions/<subscription>/upgrade` with the version
+the cluster runs as `targetVersion`. The update is done when mitstack shows the
+cluster as healthy. When it fails, mitstack shows the reason beside the
+cluster, so repair that cause and ask again.
+
+### How you practise the recovery
+
+You practise on a test cluster that you build for it, and never on a cluster
+someone uses. First build one with the command `cmd/scratch-cluster`, as
+[How you prove a component change on a scratch cluster](#how-you-prove-a-component-change-on-a-scratch-cluster)
+describes. That section names the test accounts and tokens you need, and its
+first command block builds the cluster. The practice needs none of the
+components that block switches on, so leave `-harbor` and `-every-location`
+out. The cluster stays, and costs money, until you delete it with the
+`-teardown` command of that section.
+
+`<label>` below is the name you gave the test cluster as `label`. The build also
+ordered a server named `<label>-access`, which has a public address and stands
+on the cluster's network. It is the helper server of the practice, so you order
+no other. Do not delete it, since `judge` below needs it too. The two `go run`
+commands below make and delete no server. Run them in the folder
+`cmd/scratch-cluster`.
+
+1. `go run . -label <label> -recovery-practice prepare` checks that port 50000
+   of each control server answers from the helper server. It writes a value
+   called the first mark to each store, copies both stores, and writes a later
+   mark.
+2. You follow
+   [What you prepare before a recovery](#what-you-prepare-before-a-recovery) with
+   the token of the test's Hetzner project. Set `cluster` as it says, where
+   `<label>` is the name of the app. Then take steps 4 to 8 alone, since the
+   practice already has the secrets, the copies and the helper server. The table
+   below says where step 5 finds `etcd.snapshot`.
+3. You run `recover-cluster` from the root of this repository with the values
+   in the table below.
+4. `go run . -label <label> -recovery-practice judge` reads both marks through
+   the API server of each control server and through each OpenBao member. It
+   fails and names each member that lost the first mark, still holds the later
+   one, or gives no answer. When an OpenBao member has not opened its store or
+   tells no status, the command names that member and reads no mark at all.
+
+| Flag of `recover-cluster` | Its value in a practice |
+|---|---|
+| `-helper` | The public IPv4 address of the server `<label>-access` |
+| `-ssh-key`, `-known-hosts`, `-secrets` | `access_ed25519`, `known_hosts` and `talos-secrets.yaml` in the run's directory, `~/.cache/scratch-cluster/<label>` |
+| `-control` | The three servers you ordered |
+| `-keep` | Each server whose label `mitstack.dev/role` is `cloud-worker` |
+| `-api` | The load balancer's address from step 4 and port 6443 |
+| `-etcd-snapshot`, `-openbao-snapshot` | `etcd.snapshot` and `openbao.snapshot` in the folder `recovery-practice` of the run's directory |
 
 ## How a control-plane node is replaced
 
@@ -11370,31 +12026,30 @@ its requirement of the kit itself. It also tags the commit
 release, and pushes all three tags at once, so either all of them land or none
 does.
 
-## How an operator shares its start-up and repository code
+## How the operators share their request and repository code
 
-hcloud-talos-cluster and hcloud-hrobot-talos-cluster each start the same way,
-read a request and its node reports the same way, and keep their cluster
-repository on GitHub the same way. The operator module under `operator/` holds
-that code once, so a fix to it lands once and reaches both. This section is for
-an engineer who changes how either operator starts, reads a request, reads a
-node report, or handles the cluster repository.
+hcloud-talos-cluster and hcloud-hrobot-talos-cluster each read a request and its
+node reports the same way, and keep their cluster repository on GitHub the same
+way. The operator module under `operator/` holds that code once, so a fix to it
+lands once and reaches both. This section is for an engineer who changes how
+either operator reads a request, reads a node report, or handles the cluster
+repository.
 
 The rest of this repository imports no block framework, and its `go.mod` names
 none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.134.0. That release has the egress
-forwarder and the fetch loop `Main` starts. It also has three things the logs
-reader uses. One is the log filters a block's manifest declares. Another is the
-log-values operation, a request for the nodes or services whose lines a person
-can filter on. The last is the store-failure mark, which the reader adds to an
+robot cluster module inherits block-kit v0.134.0. That release has three things
+the logs reader uses. One is the log filters a block's manifest declares.
+Another is the log-values operation, a request for the nodes or services whose
+lines a person can filter on. The last is the store-failure mark, which the reader adds to an
 answer when Cockpit, the store that keeps the cluster's log lines, fails the
 read. The operator module requires no release of the kit itself.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `operator` | Starts the operator. It refuses to start without `MITSTACK_JWKS_URL`, the address where mitstack publishes the keys it signs each request with. It listens on `LISTEN_ADDR` or port 8080, keeps the standard logger's last 500 lines for `/logs`, the route that serves the operator's recent log lines, and serves block-kit's lifecycle handler on the routes the operator passes. It writes its address to the log only once it listens there. When `MITSTACK_EGRESS_GUARD` names an egress guard, the proxy that is a copy's one way out, it starts block-kit's egress forwarder before any call out, so every call out goes through the guard carrying the copy's token for it. It refuses to start when the forwarder cannot. [The section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) says what a copy is and how the forwarder reaches the guard. With no guard named, it starts no forwarder and calls out directly. Once it listens, it starts block-kit's sender beside the server, the part that fetches the copy's jobs from mitstack and sends back each answer. A copy holds an enrolment, mitstack's record that the copy may fetch its block's jobs, once it has traded the code in `MITSTACK_ENROLMENT_CODE` for one. A copy given its cluster's token in the file `MITSTACK_PLATFORM_TOKEN_FILE` trades that token instead, for the block and version the lifecycle handler names, which `Main` hands the sender. It then fetches each job, a call mitstack would otherwise send to the copy's `/hook`, serves it on the same routes and sends back the answer. A copy with no enrolment stops the sender at once and answers the signed calls mitstack sends to its `/hook` alone, and a copy whose sender stops on an error logs why and keeps answering those calls. When the process gets a stop signal, `SIGTERM` or an interrupt, the copy fetches no new job and lets the calls and jobs in flight finish and send their answers for up to 25 seconds. That stays under the 30 seconds Kubernetes waits by default before it kills a pod. The copy ends a job still running at that limit without an answer. Its claim on that job, the copy's hold on it, then lapses, and mitstack can hand the job out again. mitstack fails the job instead when the job is one it hands out only once, or when the job's claim has lapsed for the third time. Block-kit's [section on fetching a copy's jobs](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md#fetching-a-copys-jobs-from-the-platform) names the other settings the sender reads. It also refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `Main`, `ReadSettings`, `NewServer`, `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
+| `operator` | Reads what a request carries. It refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
 | `operator/clusterrepo` | Handles the private repository the cluster's Argo CD syncs from, named for the app as `<app>-cluster`. It dials GitHub, taking the API host the request names only when block-kit's `ghapi.Base` allows it: `api.github.com`, or a public host the operator's own environment lists in `MITSTACK_GITHUB_API_HOSTS`. It refuses a request it cannot act on before any call, a request that names no app among them. It reads whether the repository carries the subscription's mark, creates, marks and seeds it, and deletes a `.snyk` file it finds there. The create names the subscription in the repository's description, so a repository whose create stopped before the mark is still known as the subscription's, while GitHub's own first commit is its only one, and the next `Access.Ensure` marks and seeds it. A repository without the mark and without that proof stays unchanged. A person can rename such an unmarked repository of the subscription. While it holds no work of theirs, `Access.RefuseUnmarked` asks for the old name back or a delete. Once it does, its old name counts as free, and the next create takes it. `Access.DeleteOwn` deletes the subscription's repository, one whose create stopped before the mark included, and keeps any other. The package also observes the repository and its seed | `Dial`, `DialApp`, `NewClient`, `For`, `Mark`, `CarriesMark`, `Access.Read`, `Access.Ensure`, `Access.RefuseUnmarked`, `Access.DeleteOwn`, `Access.Delete`, `Observe`, `RepositoryObserver`, `SeedObserver` |
 
 The view below shows the operator module's two packages and what each Talos
@@ -11407,16 +12062,16 @@ C4Component
     Container(hcloud, "hcloud-talos-cluster", "Go operator", "Its id, manifest, Hetzner Cloud control plane and wiring")
     Container(hrobot, "hcloud-hrobot-talos-cluster", "Go operator", "Its id, manifest and wiring")
     Container_Boundary(module, "talos-cluster-kit/operator") {
-        Component(op, "operator", "Go package", "Start-up, request reads, request secrets, newest node report")
+        Component(op, "operator", "Go package", "Request reads, request secrets, newest node report, logs")
         Component(repo, "operator/clusterrepo", "Go package", "Dials, marks, seeds, observes and deletes the cluster repository")
     }
     System_Ext(platform, "mitstack", "Signs each request and serves the node reports")
     System_Ext(github, "GitHub", "Holds the cluster repository")
-    Rel(hcloud, op, "Starts through and reads requests and node reports with")
-    Rel(hrobot, op, "Starts through and reads requests and node reports with")
+    Rel(hcloud, op, "Reads requests, node reports and logs with")
+    Rel(hrobot, op, "Reads requests, node reports and logs with")
     Rel(hcloud, repo, "Keeps its cluster repository with")
     Rel(hrobot, repo, "Keeps its cluster repository with")
-    Rel(op, platform, "Serves the lifecycle handler mitstack calls")
+    Rel(op, platform, "Reads the newest node report from")
     Rel(repo, github, "Calls the REST API of")
 ```
 
@@ -11441,20 +12096,11 @@ deletes a `.snyk` file at the repository's root and leaves every other file as
 it is. A `.snyk` file is a Snyk scanner policy, and no tool the kit runs reads
 one, so a repository keeps none.
 
-Each operator keeps its own routes, the paths its web service answers on:
-`/hook` for mitstack's requests, `/logs` and the health check. blockverify,
-block-kit's checker of a block's contract, requires the test that no token
-reaches `/logs` only of a module whose own source names `"/logs"`, so the
-routes stay with the operator. An operator's `main` is then one call:
-
-```go
-func main() { operator.Main(handlerConfig, routes) }
-```
-
-`handlerConfig` builds the operator's lifecycle handler configuration, its
-resource, manifest and observers, from the signing-key address and the log
-buffer `Main` hands it. `routes` mounts the handler on `/hook` and `/logs`
-beside the health check.
+The module holds no start-up code. An operator starts through `operator.Main` in
+block-kit's `helpers/operator` package, which reads the settings and serves
+`/hook`, `/logs` and the health check. block-kit's
+[guide to its helpers](https://github.com/mitstack-eu/block-kit/blob/main/docs/helpers.md)
+describes it.
 
 The module's tests run from its own directory, since the root's `./...` does
 not reach a nested module:
@@ -11947,10 +12593,32 @@ refuses it too.
 
 A cluster whose worker was written onto a dedicated server keeps that server.
 A later request that leaves `robotServerNumber` empty is refused with
-`dedicated-server-removed`. If such a request removes the cluster, the module
-deletes its Cloud resources, keeps the server and its vSwitch, and then
-refuses with `robot-left-in-place`. A later removal that sets
-`robotServerNumber` again releases the server.
+`dedicated-server-removed`.
+
+An unsubscribe that leaves `robotServerNumber` empty releases the server the
+cluster still holds. The cluster network's labels record its number, so the
+module releases the server and cancels its vSwitch first, and deletes the
+Cloud resources after that. The same call sent again after a cut finds the
+record as long as anything is left to release. The module deletes nothing and
+refuses with `robot-left-in-place` in these cases:
+
+- The Hetzner connection has no Robot login, or its `robot_servers` list does
+  not name the server.
+- The server is on the cluster's vSwitch and carries another name in Robot.
+- The labels record an install and not which server it was for.
+- The network is already gone while a vSwitch of the cluster's name still
+  stands in Robot. A Robot login that is missing or turned down does not stop
+  this unsubscribe, since a cluster that never had a server needs no login.
+  The subscription's progress then says that a turned-down login left this
+  unknown.
+
+The refusal says what to do before you unsubscribe again. If Robot does not
+answer while the network records a server or is gone, the call fails before it
+deletes anything, and can be sent again.
+
+A server you renamed and took off the cluster's vSwitch in Robot is yours
+again. The module neither releases nor restarts it, and leaves its firewall as
+it is.
 
 A server whose install failed can still leave a running cluster.
 [How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
@@ -11974,7 +12642,8 @@ unsubscribe of such a request each make no Robot call. An unsubscribe
 deletes the cluster's Cloud resources and then refuses with
 `robot-left-in-place`, which means the dedicated server is left exactly as it
 is. Giving up a server whose install failed follows the same rule, and its
-refusal names the number to enter in `robot_servers`.
+refusal names the number to enter in `robot_servers`. An unsubscribe that
+leaves the number empty deletes nothing before it refuses.
 
 A block's operator, the program built on this module, may set
 `Config.RobotServerListRequired` in Go. A request whose connection then lists
@@ -12145,9 +12814,10 @@ up. The label `mitstack.dev/worker-prepared` says whether the step made the
 server its own, and `mitstack.dev/worker-booted` whether the server still
 needs a restart back into its disk. When a clean-up fails part way, the
 module records what it left in these labels, and the next call finishes the
-clean-up from there. A step whose network holds the first two labels without
-the last two is taken as one that made the server its own and still owes the
-restart, since a restart too many costs one reboot and one too few leaves the
+clean-up from there. The labels then keep the server's number, so the server
+still counts as one the cluster holds. A step whose network holds the first
+two labels without the last two is taken as one that made the server its own
+and still owes the restart, since a restart too many costs one reboot and one too few leaves the
 server in its rescue system.
 
 Giving the server up takes out the install's Job, the image server, the load
@@ -12172,6 +12842,40 @@ Two clusters cannot give a server up this way:
 
 The code is `recordServerChange`, `releaseStep` and `droppedRefusal` in
 `operator/robotcluster/workerrelease.go`.
+
+#### How two calls share one dedicated server
+
+A block's operator may run several instances, so two calls can reach the same
+dedicated server at once. Robot cannot tell their requests apart. A call that
+starts or ends a step on the server, or puts back a name, a vSwitch or a firewall
+the server lost, therefore first creates an empty Hetzner Cloud firewall. That is
+the claim, named after the cluster with the ending `-worker-claim`. Hetzner
+accepts a firewall name once in a project, so only one call holds the claim. That
+call deletes it when its step is done.
+
+Another call that finds the claim changes nothing and tries again later. A claim
+that is five minutes old belongs to a call that has ended, so the next call
+deletes it and goes on.
+
+An unsubscribe makes no claim. It looks for one before it reads anything else,
+and waits while a claim stands. It looks again once it has released the
+dedicated server, before it deletes any Cloud resource of the cluster. It also
+reads the server's name in Robot then, because every step sets that name first.
+If another call began a step in between, the unsubscribe stops there, and the
+next one releases the server again. Such a step can leave the server on the
+cluster's vSwitch without a name. The next unsubscribe then names it again first,
+because a release leaves a server of another name alone.
+
+A step that begins after that second look goes unseen. The dedicated server can
+then keep the cluster's name and vSwitch in Robot after the cluster is gone.
+Release it there by hand: take it off the vSwitch, clear its name and firewall,
+and cancel the vSwitch.
+
+The claim's labels say which call made it and when. If they do not, the call
+refuses with `worker-claim-unreadable`, names the firewall and leaves the
+server alone. Delete that firewall in Hetzner Cloud and send the call again.
+
+The code is `operator/robotcluster/workerclaim.go`.
 
 #### How you prove the image server and the fetch on real Hetzner servers
 

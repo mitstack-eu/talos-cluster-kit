@@ -113,8 +113,8 @@ jobs:
       race: true
       # The control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
       setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
-      # The robot cluster's race run does not fit that timeout on one runner.
-      test-shards: 4
+      # The robot cluster's race run does not fit that timeout on seven runners.
+      test-shards: 14
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true
       third-party-files: >-
@@ -148,9 +148,12 @@ jobs:
         run: go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
 
       # It starts the rendered dind container privileged in the runner's own cgroup namespace, so it runs here alone.
+      # br_netfilter sends a bridge's own traffic through iptables, as on a cluster's node, and this host starts without.
       - name: dind check
         if: ${{ !cancelled() }}
-        run: go test -tags dind -count=1 -run '^TestDind_' .
+        run: |
+          sudo modprobe br_netfilter
+          go test -tags dind -count=1 -run '^TestDind_' .
 
       # It starts Traefik and a registry under Docker and sends one layer for 75 seconds, so it runs here alone.
       - name: upload check
@@ -219,7 +222,7 @@ jobs:
           grep -qF 'pass: 0, fail: 0, warn: 0, error: 0, skip: 0' "$RUNNER_TEMP/system-pods.txt"
 
       - name: shellcheck
-        run: shellcheck -x scripts/*.sh scripts/lib/*.sh etcd/scripts/*.sh gateway/scripts/*.sh report/scripts/*.sh topology/scripts/*.sh openbaoinit/scripts/*.sh talossecrets/scripts/*.sh controlplane/scripts/*.sh pools/scripts/*.sh rollout/scripts/*.sh noderollout/scripts/*.sh operator/robotcluster/robotworker/scripts/*.sh workerimage/scripts/*.sh
+        run: shellcheck -x scripts/*.sh scripts/lib/*.sh etcd/scripts/*.sh gateway/scripts/*.sh report/scripts/*.sh topology/scripts/*.sh openbaoinit/scripts/*.sh talossecrets/scripts/*.sh controlplane/scripts/*.sh pools/scripts/*.sh recovery/scripts/*.sh rollout/scripts/*.sh noderollout/scripts/*.sh operator/robotcluster/robotworker/scripts/*.sh workerimage/scripts/*.sh
 
   kyverno-background-controller-image:
     name: kyverno background controller image
@@ -301,6 +304,8 @@ jobs:
           mkdir -p "$RUNNER_TEMP/findings"
           status=0
           while read -r -a line; do
+            # Amazon's public registry limits what an address downloads, and its copy of an official image has Docker Hub's digest.
+            line=("${line[@]/#public.ecr.aws\/docker\/library\//docker.io/library/}")
             image=${line[0]}
             echo "::group::$image"
             if docker pull --platform linux/amd64 "$image"; then

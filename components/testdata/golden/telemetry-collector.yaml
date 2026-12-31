@@ -509,7 +509,7 @@ data:
           - set(log.severity_text, "WARN") where log.body["object"]["type"] == "Warning"
           - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.body["object"]["type"] == "Normal"
           - set(log.severity_text, "INFO") where log.body["object"]["type"] == "Normal"
-      # CloudNativePG's exporter starts every name with cnpg_, and a Postgres server run another way sends the same figures without it.
+      # CloudNativePG's exporter starts every name with cnpg_, which a Postgres server run another way has no reason to send.
       transform/query_names:
         metric_statements:
           - replace_pattern(metric.name, "^cnpg_(postgres_query_)", "$$1")
@@ -702,7 +702,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "b2b21c6c43c6b9cf585b4e9d341cf3e300c89caeb721ac6ffbbb242b88a1a322"
+        mitstack.dev/config-sha256: "0a7074ab60b6c167e237f14d745863c152b657f6363e5434d78410257e7cf8f7"
     spec:
       priorityClassName: mitstack-telemetry-cluster
       tolerations:

@@ -145,9 +145,9 @@ func TestCI_BuildsTestsScansAndPushesTheKitsGoAndImagesThroughTheGoTemplateAtIts
 	assert.Equal(t, "${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}", job.With["push"], "only a push to main pushes the images")
 	assert.Equal(t, imageCheck, job.With["extra-check"], "the image gate runs the kit's own checks of each image before any push")
 	assert.Equal(t, true, job.With["race"], "the suites run under the race detector")
-	assert.Contains(t, job.With["setup"], `echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"`,
+	assert.Contains(t, job.With["setup"], `echo "GOFLAGS=-timeout=60m" >> "$GITHUB_ENV"`,
 		"the control plane's and the robot cluster's race runs take longer than go test's default ten minutes")
-	assert.EqualValues(t, 24, job.With["test-shards"], "the robot cluster's race run does not fit that timeout on fourteen runners")
+	assert.EqualValues(t, 32, job.With["test-shards"], "the robot cluster's slowest share takes 45 minutes on twenty-four runners")
 	assert.Equal(t, map[string]string{"contents": "read", "packages": "write", "id-token": "write"}, job.Permissions,
 		"the template pushes with the run's token and signs keyless")
 	assert.NotRegexp(t, `go vet|golangci-lint|govulncheck`, string(raw), "the template alone vets, lints and scans the Go")

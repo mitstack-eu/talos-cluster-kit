@@ -119,9 +119,9 @@ jobs:
       extra-check: scripts/image-check.sh
       race: true
       # The control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
-      setup: echo "GOFLAGS=-timeout=45m" >> "$GITHUB_ENV"
-      # The robot cluster's race run does not fit that timeout on fourteen runners.
-      test-shards: 24
+      setup: echo "GOFLAGS=-timeout=60m" >> "$GITHUB_ENV"
+      # On twenty-four runners the robot cluster's slowest share takes 45 minutes, too near that timeout.
+      test-shards: 32
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true
       third-party-files: >-

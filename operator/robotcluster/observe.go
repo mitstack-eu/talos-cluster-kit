@@ -463,19 +463,23 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		}
 	}
 	obs := contract.Observation{State: contract.Present, Outputs: outputs, StatusDetail: detail}
+	var found []condition
 	cause, why, err := p.Unhealthy(ctx, st)
-	if err == nil && cause == "" {
-		cause, why, err = poolHold(ctx, d, p, st, reports)
-	}
-	if err == nil && cause == "" {
-		cause, why = missingSnapshotBucket(d)
-	}
 	if err != nil {
 		return contract.Observation{}, err
 	}
 	if cause != "" {
-		obs.Unhealthy = &contract.Unhealthy{Cause: cause, Detail: why}
+		found = append(found, condition{cause: cause, detail: why, down: true})
 	}
+	held, err := poolConditions(ctx, d, p, st, reports)
+	if err != nil {
+		return contract.Observation{}, err
+	}
+	found = append(found, held...)
+	if cause, why := missingSnapshotBucket(d); cause != "" {
+		found = append(found, condition{cause: cause, detail: why})
+	}
+	nameConditions(&obs, found)
 	return obs, nil
 }
 

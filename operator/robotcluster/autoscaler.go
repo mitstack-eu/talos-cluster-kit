@@ -282,17 +282,19 @@ func cutBetweenCharacters(s string, n int) string {
 	return s[:n]
 }
 
-// autoscalerHold names the health cause of a node group whose order Hetzner refused, by the error code it answered, or
-// of a pool the autoscaler holds at its maximum while the newest node report reads pods the scheduler finds no node for.
-func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
+// autoscalerConditions names a node group whose order Hetzner refused, by the error code it answered, which reads the
+// cluster down, and a pool the autoscaler holds at its maximum while the newest node report reads pods the scheduler
+// finds no node for.
+func autoscalerConditions(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) ([]condition, error) {
 	newest, err := reports.ReadReport(ctx, time.Time{})
 	if err != nil || newest == nil {
-		return "", "", err
+		return nil, err
 	}
 	refusals, err := newest.ScaleUpRefusals()
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
+	var found []condition
 	if len(refusals) > 0 {
 		r := refusals[0]
 		detail := fmt.Sprintf("Hetzner refused the autoscaler's order for the node group %s with %s, by the node report read at %s: %s",
@@ -300,20 +302,20 @@ func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.S
 		for _, other := range refusals[1:] {
 			detail += fmt.Sprintf("; and for the node group %s with %s", other.Group, other.Code)
 		}
-		return scaling.RefusedOrderCause(r.Code), detail, nil
+		found = append(found, condition{cause: scaling.RefusedOrderCause(r.Code), detail: detail, down: true})
 	}
 	count, err := autoscaledWorkers(p, st, *newest)
 	if err != nil || count < p.Autoscaler.Max {
-		return "", "", err
+		return found, err
 	}
 	waiting, err := newest.Unschedulable()
 	if err != nil || len(waiting) == 0 {
-		return "", "", err
+		return found, err
 	}
 	names := make([]string, 0, len(waiting))
 	for _, w := range waiting {
 		names = append(names, w.Name)
 	}
-	return scaling.CauseAtMaximum, fmt.Sprintf("the node report read at %s reads the autoscaler at its maximum of %d Cloud workers while %d pods wait for a node: %s",
-		newest.At.UTC().Format(time.RFC3339), p.Autoscaler.Max, len(names), strings.Join(names, ", ")), nil
+	return append(found, condition{cause: scaling.CauseAtMaximum, detail: fmt.Sprintf("the node report read at %s reads the autoscaler at its maximum of %d Cloud workers while %d pods wait for a node: %s",
+		newest.At.UTC().Format(time.RFC3339), p.Autoscaler.Max, len(names), strings.Join(names, ", "))}), nil
 }

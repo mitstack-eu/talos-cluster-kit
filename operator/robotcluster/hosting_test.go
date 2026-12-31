@@ -4,10 +4,6 @@ package robotcluster_test
 // the cluster, and a cluster file is read whole up to a bound.
 
 import (
-	"bytes"
-	"compress/gzip"
-	"encoding/base64"
-	"io"
 	"maps"
 	"net/http"
 	"os/exec"
@@ -46,22 +42,11 @@ func zippedFile(t *testing.T, userData, suffix string) []byte {
 	require.NoError(t, yaml.Unmarshal([]byte(strings.TrimPrefix(userData, "#cloud-config\n")), &config))
 	for _, f := range config.WriteFiles {
 		if strings.HasSuffix(f.Path, suffix) {
-			return gzippedText(t, f.Content)
+			return robotclustertest.GzippedText(t, f.Content)
 		}
 	}
 	require.FailNow(t, "the user data writes no file ending in "+suffix)
 	return nil
-}
-
-func gzippedText(t *testing.T, encoded string) []byte {
-	t.Helper()
-	zipped, err := base64.StdEncoding.DecodeString(encoded)
-	require.NoError(t, err)
-	r, err := gzip.NewReader(bytes.NewReader(zipped))
-	require.NoError(t, err)
-	plain, err := io.ReadAll(r)
-	require.NoError(t, err)
-	return plain
 }
 
 func servedHosting(t *testing.T, e *robotclustertest.Env) []map[string]any {
@@ -161,7 +146,7 @@ func TestSubscribe_AHostingInstallReplacesTheDeployKeysAnEarlierInstallLeft(t *t
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: robotcluster.WriteKeyTitle, Key: "ssh-ed25519 AAAA stale"})
 	e.GitHub.AddDeployKey(e.Repo(), robotcluster.DeployKey{Title: "the owner's own key", Key: "ssh-ed25519 AAAA owner", ReadOnly: true})
 
-	require.NoError(t, e.Converge())
+	e.SubscribeUntil("the install", func() bool { return e.Installed() == 1 })
 
 	var titles []string
 	for _, k := range e.GitHub.DeployKeys(e.Repo()) {
@@ -254,9 +239,12 @@ func TestSubscribe_AHostingClustersTalosSecretsCronJobsCommitTheFourthRecoveryFi
 func TestObserve_AHostingClusterIsUnknownUntilOpenBaosInitFileIsCommitted(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, hostsPlatform(t), func(e *robotclustertest.Env) { e.NoOpenBaoInit = true })
-	e.SettleHooks(func() bool { return e.Installed() == 1 })
-	require.Equal(t, 1, e.Installed(), "the settle ended before the worker was written")
-	e.Progress()
+	written := func() bool {
+		return e.Installed() == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == robotcluster.WorkerWritten
+	}
+	e.SettleHooks(written)
+	require.True(t, written(), "the settle ended before the worker was written")
+	passAMinute(e)
 
 	obs := e.Observe()
 

@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// Refusal refuses, before any change, a plane it cannot act on unambiguously.
 func (p Plane) Refusal(st State) error {
 	if err := p.SizeRefusal(st); err != nil {
 		return err
@@ -94,7 +93,6 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	return step, ok, nil
 }
 
-// upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.
 type upgradeRecord struct {
 	labels   map[string]string
 	replaces []string
@@ -141,6 +139,9 @@ type site struct {
 
 // nodeStep builds the worker image beside the cluster's own, and deletes the worker builder of a cluster refused.
 func (p Plane) nodeStep(ctx context.Context, st State, s site) (Step, bool, error) {
+	if step, ok, cut := p.cutOffInstallStep(st); cut {
+		return step, ok, nil
+	}
 	if step, ok, err := p.strayRemovalStep(ctx, st, s.network); err != nil || ok {
 		return step, ok, err
 	}
@@ -282,7 +283,6 @@ func (p Plane) gatewayOffStep(ctx context.Context, gw, builder Server, hasBuilde
 	}}, true, nil
 }
 
-// builderFinished reports a builder that ran and powered itself off, as its script does once its image is built.
 func (p Plane) builderFinished(ctx context.Context, builder Server, hasBuilder bool) (bool, error) {
 	if !hasBuilder || builder.Status != ServerOff {
 		return false, nil
@@ -322,7 +322,6 @@ func (p Plane) workerImageStep(ctx context.Context, st State, s site) (Step, boo
 	}
 }
 
-// builtBy is the newest worker image of the configuration builder builds, which its snapshot carries.
 func builtBy(images []Snapshot, builder Server) (Snapshot, bool) {
 	var newest Snapshot
 	for _, snap := range images {
@@ -340,15 +339,7 @@ func (p Plane) earlierWorkerImageStep(st State) (Step, bool, error) {
 	if !ok || current.Status != SnapshotAvailable || !p.WorkerImageApplied {
 		return Step{}, false, nil
 	}
-	booted := map[int64]bool{}
-	for _, servers := range st.Servers {
-		for _, s := range servers {
-			booted[s.ImageID] = true
-		}
-	}
-	for _, s := range st.Project {
-		booted[s.ImageID] = true
-	}
+	booted := st.bootedImages()
 	for _, snap := range st.WorkerSnapshots {
 		if snap.ID >= current.ID || booted[snap.ID] {
 			continue

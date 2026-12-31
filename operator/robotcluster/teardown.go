@@ -28,18 +28,27 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	}
 	p := k.NewPlane(k.cfg.CloudAPI(token), subID, d.Params["appName"])
 	p.Autoscaler = k.autoscalerPool(d)
+	// A call that still works on the dedicated server can change every reading taken before it ends.
+	if err := awaitClaim(ctx, p); err != nil {
+		return nil, err
+	}
+	networks, err := p.API.ListNetworks(ctx, p.Selector())
+	if err != nil {
+		return nil, fmt.Errorf("reading the cluster network: %w", err)
+	}
 	var server robotTarget
+	var released []robotTarget
 	reading, readable := contract.Observation{State: contract.Absent}, false
 	if k.cloudOnly(d) {
-		err = k.releaseRecorded(ctx, d, p)
+		if released, err = k.releaseRecorded(ctx, d, p, networks); err != nil {
+			return nil, err
+		}
 	} else {
 		server, reading, readable = k.robotReader(ctx, d)
 	}
-	if err != nil {
-		return nil, err
-	}
 	var own []robot.VSwitch
 	if reading.State != contract.Absent && readable {
+		server = server.afresh()
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
 		if err := k.abandonHelper(ctx, p, server); err != nil {
 			return nil, err
@@ -51,14 +60,23 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		if err := server.releaseServer(ctx, own); err != nil {
 			return nil, settlingWait(err, false)
 		}
+		released = []robotTarget{server}
 	}
-	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
-	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
-	if err := p.Delete(ctx); err != nil {
+	if err := noStepBegunSince(ctx, p, networks, released); err != nil {
 		return nil, err
 	}
-	// The helpers carry no subscription label, so the plane's delete leaves them.
+	k.narrate(ctx, d, "deleting the cluster's Hetzner Cloud resources")
+	if k.cloudOnly(d) {
+		if err := forgetReleased(ctx, p, networks); err != nil {
+			return nil, err
+		}
+	}
+	gh, ghErr := clusterrepo.DialApp(d, k.cfg.Block, k.cfg.GitHubClient)
+	// The helpers carry no subscription label, so the plane's delete leaves them, and Hetzner deletes no firewall they use.
 	if _, err := k.helperCloud(p).sweep(ctx); err != nil {
+		return nil, err
+	}
+	if err := p.Delete(ctx); err != nil {
 		return nil, err
 	}
 	deleted := "the cluster's Hetzner Cloud resources are deleted"
@@ -120,5 +138,5 @@ func (k *Cluster) cancelDedicatedVSwitch(ctx context.Context, d contract.Desired
 			"the cluster's Hetzner Cloud resources are deleted, but the dedicated server and its vSwitch were left in place: %s", refused.StatusDetail)
 	}
 	k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
-	return t.cancelVSwitches(ctx, own)
+	return settlingWait(t.cancelVSwitches(ctx, own), false)
 }

@@ -20,6 +20,7 @@ import (
 	"net/mail"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -210,12 +211,16 @@ type Env struct {
 	installs []InstallCall
 	runs     []ImageServerRun
 	reads    int
-	written  bool
+	// written is the dedicated server whose disk holds the worker, zero while none does.
+	written int64
+	// readsSinceInstall counts the hardware reads after the last install, each of which restarts a node that runs.
+	readsSinceInstall int
 	// joinsAt is when the written worker's node first joins, the zero time joining as it is written.
 	joinsAt time.Time
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
 	events    []string
+	instances int
 	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
 	// as Argo CD creates it.
 	booted   map[int64]bool
@@ -256,14 +261,22 @@ func WithOperator(cfg robotcluster.Config) Option {
 	return func(e *Env) { e.Config = e.faked(cfg) }
 }
 
+type keyPair struct{ key, cert []byte }
+
+// sealingPair is minted once for a test binary, since minting an RSA key takes a large part of a cluster's run.
+var sealingPair = sync.OnceValues(func() (pair keyPair, err error) {
+	pair.key, pair.cert, err = components.NewSealedSecretsKeyPair(Start)
+	return pair, err
+})
+
 // New is subscription sub's Env, its cluster installing the dedicated server through the fakes.
 func New(t *testing.T, sub string, opts ...Option) *Env {
 	t.Helper()
 	e := &Env{T: t, Now: Start, Sub: sub, Params: map[string]string{"appName": App}, HetznerToken: hetznerToken, played: map[int64]bool{}}
 	t.Cleanup(e.forget)
-	var err error
-	e.SealingKeyPEM, e.SealingCertPEM, err = components.NewSealedSecretsKeyPair(Start)
+	pair, err := sealingPair()
 	require.NoError(t, err)
+	e.SealingKeyPEM, e.SealingCertPEM = bytes.Clone(pair.key), bytes.Clone(pair.cert)
 	e.Cloud = cloudtest.New(func() time.Time { return e.Now })
 	e.Robot = robottest.New(t)
 	e.Mail = mailboxtest.New(t, sub)
@@ -287,13 +300,7 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.Now = func() time.Time { return e.Now }
 	cfg.CloudAPI = func(string) controlplane.API { return e.Cloud }
 	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.Client() }
-	// block-kit's default pace sleeps up to a real minute once a test's commits pass GitHub's limit.
-	pace := ghapi.NewContentPace(cfg.Now, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
-	cfg.GitHubClient = func(_, token string) *ghapi.Client {
-		c := ghapi.NewClient(e.GitHub.server.URL, token, e.GitHub.server.Client())
-		c.Pace = pace
-		return c
-	}
+	cfg.GitHubClient = e.gitHubAt(e.GitHub.server.URL)
 	cfg.NodeReports = e.nodeReports
 	cfg.EnrolledAt = e.enrolledAt
 	cfg.Mailboxes = func(_ context.Context, subID string) (robot.Mailboxes, error) {
@@ -305,6 +312,17 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 		return nil
 	}
 	return cfg
+}
+
+// gitHubAt makes one operator instance's clients of the GitHub fake at address, which share that instance's pace.
+func (e *Env) gitHubAt(address string) func(base, token string) *ghapi.Client {
+	// block-kit's default pace sleeps up to a real minute once a test's commits pass GitHub's limit.
+	pace := ghapi.NewContentPace(func() time.Time { return e.Now }, func(ctx context.Context, _ time.Duration) error { return ctx.Err() })
+	return func(_, token string) *ghapi.Client {
+		c := ghapi.NewClient(address, token, e.GitHub.server.Client())
+		c.Pace = pace
+		return c
+	}
 }
 
 func with(mu *sync.Mutex, f func()) {
@@ -478,26 +496,50 @@ var (
 )
 
 // PlayHelpers runs the step of each helper standing that has not run, depositing what the rescue script would print in
-// its mailbox, as the helper's cloud-init does; a helper with no user data, which a test made itself, runs nothing.
+// its mailbox, as the helper's cloud-init does; a helper with no user data, which a test made itself, runs nothing, and
+// one that the server has not let in ten minutes after its creation deposits the failed login.
 func (e *Env) PlayHelpers() {
 	e.T.Helper()
 	for _, h := range e.Helpers() {
 		if e.played[h.ID] {
 			continue
 		}
-		e.played[h.ID] = true
 		userData := e.Cloud.UserData[h.ID]
 		if e.HelperSilent || userData == "" {
+			e.played[h.ID] = true
 			continue
 		}
+		letIn := e.letsIn(h)
+		if !letIn && e.Now.Before(h.Created.Add(10*time.Minute)) {
+			continue
+		}
+		e.played[h.ID] = true
 		args := helperArgsRe.FindStringSubmatch(userData)
 		urls := helperURLRe.FindAllStringSubmatch(userData, -1)
 		require.NotNil(e.T, args, "helper %d's user data runs no rescue step", h.ID)
 		require.NotEmpty(e.T, urls, "helper %d's user data names no upload address", h.ID)
 		upload := urls[len(urls)-1][1]
 		box := upload[strings.LastIndex(upload, "/")+1:]
-		require.NoError(e.T, e.Mail.Deposit(box, []byte(e.runStep(h, strings.Fields(args[1])))), "helper %d's deposit", h.ID)
+		answer := "exit 255\nssh: connect to host port 22: Connection timed out\n"
+		if letIn {
+			answer = e.runStep(h, strings.Fields(args[1]))
+		}
+		require.NoError(e.T, e.Mail.Deposit(box, []byte(answer)), "helper %d's deposit", h.ID)
 	}
+}
+
+func (e *Env) letsIn(h controlplane.Server) bool {
+	server := e.helped()
+	return e.Robot.State(server).Booted == "rescue" && slices.ContainsFunc(e.Robot.Firewall(server).Input, func(r robot.Rule) bool {
+		return r.SrcIP == h.PublicIPv4+"/32" && r.DstPort == "22" && r.Action == "accept"
+	})
+}
+
+// helped is the dedicated server a helper works on, which the network still records once an Update names none.
+func (e *Env) helped() int64 {
+	server, err := strconv.ParseInt(cmp.Or(e.Params[robotcluster.ParamRobotServer], e.Network().Labels[robotcluster.KeyWorkerServer]), 10, 64)
+	require.NoError(e.T, err, "the dedicated server a helper works on")
+	return server
 }
 
 // Helpers are the helper Cloud servers of the subscription that stand.
@@ -520,7 +562,7 @@ func (e *Env) LeaveHelper(sub string) int64 {
 // runStep is what the rescue script prints, after its exit status, for args run from helper h.
 func (e *Env) runStep(h controlplane.Server, args []string) string {
 	if args[0] == "read" {
-		with(&e.mu, func() { e.reads++ })
+		with(&e.mu, func() { e.reads, e.readsSinceInstall = e.reads+1, e.readsSinceInstall+1 })
 		if e.WorkerReadFails != "" {
 			return "exit 1\nrescue: " + e.WorkerReadFails + "\n"
 		}
@@ -531,7 +573,9 @@ func (e *Env) runStep(h controlplane.Server, args []string) string {
 		return "exit 0\nefi " + efi + "\nmac " + e.card() + "\ndisk nvme0n1 S000TESTDISK1 512110190592\n"
 	}
 	require.Len(e.T, args, 8, "the write's arguments")
-	with(&e.mu, func() { e.installs = append(e.installs, InstallCall{Args: args, ImageServer: args[4]}) })
+	with(&e.mu, func() {
+		e.installs, e.readsSinceInstall = append(e.installs, InstallCall{Args: args, ImageServer: args[4]}), 0
+	})
 	switch {
 	case !strings.EqualFold(args[7], e.card()):
 		return fmt.Sprintf("exit 65\nrescue: the server's card reads %s now and %s when the image was built for it\n", e.card(), args[7])
@@ -540,7 +584,8 @@ func (e *Env) runStep(h controlplane.Server, args []string) string {
 	case e.InstallFails != nil:
 		return "exit 1\nrescue: " + e.InstallFails.Error() + "\n"
 	}
-	with(&e.mu, func() { e.workerZone, e.written = h.Location, true })
+	server := e.helped()
+	with(&e.mu, func() { e.workerZone, e.written = h.Location, server })
 	return "exit 0\nrescue: wrote the image to /dev/nvme0n1\n"
 }
 
@@ -558,11 +603,12 @@ func (e *Env) Reads() int {
 	return e.reads
 }
 
-// workerWritten is whether an install wrote the dedicated server's worker and it has booted, so it runs as a node.
+// workerWritten is whether an install wrote the dedicated server's worker and it has booted its disk, so it runs as a node.
 func (e *Env) workerWritten() bool {
 	e.mu.Lock()
-	defer e.mu.Unlock()
-	return e.written && !e.Now.Before(e.joinsAt)
+	server, booted := e.written, !e.Now.Before(e.joinsAt)
+	e.mu.Unlock()
+	return server != 0 && booted && e.Robot.State(server).Booted == "disk"
 }
 
 // WorkerJoinsIn has the written worker boot for d from now, as a server does after its write, so no report before then
@@ -574,7 +620,7 @@ func (e *Env) WorkerJoinsIn(d time.Duration) {
 // LoseWrite leaves the dedicated server's worker unwritten, as a write that died before its image reached the disk
 // does, so no later node report lists it.
 func (e *Env) LoseWrite() {
-	with(&e.mu, func() { e.written = false })
+	with(&e.mu, func() { e.written = 0 })
 }
 
 // Restart builds the cluster again from its Config, as the operator's process restarting does.
@@ -746,8 +792,20 @@ func containerEnv(pod map[string]any, list string) map[string]string {
 	return env
 }
 
-// controlPlaneConfiguration is the configuration the control-plane nodes run, which the cluster's builder was given.
+// controlPlaneConfiguration is the configuration the control-plane nodes run, which the first builder imaged was given,
+// or the first one created while none is.
 func (e *Env) controlPlaneConfiguration() []byte {
+	e.T.Helper()
+	for _, snapshot := range slices.Sorted(maps.Keys(e.Cloud.ImagedFrom)) {
+		if from := e.Cloud.ImagedFrom[snapshot]; from.Labels[controlplane.KeyRole] == string(controlplane.RoleBuilder) {
+			return e.builderConfiguration(e.Cloud.UserData[from.ID])
+		}
+	}
+	return e.builderConfiguration(e.Cloud.SpecFor(e.T, controlplane.RoleBuilder).UserData)
+}
+
+// builderConfiguration is the machine configuration that the user data of a builder has its image embed.
+func (e *Env) builderConfiguration(data string) []byte {
 	e.T.Helper()
 	var userData struct {
 		WriteFiles []struct {
@@ -756,7 +814,7 @@ func (e *Env) controlPlaneConfiguration() []byte {
 			Encoding string `yaml:"encoding"`
 		} `yaml:"write_files"`
 	}
-	require.NoError(e.T, yaml.Unmarshal([]byte(e.Cloud.SpecFor(e.T, controlplane.RoleBuilder).UserData), &userData))
+	require.NoError(e.T, yaml.Unmarshal([]byte(data), &userData))
 	for _, f := range userData.WriteFiles {
 		if f.Path != controlplane.BuilderConfigPath {
 			continue
@@ -1338,10 +1396,15 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	}
 	switch {
 	case r.Method == http.MethodPost && strings.HasPrefix(r.URL.Path, "/orgs/"):
-		var body struct{ Name string }
+		var body struct{ Name, Description string }
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		created := strings.Split(r.URL.Path, "/")[2] + "/" + body.Name
-		gh.repos[created] = []string{}
+		if _, stands := gh.repos[created]; stands {
+			w.WriteHeader(http.StatusUnprocessableEntity)
+			_, _ = io.WriteString(w, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
+			return
+		}
+		gh.repos[created], gh.descriptions[created] = []string{}, body.Description
 		w.WriteHeader(http.StatusCreated)
 		_ = json.NewEncoder(w).Encode(map[string]string{"full_name": created})
 	case strings.Contains(path, "/git/"):
@@ -1354,9 +1417,16 @@ func (gh *GitHub) serve(w http.ResponseWriter, r *http.Request) {
 	case strings.Contains(path, "/keys"):
 		gh.serveKeys(w, r, path)
 	case strings.HasSuffix(path, "/branches") && gh.descriptions[strings.TrimSuffix(path, "/branches")] != "":
+		if len(gh.contentsOf(strings.TrimSuffix(path, "/branches"))) > 0 {
+			_, _ = io.WriteString(w, `[{"name":"main"}]`)
+			return
+		}
 		_, _ = io.WriteString(w, "[]")
+	case strings.HasSuffix(path, "/commits"):
+		_, _ = io.WriteString(w, `[{"commit":{"message":"a commit GitHub did not write"}}]`)
 	case r.Method == http.MethodDelete:
 		delete(gh.repos, path)
+		delete(gh.descriptions, path)
 		delete(gh.keys, path)
 		maps.DeleteFunc(gh.files, func(file, _ string) bool { return strings.HasPrefix(file, path+"/") })
 		w.WriteHeader(http.StatusNoContent)

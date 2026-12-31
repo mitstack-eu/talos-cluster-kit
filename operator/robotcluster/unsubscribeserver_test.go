@@ -34,7 +34,7 @@ func holdingServer(t *testing.T, opts ...robotclustertest.Option) *robotclustert
 // beganOnly leaves the network's record as an install does whose first step failed together with its clean-up.
 func beganOnly(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: ""})
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: ""})
 }
 
 func assertReleased(t *testing.T, e *robotclustertest.Env, when string) {
@@ -115,8 +115,8 @@ func TestUnsubscribe_NamingNoServerItCannotReleaseDeletesNothingUntilItCan(t *te
 			func(_ *testing.T, e *robotclustertest.Env) { rename(e, "somebody-elses") },
 			func(_ *testing.T, e *robotclustertest.Env) { rename(e, robotcluster.RobotName(e.Sub)) }, `"somebody-elses"`},
 		"while the network records an install and not its server": {
-			func(t *testing.T, e *robotclustertest.Env) {
-				recordWorker(t, e, map[string]string{robotcluster.KeyWorkerServer: ""})
+			func(_ *testing.T, e *robotclustertest.Env) {
+				e.RecordWorker(map[string]string{robotcluster.KeyWorkerServer: ""})
 			},
 			func(_ *testing.T, e *robotclustertest.Env) {
 				e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
@@ -211,24 +211,14 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			var remember time.Duration
-			client := func(e *robotclustertest.Env) *robot.Client {
-				c := e.Robot.Client()
-				c.ReadWindow = remember
-				return c
-			}
-			e := addingServer(t, func(e *robotclustertest.Env) {
-				e.Config.RobotClient = func(string, string) *robot.Client { return client(e) }
-			})
-			untilHelper(t, e, robotcluster.WorkerRunning)
+			e := addingServer(t)
+			e.UntilHelper(robotcluster.WorkerRunning)
 			require.Equal(t, "rescue", e.Robot.State(dedicatedServer).Booted, "the server's boot during the install")
 			e.Params[robotcluster.ParamRobotServer] = tc.number
 			if tc.takenBack {
 				vswitch := e.VSwitches()[0].ID
 				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
-				remember = robot.ReadWindow
-				_, err := client(e).GetServer(t.Context(), dedicatedServer)
-				require.NoError(t, err, "a read just before the owner renames the server")
+				e.RemembersRobot(fmt.Sprintf("/server/%d", dedicatedServer), func(c *robot.Client) error { _, err := c.GetServer(t.Context(), dedicatedServer); return err })
 				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
 			}
 			writes, server, firewall := len(e.Robot.Writes()), e.Robot.State(dedicatedServer), e.Robot.Firewall(dedicatedServer)
@@ -255,7 +245,7 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	untilHelper(t, e, robotcluster.WorkerRunning)
+	e.UntilHelper(robotcluster.WorkerRunning)
 	e.Robot.SetRateLimited(true)
 
 	require.Error(t, e.Delete(), "the unsubscribe Robot gives no answer to")
@@ -288,7 +278,7 @@ func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItAlsoOnceRobotUsedU
 	e := addingServer(t, func(e *robotclustertest.Env) {
 		e.Config.CloudAPI = func(string) controlplane.API { return inTimeCloud{e.Cloud} }
 	})
-	untilHelper(t, e, robotcluster.WorkerRunning)
+	e.UntilHelper(robotcluster.WorkerRunning)
 	ctx, runOut := context.WithCancel(t.Context())
 	defer runOut()
 	instance := e.InstanceThrough(transportFunc(func(*http.Request) (*http.Response, error) {
@@ -315,7 +305,7 @@ func recordingServer(t *testing.T) *robotclustertest.Env {
 	plane.API = e.Cloud
 	network, err := plane.EnsureNetwork(ctx, controlplane.State{})
 	require.NoError(t, err, "the cluster network")
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerServer: fmt.Sprint(dedicatedServer), robotcluster.KeyWorkerInstall: robotcluster.WorkerWritten})
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerServer: fmt.Sprint(dedicatedServer), robotcluster.KeyWorkerInstall: robotcluster.WorkerWritten})
 	var vswitch robot.VSwitch
 	untilApplied(t, func() error { _, err := client.Adopt(ctx, dedicatedServer, name); return err })
 	untilApplied(t, func() (err error) { vswitch, err = client.Couple(ctx, name, dedicatedServer); return err })
@@ -324,6 +314,63 @@ func recordingServer(t *testing.T) *robotclustertest.Env {
 	})
 	require.NoError(t, e.Cloud.AddVSwitchSubnet(ctx, network.ID, vswitch.ID, "10.0.1.0/24"), "the vSwitch's subnet")
 	return e
+}
+
+func TestUnsubscribe_ReleasesAServerThatAnotherCallsStepLeftOnTheVSwitchWithoutItsName(t *testing.T) {
+	t.Parallel()
+	for name, number := range map[string]string{"naming no server": "", "naming its server": fmt.Sprint(dedicatedServer)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := recordingServer(t)
+			e.Params[robotcluster.ParamRobotServer] = number
+			e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "" })
+
+			require.NoError(t, e.Delete(), "the unsubscribe")
+
+			assertReleased(t, e, name)
+		})
+	}
+}
+
+func TestUnsubscribe_BesideASubscribeThatNamesTheWrittenServerAgainReleasesTheServer(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
+	e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "" })
+	unsubscribes, sent := e.InstanceSending(robotclustertest.Providers), 0
+	var answer error
+	names := e.InstanceThrough(robotclustertest.Changes(transportFunc(func(r *http.Request) (*http.Response, error) {
+		for ; sent == 0 || sent < 4 && robotclustertest.Waiting(answer); sent++ {
+			_, answer = unsubscribes.Delete(context.Background(), e.Desired())
+		}
+		return robotclustertest.Providers.RoundTrip(r)
+	})))
+
+	_, _, err := names.EnsureResourcesOwning(context.Background(), e.Desired())
+
+	require.Positive(t, sent, "precondition: the unsubscribes beside the subscribe, which answered %v", err)
+	if answer != nil {
+		require.True(t, robotclustertest.Waiting(answer), "the unsubscribe beside the subscribe: %v", answer)
+		require.NoError(t, e.Delete(), "the unsubscribe sent again")
+	}
+	assertReleased(t, e, "once the subscribe has ended")
+}
+
+func TestSubscribe_ThatPlannedARepairOfAServerReleasedBeforeItsClaimLeavesTheServerReleased(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
+	open := robot.Firewall{Status: "active", Input: []robot.Rule{{Name: "allow all", Action: "accept"}}}
+	e.Robot.SetFirewall(dedicatedServer, open)
+	released := false
+	e.Watch(robotclustertest.Watched{BeforeClaim: func() { releasedByHand(t, e); released = true }})
+
+	e.EnsureOrWait("the subscribe that planned to write the firewall")
+
+	require.True(t, released, "precondition: the server's release before the claim")
+	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+	assert.Equal(t, open.Input, e.Robot.Firewall(dedicatedServer).Input, "the released server's firewall")
+	assert.Empty(t, e.Claims(), "the claims standing")
 }
 
 func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInstance(t *testing.T) {
@@ -341,6 +388,74 @@ func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInsta
 		}
 		require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", stop)
 		assertReleased(t, e, stop.String())
+	}
+}
+
+func TestUnsubscribe_NamingNoServerBesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
+	releasedBesideASubscribe(t, "")
+}
+
+func TestUnsubscribe_NamingItsServerBesideASubscribeThatEndsBetweenAnyTwoOfItsCallsReleasesTheServer(t *testing.T) {
+	releasedBesideASubscribe(t, fmt.Sprint(dedicatedServer))
+}
+
+func releasedBesideASubscribe(t *testing.T, number string) {
+	t.Helper()
+	for held := 1; held <= 21; held++ {
+		t.Run(fmt.Sprintf("the subscribe held before change %d", held), func(t *testing.T) {
+			t.Parallel()
+			for at, ran := 1, true; ran; at++ {
+				e := addingServer(t)
+				goOn, standing := e.SubscribeHeld(held)
+				if !standing {
+					t.Skip("the subscribe sends fewer changes")
+				}
+				e.Params[robotcluster.ParamRobotServer] = number
+
+				var err error
+				ran, err = e.UnsubscribeRunning(at, goOn)
+				goOn()
+
+				when := fmt.Sprintf("the subscribe ended before call %d of the unsubscribe", at)
+				if err != nil {
+					require.True(t, robotclustertest.Waiting(err), "%s: the unsubscribe's answer: %v", when, err)
+					require.NoError(t, e.Delete(), "%s: the unsubscribe sent again", when)
+				}
+				assertReleased(t, e, when)
+				assert.Zero(t, e.Mail.Open(), "%s: the mailboxes left open", when)
+				assert.Empty(t, e.Robot.Keys(), "%s: the rescue keys left in Robot", when)
+			}
+		})
+	}
+}
+
+func TestRelease_ByAnInstanceThatRemembersNoVSwitchCancelsTheOneAnotherInstanceMadeSince(t *testing.T) {
+	t.Parallel()
+	number := fmt.Sprint(dedicatedServer)
+	for name, tc := range map[string]struct {
+		number  string
+		release func(e *robotclustertest.Env) error
+	}{
+		"by an unsubscribe naming no server":  {"", (*robotclustertest.Env).Delete},
+		"by an unsubscribe naming its server": {number, (*robotclustertest.Env).Delete},
+		"by an Update naming no server": {"", func(e *robotclustertest.Env) error {
+			return errors.Join(sendUpdate(e, "job_release"), func() error { _, err := e.Settle(); return err }())
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := addingServer(t)
+			e.BeforeVSwitchOrder(func() {
+				e.RemembersRobot("/vswitch", func(c *robot.Client) error { _, err := c.ListVSwitches(t.Context()); return err })
+			})
+			e.SubscribeUntil("the subscribes until the vSwitch stands", func() bool { return len(e.VSwitches()) > 0 })
+			e.Params[robotcluster.ParamRobotServer] = tc.number
+
+			require.NoError(t, tc.release(e), "the release")
+
+			assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+			assert.Empty(t, e.VSwitches(), "the vSwitches not cancelled")
+		})
 	}
 }
 

@@ -838,7 +838,6 @@ func (p Plane) recordGatewayList(ctx context.Context, st State, network Network,
 	return nil
 }
 
-// nextToReplace is the gateway built from an earlier list that an upgrade replaces next.
 func (p Plane) nextToReplace(ctx context.Context, r replacement, network Network) (Server, error) {
 	ordered, err := p.notServingFirst(ctx, r.stale, network)
 	if err != nil {
@@ -1052,7 +1051,6 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 	return p.createGatewayAs(ctx, st, s, loc, k, nil)
 }
 
-// createGatewayAs creates the gateway, as the successor of a running one when succ is set.
 func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
 	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {
@@ -1083,9 +1081,12 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 			spec.Name = p.Name(Role(string(RoleGateway) + "-" + loc + "-next"))
 		}
 	}
+	// The user data holds the key of a certificate issued in this call, so no other call's gateway carries its digest.
+	mark := labelDigest(spec.UserData)
+	spec.Labels[KeyMadeBy] = mark
 	created, err := p.API.CreateServers(ctx, spec)
 	if err != nil {
-		return errors.Join(fmt.Errorf("creating the gateway in %s: %w", loc, err), p.deleteUnattachedGateway(ctx, loc, s))
+		return p.deleteMadeBy(ctx, mark, fmt.Errorf("creating the gateway in %s: %w", loc, err))
 	}
 	p.notify(ctx, "%s", rendered.certificate.event)
 	if k != nil {
@@ -1095,22 +1096,6 @@ func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string
 			address = succ.standby
 		}
 		p.successorCreated(ctx, created[0], address)
-	}
-	return nil
-}
-
-// deleteUnattachedGateway deletes a gateway whose create failed after Hetzner made it, so the next call creates it anew.
-func (p Plane) deleteUnattachedGateway(ctx context.Context, loc string, s site) error {
-	servers, err := p.API.ListServers(ctx, p.RoleSelector(RoleGateway))
-	if err != nil {
-		return err
-	}
-	for _, gw := range ServersIn(servers, loc) {
-		if gw.PrivateIPs[s.network.ID] == "" {
-			if err := p.API.DeleteServer(ctx, gw.ID); err != nil {
-				return err
-			}
-		}
 	}
 	return nil
 }

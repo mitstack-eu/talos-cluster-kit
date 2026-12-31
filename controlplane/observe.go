@@ -306,7 +306,7 @@ func (st State) EnrolmentDigest() (digest, gap string) {
 	case network.Labels[KeyEnrolmentSHA256] == "":
 		return "", fmt.Sprintf("network %d has no %s label, so the cluster carries no enrolment outputs", network.ID, KeyEnrolmentSHA256)
 	}
-	return network.Labels[KeyEnrolmentSHA256], ""
+	return st.identity(network)[KeyEnrolmentSHA256], ""
 }
 
 // EgressGuardOutput names the output under which a cluster that runs the hosting set gives where its copies open their
@@ -323,13 +323,14 @@ func (p Plane) Outputs(st State) (map[string]string, string) {
 		nodes = append(nodes, fmt.Sprintf("%d in %s at %s", node.ID, loc, node.PrivateIPs[network.ID]))
 	}
 	byLocation, _ := json.Marshal(st.IngressAddresses())
+	identity := st.identity(network)
 	outputs := map[string]string{
-		"enrolmentTokenSha256": network.Labels[KeyEnrolmentSHA256],
+		"enrolmentTokenSha256": identity[KeyEnrolmentSHA256],
 		"privateEndpoint":      "https://" + endpoint.PrivateIPs[network.ID] + ":" + strconv.Itoa(APIServerPort),
 		"publicIpByLocation":   string(byLocation),
 		"subscriptionId":       p.Subscription,
-		"issuerBucket":         network.Labels[KeyIssuerBucket],
-		"issuerUrl":            issuerURL(network.Labels[KeyIssuerBucket], p.Subscription).String(),
+		"issuerBucket":         identity[KeyIssuerBucket],
+		"issuerUrl":            issuerURL(identity[KeyIssuerBucket], p.Subscription).String(),
 	}
 	if !p.Telemetry.IsZero() {
 		outputs["otlpEndpoint"] = components.TelemetryOTLPEndpoint
@@ -389,7 +390,7 @@ func (p Plane) Delete(ctx context.Context) error {
 			return fmt.Errorf("deleting the cluster snapshot %d: %w", snap.ID, err)
 		}
 	}
-	for _, fw := range st.Firewalls {
+	for _, fw := range slices.Concat(st.Firewalls, st.WorkerFirewalls) {
 		if err := p.API.DeleteFirewall(ctx, fw.ID); err != nil {
 			return fmt.Errorf("deleting the cluster firewall %d: %w", fw.ID, err)
 		}

@@ -814,6 +814,7 @@ plane := controlplane.Plane{
 	RepoURL:           "https://github.com/acme/shop-cluster", // the Git repository Argo CD applies to the cluster
 	Installed:         install,                                // the block's own func(ctx, controlplane.Network, nodeconfig.Cluster, gateway.CA) error
 	GatewayCA:         kept,                                   // the CA the block keeps, nil before the install
+	KeepsGatewayCA:    true,                                   // the block keeps that CA, so an install whose CA it lacks was cut off
 	Upgrading:         operation == "upgrade",                 // starts replacing gateways built from an earlier list
 	ReadGateway:       readGateway,                            // reads a gateway from the newest node report since a time
 	ReadReport:        readReport,                             // returns the newest node report since a time, for removals and kept images
@@ -1606,16 +1607,47 @@ would leave the pods that run them unable to start again.
 
 The network holds the cluster's enrolment digest,
 `mitstack.dev/enrolment-sha256`, and its issuer bucket,
-`mitstack.dev/issuer-bucket`, for the cluster's whole life. The install writes
-both before it creates a server, and `Outputs`, `State.EnrolmentDigest` and
-`Problems` read them only from the network. A successor therefore needs no
-gateway left standing to copy them from. On a cluster an earlier release
-built, which holds both only on its gateways, the plane's first call copies
-them onto the network. Only an upgrade's first write, which records the
-upgrade on the network, comes before that copy. A block takes the same copy
-through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
+`mitstack.dev/issuer-bucket`, for the cluster's whole life. `Outputs`,
+`State.EnrolmentDigest` and `Problems` read them there, so a
+successor needs no gateway left standing to copy them from. After a second
+install the network carries the first one's until that install ends, so the
+first two read the gateway's instead when the two differ. The install puts
+both on the gateways it creates, and onto the network once every server exists.
+An install that created no server therefore never names its own there. When
+the install is cut off between the two, the next call copies them from the
+gateway. On a cluster an earlier release built, which holds both only on its
+gateways, the plane's first call makes the same copy. Only an upgrade's first write,
+which records the upgrade on the network, comes before that copy. A block takes
+it through `Plane.CopyIdentityStep` as its first write, ahead of any refusal the
 block itself makes, so a cluster the block refuses still keeps its outputs. Until that call,
-`Outputs` gives neither value. A plane in one location that
+`Outputs` gives neither value.
+
+Each server an install or a gateway's replacement creates carries
+`mitstack.dev/made-by`, a mark no other call uses. When the create or the
+block's `Installed` hook fails, the call deletes only the servers that carry its
+own mark. Once one of them has joined the network, another call has gone on
+with the install, so the failed call deletes none of them and its error names
+the server that joined.
+
+The mark of an install also says how many servers it makes. An install that
+stopped before it made them all, or before the block kept its gateway CA, cannot
+be finished, since only the call that made it held the keys. The plane judges
+the CA only for a block that sets `Plane.KeepsGatewayCA`. For five minutes
+`NextStep` returns no change, because that call may still run. It then deletes
+the first gateway of that install, and the next calls install anew. It does so only
+while the cluster has no node, no snapshot and no gateway on the network, and
+never for a gateway that carries no mark.
+
+Hetzner takes a second network, load balancer or snapshot of the same name, so
+two calls at the same moment may each create one. `State.WithoutSpares` leaves
+such a second one out of the state and returns a step that deletes it. A block
+takes the first of these steps before any other change, except in an upgrade's
+own call. Its status names that delete as the next subscribe's step. The plane
+keeps the one in use, or the oldest while none is in use. It deletes nothing
+when two are in use, or when it cannot tell that both were made for the same
+purpose, and the cluster then refuses with class `ambiguous-cluster` as before.
+
+A plane in one location that
 lost its gateway before the copy refuses with class `gateway-labels-lost`,
 since no successor can carry the cluster's identity, and its message says to
 unsubscribe and subscribe again. A plane in three locations that lost every
@@ -12765,6 +12797,40 @@ Two clusters cannot give a server up this way:
 
 The code is `recordServerChange`, `releaseStep` and `droppedRefusal` in
 `operator/robotcluster/workerrelease.go`.
+
+#### How two calls share one dedicated server
+
+A block's operator may run several instances, so two calls can reach the same
+dedicated server at once. Robot cannot tell their requests apart. A call that
+starts or ends a step on the server, or puts back a name, a vSwitch or a firewall
+the server lost, therefore first creates an empty Hetzner Cloud firewall. That is
+the claim, named after the cluster with the ending `-worker-claim`. Hetzner
+accepts a firewall name once in a project, so only one call holds the claim. That
+call deletes it when its step is done.
+
+Another call that finds the claim changes nothing and tries again later. A claim
+that is five minutes old belongs to a call that has ended, so the next call
+deletes it and goes on.
+
+An unsubscribe makes no claim. It looks for one before it reads anything else,
+and waits while a claim stands. It looks again once it has released the
+dedicated server, before it deletes any Cloud resource of the cluster. It also
+reads the server's name in Robot then, because every step sets that name first.
+If another call began a step in between, the unsubscribe stops there, and the
+next one releases the server again. Such a step can leave the server on the
+cluster's vSwitch without a name. The next unsubscribe then names it again first,
+because a release leaves a server of another name alone.
+
+A step that begins after that second look goes unseen. The dedicated server can
+then keep the cluster's name and vSwitch in Robot after the cluster is gone.
+Release it there by hand: take it off the vSwitch, clear its name and firewall,
+and cancel the vSwitch.
+
+The claim's labels say which call made it and when. If they do not, the call
+refuses with `worker-claim-unreadable`, names the firewall and leaves the
+server alone. Delete that firewall in Hetzner Cloud and send the call again.
+
+The code is `operator/robotcluster/workerclaim.go`.
 
 #### How you prove the image server and the fetch on real Hetzner servers
 

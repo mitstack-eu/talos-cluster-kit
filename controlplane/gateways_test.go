@@ -149,17 +149,27 @@ func (h *harness) gatewayIn(loc string) controlplane.Server {
 	return gateways[0]
 }
 
-// label sets each key to value on gw, or takes each off where value is empty.
-func (h *harness) label(gw controlplane.Server, value string, keys ...string) {
-	h.t.Helper()
-	labels := maps.Clone(gw.Labels)
+// withLabel is a copy of labels with each key set to value, or taken off where value is empty.
+func withLabel(labels map[string]string, value string, keys ...string) map[string]string {
+	labels = maps.Clone(labels)
 	for _, key := range keys {
 		labels[key] = value
 		if value == "" {
 			delete(labels, key)
 		}
 	}
-	require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
+	return labels
+}
+
+func (h *harness) label(server controlplane.Server, value string, keys ...string) {
+	h.t.Helper()
+	require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), server.ID, withLabel(server.Labels, value, keys...)))
+}
+
+func (h *harness) labelNetwork(value string, keys ...string) {
+	h.t.Helper()
+	network := h.network()
+	require.NoError(h.t, h.cloud.SetNetworkLabels(context.Background(), network.ID, withLabel(network.Labels, value, keys...)))
 }
 
 func (h *harness) relabelGateways(list string) {
@@ -864,6 +874,34 @@ func TestPlane_RefusesToRebuildALostGatewayWithoutTheGatewayCA(t *testing.T) {
 
 	assert.Equal(t, "gateway-ca-unknown", refusalClass(t, h.ensure()))
 	assert.Equal(t, writes, h.cloud.Writes(), "writes on a refused call")
+}
+
+func TestPlane_AFailedGatewayCreateDeletesTheGatewayItMadeAndNoneAnotherCallMade(t *testing.T) {
+	lost := errors.New("the answer to the create was lost")
+	for _, tc := range []struct {
+		name string
+		// before is what happens between the two calls' reads and the second call's create.
+		before func(h *harness, first controlplane.Step)
+		says   string
+		left   int
+	}{
+		{"another call made the location's gateway", func(h *harness, first controlplane.Step) { require.NoError(h.t, h.take(first)) }, "server name is already used", 1},
+		{"Hetzner makes the gateway and its answer is lost", func(h *harness, _ controlplane.Step) {
+			h.cloud.LoseCreate = map[controlplane.Role]error{controlplane.RoleGateway: lost}
+		}, lost.Error(), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarness(t)
+			require.NoError(t, h.converge())
+			require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
+			first, second := h.nextOfTwo("create the gateway in nbg1 from this release's list")
+			tc.before(h, first)
+
+			require.ErrorContains(t, h.take(second), tc.says)
+
+			assert.Len(t, controlplane.ServersIn(h.byRole(controlplane.RoleGateway), "nbg1"), tc.left, "gateways in nbg1")
+		})
+	}
 }
 
 // singleGateway leaves the cluster as a release before per-zone gateways built it: one gateway, in fsn1, with no list

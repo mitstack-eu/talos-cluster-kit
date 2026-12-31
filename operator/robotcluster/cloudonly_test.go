@@ -183,24 +183,11 @@ func TestCloudOnlyCluster_FailsNamingTheWorkerImageBuildAndIsRemovedWithEverySer
 	assert.Empty(t, e.Robot.Requests(), "the Robot fake's calls")
 }
 
-// subscribeUntil sends a subscribe a minute as the fakes progress, until done reads true, failing on a refusal.
-func subscribeUntil(t *testing.T, e *robotclustertest.Env, what string, done func() bool) {
-	t.Helper()
-	for range 240 {
-		e.EnsureOrWait(what)
-		if done() {
-			return
-		}
-		passAMinute(e)
-	}
-	t.Fatalf("%s: not done after 240 subscribes: %v", what, e.EventsSoFar())
-}
-
 func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAgainAndReadsPresentOnceItReports(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly, noRobotLogin)
 	e.Unenrolled = true
-	subscribeUntil(t, e, "the first build", func() bool {
+	e.SubscribeUntil("the first build", func() bool {
 		return len(e.ByRole(controlplane.RoleNode)) == 1 && len(e.ByRole(controlplane.RoleCloudWorker)) == 1
 	})
 	earlier := e.ByRole(controlplane.RoleNode)[0]
@@ -212,7 +199,7 @@ func TestCloudOnlyCluster_ThatNeverSentANodeReportOnNodesOfAnEarlierKitIsBuiltAg
 	ca := e.Own[robotcluster.OwnGatewayCACert]
 	e.Now = earlier.Created.Add(controlplane.EnrolmentGrace)
 
-	subscribeUntil(t, e, "the build from this release", func() bool {
+	e.SubscribeUntil("the build from this release", func() bool {
 		nodes := e.ByRole(controlplane.RoleNode)
 		return len(nodes) == 1 && nodes[0].ID != earlier.ID && len(e.ByRole(controlplane.RoleBuilder)) == 0
 	})

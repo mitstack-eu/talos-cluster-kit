@@ -19,11 +19,11 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// WorkerClaim and ClaimedAt are the role and the time label of the firewall that holds the dedicated server for one call.
-const (
-	WorkerClaim controlplane.Role = "worker-claim"
-	ClaimedAt                     = "mitstack.dev/claimed-at"
-)
+// WorkerClaim is the role of the firewall that holds the dedicated server for one call.
+const WorkerClaim controlplane.Role = "worker-claim"
+
+// ClaimedAt is the label with the time of that claim.
+const ClaimedAt = "mitstack.dev/claimed-at"
 
 // LoginFailed is the answer of a helper the rescue system let in at no try.
 const LoginFailed = "exit 255\nssh: connect to host 203.0.113.50 port 22: Connection timed out\n"

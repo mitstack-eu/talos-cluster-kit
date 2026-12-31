@@ -108,6 +108,13 @@ segment it sits on, so
 [RFC 3927, section 7](https://www.rfc-editor.org/rfc/rfc3927#section-7) forbids a
 router to forward to it.
 
+A gateway answers a TCP packet of a connection it never saw begin with a reset.
+Such a packet arrives when the cluster's default route moves to another gateway
+while a program holds a connection open. The connection cannot go on, since its
+far side knows it by the first gateway's address. Without the reset, a program
+whose far side stays silent waits until its own time limit. With it, the program
+learns at its next packet that the connection has ended, and can open a new one.
+
 The outbound ports a block opens also decide when a gateway is replaced. Each
 gateway is built from a gateway list, the images it mirrors and the manifests
 it serves to the nodes, which the kit release pins. Those images include the

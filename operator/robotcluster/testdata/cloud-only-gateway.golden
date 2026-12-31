@@ -14,6 +14,7 @@ table inet mitstack-gateway {
     type filter hook forward priority filter; policy drop;
     ct state established,related accept
     ip daddr 169.254.0.0/16 drop
+    ip saddr 10.0.0.0/16 ct state new tcp flags & (fin | syn | rst | ack) != syn reject with tcp reset
     ip saddr 10.0.0.0/16 ip daddr { 185.12.64.1, 185.12.64.2 } meta l4proto { tcp, udp } th dport 53 accept
     ip saddr 10.0.0.0/16 udp dport 123 accept
     ip saddr 10.0.0.0/16 tcp dport { 443 } accept

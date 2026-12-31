@@ -40,6 +40,8 @@ write_files:
           ct state established,related accept
 {{- /* A router must not forward a packet to a link-local address, RFC 3927 section 7, whatever ports the block opens. */}}
           ip daddr 169.254.0.0/16 drop
+{{- /* A connection begun through another gateway cannot go on here, since its far side knows it by that gateway's address. */}}
+          ip saddr {{ .Network }} ct state new tcp flags & (fin | syn | rst | ack) != syn reject with tcp reset
           ip saddr {{ .Network }} ip daddr { {{ .Resolvers }} } meta l4proto { tcp, udp } th dport 53 accept
           ip saddr {{ .Network }} udp dport 123 accept
           ip saddr {{ .Network }} tcp dport { {{ .EgressPorts }} } accept

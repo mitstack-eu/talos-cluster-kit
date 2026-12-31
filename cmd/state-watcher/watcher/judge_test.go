@@ -305,13 +305,16 @@ func TestStates_JudgesAnArgoCDApplicationByItsHealthAndSaysItsOwnConditionsMessa
 	failed["operationState"] = map[string]any{"phase": "Failed", "message": logLine}
 	degraded := health("Degraded")
 	degraded["resources"] = []any{map[string]any{"kind": "Deployment", "name": "web", "health": map[string]any{"status": "Degraded", "message": logLine}}}
+	// The kit has Argo CD read a database that needs a person, or was put to sleep, as Suspended.
+	suspended := health("Suspended")
+	suspended["resources"] = []any{map[string]any{"kind": "Cluster", "name": "orders", "health": map[string]any{"status": "Suspended", "message": logLine}}}
 	for name, tc := range map[string]struct {
 		status map[string]any
 		state  contract.MessageState
 		reason string
 	}{
 		"healthy":                {health("Healthy"), contract.StateOK, ""},
-		"paused":                 {health("Suspended"), contract.StateOK, ""},
+		"stopped by a part":      {suspended, contract.StateDegraded, "The Argo CD application shop is Suspended: Cluster orders is Suspended"},
 		"progressing":            {health("Progressing"), contract.StateChanging, "The Argo CD application shop is rolling out"},
 		"syncing the first time": {missing, contract.StateChanging, "The Argo CD application shop is rolling out"},
 		"missing":                {health("Missing"), contract.StateDegraded, "The Argo CD application shop is Missing"},

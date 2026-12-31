@@ -2,7 +2,9 @@ package robotclustertest
 
 import (
 	"context"
+	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
@@ -25,10 +27,16 @@ func InstallPoints(server int64) map[string]func(e *Env) {
 			e.UntilWriteIsNext()
 			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerLost})
 		},
-		"with a clean-up still to do": func(e *Env) {
-			e.UntilHelper(robotcluster.WorkerReading)
-			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: ""})
-		},
+		"with a clean-up still to do": func(e *Env) { e.UntilCleanUpLeft() },
+	}
+}
+
+// UntilCleanUpLeft leaves a hardware read's step to clean up, its progress and dropped gone from the network's labels.
+func (e *Env) UntilCleanUpLeft(dropped ...string) {
+	e.T.Helper()
+	e.UntilHelper(robotcluster.WorkerReading)
+	for _, key := range append(dropped, robotcluster.KeyWorkerInstall) {
+		e.RecordWorker(map[string]string{key: ""})
 	}
 }
 
@@ -67,6 +75,22 @@ func (e *Env) InRobot(server int64) RobotServer {
 	return RobotServer{e.Robot.State(server), e.Robot.Firewall(server).Input, len(e.Robot.FirewallsAtReset(server))}
 }
 
+func (e *Env) WritesTo(server int64, since int) (sent []string) {
+	for _, write := range e.Robot.Writes()[since:] {
+		if strings.Contains(write.Path, fmt.Sprint(server)) {
+			sent = append(sent, write.Method+" "+write.Path)
+		}
+	}
+	return sent
+}
+
+// Closed is s with only what an install step opened in it closed.
+func (s RobotServer) Closed() RobotServer {
+	s.RescueActive = false
+	s.Firewall = slices.DeleteFunc(slices.Clone(s.Firewall), func(r robot.Rule) bool { return r.Name == "rescue ssh" })
+	return s
+}
+
 func (e *Env) NameServer(server int64, name string) {
 	e.Robot.EditServer(server, func(_ *robottest.Server, s *robottest.State) { s.Name = name })
 }
@@ -88,7 +112,6 @@ func (e *Env) TakeBack(server int64) {
 	e.NameServer(server, OwnersName)
 }
 
-// AssertStepEnded asserts that no helper, mailbox or rescue key of an install step is left.
 func (e *Env) AssertStepEnded() {
 	e.T.Helper()
 	assert.Empty(e.T, e.Helpers(), "helpers standing")

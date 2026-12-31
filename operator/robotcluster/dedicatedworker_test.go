@@ -6,8 +6,10 @@ package robotcluster_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strings"
 	"testing"
@@ -585,7 +587,7 @@ func TestDedicatedWorker_AServerItsOwnerTookBackOrRenamedDuringItsInstallIsLeftA
 				e := addingServer(t)
 				step(e)
 				tc.change(e)
-				before := e.InRobot(dedicatedServer)
+				before := e.InRobot(dedicatedServer).Closed()
 
 				for range 2 {
 					_, err := e.Settle()
@@ -604,17 +606,22 @@ func TestDedicatedWorker_AServerItsOwnerTookBackOrRenamedDuringItsInstallIsLeftA
 	}
 }
 
-func TestDedicatedWorker_AServerAnotherSubscriptionNamedDuringItsWriteIsLeftAlone(t *testing.T) {
+func TestDedicatedWorker_AServerAnotherSubscriptionOrItsOwnerNamedDuringItsInstallIsLeftAlone(t *testing.T) {
 	t.Parallel()
-	e := addingServer(t)
-	e.UntilHelper(robotcluster.WorkerRunning)
-	e.NameServer(dedicatedServer, "mitstack-sub-another")
-	before := e.InRobot(dedicatedServer)
+	for name, until := range map[string]func(e *robotclustertest.Env){
+		"mitstack-sub-another":      func(e *robotclustertest.Env) { e.UntilHelper(robotcluster.WorkerRunning) },
+		robotclustertest.OwnersName: func(e *robotclustertest.Env) { e.UntilNamedAsRobotStopsAnswering(dedicatedServer) },
+	} {
+		e := addingServer(t)
+		until(e)
+		e.NameServer(dedicatedServer, name)
+		before := e.InRobot(dedicatedServer)
 
-	_, err := e.Settle()
+		_, err := e.Settle()
 
-	assertRefused(t, err, "dedicated-server-taken-back")
-	assert.Equal(t, before, e.InRobot(dedicatedServer), "the other subscription's server")
+		assertRefused(t, err, "dedicated-server-taken-back")
+		assert.Equal(t, before, e.InRobot(dedicatedServer), "the server named %s", name)
+	}
 }
 
 func TestDedicatedWorker_AWrittenServerRenamedWithItsHelperStillToDeleteIsNamedAgainWithNoReset(t *testing.T) {
@@ -636,27 +643,21 @@ func TestDedicatedWorker_AnUpdateNamingNoServerGivesUpAServerItsOwnerTookBackDur
 	t.Parallel()
 	for name, step := range map[string]func(e *robotclustertest.Env){
 		"during its write": func(e *robotclustertest.Env) { e.UntilHelper(robotcluster.WorkerRunning) },
-		"after an Update that starts a failed install over with its clean-up still to do": func(e *robotclustertest.Env) {
-			e.UntilHelper(robotcluster.WorkerReading)
-			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: "", robotcluster.KeyWorkerEmpty: ""})
-		},
+		"after an Update that starts a failed install over with its clean-up still to do": func(e *robotclustertest.Env) { e.UntilCleanUpLeft(robotcluster.KeyWorkerEmpty) },
 	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			e := addingServer(t)
-			step(e)
-			e.TakeBack(dedicatedServer)
-			before := e.InRobot(dedicatedServer)
-			e.Params[robotcluster.ParamRobotServer] = ""
+		e := addingServer(t)
+		step(e)
+		e.TakeBack(dedicatedServer)
+		before := e.InRobot(dedicatedServer).Closed()
+		e.Params[robotcluster.ParamRobotServer] = ""
 
-			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
-			e.Progress()
-			e.SettlePresent()
+		require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server, %s", name)
+		e.Progress()
+		e.SettlePresent()
 
-			assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner took back")
-			assert.Empty(t, workerLabels(e)[numberLabel], "the server the network records")
-			assert.Empty(t, e.VSwitches(), "the cluster's vSwitches")
-		})
+		assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner took back %s", name)
+		assert.Empty(t, workerLabels(e)[numberLabel], "the server the network records")
+		assert.Empty(t, e.VSwitches(), "the cluster's vSwitches")
 	}
 }
 
@@ -668,7 +669,7 @@ func TestDedicatedWorker_AnUpdateOfThePoolAndItsRetriesLeaveAServerItsOwnerTookB
 			e := addingServer(t)
 			step(e)
 			e.TakeBack(dedicatedServer)
-			before := e.InRobot(dedicatedServer)
+			before := e.InRobot(dedicatedServer).Closed()
 			e.Params["cloudPoolMax"] = "5"
 
 			for range 4 {
@@ -684,31 +685,82 @@ func TestDedicatedWorker_AnUpdateOfThePoolAndItsRetriesLeaveAServerItsOwnerTookB
 	}
 }
 
-func TestDedicatedWorker_AServerItsOwnerNamedAfterRobotStoppedAnsweringOnTheClustersOwnNamingIsLeftAlone(t *testing.T) {
+func TestDedicatedWorker_AServerItsOwnerTookBackWhileItsWritesAnswerIsTakenGetsNoResetAndItsOwnerIsTold(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	e.UntilNamedAsRobotStopsAnswering(dedicatedServer)
-	e.NameServer(dedicatedServer, robotclustertest.OwnersName)
-	before := e.InRobot(dedicatedServer)
+	e.UntilHelper(robotcluster.WorkerRunning)
+	e.Progress()
+	resets, taken := e.InRobot(dedicatedServer).Resets, false
+	taking := e.InstanceThrough(transportFunc(func(r *http.Request) (*http.Response, error) {
+		if !taken && r.Method == http.MethodDelete && strings.HasPrefix(r.URL.Path, "/key/") {
+			taken = true
+			e.TakeBack(dedicatedServer)
+		}
+		return http.DefaultTransport.RoundTrip(r)
+	}))
 
-	_, err := e.Settle()
+	_, _, err := taking.EnsureResourcesOwning(context.Background(), e.Desired())
 
+	require.True(t, taken, "precondition: the server taken back during the call")
+	assert.ErrorContains(t, err, "reset it in Robot", "what the call asks of the server's owner")
+	_, err = e.Settle()
 	assertRefused(t, err, "dedicated-server-taken-back")
-	assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner named")
+	assert.Equal(t, resets, e.InRobot(dedicatedServer).Resets, "the resets sent to the server")
 }
 
-func TestDedicatedWorker_OneUpdateInstallsATakenBackServerAgainWhoseFailedStepLeftAHelper(t *testing.T) {
+func TestDedicatedWorker_AServerTakenBackWhileRobotAppliesItsFirewallGetsNoResetAndTheNextCallEndsTheStep(t *testing.T) {
 	t.Parallel()
-	e := addingServer(t)
-	e.UntilHelper(robotcluster.WorkerReading)
-	e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
-	e.TakeBack(dedicatedServer)
+	for op, send := range map[string]func(e *robotclustertest.Env) error{
+		"subscribe":   (*robotclustertest.Env).Ensure,
+		"unsubscribe": func(e *robotclustertest.Env) error { _, err := e.Cluster.Delete(t.Context(), e.Desired()); return err },
+	} {
+		e := addingServer(t)
+		e.UntilWrite()
+		e.TakeBack(dedicatedServer)
+		require.NoError(t, e.Robot.Client().SetFirewall(t.Context(), dedicatedServer, e.Robot.Firewall(dedicatedServer)), "a change Robot still applies")
+		before := e.InRobot(dedicatedServer)
 
-	require.NoError(t, sendUpdate(e, "job_again"), "the Update that names the server")
-	e.Progress()
-	e.SettlePresent()
+		assert.True(t, robotclustertest.Waiting(send(e)), "whether the %s waits for Robot", op)
+		assert.Equal(t, before, e.InRobot(dedicatedServer), "the server while Robot applies the change")
+		_ = send(e)
 
-	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+		assert.Equal(t, before.Closed(), e.InRobot(dedicatedServer), "the server after the next %s", op)
+		assert.Contains(t, strings.Join(e.EventsSoFar(), "\n"), "reset it in Robot", "what the %s asks of the server's owner", op)
+		e.AssertStepEnded()
+		if op == "subscribe" {
+			_, err := e.Settle()
+			assertRefused(t, err, "dedicated-server-taken-back")
+		}
+		require.NoError(t, e.Delete(), "the unsubscribe after the %s", op)
+		assert.Zero(t, e.Count(dedicatedServer), "the resources left")
+	}
+}
+
+func TestDedicatedWorker_AHelperOfATakenBackServerWhoseDeleteFailsIsDeletedByALaterCall(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{robotcluster.WorkerReading, robotcluster.WorkerFailed} {
+		e := addingServer(t)
+		e.UntilHelper(robotcluster.WorkerReading)
+		helper := fmt.Sprint(e.Helpers()[0].ID)
+		e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: status})
+		e.TakeBack(dedicatedServer)
+		e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("Hetzner refused the delete")}
+
+		err := sendUpdate(e, "job_again")
+		if status == robotcluster.WorkerFailed {
+			require.NoError(t, err, "the Update's first call, which records that it starts the install over")
+			require.True(t, e.Post("validate").Redrive, "whether the platform is asked to send the next call by itself")
+			err = e.Ensure()
+		}
+		require.ErrorContains(t, err, "Hetzner refused the delete", "the clean-up of a %s install", status)
+
+		assert.Equal(t, helper, workerLabels(e)[robotcluster.KeyWorkerHelper], "the helper the network records of a %s install", status)
+		e.Cloud.FailDeleteOf = nil
+		e.Progress()
+		_, _ = e.Settle()
+		e.AssertStepEnded()
+		assert.Equal(t, status == robotcluster.WorkerFailed, workerLabels(e)[robotcluster.KeyWorkerInstall] == robotcluster.WorkerWritten, "whether that one Update installed the server again after a %s install", status)
+	}
 }
 
 func TestDedicatedWorker_AFailedInstallIsNotStartedOverByItsOwnUpdatesRetryNorByASubscribeNorByAKeyWithNoJob(t *testing.T) {

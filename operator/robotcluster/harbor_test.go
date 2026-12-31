@@ -27,7 +27,6 @@ const (
 
 var harborFile = rollout.ComponentFile(components.HarborName)
 
-// switchHarbor has the block name request for every request.
 func switchHarbor(request *robotcluster.HarborRequest) robotclustertest.Option {
 	return func(e *robotclustertest.Env) {
 		e.Config.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) { return request, nil }
@@ -49,7 +48,6 @@ func bindHarborBucket(e *robotclustertest.Env) {
 // offerRegistry has the block declare Harbor's registry under the name registry.
 func offerRegistry(e *robotclustertest.Env) { e.Config.Registry = registry }
 
-// countNodeReports counts each read of the node reports the cluster makes.
 func countNodeReports(reads *atomic.Int64) robotclustertest.Option {
 	return func(e *robotclustertest.Env) {
 		read := e.Config.NodeReports
@@ -70,7 +68,6 @@ func observeRegistry(t *testing.T, ctx context.Context, e *robotclustertest.Env)
 	return obs
 }
 
-// harborJobPod is the pod spec of the CronJob named job in Harbor's committed file.
 func harborJobPod(t *testing.T, file, job string) any {
 	t.Helper()
 	for _, c := range testutil.Kind(testutil.Documents(t, []byte(file)), "CronJob") {

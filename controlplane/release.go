@@ -149,7 +149,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}, nil
 }
 
-// labelledHarbor is harbor with its Jobs labelled as resource's where it names no registry of its own.
+// labelledHarbor is harbor with resource as its Resource where it names none of its own.
 func labelledHarbor(harbor *components.HarborInputs, resource string) *components.HarborInputs {
 	if harbor == nil {
 		return nil

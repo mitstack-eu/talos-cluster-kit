@@ -26,10 +26,10 @@ var (
 	rootTokenRe = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 )
 
-// OpenBaoSetup renders the hourly Job that logs in to OpenBao through its own role and writes the declared policies
-// and roles, and the GitHub login and Harbor engine roles of each repository harbor lists, and once adopts the root
-// token an owner sealed into repository; a set running no OpenBao renders none. The Job carries subscription and
-// resource, the name the block's manifest declares the cluster by, as labels.
+// OpenBaoSetup renders the hourly Job, labelled with subscription and with resource, the name the block's manifest
+// declares the cluster by, that logs in to OpenBao through its own role and writes the declared policies and roles, and
+// the GitHub login and Harbor engine roles of each repository harbor lists, and once adopts the root token an owner
+// sealed into repository; a set running no OpenBao renders none.
 func (s Set) OpenBaoSetup(subscription, resource, repository, toolsImage string, harbor *HarborInputs) ([]Manifest, error) {
 	if s.openBaoMembers() == nil {
 		return nil, nil

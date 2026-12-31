@@ -23,7 +23,7 @@ import (
 func harborOverZones(t *testing.T) []map[string]any {
 	t.Helper()
 	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
-		Endpoint: "https://s3.storage.example.com", LeaseResource: "arn:cloud:registry"}, "sub-0123", testutil.ToolsImage, "https://platform.example.com")
+		Endpoint: "https://s3.storage.example.com", LeaseResource: "arn:cloud:registry", Resource: "example.registry"}, "sub-0123", testutil.ToolsImage, "https://platform.example.com")
 	require.NoError(t, err)
 	harbor, err = components.HarborAcrossZones(harbor, nodeZones)
 	require.NoError(t, err)

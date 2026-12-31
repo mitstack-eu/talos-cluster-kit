@@ -35,7 +35,7 @@ const (
 
 func setupPod(t *testing.T, harbor ...*components.HarborInputs) any {
 	t.Helper()
-	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, testutil.InitRepository, testutil.ToolsImage, append(harbor, nil)[0])
+	manifests, err := components.HostingServed().OpenBaoSetup(setupSubscription, "example.cluster", testutil.InitRepository, testutil.ToolsImage, append(harbor, nil)[0])
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the setup renders")
 	cronJob := testutil.Named(t, testutil.Documents(t, manifests[0].Bytes), "CronJob", components.OpenBaoSetupName)

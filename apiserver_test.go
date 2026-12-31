@@ -52,7 +52,7 @@ const (
 )
 
 func TestAPIServer_TheOutsideProbeAndTheSecurityScanWriteTheirOwnConfigMapAndNoOtherUnderTheRenderedRBAC(t *testing.T) {
-	rendered, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+	rendered, err := report.Manifests(report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab", Resource: "example.cluster",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n"})
 	require.NoError(t, err)
 	server := startAPIServer(t)
@@ -205,7 +205,7 @@ func TestAPIServer_OneInstanceOfEachPartUnderALeaseRunsItsProgramAndTheNextTakes
 	server := startAPIServer(t)
 	three := []string{"fsn1", "hel1", "nbg1"}
 	set, beside := renderAutoscaler(t)
-	inputs := report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab",
+	inputs := report.Inputs{URL: "https://api.mitstack.dev/v1/cluster-reports", ListsURL: "https://api.mitstack.dev/v1/cluster-report-lists", SubscriptionID: "sub_0123456789ab", Resource: "example.cluster",
 		ToolsImage: testutil.ToolsImage, ProofScript: "echo report-proof\n",
 		EgressGuard: &report.EgressGuardInputs{Origin: "https://api.mitstack.dev", Fixed: []netip.Prefix{netip.MustParsePrefix("10.244.0.0/16")}}}
 	nodeReport, err := report.Manifests(inputs)

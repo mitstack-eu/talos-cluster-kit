@@ -90,13 +90,13 @@ func plainHTTPEndpoint(e *robotclustertest.Env) {
 func TestHarbor_ThePlaneRunsTheHarborTheBlockSwitchesOnFromTheBucketItsRequirementBindsOrOnItsDisksWhileUnboundAndNoneWithoutTheSwitch(t *testing.T) {
 	t.Parallel()
 	on := newCluster(t, hostsPlatform(t), harborOn, bindHarborBucket)
-	onDisk := newCluster(t, hostsPlatform(t), harborOn, bindBucket)
+	onDisk := newCluster(t, hostsPlatform(t), harborOn, bindBucket, offerRegistry)
 	noSwitch := newCluster(t, hostsPlatform(t), bindHarborBucket)
 	switchedOff := newCluster(t, hostsPlatform(t), switchHarbor(nil), bindHarborBucket)
 
 	assert.Equal(t, &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
 		Endpoint: "https://s3.nl-ams.example.com", LeaseResource: harborBucket}, on.Plane().Harbor)
-	assert.Equal(t, &components.HarborInputs{Host: "registry.example.com"}, onDisk.Plane().Harbor, "Harbor with nothing bound to %s", harborBucket)
+	assert.Equal(t, &components.HarborInputs{Host: "registry.example.com", Resource: registry}, onDisk.Plane().Harbor, "the declared registry's Harbor with nothing bound to %s", harborBucket)
 	assert.Nil(t, noSwitch.Plane().Harbor, "a block with no switch runs no Harbor")
 	assert.Nil(t, switchedOff.Plane().Harbor, "a switch that names no Harbor runs none")
 }

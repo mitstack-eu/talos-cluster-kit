@@ -20,6 +20,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/mitstack-eu/talos-cluster-kit/components"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
 
@@ -685,7 +686,8 @@ func TestHosting_LetsTheInitJobReachOnlyClusterDNSOpenBaoAndGitHubsSSHOn443AndOp
 }
 
 func TestHosting_LetsTheTalosSecretsSealReachItsNodesTalosAPIAndTheAPIServerAloneAndThePushGitHubsSSHOn443Alone(t *testing.T) {
-	escrow, err := components.TalosSecrets(testutil.ToolsImage, testutil.InitRepository)
+	escrow, err := components.TalosSecrets(talossecrets.Inputs{ToolsImage: testutil.ToolsImage, Repository: testutil.InitRepository,
+		Subscription: snapshotSubscription, Resource: snapshotResource})
 	require.NoError(t, err)
 	endpoint := func(name string) testutil.CiliumEndpoint {
 		pod := testutil.Field(t, namedDocument(t, escrow, "CronJob", name), "spec", "jobTemplate", "spec", "template")

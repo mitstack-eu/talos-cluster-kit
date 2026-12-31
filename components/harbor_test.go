@@ -38,6 +38,7 @@ const (
 	harborHost         = "registry.example.com"
 	harborSubscription = "cluster-0a1b2c"
 	harborLease        = "storage.registry-bucket"
+	harborResource     = "example.registry"
 	harborAdmin        = "AdminPassword0123456789"
 	harborCheckRepo    = "mitstack-check/probe"
 	harborKeyExpiry    = "2026-12-04T22:00:00Z"
@@ -50,7 +51,7 @@ var harborPushers = []components.HarborPusher{{Repository: "123456789", Project:
 
 func harborInputs() components.HarborInputs {
 	return components.HarborInputs{Host: harborHost, Bucket: "registry-layers", Region: "nl-ams",
-		Endpoint: "https://s3.storage.example.com", LeaseResource: harborLease}
+		Endpoint: "https://s3.storage.example.com", LeaseResource: harborLease, Resource: harborResource}
 }
 
 func harborDocs(t *testing.T, in components.HarborInputs) []map[string]any {
@@ -107,7 +108,7 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 }
 
 func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAndLeavesHarborAsItIsForFewer(t *testing.T) {
-	onDisk := components.HarborInputs{Host: harborHost}
+	onDisk := components.HarborInputs{Host: harborHost, Resource: harborResource}
 	for _, tc := range []struct {
 		name  string
 		in    components.HarborInputs
@@ -295,7 +296,7 @@ func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplaced
 
 // harborOnDisk switches Harbor on with no bucket, so it keeps its layers on the cluster's own disks.
 func harborOnDisk() components.HarborInputs {
-	return components.HarborInputs{Host: harborHost, Pushers: harborPushers}
+	return components.HarborInputs{Host: harborHost, Pushers: harborPushers, Resource: harborResource}
 }
 
 // rendered says whether docs hold a document of kind named name.
@@ -502,6 +503,7 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 			in.Bucket, in.Region, in.Endpoint = "", "", ""
 		}, says: "bucket"},
 		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
+		{name: "no resource its Jobs are part of", change: func(in *components.HarborInputs) { in.Resource = "" }, says: "resource"},
 		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},
 		{name: "a pushing repository named by its name rather than GitHub's id", change: func(in *components.HarborInputs) {

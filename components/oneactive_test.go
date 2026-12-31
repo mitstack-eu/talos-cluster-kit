@@ -51,7 +51,7 @@ const nodeReportName = "mitstack-node-report"
 
 func reportInputs(guard *report.EgressGuardInputs) report.Inputs {
 	return report.Inputs{URL: "https://platform.example.com/reports", ListsURL: "https://platform.example.com/lists",
-		SubscriptionID: "sub_0123456789ab", ToolsImage: testutil.ToolsImage, ProofScript: "exit 1", EgressGuard: guard}
+		SubscriptionID: "sub_0123456789ab", Resource: "example.cluster", ToolsImage: testutil.ToolsImage, ProofScript: "exit 1", EgressGuard: guard}
 }
 
 // nodeReport is the manifest of the node report, beside the egress guard's policy writer where guard is given.

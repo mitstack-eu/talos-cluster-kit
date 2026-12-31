@@ -5880,7 +5880,7 @@ one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
 it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
-series an alert rule reads, and the databases' job has one that keeps eight
+series an alert rule reads, and the databases' job has one that keeps ten
 names. The egress guard's job needs none, since the guard serves its one
 counter alone. After the scrape, `filter/kept`, which
 [Which metrics leave the cluster](#which-metrics-leave-the-cluster) describes,
@@ -6003,29 +6003,37 @@ asks for it. The `Cluster` turns on `pg_stat_statements`, the extension with
 which Postgres counts each query, and names a list of
 [custom queries](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/monitoring.md#user-defined-metrics)
 for CloudNativePG's metrics page. Whoever writes the `Cluster` writes that list.
-The kit keeps these four names. A custom query named `postgres_query` gives them
-when its columns are `calls_total`, `seconds_total`, `rows_total` and
-`blocks_total`:
+The kit keeps these six names. CloudNativePG builds a name from the custom
+query's own name and one of its columns, so a custom query named
+`postgres_query` with the column `calls_total` gives the first:
 
-| Name in the backend | What it counts for one query |
+| Name in the backend | What it counts |
 |---|---|
-| `postgres_query_calls_total` | How often it ran |
-| `postgres_query_seconds_total` | How long its runs took together |
+| `postgres_query_calls_total` | How often one query ran |
+| `postgres_query_seconds_total` | How long that query's runs took together |
 | `postgres_query_rows_total` | The rows it returned or changed |
 | `postgres_query_blocks_total` | The 8 KiB blocks it read, from Postgres's cache or into it |
+| `postgres_database_active_seconds_total` | The time the client sessions of one database were busy with any statement, from `active_time` in Postgres's view `pg_stat_database` |
+| `postgres_database_blocks_total` | The 8 KiB blocks of that database any process read, from the same view |
+
+The last two are what a query's cost is a share of. The dashboard adds them up
+over a server's databases, and shows each query's share of the server's time and
+blocks beside its cost. One graph sets the time of all the listed queries
+against the whole. A gap between those lines is queries outside the list, or
+time no query's own figure holds, such as the wait until a commit is on disk.
 
 CloudNativePG starts the name of every figure on its page with `cnpg_`, as in
 `cnpg_postgres_query_calls_total`, and has no setting against it. The Collector
-removes that part from these four before its filter reads the names. A Postgres
+removes that part from these six before its filter reads the names. A Postgres
 server that runs without CloudNativePG can thus send the same names. The label
 that tells one server from another, `cnpg_cluster`, is still CloudNativePG's own.
 
 Each is a counter, a value that only grows until the server starts counting
-again. The dashboard "Database queries" expects three labels on each: `datname`,
-the database, `queryid`, the query's id, and `query`, its text. It adds up over
-any further label, such as the role that ran the query. It reads them for every
-server of every cluster that sends to the backend, and a server that counts
-nothing is missing from it.
+again. The dashboard "Database queries" expects the label `datname`, the
+database, on each. On the four of a query it also expects `queryid`, the
+query's id, and `query`, its text. It adds up over any further label, such as the
+role that ran the query. It reads the names for every server of every cluster
+that sends to the backend, and a server that counts nothing is missing from it.
 
 A counter shows its growth only from the first time the backend stored it. A
 query that ran once and only then entered its server's list has therefore cost
@@ -6035,7 +6043,8 @@ query took since counting began.
 The kit passes on whatever text and however many queries the server's list
 gives, so the list must limit the number of queries and clear their values:
 
-- Each query adds four series, and the backend bills each sample of them.
+- Each query adds four series and each database two, and the backend bills each
+  sample of them.
 - `pg_stat_statements` replaces the values in a query with `$1`, `$2` and so on.
   It leaves them in a statement such as `ALTER ROLE … PASSWORD`, unless the
   parameter `pg_stat_statements.track_utility` is `off`, and in the text of a
@@ -6045,7 +6054,7 @@ The Collector's own [masking](#how-each-record-is-tagged-and-masked) is no
 replacement for that, since it knows only certain kinds of secret. It can also
 mask part of a harmless text, such as `token = $1`.
 
-The four names stand in `components/telemetry_queries.go` and the dashboard in
+The six names stand in `components/telemetry_queries.go` and the dashboard in
 `components/telemetry/dashboards/queries.json`. Neither names a cluster or a
 kind of cluster, so a kit for another kind can read the same dashboard through
 `components.TelemetryDashboards()`. Its Collector must keep the same names and
@@ -6090,9 +6099,9 @@ three kinds of name:
 1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
    the Grafana dashboards in `components/telemetry/dashboards/` that the kit
    keeps for every cluster. A metric rule is one of the alert rules in
-   `components/telemetry/rules/metrics/`. Together they query 26 names, and
-   you can check all 26 in `telemetryReadMetrics` in `components/telemetry.go`,
-   which takes [the four on a database's queries](#what-a-databases-costliest-queries-cost)
+   `components/telemetry/rules/metrics/`. Together they query 28 names, and
+   you can check all 28 in `telemetryReadMetrics` in `components/telemetry.go`,
+   which takes [the six on a database's queries](#what-a-databases-costliest-queries-cost)
    from `telemetryQueryMetrics`.
    They include `up` and `egress_guard_refused_tunnels_total`, the count of
    tunnels the egress guard refused. The egress guard is block-kit's proxy and
@@ -6136,8 +6145,8 @@ count each time a process touched memory the kernel had to fetch.
 |---|---|
 | `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
-| `TestTelemetryDashboards_OneTableReadsTheCallsTimeRowsAndBlocksOfEachDatabaseServersQueriesOnAnyCluster` | One table of "Database queries" reads each of the four figures of a database's queries, adds them up over the server's pods, and names no cluster |
-| `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsBackupTimesAndQueryFigures` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times and the four query figures alone |
+| `TestTelemetryDashboards_OneTableReadsTheCallsTimeRowsAndBlocksOfEachDatabaseServersQueriesOnAnyCluster` | One table of "Database queries" reads each of the four figures of a database's queries and sets two of them against the whole server's. It adds up over the server's pods and names no cluster |
+| `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsBackupTimesAndQueryFigures` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times, the four query figures and the two totals of a database alone |
 | `TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone` | The rendered Cilium policy gives the cluster copy those calls and no caller, and the mesh policy refuses its identity on every port that is no metrics port |
 | `TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheNodeCopyStaysInKubeSystem` | The cluster copy's namespace and account, and that the node copy stays in `kube-system` |
 | `TestTelemetryCollector_NoCopyJoinsTheNodesNetworkOrListensPastThePodNetworkAndNoExporterSkipsItsTLSCheck` | No copy sets `hostNetwork` or a host port, no object routes outside traffic in, and each exporter sends over https |
@@ -6152,7 +6161,7 @@ count each time a process touched memory the kernel had to fetch.
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
 | `TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod` | The pinned Collector's cluster copy, reading a stand-in page for a database of three instances and one of a single instance in another namespace, with no policy in between, sends the four backup times, each with its server, namespace, pod, app and subscription |
-| `TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterNamingItsServerDatabaseAndQuery` | The pinned Collector's cluster copy, reading the same stand-in page, sends the four query figures as counters, each with its server, database, query id and text, and drops the page's other counters |
+| `TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterNamingItsServerDatabaseAndQuery` | The pinned Collector's cluster copy, reading the same stand-in page, sends the four query figures and the two totals as counters. Each has its server and database, and a query's also its id and text. The copy drops the page's other counters |
 
 ### How each record is tagged and masked
 
@@ -6396,7 +6405,7 @@ on a schedule. Until then no page shows a dashboard this kit adds.
 |---|---|
 | `components/telemetry/dashboards/answers.json` | The dashboard "Cluster answers": 46 panels that say what needs attention on each cluster and where to look next |
 | `components/telemetry/dashboards/cluster.json` | The dashboard "Clusters": the nodes, pods and claimed volumes of each cluster |
-| `components/telemetry/dashboards/queries.json` | The dashboard "Database queries": [what the costliest queries](#what-a-databases-costliest-queries-cost) of each database server cost, and when they took their time |
+| `components/telemetry/dashboards/queries.json` | The dashboard "Database queries": [what the costliest queries](#what-a-databases-costliest-queries-cost) of each database server cost, when they took their time, and what share of the server's time and blocks that was |
 | `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, OpenBao, and the Collector's cluster copy |
 | `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
 | `components/telemetry/rules/metrics/egress-guard.yaml` | The group `mitstack-egress-guard`, evaluated every minute: the alert `EgressGuardRefusingTunnels`, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes |

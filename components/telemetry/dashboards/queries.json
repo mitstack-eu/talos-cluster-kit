@@ -18,13 +18,14 @@
       "id": 1,
       "type": "table",
       "title": "What the costliest queries cost",
-      "description": "How often each query ran in the chosen time, how long its runs took together, the rows they returned or changed, and the 8 KiB blocks they read from the cache or the disk. Each server's own list decides which queries it reports and how it clears their text of values, so a query can be missing here. A query that entered its server's list during the chosen time shows only what it cost after that, so also look at Time since counting began, which holds all of it.",
+      "description": "How often each query ran in the chosen time, how long its runs took together, the rows they returned or changed, and the 8 KiB blocks they read from the cache or the disk. Each server's own list decides which queries it reports and how it clears their text of values, so a query can be missing here. A query that entered its server's list during the chosen time shows only what it cost after that, so also look at Time since counting began, which holds all of it. Share of time and Share of blocks are parts of all that the server's sessions spent on statements and all the blocks it touched, listed queries or not. The session time also holds what no query's own time does, such as the wait until a commit is on disk.",
       "gridPos": {"h": 14, "w": 24, "x": 0, "y": 0},
       "datasource": {"type": "prometheus", "uid": "${datasource}"},
       "fieldConfig": {
-        "defaults": {"noValue": "No server sends its query figures", "decimals": 0},
+        "defaults": {"noValue": "Too few readings in this time", "decimals": 0},
         "overrides": [
           {"matcher": {"id": "byRegexp", "options": "^Time (spent|since counting began)$"}, "properties": [{"id": "unit", "value": "s"}, {"id": "decimals", "value": 1}]},
+          {"matcher": {"id": "byRegexp", "options": "^Share of (time|blocks)$"}, "properties": [{"id": "unit", "value": "percentunit"}, {"id": "decimals", "value": 1}]},
           {"matcher": {"id": "byRegexp", "options": "^(Calls|Rows|Blocks)$"}, "properties": [{"id": "unit", "value": "short"}]},
           {"matcher": {"id": "byName", "options": "Query"}, "properties": [{"id": "custom.width", "value": 700}, {"id": "custom.inspect", "value": true}]}
         ]
@@ -62,7 +63,21 @@
         {
           "refId": "E",
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
-          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query) (last_over_time(postgres_query_seconds_total[$__range]))",
+          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query) (max by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query, role, k8s_pod_name) (last_over_time(postgres_query_seconds_total[$__range])))",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "F",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query) (increase(postgres_query_seconds_total[$__range])) / on (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) group_left () sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) (increase(postgres_database_active_seconds_total[$__range]))",
+          "format": "table",
+          "instant": true
+        },
+        {
+          "refId": "G",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query) (increase(postgres_query_blocks_total[$__range])) / on (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) group_left () sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) (increase(postgres_database_blocks_total[$__range]))",
           "format": "table",
           "instant": true
         }
@@ -76,15 +91,17 @@
             "indexByName": {
               "query": 0,
               "Value #A": 1,
-              "Value #B": 2,
-              "Value #C": 3,
-              "Value #D": 4,
-              "Value #E": 5,
-              "datname": 6,
-              "cnpg_cluster": 7,
-              "k8s_namespace_name": 8,
-              "mitstack_subscription_id": 9,
-              "queryid": 10
+              "Value #F": 2,
+              "Value #B": 3,
+              "Value #C": 4,
+              "Value #D": 5,
+              "Value #G": 6,
+              "Value #E": 7,
+              "datname": 8,
+              "cnpg_cluster": 9,
+              "k8s_namespace_name": 10,
+              "mitstack_subscription_id": 11,
+              "queryid": 12
             },
             "renameByName": {
               "query": "Query",
@@ -93,6 +110,8 @@
               "Value #C": "Rows",
               "Value #D": "Blocks",
               "Value #E": "Time since counting began",
+              "Value #F": "Share of time",
+              "Value #G": "Share of blocks",
               "datname": "Database",
               "cnpg_cluster": "Server",
               "k8s_namespace_name": "Namespace",
@@ -119,6 +138,31 @@
           "datasource": {"type": "prometheus", "uid": "${datasource}"},
           "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid) (rate(postgres_query_seconds_total[$__rate_interval]))",
           "legendFormat": "{{mitstack_subscription_id}} {{k8s_namespace_name}}/{{cnpg_cluster}} {{datname}} {{queryid}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "How much of each server's time the costliest queries explain",
+      "description": "The seconds each server's sessions spent on statements in each second, beside the part its listed queries took. Where the two lie far apart, queries outside the list or waits such as that for a commit to reach the disk took the rest.",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 24},
+      "interval": "60s",
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "fieldConfig": {"defaults": {"unit": "none", "min": 0, "noValue": "No server sends its query figures"}, "overrides": []},
+      "options": {"legend": {"displayMode": "table", "placement": "right", "showLegend": true, "calcs": ["max", "mean"]}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) (rate(postgres_database_active_seconds_total[$__rate_interval]))",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_namespace_name}}/{{cnpg_cluster}} all statements"
+        },
+        {
+          "refId": "B",
+          "datasource": {"type": "prometheus", "uid": "${datasource}"},
+          "expr": "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) (rate(postgres_query_seconds_total[$__rate_interval]))",
+          "legendFormat": "{{mitstack_subscription_id}} {{k8s_namespace_name}}/{{cnpg_cluster}} listed queries"
         }
       ]
     }

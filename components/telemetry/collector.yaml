@@ -627,7 +627,7 @@ spec:
       # CloudNativePG's exporter starts every name with cnpg_, which a Postgres server run another way has no reason to send.
       transform/query_names:
         metric_statements:
-          - replace_pattern(metric.name, "^cnpg_(postgres_query_)", "$$1")
+          - replace_pattern(metric.name, "^cnpg_(postgres_(?:database|query)_)", "$$1")
 {{- template "shared" . }}
       k8s_leader_elector:
         auth_type: serviceAccount

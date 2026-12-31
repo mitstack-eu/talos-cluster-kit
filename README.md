@@ -831,7 +831,7 @@ plane := controlplane.Plane{
 	Guard:             guard,                                  // block-kit's redundancy guard, judging every removal
 	Notify:            emitEvent,                              // receives each certificate, route move, power-on and deletion
 	ReplaceNodes:      replace,                                // the locations whose node a confirmed upgrade replaces
-	Removals:          removals,                               // the block's two functions that list and write a member removal in the cluster repository
+	Removals:          removals,                               // the block's two functions that list and write a member removal or a route keeper policy in the cluster repository
 	Records:           records,                                // what the upgrade's call records beside the plane, such as pools.ReplaceWorkers
 	AppsOnWorkers:     true,
 	WorkerAddresses:   []string{"10.0.1.2"}, // the Robot worker's address in the network's vSwitch subnet
@@ -1413,8 +1413,11 @@ route off it. Each call does one of the following, as the cluster needs:
    that also records each node the upgrade names, as
    [the section on node replacement](#how-a-control-plane-node-is-replaced)
    describes. It takes first a gateway that does not serve, since replacing it
-   takes nothing from those that do. It moves the route off the old gateway to
-   one that serves, leaving it where it is when none does, and labels the old
+   takes nothing from those that do. The route first has to leave the old
+   gateway for one that serves. In a cluster with a route keeper,
+   [the keepers move it](#how-an-upgrade-has-the-route-keepers-move-the-route).
+   In any other the plane moves it itself. The route stays where it is while no
+   other gateway serves. The plane then labels the old
    gateway with the time its replacement began, `mitstack.dev/removal-began`,
    and the digest of the list it is replaced for, `mitstack.dev/removal-for`.
    A label for another list counts for nothing, so an upgrade that took over
@@ -1435,7 +1438,7 @@ route off it. Each call does one of the following, as the cluster needs:
    deadline, or was powered back on, and the outside probe read it not serving
    twice in a row, as
    [When a running gateway counts as failed](#when-a-running-gateway-counts-as-failed)
-   explains. The plane moves the route off it and labels it as in step 3, with this
+   explains. The plane moves the route off it itself, labels it as in step 3, with this
    release's digest, and deletes it once the guard finds every other gateway
    read serving by a node report from after that time. Just before the
    deletion it records the gateway's id on the network as
@@ -1456,9 +1459,9 @@ route off it. Each call does one of the following, as the cluster needs:
    before that label is judged from its creation, and so is one whose label
    names no time, which `Problems` names. The plane leaves a gateway that
    step 4 replaces to that step. Of the others it takes first one that does
-   not serve, as in step 3, and else the first in location order. It moves
-   the route off it and labels it as in step 3, with `certificate-renewal` in
-   place of a digest. It deletes it once the guard finds every other gateway
+   not serve, as in step 3, and else the first in location order. The route
+   leaves it, and the plane labels it, as in step 3, with `certificate-renewal`
+   in place of a digest. It deletes it once the guard finds every other gateway
    read serving by a node report from after that time. The location's next
    gateway is built at the same address with a new key and a certificate the
    kept CA signs, so the nodes trust it with no change to their
@@ -1480,6 +1483,10 @@ No replacement begins, and none deletes a gateway, while Hetzner can order no
 gateway type in that location, since the location would stay without a
 gateway. An upgrade's replacement and a failed gateway's refuse with class
 `server-unavailable`.
+
+An upgrade also deletes no gateway the default route still goes through after
+the route keepers had 10 minutes to move it. It then refuses with class
+`route-not-moved`.
 
 A plane in one location has one gateway, which is the cluster's only way out
 of its network. The network's default route sends every node's outside
@@ -1703,11 +1710,13 @@ its status detail, names the gateway and its deadline. `Unhealthy` returns
 cause `CauseGatewayOverdue` with the same words.
 
 An upgrade replaces the gateways one location at a time, so it takes up to
-`GatewayUpgradeBound`, 4 hours and 36 minutes, when no gateway fails. Each
+`GatewayUpgradeBound`, 4 hours and 56 minutes, when no gateway fails. Each
 location adds three intervals of the node report, `report.Interval`, to the
 replacement's deadline. Two of them cover the reading of the other gateways,
 since the report carries the outside probe's last result, and one covers the
-report whose images the replacement keeps. The bound leaves out the time the
+report whose images the replacement keeps. The bound also holds twice the 10
+minutes the route keepers have to move the default route. They move it to the
+first location that serves, so at most two gateways hold it in turn. The bound leaves out the time the
 platform takes to call the block for each step between those waits. A block's
 settle budget must cover the bound and that time, or the platform fails an
 upgrade the plane still carries out.
@@ -2423,7 +2432,15 @@ also move the route in turn.
 The keeper's account may get the one Secret that holds the Hetzner token and
 take that one Lease. Its pod has no privilege on the node and a read-only root,
 and its network policy lets it reach the gateways' port 8443 and the API server
-alone.
+alone. While an upgrade waits for the route to leave a gateway, a second policy
+takes that gateway's port away.
+
+When a keeper dies between its delete and its add, another adds the route. It
+first has to find the route failing three times and see the dead keeper's Lease
+unrenewed for 30 seconds. The simulated clock of the kit's tests puts the route
+back after 1 minute and 19 seconds. It takes 2 minutes and 37 seconds when the
+other keeper last read the network before the delete and its gateway still
+answers. No real cluster has measured either.
 
 Without a keeper, calls to the outside stay unanswered for roughly 10 to 20
 minutes after the loss, until the health check and the repair after it. No
@@ -2433,6 +2450,51 @@ lost gateway runs again or a person moves the route, as
 [the steps by hand](#how-you-move-the-default-route-by-hand) say. Web and API
 requests from outside come in through the load balancers and leave the same
 way, so they do not need the route.
+
+### How an upgrade has the route keepers move the route
+
+An upgrade deletes a gateway only after the default route has left it. The
+block's program may run on the cluster itself, and its own calls to Hetzner then
+leave by that route. If it deleted the route it could not add the next one. A
+route keeper needs no default route, so the plane leaves the move to the keepers:
+
+1. The plane records the old gateway's address on the network, in the label
+   `mitstack.dev/route-leaves`.
+2. It commits one network policy to the cluster repository, such as
+   `cluster/route-keeper-leaves-10-0-0-2.yaml`. The policy denies the keepers
+   that gateway's port 8443, and every other program keeps using the gateway.
+   The plane then adds the time to the label, as in `10.0.0.2_1790000000`.
+3. Argo CD applies the policy, within about three minutes. The keepers find that
+   Hetzner does not answer through the old gateway, and one moves the route to
+   another, as it does for a lost gateway.
+4. The plane reads the route on another gateway, whichever one that is. It takes
+   the policy and the label out again, and goes on with the replacement.
+
+The policy asks a keeper for nothing new, so keepers of release v0.271.0 and
+later act on it before the upgrade has renewed them.
+
+The keepers have 10 minutes from that time. After that the upgrade refuses on
+every call, with class `route-not-moved`, and a renewal's event says why it
+keeps the gateway. The old gateway still serves, and the route still goes
+through it. The policy stays, so the upgrade goes on by itself once a keeper has
+moved the route. The message names what to check: whether Argo CD applied the
+policy, whether the keepers' pods run, and what they log. When the keepers
+cannot run, the upgrade goes on once a person has
+[moved the route by hand](#how-you-move-the-default-route-by-hand) to a gateway
+that stays. A renewal renews the other gateways meanwhile, and the cluster reads
+as healthy. The certificate of the gateway it keeps still lapses on its date, so
+act on that event.
+
+When the route is missing meanwhile, the plane adds one through another gateway
+that serves, and through the old one only when no other does.
+
+The plane moves the route itself in three cases: the newest node report lists no
+route keeper, the block gives the plane no cluster repository or node report, or
+the gateway has failed. A program that runs behind the route can then lose its
+way out between the delete and the add.
+
+`handover` in `controlplane/handover.go` holds these steps, and
+`RouteKeeperLeaves` in `components/routekeeper.go` renders the policy.
 
 ### How you switch the route keeper on
 
@@ -2479,8 +2541,10 @@ those to the control plane.
 
 Do this on a cluster without a route keeper when a gateway is lost, calls from
 the cluster to the outside go unanswered, and you do not want to wait for the
-health check. You need write access to the cluster's Hetzner project. These
-steps are untested on a live cluster.
+health check. Do it too when an upgrade refuses with class `route-not-moved` and
+the route keepers cannot run. The gateway to leave is then the one the refusal
+names, and "the lost one" below means that one. You need write access to the
+cluster's Hetzner project. These steps are untested on a live cluster.
 
 1. In Hetzner Cloud Console, open the cluster's project, then its network, whose
    name ends in `-network`, then its routes. The default route has the
@@ -10668,7 +10732,8 @@ repository, and the block writes both:
 
 ```go
 removals := &controlplane.Removals{
-	// Held lists each path on the default branch that etcd.IsRemovalPath or pools.IsRemovalPath reads as a removal.
+	// Held lists each path on the default branch that etcd.IsRemovalPath or pools.IsRemovalPath reads as a removal,
+	// or that components.IsRouteKeeperLeavesPath reads as a policy that keeps the route keepers off a gateway.
 	Held: func(ctx context.Context) ([]string, error) { return listRemovals(ctx) },
 	// Commit writes content at path on the default branch, and takes the file out when content is nil.
 	// It fails once that branch holds a commit of anyone else that Held did not read.
@@ -10676,7 +10741,11 @@ removals := &controlplane.Removals{
 }
 ```
 
-`etcd.IsRemovalPath` and `pools.IsRemovalPath` exist for the block's `Held`.
+`etcd.IsRemovalPath`, `pools.IsRemovalPath` and
+`components.IsRouteKeeperLeavesPath` exist for the block's `Held`. The plane
+takes a policy out only when `Held` lists it. With a `Held` that leaves the
+policies out, one would stay after the upgrade, and the keepers could never use
+that gateway's address again.
 The plane acts only on the paths `etcd.IsRemovalPath` reads, so a node
 replacement never takes out a file that a Cloud worker's replacement holds.
 `listRemovals` and `commit` stand for the block's own code.
@@ -13599,7 +13668,7 @@ A report ends one wait at most, and the next wait is as long as it would have
 been. When the run cannot follow the reports, it logs why and asks on its timer.
 
 The run waits up to 90 minutes for the kit to report a new cluster built. It
-waits up to 6 hours and 6 minutes with `-every-location`, and on a cluster that
+waits up to 6 hours and 26 minutes with `-every-location`, and on a cluster that
 already stands, since an Update may replace the three gateways one after
 another. That is `controlplane.GatewayUpgradeBound`, the longest those take, and
 the 90 minutes on top.

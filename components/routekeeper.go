@@ -40,6 +40,52 @@ func RouteKeeper(in RouteKeeperInputs, toolsImage string) (Manifest, error) {
 	return Manifest{Name: RouteKeeperName, Path: "components/route-keeper/route-keeper.yaml", Bytes: docs}, nil
 }
 
+// leavesPrefix opens the name of each policy RouteKeeperLeaves renders, which the gateway's address ends, and
+// leavesFilePrefix that of its file, in the directory the cluster's own Application applies and prunes.
+const (
+	leavesPrefix     = RouteKeeperName + "-leaves-"
+	leavesFilePrefix = "cluster/" + leavesPrefix
+)
+
+func dashed(gateway netip.Addr) string { return strings.ReplaceAll(gateway.String(), ".", "-") }
+
+// RouteKeeperLeaves renders the policy that denies every route keeper, of an earlier release too, the gateway's
+// CloudAPIPort, so the keepers move the default route off it as off a lost one while it still serves the cluster.
+func RouteKeeperLeaves(gateway netip.Addr) ([]byte, error) {
+	docs, err := encodeDocuments([]map[string]any{{
+		"apiVersion": "cilium.io/v2", "kind": "CiliumNetworkPolicy", "metadata": autoscalerMeta(leavesPrefix+dashed(gateway), AutoscalerNamespace),
+		"spec": map[string]any{
+			"endpointSelector": routeKeeperEndpoints(),
+			"egressDeny":       []map[string]any{{"toCIDR": []string{hostCIDR(gateway)}, "toPorts": tcpPort(CloudAPIPort)}},
+		},
+	}})
+	if err != nil {
+		return nil, fmt.Errorf("encoding the policy that keeps the route keepers off %s: %w", gateway, err)
+	}
+	return docs, nil
+}
+
+// RouteKeeperLeavesPath is where the cluster repository holds that policy.
+func RouteKeeperLeavesPath(gateway netip.Addr) string {
+	return leavesFilePrefix + dashed(gateway) + ".yaml"
+}
+
+// IsRouteKeeperLeavesPath reports whether path is one RouteKeeperLeavesPath gives.
+func IsRouteKeeperLeavesPath(path string) bool {
+	name, inDir := strings.CutPrefix(path, leavesFilePrefix)
+	address, isYAML := strings.CutSuffix(name, ".yaml")
+	_, err := netip.ParseAddr(strings.ReplaceAll(address, "-", "."))
+	return inDir && isYAML && err == nil
+}
+
+func routeKeeperEndpoints() map[string]any {
+	return map[string]any{"matchLabels": map[string]string{"k8s:app.kubernetes.io/name": RouteKeeperName}}
+}
+
+func hostCIDR(address netip.Addr) string {
+	return netip.PrefixFrom(address, address.BitLen()).String()
+}
+
 func (in RouteKeeperInputs) validate(toolsImage string) error {
 	var errs []error
 	if in.Selector == "" {
@@ -58,7 +104,7 @@ func (in RouteKeeperInputs) documents(toolsImage string) []map[string]any {
 	gateways, cidrs := make([]string, 0, len(in.Gateways)), make([]string, 0, len(in.Gateways))
 	for _, gateway := range in.Gateways {
 		gateways = append(gateways, gateway.String())
-		cidrs = append(cidrs, netip.PrefixFrom(gateway, gateway.BitLen()).String())
+		cidrs = append(cidrs, hostCIDR(gateway))
 	}
 	selector := map[string]string{"app.kubernetes.io/name": RouteKeeperName}
 	pod := controlPlanePod(RouteKeeperName, []map[string]any{{
@@ -76,7 +122,7 @@ func (in RouteKeeperInputs) documents(toolsImage string) []map[string]any {
 		}},
 		autoscalerBinding("RoleBinding", RouteKeeperName, AutoscalerNamespace),
 		{"apiVersion": "cilium.io/v2", "kind": "CiliumNetworkPolicy", "metadata": autoscalerMeta(RouteKeeperName, AutoscalerNamespace), "spec": map[string]any{
-			"endpointSelector": map[string]any{"matchLabels": map[string]string{"k8s:app.kubernetes.io/name": RouteKeeperName}},
+			"endpointSelector": routeKeeperEndpoints(),
 			"egress": []map[string]any{
 				{"toCIDR": cidrs, "toPorts": tcpPort(CloudAPIPort)},
 				{"toEntities": []string{"kube-apiserver"}, "toPorts": tcpPort(apiServerPort)},

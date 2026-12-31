@@ -29,10 +29,11 @@ const (
 	nodeWhat = "control-plane node"
 )
 
-// Removals is the cluster repository as the plane writes a member removal to it: a file the cluster's own Application
-// applies while main holds it, and whose Job that Application prunes once main does not.
+// Removals is the cluster repository as the plane writes a member removal to it, or what keeps the route keepers off a
+// gateway: a file the cluster's own Application applies while main holds it, and prunes once main does not.
 type Removals struct {
-	// Held lists each removal file main holds, by its path, the plane's and those of each other part that writes one.
+	// Held lists each removal file and each policy of components.RouteKeeperLeaves main holds, by its path, the plane's and
+	// those of each other part that writes one.
 	Held func(ctx context.Context) ([]string, error)
 	// Commit writes content at path on main, or takes the file out when content is nil, and fails when anyone else
 	// committed to main after Held read it.

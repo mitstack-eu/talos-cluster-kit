@@ -44,8 +44,9 @@ const (
 
 // GatewayUpgradeBound is the longest an upgrade takes to replace every gateway in turn when none fails, which a block's
 // settle budget must cover: per location, two report intervals for the others' reading, one for a report since the
-// loss, and the replacement's deadline, by which a report reads it serving.
-var GatewayUpgradeBound = time.Duration(len(Locations)) * (gateway.Deadline + 3*report.Interval)
+// loss, and the replacement's deadline, by which a report reads it serving. Beside those it holds the route keepers'
+// deadline twice, since they move the route to the first location that serves, so an upgrade takes at most two moves.
+var GatewayUpgradeBound = time.Duration(len(Locations))*(gateway.Deadline+3*report.Interval) + 2*handoverDeadline
 
 // GatewayReading is what the newest node report received since a given time read of one gateway's mirror.
 type GatewayReading struct {
@@ -282,6 +283,9 @@ func (p Plane) builtGatewayStep(ctx context.Context, st State, s site) (Step, bo
 		p.routeStep,
 		p.powerBackStep,
 		p.failedStep,
+		func(ctx context.Context, st State, s site) (Step, bool, error) {
+			return handover{p, s.network}.end(ctx, st)
+		},
 		p.onceEveryLocationHasItsGateway(p.onceEveryIngressStands(p.replaceStep)),
 		p.onceEveryLocationHasItsGateway(p.renewStep),
 	} {
@@ -409,7 +413,20 @@ func (p Plane) routeStep(ctx context.Context, st State, s site) (Step, bool, err
 			}
 		}
 	}
-	target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
+	skip := route.Gateway
+	if !has {
+		leaving, _, ok, err := handover{p, s.network}.leaving()
+		if err != nil {
+			return Step{}, false, err
+		}
+		if ok {
+			skip = leaving.String()
+		}
+	}
+	target, ok, err := p.routeTarget(ctx, st, s.network, skip)
+	if err == nil && !ok && !has {
+		target, ok, err = p.routeTarget(ctx, st, s.network, "")
+	}
 	if err != nil || !ok {
 		return Step{}, false, err
 	}
@@ -909,9 +926,10 @@ type removal struct {
 	record func(ctx context.Context) error
 }
 
-// replaceGateway moves the route off a gateway, then deletes it once the guard reads the others serving since it began,
-// and refuses on every call until then while Hetzner can order no successor or an ingress load balancer holds no address
-// for it to know, since the location would stay without one.
+// replaceGateway has the route keepers move the route off a gateway, or moves it itself off one that failed or in a
+// cluster without keepers, then deletes it once the guard reads the others serving since it began. It refuses on every
+// call until then while Hetzner can order no successor or an ingress load balancer holds no address for it to know,
+// since the location would stay without one.
 func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) (Step, bool, error) {
 	old := r.gw
 	if _, err := (&OrderableTypes{API: p.API}).First(ctx, string(RoleGateway), GatewayServerTypes, old.Location); err != nil {
@@ -934,6 +952,14 @@ func (p Plane) replaceGateway(ctx context.Context, st State, s site, r removal) 
 		target, ok, err := p.routeTarget(ctx, st, s.network, route.Gateway)
 		if err != nil {
 			return Step{}, false, err
+		}
+		if ok && r.record == nil {
+			h := handover{p, s.network}
+			if keepers, err := h.possible(ctx); err != nil {
+				return Step{}, false, err
+			} else if keepers {
+				return h.begin(ctx, old)
+			}
 		}
 		// With no gateway serving to take the route, the guard below holds the replacement and names why.
 		if ok {

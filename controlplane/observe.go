@@ -164,8 +164,12 @@ func (p Plane) routeProblem(ctx context.Context, st State, network Network) (str
 	if !ok {
 		return fmt.Sprintf("network %d's default route goes to %s, where no gateway of this subscription is", network.ID, route.Gateway), nil
 	}
-	if failing, err := p.readFailing(ctx, gw, network); err != nil || !failing {
+	failing, err := p.readFailing(ctx, gw, network)
+	if err != nil {
 		return "", err
+	}
+	if !failing {
+		return handover{p, network}.problem(gw)
 	}
 	return fmt.Sprintf("network %d's default route goes to gateway %d in %s, which does not serve", network.ID, gw.ID, gw.Location), nil
 }

@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
 	"github.com/mitstack-eu/talos-cluster-kit/operator"
@@ -123,11 +124,16 @@ type removalFiles struct {
 	head string
 }
 
-func isRemovalPath(path string) bool { return etcd.IsRemovalPath(path) || pools.IsRemovalPath(path) }
+func isRemovalPath(path string) bool {
+	return etcd.IsRemovalPath(path) || pools.IsRemovalPath(path) || components.IsRouteKeeperLeavesPath(path)
+}
 
-// removalMessages are the commit messages that write and take out the file at path, by the kind of removal it holds.
+// removalMessages are the commit messages that write and take out the file at path, by the kind of removal it serves.
 func removalMessages(path string) (write, takeOut string) {
-	if pools.IsRemovalPath(path) {
+	switch {
+	case components.IsRouteKeeperLeavesPath(path):
+		return "Keep the route keepers off a gateway to be replaced", "Let the route keepers use a gateway's address again"
+	case pools.IsRemovalPath(path):
 		return "Drain a Cloud worker the pool replaces or removes, or remove its Node object", "Take out the drain or Node object removal of a Cloud worker"
 	}
 	return "Remove a replaced node's etcd member and Node object", "Take out the removal of a replaced node's etcd member"

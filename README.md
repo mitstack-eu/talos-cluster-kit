@@ -12802,11 +12802,11 @@ The code is `recordServerChange`, `releaseStep` and `droppedRefusal` in
 
 A block's operator may run several instances, so two calls can reach the same
 dedicated server at once. Robot cannot tell their requests apart. A call that
-starts or ends a step on the server therefore first creates an empty Hetzner
-Cloud firewall, the claim, named after the cluster with the ending
-`-worker-claim`. Hetzner accepts a firewall name once in a project, so only
-one call holds the claim. That call deletes it when the network records its
-step.
+starts or ends a step on the server, or puts back a name, a vSwitch or a firewall
+the server lost, therefore first creates an empty Hetzner Cloud firewall. That is
+the claim, named after the cluster with the ending `-worker-claim`. Hetzner
+accepts a firewall name once in a project, so only one call holds the claim. That
+call deletes it when its step is done.
 
 Another call that finds the claim changes nothing and tries again later. A claim
 that is five minutes old belongs to a call that has ended, so the next call
@@ -12817,9 +12817,9 @@ and waits while a claim stands. It looks again once it has released the
 dedicated server, before it deletes any Cloud resource of the cluster. It also
 reads the server's name in Robot then, because every step sets that name first.
 If another call began a step in between, the unsubscribe stops there, and the
-next one releases the server again. A server that such a step put back on the
-vSwitch without a name gets its name back, so the next unsubscribe still knows
-it.
+next one releases the server again. Such a step can leave the server on the
+cluster's vSwitch without a name. The next unsubscribe then names it again first,
+because a release leaves a server of another name alone.
 
 A step that begins after that second look goes unseen. The dedicated server can
 then keep the cluster's name and vSwitch in Robot after the cluster is gone.

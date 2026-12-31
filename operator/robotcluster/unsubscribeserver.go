@@ -60,11 +60,6 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 			return nil, err
 		}
 		if err := t.cancelVSwitches(ctx, own); err != nil {
-			if errors.As(err, new(*robot.Settling)) {
-				if _, unread := t.begunAgain(ctx); unread != nil {
-					return nil, unread
-				}
-			}
 			return nil, settlingWait(err, false)
 		}
 		released = append(released, t)
@@ -94,8 +89,9 @@ func leftInPlace(detail string, args ...any) error {
 	return handler.Refuse("robot-left-in-place", "nothing was deleted: "+detail, args...)
 }
 
-// holds is whether the server is still the subscription's to release. One of another name is not, since an earlier call
-// released it or its owner took it back, and is refused while it is on own, the subscription's vSwitches.
+// holds is whether the server is still the subscription's to release, as one without a name on own, the subscription's
+// vSwitches, is too. One of another name is not, since an earlier call released it or its owner took it back, and is
+// refused while it is on own.
 func (t robotTarget) holds(ctx context.Context, own []robot.VSwitch) (bool, error) {
 	server, err := t.robot.GetServer(ctx, t.server)
 	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
@@ -108,6 +104,9 @@ func (t robotTarget) holds(ctx context.Context, own []robot.VSwitch) (bool, erro
 		return true, nil
 	}
 	vswitch, on, err := t.onVSwitch(ctx, own)
+	if on && lostName(server) {
+		return true, nil
+	}
 	if on {
 		return false, leftInPlace("dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s; name it %s in Robot to have it released, or take it off the vSwitch there to keep it, then unsubscribe again",
 			t.server, vswitch, server.Name, t.name, t.name)
@@ -115,9 +114,31 @@ func (t robotTarget) holds(ctx context.Context, own []robot.VSwitch) (bool, erro
 	return false, err
 }
 
+// lostName is whether server has no name and can be given one, which Robot's client refuses a cancelled server.
+func lostName(server robot.Server) bool { return server.Name == "" && !server.Cancelled }
+
+// nameAgain names the server when it is on own without a name. A step that read the name before a release cleared it
+// joins the server like that, and robot.Client's Release leaves a server of another name as it is, its firewall too.
+func (t robotTarget) nameAgain(ctx context.Context, own []robot.VSwitch) error {
+	server, err := t.robot.GetServer(ctx, t.server)
+	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("reading dedicated server %d: %w", t.server, err)
+	}
+	if !lostName(server) {
+		return nil
+	}
+	if _, on, err := t.onVSwitch(ctx, own); !on || err != nil {
+		return err
+	}
+	_, err = t.robot.Adopt(ctx, t.server, t.name)
+	return err
+}
+
 // begunAgain is whether another call began a step on the server after this one released it. A step that read the name
-// before it was cleared joins the server to the vSwitch without one, so the server gets its name back, by which the next
-// unsubscribe knows it as the subscription's.
+// before it was cleared joins the server to the vSwitch without one.
 func (t robotTarget) begunAgain(ctx context.Context) (bool, error) {
 	server, err := t.robot.GetServer(ctx, t.server)
 	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
@@ -133,11 +154,8 @@ func (t robotTarget) begunAgain(ctx context.Context) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if _, on, err := t.onVSwitch(ctx, own); !on || err != nil {
-		return false, err
-	}
-	_, err = t.robot.Adopt(ctx, t.server, t.name)
-	return err == nil, err
+	_, on, err := t.onVSwitch(ctx, own)
+	return on, err
 }
 
 // onVSwitch is the first of own the server is on.

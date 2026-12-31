@@ -1055,6 +1055,9 @@ func (t robotTarget) ownVSwitches(ctx context.Context) ([]robot.VSwitch, error) 
 // releaseServer takes the server off own and releases it without cancelling it, which no Robot call this block makes
 // can do; it answers *robot.Settling until Robot has applied both.
 func (t robotTarget) releaseServer(ctx context.Context, own []robot.VSwitch) error {
+	if err := t.nameAgain(ctx, own); err != nil {
+		return err
+	}
 	for _, v := range own {
 		if err := t.robot.Uncouple(ctx, v.ID, t.server); err != nil {
 			return fmt.Errorf("taking dedicated server %d off vSwitch %d: %w", t.server, v.ID, err)

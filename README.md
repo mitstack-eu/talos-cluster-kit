@@ -8398,6 +8398,7 @@ takes a right the watcher does not have:
 | A gateway, the egress address or the mesh failing its probe | The node report |
 | An admission rule that lets through what it must refuse | The node report, which tries one object for each rule |
 | A refused new pod of a StatefulSet or a DaemonSet | The object's events. Its missing pods still count |
+| A StatefulSet's or DaemonSet's new version that runs and never passes its readiness check | Its pods. It reads `changing`, since Kubernetes sets a deadline for a Deployment alone |
 | What the autoscaler says of itself | The node report |
 
 #### What the watcher never sends

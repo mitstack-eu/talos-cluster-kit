@@ -26,7 +26,12 @@ type workload struct {
 	refusal string
 }
 
-func (w workload) verdict(fault string) verdict {
+func (w workload) verdict(faults map[string]int) verdict {
+	fault := firstByRank(faults)
+	if w.kind != "Deployment" && w.ready < w.want && fault != "" && faults[fault] < rankReadiness {
+		// Kubernetes sets only a Deployment a deadline, so any other rollout that cannot start would go on for ever.
+		w.rolling = false
+	}
 	state, reason := w.judge(fault)
 	return verdict{state: state, reason: reason, digest: digestOf(w.template.Spec)}
 }
@@ -146,7 +151,7 @@ func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
 		}
 	}
 	for _, w := range workloads {
-		judge(w.labels, w.verdict(firstByRank(faults[w.controller])))
+		judge(w.labels, w.verdict(faults[w.controller]))
 	}
 	for _, pods := range alone {
 		judge(pods[0].Labels, judgePods(pods, lost))

@@ -1,6 +1,7 @@
 package watcher
 
 import (
+	"fmt"
 	"slices"
 	"time"
 
@@ -29,9 +30,11 @@ func runOf(job *batchv1.Job) run {
 // healthIgnored is Argo CD's annotation on an object whose health says nothing of what it belongs to.
 const healthIgnored = "argocd.argoproj.io/ignore-healthcheck"
 
-// judgeJobs judges each schedule by its last finished run, and each Job of no schedule by itself.
+// judgeJobs judges each schedule by its last finished run and by whether the run after it starts, and each Job of no
+// schedule by itself.
 func judgeJobs(seen Objects, judge func(map[string]string, verdict)) {
 	last := map[controller]run{}
+	open := map[controller][]*batchv1.Job{}
 	for _, job := range seen.Jobs {
 		ended := runOf(job)
 		schedule := slices.IndexFunc(job.OwnerReferences, func(owner metav1.OwnerReference) bool { return owner.Kind == "CronJob" })
@@ -42,17 +45,33 @@ func judgeJobs(seen Objects, judge func(map[string]string, verdict)) {
 			continue
 		}
 		by := controller{"CronJob", job.Namespace, job.OwnerReferences[schedule].Name}
-		if ended.at.After(last[by].at) {
+		if ended.at.IsZero() {
+			open[by] = append(open[by], job)
+		} else if ended.at.After(last[by].at) {
 			last[by] = ended
 		}
 	}
 	for _, schedule := range seen.CronJobs {
-		v := verdict{state: contract.StateOK}
-		if ended := last[controller{"CronJob", schedule.Namespace, schedule.Name}]; ended.failed {
+		by := controller{"CronJob", schedule.Namespace, schedule.Name}
+		ended, v := last[by], verdict{state: contract.StateOK}
+		switch {
+		case ended.failed:
 			v = verdict{state: contract.StateDegraded, reason: "The last run of " + schedule.Name + " failed" + inBrackets(ended.reason)}
+		case waitsForARun(schedule, ended.at, open[by]) && seen.patience.lost(fmt.Sprint(by), ended.at.String(), patient) && len(open[by]) > 0:
+			v = verdict{state: contract.StateDegraded, reason: "No run of " + schedule.Name + " has started " + over(patient)}
 		}
 		judge(schedule.Labels, v)
 	}
+}
+
+// waitsForARun is whether a run fell due since the last one ended and no pod of an open run works. It holds as well in
+// the instant in which a schedule replaces a run that never started, which so does not count as a start.
+func waitsForARun(schedule *batchv1.CronJob, ended time.Time, open []*batchv1.Job) bool {
+	due, succeeded := schedule.Status.LastScheduleTime, schedule.Status.LastSuccessfulTime
+	if due == nil || !due.After(ended) || succeeded != nil && !due.After(succeeded.Time) {
+		return false
+	}
+	return !slices.ContainsFunc(open, func(job *batchv1.Job) bool { return job.Status.Ready != nil && *job.Status.Ready > 0 })
 }
 
 func judgeJob(name string, ended run) verdict {

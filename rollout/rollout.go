@@ -29,6 +29,8 @@ const (
 	ApplicationPrefix = "component-"
 	// ClusterApplication is the cluster's own Application, which applies what its cluster repository holds.
 	ClusterApplication = "cluster"
+	// CredentialsApplication applies the credential of each app's repository.
+	CredentialsApplication = "repository-credentials"
 	// ComponentsDir holds one directory per component, which its Application applies.
 	ComponentsDir = "components"
 	manifestFile  = "manifest.yaml"

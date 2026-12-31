@@ -9,6 +9,7 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
@@ -61,18 +62,26 @@ func Run(ctx context.Context, cfg Config) error {
 		telling.end()
 		following.Wait()
 	}()
+	waiting := newPatience()
+	var due <-chan time.Time
 	for {
 		select {
 		case <-ctx.Done():
 			return nil
 		case <-cluster.changed:
+		case <-due:
 		}
 		objects, lists, readable := cluster.objects()
 		if !readable {
 			telling.end()
+			// Nothing can be seen to move meanwhile, so what stood still before counts anew.
+			waiting, due = newPatience(), nil
 			continue
 		}
-		if err := telling.tell(ctx, cfg.States(objects), lists); err != nil {
+		objects.patience = waiting
+		states := cfg.States(objects)
+		due = waiting.next()
+		if err := telling.tell(ctx, states, lists); err != nil {
 			return err
 		}
 	}

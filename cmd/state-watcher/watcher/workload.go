@@ -23,15 +23,19 @@ type workload struct {
 	ready, want int32
 	// rolling is whether a new version is on its way, and late whether one did not become ready in time.
 	rolling, late bool
+	// progress changes as a rollout moves on, and is not kept for a Deployment.
+	progress string
 	// refusal is why the API server takes no new pod of it.
 	refusal string
 }
 
-func (w workload) verdict(faults map[string]int) verdict {
+func (w workload) verdict(faults map[string]int, p *patience) verdict {
 	fault := firstByRank(faults)
-	if w.kind != "Deployment" && w.ready < w.want && fault != "" && faults[fault] < rankFirstExit {
-		// Kubernetes sets only a Deployment a deadline, so any other rollout that cannot start would go on for ever.
-		w.rolling = false
+	// Kubernetes sets only a Deployment a deadline, so any other rollout that cannot go on would do so for ever.
+	if w.rolling && w.kind != "Deployment" {
+		late := p.lost(fmt.Sprint(w.controller), w.progress, patient)
+		cannotStart := w.ready < w.want && fault != "" && faults[fault] < rankFirstExit
+		w.rolling, w.late = !late && !cannotStart, late && !cannotStart
 	}
 	state, reason := w.judge(fault)
 	return verdict{state: state, reason: reason, digest: digestOf(w.template.Spec)}
@@ -89,14 +93,14 @@ func ofStatefulSet(s *appsv1.StatefulSet) workload {
 	strategy := s.Spec.UpdateStrategy
 	byItself := strategy.Type != appsv1.OnDeleteStatefulSetStrategyType && (strategy.RollingUpdate == nil || wantedOr(strategy.RollingUpdate.Partition, 0) == 0)
 	return workload{controller: controller{"StatefulSet", s.Namespace, s.Name}, labels: s.Labels, template: s.Spec.Template,
-		ready: s.Status.ReadyReplicas, want: wanted(s.Spec.Replicas),
+		ready: s.Status.ReadyReplicas, want: wanted(s.Spec.Replicas), progress: fmt.Sprint(s.Generation, s.Status.UpdatedReplicas),
 		rolling: s.Status.ObservedGeneration < s.Generation || byItself && s.Status.UpdateRevision != s.Status.CurrentRevision}
 }
 
 func ofDaemonSet(d *appsv1.DaemonSet) workload {
 	byItself := d.Spec.UpdateStrategy.Type != appsv1.OnDeleteDaemonSetStrategyType
 	return workload{controller: controller{"DaemonSet", d.Namespace, d.Name}, labels: d.Labels, template: d.Spec.Template,
-		ready: d.Status.NumberReady, want: d.Status.DesiredNumberScheduled,
+		ready: d.Status.NumberReady, want: d.Status.DesiredNumberScheduled, progress: fmt.Sprint(d.Generation, d.Status.UpdatedNumberScheduled),
 		rolling: d.Status.ObservedGeneration < d.Generation || byItself && d.Status.UpdatedNumberScheduled < d.Status.DesiredNumberScheduled}
 }
 
@@ -155,7 +159,7 @@ func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
 		}
 	}
 	for _, w := range workloads {
-		judge(w.labels, w.verdict(faults[w.controller]))
+		judge(w.labels, w.verdict(faults[w.controller], seen.patience))
 	}
 	for _, pods := range alone {
 		judge(pods[0].Labels, judgePods(pods, lost))

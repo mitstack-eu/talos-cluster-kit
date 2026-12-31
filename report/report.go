@@ -349,7 +349,7 @@ func StateWatcherManifests(in Inputs) ([]byte, error) {
 	data["Custom"] = custom
 	data["Resource"] = in.Resource
 	data["TokenSecret"] = TokenSecret
-	data["Applications"] = rollout.ClusterApplication + "," + rollout.ApplicationPrefix + "*"
+	data["Applications"] = strings.Join([]string{rollout.ClusterApplication, rollout.CredentialsApplication, rollout.ApplicationPrefix + "*"}, ",")
 	return tmpl.Execute(stateWatcherManifests, data)
 }
 

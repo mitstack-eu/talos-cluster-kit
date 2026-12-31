@@ -2575,6 +2575,8 @@ metadata:
   name: harbor-core
   namespace: "harbor"
   labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
     heritage: Helm
     release: harbor
     chart: harbor
@@ -2771,6 +2773,8 @@ metadata:
   name: "harbor-jobservice"
   namespace: "harbor"
   labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
     heritage: Helm
     release: harbor
     chart: harbor
@@ -2921,6 +2925,8 @@ metadata:
   name: "harbor-portal"
   namespace: "harbor"
   labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
     heritage: Helm
     release: harbor
     chart: harbor
@@ -3039,6 +3045,8 @@ metadata:
   name: "harbor-registry"
   namespace: "harbor"
   labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
     heritage: Helm
     release: harbor
     chart: harbor
@@ -3266,6 +3274,8 @@ metadata:
   name: harbor-trivy
   namespace: "harbor"
   labels:
+    mitstack.dev/subscription: cluster-0a1b2c
+    mitstack.dev/resource: example.registry
     heritage: Helm
     release: harbor
     chart: harbor

@@ -12,7 +12,7 @@ import (
 var healthWords = []string{"Healthy", "Suspended", "Progressing", "Missing", "Degraded", "Unknown"}
 
 // judgeApplication judges an Argo CD application by the error it reports, then its last sync, then its health.
-func judgeApplication(application *unstructured.Unstructured) verdict {
+func judgeApplication(application *unstructured.Unstructured, p *patience) verdict {
 	name := "the Argo CD application " + application.GetName()
 	degraded := func(reason string) verdict { return verdict{state: contract.StateDegraded, reason: reason} }
 	if message := errorOf(application); message != "" {
@@ -27,9 +27,26 @@ func judgeApplication(application *unstructured.Unstructured) verdict {
 	case health == "Healthy" || health == "Suspended":
 		return verdict{state: contract.StateOK}
 	case health == "" || health == "Progressing" || health == "Missing" && phase == "Running":
+		revision, _, _ := unstructured.NestedString(application.Object, "status", "sync", "revision")
+		if p.lost(name, revision, patientWithApplication) {
+			return degraded("The" + name[3:] + " has been rolling out " + over(patientWithApplication))
+		}
 		return verdict{state: contract.StateChanging, reason: "The" + name[3:] + " is rolling out"}
 	}
 	return degraded("The" + name[3:] + " is " + health + because(unwellPart(application)))
+}
+
+// judgeComparing says when Argo CD no longer compares any application, since each then keeps the health it had.
+func judgeComparing(seen Objects) []verdict {
+	newest := ""
+	for _, application := range seen.Applications {
+		compared, _, _ := unstructured.NestedString(application.Object, "status", "reconciledAt")
+		newest = max(newest, compared)
+	}
+	if newest == "" || !seen.patience.lost("Argo CD", newest, patient) {
+		return nil
+	}
+	return []verdict{{state: contract.StateDegraded, reason: "Argo CD has compared no application with Git " + over(patient)}}
 }
 
 // healthOf is the health at fields, and Unknown for a word Argo CD does not define.

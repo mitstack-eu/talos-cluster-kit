@@ -45,6 +45,8 @@ type Objects struct {
 	Nodes        []*corev1.Node
 	Applications []*unstructured.Unstructured
 	Runners      []*unstructured.Unstructured
+
+	patience *patience
 }
 
 type resource struct{ subscription, name string }
@@ -69,22 +71,31 @@ var worstFirst = []contract.MessageState{contract.StateDown, contract.StateDegra
 func (c Cluster) States(seen Objects) []contract.StateMessage {
 	own := resource{subscription: c.Subscription, name: c.Resource}
 	found := map[resource][]verdict{own: judgeNodes(seen.Nodes)}
-	judge := func(labels map[string]string, v verdict) {
-		if of := resourceOf(labels); of.named() {
+	add := func(of resource, v verdict) {
+		if of == own {
+			// The cluster still serves its apps while a part of its own changes or is down.
+			if v.state == contract.StateChanging {
+				return
+			}
+			if v.state == contract.StateDown {
+				v.state = contract.StateDegraded
+			}
+		}
+		if of.named() {
 			found[of] = append(found[of], v)
 		}
 	}
+	judge := func(labels map[string]string, v verdict) { add(resourceOf(labels), v) }
 	judgeWorkloads(seen, judge)
 	judgeJobs(seen, judge)
 	for _, application := range seen.Applications {
-		v := judgeApplication(application)
-		switch {
-		case resourceOf(application.GetLabels()).named():
-			judge(application.GetLabels(), v)
-		case c.owns(application.GetName()) && v.state != contract.StateChanging:
-			found[own] = append(found[own], v)
+		of := resourceOf(application.GetLabels())
+		if !of.named() && c.owns(application.GetName()) {
+			of = own
 		}
+		add(of, judgeApplication(application, seen.patience))
 	}
+	found[own] = append(found[own], judgeComparing(seen)...)
 	found[own] = append(found[own], judgeRunners(seen.Runners)...)
 
 	var states []contract.StateMessage

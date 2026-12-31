@@ -217,6 +217,9 @@ func (k *kind) Replace(objects []any, _ string) error {
 		listed[key] = object
 	}
 	k.change(func() {
+		if k.problem != "" {
+			k.mirror.logf("%s can be read again", k.name)
+		}
 		k.objects, k.read, k.problem = listed, true, ""
 		k.mirror.lists++
 	})

@@ -1,8 +1,7 @@
 package components
 
-// telemetryQueryMetrics are the cost figures of a Postgres server's costliest queries, and of each whole database to
-// set them against, as the backend stores them. No name tells the kind of cluster or how Postgres runs there, so that
-// the names fit every server.
+// telemetryQueryMetrics are the backend's names for what a server's costliest queries and each whole database cost,
+// naming no kind of cluster and no way of running Postgres so that they fit every server.
 var telemetryQueryMetrics = []string{
 	"postgres_database_active_seconds_total",
 	"postgres_database_blocks_total",

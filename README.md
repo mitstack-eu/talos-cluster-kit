@@ -12735,8 +12735,10 @@ servers or pods. It puts them in one of two fields of block-kit's
 A cluster with several causes at once names each of them. The first that reads
 it down sets the field and the cause, so the cluster stays down until that one
 is gone. The detail starts with "also" and the other causes, since the platform
-shows a status line's first 300 bytes alone. A long first cause, such as
-`CauseGatewayOverdue`, leaves only the start of the next one inside that line.
+shows a status line's first 300 bytes alone. When that would push the detail of
+the cause that reads the cluster down out of the line, that detail comes first.
+A long first cause, such as `CauseGatewayOverdue`, can then leave the other
+causes outside the line, though the answer still names them.
 
 The dedicated server is a resource of its own. A failed install reads it down
 although a subscribe is refused, as

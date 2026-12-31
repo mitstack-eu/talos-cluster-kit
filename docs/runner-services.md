@@ -2083,15 +2083,16 @@ The fields of each entry mean this:
 - `listed` counts the runners of the group that carry ARC's name for the scale
   set, online or offline, busy or idle, held by a pod or not.
 - `removed` names each runner GitHub removed, or answered 404 for.
-- `unremoved` holds each refusal, with GitHub's status and its message cut to
-  256 characters. The runner stays listed, and the next run asks again.
+- `unremoved` holds each runner GitHub was asked to remove and did not, with
+  GitHub's status and its message cut to 256 characters. The runner stays
+  listed, and a later run asks again.
 - `busy` names each picked runner GitHub still reads busy, which the sweep
   leaves for a later run.
 - `deferred` counts the busy runners and the picked runners the run did not
   ask about, past the 10 a run or after a rate limit, which wait for the next
-  run. `Cluster.RunnersDegraded`, the block's check described below, reads no
-  `deferred` count, so a backlog reads no problem however many runs it takes
-  to drain.
+  run. `Cluster.RunnersDegraded`, the block's check described below, names no
+  runner for this count, so a backlog reads no problem however many runs it
+  takes to drain.
 - `unlisted` counts the runners GitHub lists in the group past the third page,
   which the sweep did not read. The group is one for all three scale sets, so
   every entry carries the same count.
@@ -2146,8 +2147,9 @@ the small scale set's entry.
 `CauseRunnersLeft` says GitHub lists offline runners the sweep could not
 remove. The detail names the runners and their scale set in these cases:
 
-- GitHub refused the removal, so the entry carries the runner under
-  `unremoved`, and the detail quotes GitHub's answer
+- GitHub refused the removal, so an entry carries the runner under
+  `unremoved`, and the detail quotes GitHub's answer. A rate limit is no
+  refusal, since the next run carries on where this one stopped
 - a runner reads busy in its scale set's entry of two sweeps 30 minutes or
   more apart
 - a runner the newest sweep counts removed was counted removed in its scale
@@ -2169,9 +2171,13 @@ unknown. The detail says why:
   listed
 
 With cases of both, the cause is `CauseRunnersLeft`, and the detail starts with
-"also" and the other cause. The check returns nil when that report shows none
-of these, and for a cluster that runs no scale set. The next run asks GitHub
-again for each runner it refused, and the first clean run clears the answer.
+"also" and the other cause. The check returns nil when none of these holds, and
+for a cluster that runs no scale set.
+
+A run asks for ten runners at most, so with a longer backlog it can pass over a
+runner GitHub refused before. The check keeps naming that runner until a later
+run removes it, or asks for every idle runner without a refusal for it. No
+subscribe is needed.
 
 The sweep never removes a busy runner, so a dead runner GitHub keeps reading
 busy would stay listed with no other sign. GitHub's docs give no time within
@@ -2179,7 +2185,7 @@ which it fails the job of a runner that went away, so the 30 minutes is the
 kit's own choice.
 
 A backlog the sweep still works through returns nil too, however many runs it
-takes, since no case reads `deferred`. A time-based check on `deferred` would
+takes, since `deferred` alone names no runner. A time-based check on it would
 read degraded for a backlog that drains as designed at ten a run, and a group
 that outgrows the drain already reads degraded through `unlisted` once it
 passes the 300 runners the sweep reads.

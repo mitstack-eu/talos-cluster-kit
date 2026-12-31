@@ -79,7 +79,6 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 	server := func(aliases string) string {
 		return `{"server": {"id": 7, "public_net": {}, "private_net": [{"network": 3, "ip": "10.0.0.240", "alias_ips": [` + aliases + `]}]}}`
 	}
-	success := actionOnAsk(1, 1)
 	for name, tc := range map[string]struct {
 		call    func(context.Context, controlplane.API) error
 		answers map[string][]string
@@ -87,7 +86,7 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 		fails   string
 	}{
 		"the wait for the route's delete": {moveRoute("10.0.0.3"),
-			map[string][]string{deleteRoute: {started}, askAction: {unavailable, success}, addRoute: {finished}},
+			map[string][]string{deleteRoute: {started}, askAction: {unavailable, actionOnAsk(1, 1)}, addRoute: {finished}},
 			[]string{deleteRoute, askAction, askAction, addRoute}, ""},
 		"the wait for the route's delete, for good": {moveRoute(""),
 			map[string][]string{deleteRoute: {started}, askAction: {unavailable}},
@@ -99,7 +98,7 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable}, readNetwork: {bodiless, `{"network": ` + via("10.0.0.3") + `}`}},
 			[]string{deleteRoute, addRoute, readNetwork, readNetwork}, ""},
 		"the route's add, which it lists only after refusing the next for it": {moveRoute("10.0.0.3"),
-			map[string][]string{deleteRoute: {finished}, addRoute: {bodiless, overlaps},readNetwork: {`{"network": ` + network("") + `}`, `{"network": ` + via("10.0.0.3") + `}`}},
+			map[string][]string{deleteRoute: {finished}, addRoute: {bodiless, overlaps}, readNetwork: {`{"network": ` + network("") + `}`, `{"network": ` + via("10.0.0.3") + `}`}},
 			[]string{deleteRoute, addRoute, readNetwork, addRoute, readNetwork}, ""},
 		"the route's add, before which another caller set one": {moveRoute("10.0.0.4"),
 			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable}, readNetwork: {`{"network": ` + via("10.0.0.4") + `}`},
@@ -114,7 +113,7 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 			map[string][]string{deleteRoute: {finished}, addRoute: {invalid}, listNetworks: {`{"networks": [` + network("") + `]}`}},
 			[]string{deleteRoute, addRoute, listNetworks}, "invalid_input"},
 		"the wait for the address's detach": {func(ctx context.Context, api controlplane.API) error { return api.DetachServerFromNetwork(ctx, 7, 3) },
-			map[string][]string{detach: {started}, askAction: {bodiless, success}}, []string{detach, askAction, askAction}, ""},
+			map[string][]string{detach: {started}, askAction: {bodiless, actionOnAsk(1, 1)}}, []string{detach, askAction, askAction}, ""},
 		"the address's move": {setAlias, map[string][]string{setAliases: {unavailable, finished}, readServer: {server("")}},
 			[]string{setAliases, readServer, setAliases}, ""},
 		"the address's move, still under way at the next": {setAlias, map[string][]string{setAliases: {unavailable, locked}, readServer: {server(""), server(`"10.0.0.2"`)}},

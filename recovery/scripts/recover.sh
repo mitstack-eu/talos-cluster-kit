@@ -210,6 +210,10 @@ check_new_server() {
   [ "$answer" = controlplane ] || fail "$server is a $answer, not a control server"
   answer=$(talos "$address" get nodename -o 'jsonpath={.spec.nodename}') || fail "could not read the node name of $server"
   [ "$answer" = "$name" ] || fail "the server at $address is $answer, not $name"
+  # Nothing answers at a mistyped address either, so api_answers alone would take a live cluster for a lost one.
+  answer=$(talos "$address" get apiserverconfig kube-apiserver -o 'jsonpath={.spec.controlPlaneEndpoint}') || answer=""
+  [ -n "$answer" ] || fail "could not read the address of the cluster's API on $server"
+  [ "$answer" = "https://$api" ] || fail "$server names the cluster's API at $answer, not at the $api you gave"
   answer=$(talos "$address" service etcd | sed -n 's/^STATE *//p') || fail "could not read the state of etcd on $server, which may still be starting, so run the command again in a few minutes"
   case $answer in
     Preparing | Waiting) ;;
@@ -235,7 +239,7 @@ find_no_old_server() {
   config_field kubeconfig client-certificate-data > "$dir/kubernetes-admin.crt"
   config_field kubeconfig client-key-data > "$dir/kubernetes-admin.key"
   ! api_answers || fail "the cluster's API at $api answers, so a control server is alive"
-  say "no API answers at $api, which must be the address the cluster's API had"
+  say "no API answers at $api"
   for i in "${!names[@]}"; do
     check_new_server "${names[$i]}" "${addresses[$i]}"
   done

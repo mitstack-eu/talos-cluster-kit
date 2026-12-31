@@ -10143,8 +10143,8 @@ the check at the end of step 3 and go on with step 4:
 4. Write down the private address of the cluster's API, which is its load
    balancer's. `hcloud load-balancer list -l "$cluster,mitstack.dev/role=api"`
    names the load balancer, and `hcloud load-balancer describe <name>` shows
-   the address under `Private Net`. Check it twice. When the address is wrong,
-   nothing answers there, and the command concludes that the API is gone.
+   the address under `Private Net`. The command refuses an address other than
+   the one the new control servers name.
 5. Write down the node name of every worker that still runs, since the restore
    deletes any worker you leave out from Kubernetes. Leave out a worker that no
    longer runs, since the recovery waits until each one you name is ready. The
@@ -10168,6 +10168,8 @@ the check at the end of step 3 and go on with step 4:
      `hcloud server list -l "$cluster,mitstack.dev/role=cloud-worker"` shows. A
      server that only this second list shows joined after the copy was taken.
      Leave it out too, since the command refuses a name the copy does not hold.
+     Write its name down apart, since you restart that server after the
+     recovery.
 
 6. List the control servers that are left with
    `hcloud server list -l "$cluster,mitstack.dev/role=node"`. Write down what
@@ -10183,24 +10185,34 @@ the check at the end of step 3 and go on with step 4:
    on the same network. The recovery runs on it, since the control servers have
    no public address. It receives the cluster's admin keys and both copies, so
    its firewall lets only your workstation log in. Use an SSH key made for this
-   recovery alone. `<location>` is `nbg1`, `hel1` or `fsn1`, and `<network id>`
-   is the id you looked up for the control servers in step 8. The command that
-   creates the server prints its public IPv4 address, which the last command
-   takes:
+   recovery alone. You also make the server's own host key and hand it over in
+   `helper.yaml`. That way the program knows the server by a key you made, and
+   sends nothing to another one that answers in its place. `<location>` is
+   `nbg1`, `hel1` or `fsn1`, and `<network id>` is the id you looked up for the
+   control servers in step 8. The command that creates the server prints its
+   public IPv4 address, which the last command takes:
 
    ```bash
    ssh-keygen -t ed25519 -N '' -f id_ed25519
+   ssh-keygen -t ed25519 -N '' -C '' -f host_ed25519
+   {
+     printf '#cloud-config\nssh_keys:\n  ed25519_private: |\n'
+     sed 's/^/    /' host_ed25519
+     printf '  ed25519_public: %s\n' "$(cat host_ed25519.pub)"
+   } > helper.yaml
    hcloud ssh-key create --name recovery --public-key-from-file id_ed25519.pub
    hcloud firewall create --name recovery-helper
    hcloud firewall add-rule recovery-helper --direction in --protocol tcp --port 22 \
      --source-ips <your workstation's public IPv4 address>/32
    hcloud server create --name recovery-helper --type cx23 --image debian-12 \
-     --location <location> --network <network id> --firewall recovery-helper --ssh-key recovery
-   ssh-keyscan <its public IPv4 address> > known_hosts
+     --location <location> --network <network id> --firewall recovery-helper --ssh-key recovery \
+     --user-data-from-file helper.yaml
+   echo "<its public IPv4 address> $(cat host_ed25519.pub)" > known_hosts
    ```
 
-   A server that still starts leaves `known_hosts` empty. Run the last command
-   again until the file holds a key.
+   A server that still starts refuses the login, or shows another host key. The
+   program then says that nothing was sent, so run it again a few minutes later.
+   Never replace the key in `known_hosts` by one the server shows.
 
 | What a new control server gets | Where to find it when the old server is gone |
 |---|---|
@@ -10325,7 +10337,8 @@ The program works in five stages:
 3. It looks for an old control server. It refuses while the cluster's API
    answers, and while a new server already runs etcd or holds etcd's files. It
    also refuses while a control server that the etcd copy names still answers
-   at an address none of the new ones has.
+   at an address none of the new ones has. Each new server must name the API at
+   the address you gave, since no API answers at a mistyped one either.
 4. It restores etcd on the first server with `etcd/scripts/bootstrap.sh`, and
    waits until all three servers are full members and every kept node is
    ready.
@@ -10363,6 +10376,13 @@ delete the helper server.
 Your own files stay. Once both stores are back, delete the helper server, its
 firewall and its SSH key at Hetzner, the folder `~/recovery` and the key you
 made to the bucket.
+
+Then restart each worker that joined after the copy was taken, which you wrote
+down in step 5 of the preparation, with `hcloud server reboot <name>`. The
+restored copy does not know that worker, and it joins the cluster again only
+when it starts. Do this before the update below, since the update waits while
+one of the cluster's servers is missing from Kubernetes. It names that server,
+so restart it once more when that happens.
 
 The new servers still miss the settings that the kit gives a node only while it
 runs, such as the check of each node's certificate by the API server. Once both

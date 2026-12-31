@@ -198,16 +198,14 @@ GET /server/1000042
 GET /server/1000042
 GET /server/1000042
 GET /firewall/1000042
-GET /server/1000042
-GET /firewall/1000042
 POST /server/1000042 server_name=mitstack-sub-a1b2c3d4e5f6
 GET /server/1000042
+GET /firewall/1000042
 GET /vswitch
 POST /vswitch name=mitstack-sub-a1b2c3d4e5f6&vlan=4000
 GET /vswitch
 GET /vswitch/12345
 POST /vswitch/12345/server server%5B%5D=1000042
-GET /server/1000042
 GET /server/1000042
 GET /server/1000042
 GET /firewall/1000042
@@ -563,6 +561,7 @@ DELETE /boot/1000042/rescue
 GET /key
 GET /firewall/1000042
 POST /server/1000042 server_name=
+GET /key
 GET /server/1000042
 GET /vswitch
 GET /vswitch/12345

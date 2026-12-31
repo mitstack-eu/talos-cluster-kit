@@ -9,6 +9,7 @@ import (
 	"maps"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -85,6 +86,35 @@ func releasedByHand(t *testing.T, e *robotclustertest.Env) {
 	untilApplied(t, func() error { return client.Release(t.Context(), dedicatedServer, robotcluster.RobotName(e.Sub)) })
 }
 
+func TestUnsubscribe_DeletesTheRescueKeyACutOffCallLeftForAServerItsOwnerTookBackSince(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"", fmt.Sprint(dedicatedServer)} {
+		e := holdingServer(t)
+		_, err := e.Robot.Client().CreateKey(t.Context(), robotcluster.RobotName(e.Sub)+"-rescue", "ssh-ed25519 AAAA")
+		require.NoError(t, err, "the rescue key left in Robot")
+		e.TakeBack(dedicatedServer)
+		e.Params[robotcluster.ParamRobotServer] = number
+
+		require.NoError(t, e.Delete(), "the unsubscribe that names %q", number)
+
+		assert.Empty(t, e.Robot.Keys(), "the rescue keys after the unsubscribe that names %q", number)
+	}
+}
+
+func TestUnsubscribe_TellsThatTheConnectionsRobotAccountHoldsNotTheServerTheNetworkRecords(t *testing.T) {
+	t.Parallel()
+	for _, number := range []string{"", fmt.Sprint(dedicatedServer)} {
+		e, otherAccount := holdingServer(t), robottest.New(t)
+		e.Params[robotcluster.ParamRobotServer] = number
+		e.Config.RobotClient = func(string, string) *robot.Client { return otherAccount.Client() }
+		e.Restart()
+
+		require.NoError(t, e.Delete(), "the unsubscribe that names %q", number)
+
+		assert.Contains(t, strings.Join(e.EventsSoFar(), "\n"), fmt.Sprintf("holds no dedicated server %d", dedicatedServer), "the progress of the unsubscribe that names %q", number)
+	}
+}
+
 func untilApplied(t *testing.T, change func() error) {
 	t.Helper()
 	for range 10 {
@@ -98,9 +128,6 @@ func untilApplied(t *testing.T, change func() error) {
 
 func TestUnsubscribe_NamingNoServerItCannotReleaseDeletesNothingUntilItCan(t *testing.T) {
 	t.Parallel()
-	rename := func(e *robotclustertest.Env, name string) {
-		e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = name })
-	}
 	for name, tc := range map[string]struct {
 		hinder, mend func(t *testing.T, e *robotclustertest.Env)
 		names        string
@@ -112,8 +139,12 @@ func TestUnsubscribe_NamingNoServerItCannotReleaseDeletesNothingUntilItCan(t *te
 			func(_ *testing.T, e *robotclustertest.Env) { e.Robot.SetRateLimited(true) },
 			func(_ *testing.T, e *robotclustertest.Env) { e.Robot.SetRateLimited(false) }, "RATE_LIMIT_EXCEEDED"},
 		"while the server on the cluster's vSwitch carries another name": {
-			func(_ *testing.T, e *robotclustertest.Env) { rename(e, "somebody-elses") },
-			func(_ *testing.T, e *robotclustertest.Env) { rename(e, robotcluster.RobotName(e.Sub)) }, `"somebody-elses"`},
+			func(_ *testing.T, e *robotclustertest.Env) {
+				e.NameServer(dedicatedServer, robotclustertest.OwnersName)
+			},
+			func(_ *testing.T, e *robotclustertest.Env) {
+				e.NameServer(dedicatedServer, robotcluster.RobotName(e.Sub))
+			}, robotclustertest.OwnersName},
 		"while the network records an install and not its server": {
 			func(_ *testing.T, e *robotclustertest.Env) {
 				e.RecordWorker(map[string]string{robotcluster.KeyWorkerServer: ""})
@@ -216,10 +247,9 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 			require.Equal(t, "rescue", e.Robot.State(dedicatedServer).Booted, "the server's boot during the install")
 			e.Params[robotcluster.ParamRobotServer] = tc.number
 			if tc.takenBack {
-				vswitch := e.VSwitches()[0].ID
-				untilApplied(t, func() error { return e.Robot.Client().Uncouple(t.Context(), vswitch, dedicatedServer) })
+				e.TakeOffVSwitch(dedicatedServer)
 				e.RemembersRobot(fmt.Sprintf("/server/%d", dedicatedServer), func(c *robot.Client) error { _, err := c.GetServer(t.Context(), dedicatedServer); return err })
-				e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "web-1" })
+				e.NameServer(dedicatedServer, robotclustertest.OwnersName)
 			}
 			writes, server, firewall := len(e.Robot.Writes()), e.Robot.State(dedicatedServer), e.Robot.Firewall(dedicatedServer)
 
@@ -255,7 +285,10 @@ func TestUnsubscribe_DuringAnInstallOfAServerRenamedOnTheClustersVSwitchLeavesIt
 			e := addingServer(t)
 			tc.step(e)
 			e.NameServer(dedicatedServer, robotclustertest.OwnersName)
-			before := e.InRobot(dedicatedServer)
+			before, number := e.InRobot(dedicatedServer), e.Params[robotcluster.ParamRobotServer]
+			e.Params[robotcluster.ParamRobotServer] = ""
+			assertRefused(t, e.Delete(), "robot-left-in-place")
+			e.Params[robotcluster.ParamRobotServer] = number
 			for range 2 {
 				err := e.Delete()
 				assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner renamed")

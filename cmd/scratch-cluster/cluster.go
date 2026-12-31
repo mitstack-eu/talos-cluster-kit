@@ -249,9 +249,17 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	if err != nil {
 		return err
 	}
+	through, err := callsThroughCluster(ctx, hc, in)
+	if err != nil {
+		return err
+	}
+	defer through.close()
 	before, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
 	if err != nil {
 		return fmt.Errorf("the kit's Observe before the first call: %w", err)
+	}
+	if err := through.checkKitUsesIt(); err != nil {
+		return err
 	}
 	var upgrade engineUpgrade
 	if in.harbor && askOperation(true, before.State) == robotcluster.OperationUpgrade {
@@ -346,6 +354,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 		}
 	}
 	stopFollowing()
+	through.close()
 	outage.updated(ctx)
 	access, err := openAccess(ctx, in)
 	if err != nil {

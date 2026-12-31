@@ -150,6 +150,9 @@ func commitRunArgs(in inputs) []string {
 	if in.replace != "" {
 		args = append(args, "-replace", in.replace)
 	}
+	if in.callsThroughCluster {
+		args = append(args, "-calls-through-cluster")
+	}
 	args = append(args, outageRunArgs(in)...)
 	return args
 }

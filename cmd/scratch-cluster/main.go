@@ -2,7 +2,7 @@
 // repository in a GitHub organisation and its own stand-in for the platform, runs a component's own checks, and tears
 // down what carries its label.
 //
-// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings [-replace cloud-worker/<key>] |-zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]]
+// Usage, from cmd/scratch-cluster, its own module: go run . -label <run> -tools-image <ref> [-commit <sha>] [(-harbor | -harbor-on-disk) [-harbor-slow-push <duration>]] [-autoscaler] [-route-keeper] [-every-location [-update-readings [-replace cloud-worker/<key>] |-zone-outage-check | -way-back-check]] [-telemetry] [-pod-security-rules] [-gateway-egress-ports <ports>] [-reach-hosts <file> [-reach-hosts-next <file>] [-attack]] [-calls-through-cluster]
 // or go run . -label <run> -recovery-practice prepare|judge
 // or go run . -label <run> -teardown [-keep-github]
 //
@@ -98,6 +98,8 @@ type inputs struct {
 	attack bool
 	// recoveryPractice is the stage of the recovery practice to run on a cluster that stands, or empty for none.
 	recoveryPractice string
+	// callsThroughCluster sends the kit's own calls to Hetzner out through the cluster it updates, as a pod's leave.
+	callsThroughCluster bool
 }
 
 // untilStopped ends the context on each signal that stops a run, so the run puts back what it switched off and then ends
@@ -171,6 +173,8 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 	flags.StringVar(&in.reachHostsNext, "reach-hosts-next", "", "a second hosts file the stand-in serves once the guard holds the first, "+
 		"which the run reads the guard taking")
 	flags.BoolVar(&in.attack, "attack", false, "try from a pod each refusal of the egress guard, its deny list and its image's signature")
+	flags.BoolVar(&in.callsThroughCluster, "calls-through-cluster", false, "with a cluster that stands, send the kit's own calls to Hetzner out through "+
+		"that cluster's network and gateways during the Update, as the calls of an operator inside the cluster leave")
 	if err := flags.Parse(args); err != nil {
 		return exitRefused
 	}
@@ -191,6 +195,7 @@ func cli(args []string, getenv func(string) string, stderr io.Writer, start func
 		refusals = append(refusals, "-attack runs against the hosts -reach-hosts names, so it takes -reach-hosts beside it")
 	}
 	refusals = append(refusals, checkOutageFlags(in)...)
+	refusals = append(refusals, checkCallsThroughClusterFlag(in)...)
 	if in.keepGitHub && !in.teardown {
 		refusals = append(refusals, "-keep-github changes what -teardown deletes, so it takes -teardown beside it")
 	}
@@ -259,6 +264,9 @@ func run(ctx context.Context, in inputs) error {
 	}
 	if in.recoveryPractice != "" {
 		return practiseRecovery(ctx, hetzner(in), in)
+	}
+	if err := refuseCallsThroughNoCluster(in); err != nil {
+		return err
 	}
 	if !in.inCommitTree {
 		return buildInCommit(ctx, in)

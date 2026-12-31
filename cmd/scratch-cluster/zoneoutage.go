@@ -929,14 +929,21 @@ func (z *zoneOutage) routeGateway(ctx context.Context) (netip.Addr, error) {
 		return netip.Addr{}, fmt.Errorf("reading the cluster's outbound route: %w", err)
 	}
 	for _, network := range networks {
-		for _, route := range network.Routes {
-			if route.Destination != nil && route.Destination.String() == defaultRoute {
-				address, _ := netip.AddrFromSlice(route.Gateway)
-				return address.Unmap(), nil
-			}
+		if gateway, found := defaultRouteOf(network); found {
+			return gateway, nil
 		}
 	}
 	return netip.Addr{}, nil
+}
+
+func defaultRouteOf(network *hcloud.Network) (gateway netip.Addr, found bool) {
+	for _, route := range network.Routes {
+		if route.Destination != nil && route.Destination.String() == defaultRoute {
+			address, _ := netip.AddrFromSlice(route.Gateway)
+			return address.Unmap(), true
+		}
+	}
+	return netip.Addr{}, false
 }
 
 func gatewayAmong(servers []*hcloud.Server, gateway netip.Addr) bool {

@@ -45,14 +45,18 @@ type access struct {
 	base   string
 }
 
-func (a *access) close() {
-	if a.tunnel != nil && a.tunnel.Process != nil {
-		_ = a.tunnel.Process.Kill()
-		_ = a.tunnel.Wait()
+func (a *access) close() { endForward(a.tunnel) }
+
+func endForward(forward *exec.Cmd) {
+	if forward != nil && forward.Process != nil {
+		_ = forward.Process.Kill()
+		_ = forward.Wait()
 	}
 }
 
-func hetzner(in inputs) *hcloud.Client { return hcloud.NewClient(hcloud.WithToken(in.hetznerToken)) }
+func hetzner(in inputs) *hcloud.Client {
+	return hcloud.NewClient(hcloud.WithToken(in.hetznerToken), hcloud.WithHTTPClient(&http.Client{Transport: ownCalls{}}))
+}
 
 func clusterSelector(in inputs) string {
 	return controlplane.KeyBlock + "=" + scratchBlock + "," + controlplane.KeySubscription + "=" + in.label.subscription()
@@ -170,30 +174,36 @@ func openAccessTo(ctx context.Context, hc *hcloud.Client, in inputs, network *hc
 	return a, nil
 }
 
-// openTunnel returns once ssh has its forward listening: ssh retries a jump host whose SSH is not up yet, and prints its
-// local command only after the forward is set up, exiting instead when the forward fails.
-func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, local, apiAddress string) error {
-	a.tunnel = exec.Command("ssh", "-N", "-i", keyFile, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
-		"-o", "ExitOnForwardFailure=yes", "-o", "ConnectionAttempts="+sshAttempts, "-o", "StrictHostKeyChecking=accept-new",
-		"-o", "UserKnownHostsFile="+knownHosts, "-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady,
-		"-L", local+":"+apiAddress+":6443", "root@"+host)
-	a.tunnel.Stderr = os.Stderr
-	// The terminal's Ctrl-C must not end a tunnel that stands, since the run still deletes what it made in the cluster.
-	a.tunnel.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	stdout, err := a.tunnel.StdoutPipe()
+func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, local, apiAddress string) (err error) {
+	a.tunnel, err = startForward(ctx, jumpHost{address: host, keyFile: keyFile, knownHosts: knownHosts}, "-L", local+":"+apiAddress+":6443")
+	return err
+}
+
+// jumpHost is how ssh reaches the run's jump host.
+type jumpHost struct{ address, keyFile, knownHosts string }
+
+// startForward returns once ssh has the forward of its option kind listening: ssh retries a jump host whose SSH is not
+// up yet, and prints its local command only after the forward is set up, exiting instead when the forward fails.
+func startForward(ctx context.Context, jump jumpHost, kind, forward string) (*exec.Cmd, error) {
+	cmd := exec.Command("ssh", append(sshOptions(jump.keyFile, jump.knownHosts), "-N", "-o", "ExitOnForwardFailure=yes",
+		"-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady, kind, forward, "root@"+jump.address)...)
+	cmd.Stderr = os.Stderr
+	// The terminal's Ctrl-C must not end a forward that stands, since the run still deletes what it made in the cluster.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	if err := a.tunnel.Start(); err != nil {
-		return err
+	if err := cmd.Start(); err != nil {
+		return nil, err
 	}
-	stopWaiting := context.AfterFunc(ctx, func() { _ = a.tunnel.Process.Kill() })
+	stopWaiting := context.AfterFunc(ctx, func() { _ = cmd.Process.Kill() })
 	line, err := bufio.NewReader(stdout).ReadString('\n')
 	if !stopWaiting() || strings.TrimSpace(line) != tunnelReady {
-		a.close()
-		return fmt.Errorf("ssh to the jump host %s ended before its forward stood: %v", host, err)
+		endForward(cmd)
+		return nil, fmt.Errorf("ssh to the jump host %s ended before its forward stood: %v", jump.address, err)
 	}
-	return nil
+	return cmd, nil
 }
 
 // freeLocalAddress asks the system for a free loopback port, so runs of different labels tunnel side by side.

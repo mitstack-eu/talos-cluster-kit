@@ -638,6 +638,33 @@ cd cmd/scratch-cluster && go test -count=1 -run 'Update|Rule|Applications|Access
 No test runs the check against a cluster. Only a scratch run shows that an app
 keeps running through that update.
 
+`cmd/scratch-cluster/kitforward_test.go` tests the flag `-calls-through-cluster`,
+which the README describes under
+[How a scratch run sends the kit's calls through the cluster](../README.md#how-a-scratch-run-sends-the-kits-calls-through-the-cluster).
+The tests play the jump host with a fake `ssh` and a small SOCKS relay on your
+machine, and Hetzner's API with a local server that holds a certificate for its
+name. A direct call would reach that server too, so the tests count each one.
+This command runs them:
+
+```bash
+cd cmd/scratch-cluster && go test -count=1 -run 'KitForward|CallsThrough' .
+```
+
+| Test | What it proves |
+|---|---|
+| `TestOpenKitForward_CarriesTheKitsCallsToThePinnedAddressAndMovesNoOtherRoute` | The client the kit's operator uses reaches Hetzner's API through the forward, at the one address the run looked up and under Hetzner's own certificate name, and the jump host changes the route of that address alone |
+| `TestOpenKitForward_HangsTheKitsCallsAndSendsNoneDirectlyOnceNothingPassesTheGateways` | Once nothing passes the gateways, a call on an open connection and one on a new connection both wait until their own deadline, and none goes out directly |
+| `TestOpenKitForward_LeavesTheRunsOwnCallsDirectSoItCanRepairABrokenCluster` | The run's own calls are still answered then, and none of them uses the forward |
+| `TestKitForward_SendsTheKitsCallsDirectlyAgainAndEndsItsSSHOnceItCloses` | Closing the forward ends its `ssh` and sends the kit's later calls directly |
+| `TestOpenKitForward_RefusesAPathItCannotShowToLeaveThroughAGateway` | The run stops when the jump host reads another path or a public source address, refuses the route, or opens no forward, when the network has no default route, and when Hetzner refuses the check call |
+| `TestOpenKitForward_RefusesAForwardWhoseCheckCallNobodyAnswers` | The run stops when its check call gets no answer, and does not send it directly |
+| `TestKitForward_RefusesAKitThatSentItNoCall` | The run's own check call does not count as one of the kit's, so a kit that calls Hetzner another way is refused |
+| `TestRun_RefusesCallsThroughAClusterThatNoEarlierRunLeftStanding` | The run refuses the flag before its first call when no cluster stands under the label |
+| `TestCLI_TakesCallsThroughTheClusterOnlyForARunThatUpdatesIt` | The flag is refused beside `-teardown` and `-recovery-practice` |
+
+No test shows that Hetzner's router and a real gateway pass these calls, or that
+an update cuts them. Only a scratch run does.
+
 The tests from `TestHetznerTokenAndAppName_` to `TestRepositoryObserver_` belong
 to the operator module under `operator/`. They run with
 `go -C operator test -race ./...`, since the root's `./...` does not reach a

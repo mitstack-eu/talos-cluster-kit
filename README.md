@@ -14226,6 +14226,58 @@ update, and `zoneoutageothers.go` what is read of the project's other servers.
 `replacement.go` follows the worker that `-replace` names, and `clockmargin.go`
 reads its clock margin.
 
+### How a scratch run sends the kit's calls through the cluster
+
+An operator can run inside the cluster it updates. Its calls to Hetzner's API
+then leave through that cluster's own network, by the default route to one of
+the gateways. An update that moves this route can cut the calls it still has to
+make. A scratch run stands outside the cluster and calls Hetzner directly, so it
+never meets that fault. With `-calls-through-cluster`, the kit's calls to
+`api.hetzner.cloud` leave through the cluster while the run updates it.
+
+First build the cluster at the commit before the change, without the flag. Then
+update it with the flag. The variables are those of
+[the section on losing a location](#how-a-scratch-run-measures-the-loss-of-a-location):
+
+```bash
+cd cmd/scratch-cluster
+go run . -label "$label" -commit "$before" -tools-image "$before_image" -every-location
+go run . -label "$label" -commit "$(git rev-parse HEAD)" -tools-image "$tools_image" -every-location -update-readings -calls-through-cluster
+```
+
+The flag works without `-every-location` and `-update-readings` too. The run
+refuses it beside `-teardown` or `-recovery-practice`, and under a label where no
+earlier run left a standing cluster.
+
+The calls go through the run's jump host, the small server on the cluster's
+network. The run looks up Hetzner's address once and uses that address until the
+update ends. On the jump host it routes that one address to the network's
+router, so the SSH connection keeps its own path. A second route drops the calls
+if the first is lost, so none leaves by the jump host's public address. The
+kit's calls then reach the jump host over SSH. When the cluster's default route
+is gone, they wait and time out as a pod's calls do, and the run never sends
+them directly instead.
+
+Before the update starts, the run shows that the path holds, and stops when one
+of these fails:
+
+- The cluster's network has a default route. The run prints the gateway it leads
+  to.
+- The jump host's own `ip route get` names the network's router and a private
+  source address. The run prints this line. Hetzner's API can answer a private
+  address only through a gateway, which puts its public address in its place.
+- Hetzner answers a check call sent that way.
+- The kit's own first calls went that way.
+
+Only the kit's calls to Hetzner's API take this path. Its other calls, such as
+those to GitHub, still leave your workstation directly. So do the run's own
+calls, which read the cluster, switch servers on again and tear it down. You can
+therefore always repair a cluster whose route is gone. The path closes when the
+update ends or you stop the run, and the checks after the update call Hetzner
+directly. The two routes stay on the jump host until `-teardown` deletes it.
+
+The code is in `cmd/scratch-cluster/kitforward.go`.
+
 ### How a scratch run proves the cluster's telemetry
 
 With `-telemetry`, a scratch run shows that log lines and metrics arrive from

@@ -27,6 +27,8 @@ import (
 const (
 	// ApplicationPrefix starts the name of each component's Application and of the file under cluster/ that holds it.
 	ApplicationPrefix = "component-"
+	// ClusterApplication is the cluster's own Application, which applies what its cluster repository holds.
+	ClusterApplication = "cluster"
 	// ComponentsDir holds one directory per component, which its Application applies.
 	ComponentsDir = "components"
 	manifestFile  = "manifest.yaml"

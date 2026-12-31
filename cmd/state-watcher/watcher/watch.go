@@ -1,0 +1,144 @@
+package watcher
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"os"
+	"slices"
+	"sync"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/reportproof"
+	"github.com/mitstack-eu/block-kit/helpers/statesender"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/kubernetes"
+)
+
+// proofSeconds is the shortest life the API server gives a token.
+const proofSeconds = 600
+
+// Config is what the watcher reads the cluster with and tells mitstack by.
+type Config struct {
+	Cluster
+	Kube kubernetes.Interface
+	// Dynamic reads the Argo CD applications and the runners.
+	Dynamic dynamic.Interface
+	// Sender is how block-kit's sender reaches mitstack.
+	Sender statesender.Config
+}
+
+// TokenProof proves a request with a token of the watcher's own account for origin and for this one body.
+func TokenProof(kube kubernetes.Interface, namespace, account, origin string) func(context.Context, []byte) (string, error) {
+	return func(ctx context.Context, body []byte) (string, error) {
+		life := int64(proofSeconds)
+		minted, err := kube.CoreV1().ServiceAccounts(namespace).CreateToken(ctx, account, &authenticationv1.TokenRequest{
+			Spec: authenticationv1.TokenRequestSpec{Audiences: []string{origin, reportproof.Audience(body)}, ExpirationSeconds: &life},
+		}, metav1.CreateOptions{})
+		if err != nil {
+			return "", err
+		}
+		return minted.Status.Token, nil
+	}
+}
+
+// Run tells mitstack how each resource of the cluster does until ctx ends, and nothing while part of the cluster cannot be read.
+func Run(ctx context.Context, cfg Config) error {
+	if cfg.Sender.Logf == nil {
+		cfg.Sender.Logf = log.Printf
+	}
+	logf := func(format string, args ...any) { cfg.Sender.Logf("state-watcher: "+format, args...) }
+	ctx, stop := context.WithCancel(ctx)
+	cluster := newMirror(cfg, logf)
+	var following sync.WaitGroup
+	following.Go(func() { cluster.follow(ctx) })
+	telling := session{cfg: cfg.Sender, logf: logf}
+	defer func() {
+		stop()
+		telling.end()
+		following.Wait()
+	}()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-cluster.changed:
+		}
+		objects, lists, readable := cluster.objects()
+		if !readable {
+			telling.end()
+			continue
+		}
+		if err := telling.tell(ctx, cfg.States(objects), lists); err != nil {
+			return err
+		}
+	}
+}
+
+// session is one run of the sender, which opens with a complete list.
+type session struct {
+	cfg  statesender.Config
+	logf func(format string, args ...any)
+
+	sender *statesender.Sender
+	stop   func()
+	// lists and told are the count of full lists and the states the session last told.
+	lists int
+	told  []contract.StateMessage
+}
+
+// tell hands states to the sender, and opens a new session when a complete list is due before the hour: after a full
+// list of a kind and once a resource is gone.
+func (s *session) tell(ctx context.Context, states []contract.StateMessage, lists int) error {
+	if s.sender == nil || lists != s.lists || slices.ContainsFunc(s.told, func(told contract.StateMessage) bool { return !names(states, told) }) {
+		s.end()
+		if err := s.open(ctx); err != nil {
+			return err
+		}
+	}
+	s.lists, s.told = lists, states
+	s.sender.Report(states)
+	return nil
+}
+
+func names(states []contract.StateMessage, resource contract.StateMessage) bool {
+	return slices.ContainsFunc(states, func(state contract.StateMessage) bool {
+		return state.Subscription == resource.Subscription && state.Resource == resource.Resource
+	})
+}
+
+func (s *session) open(ctx context.Context) error {
+	sender, err := statesender.New(s.cfg)
+	if err != nil && s.cfg.TimeFile != "" {
+		s.logf("starts without the times it kept, since their file cannot be used (%v)", err)
+		if err := os.Remove(s.cfg.TimeFile); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("removing the file of the times: %w", err)
+		}
+		sender, err = statesender.New(s.cfg)
+	}
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	ended := make(chan struct{})
+	go func() {
+		defer close(ended)
+		sender.Run(ctx)
+	}()
+	s.sender, s.stop = sender, func() {
+		cancel()
+		<-ended
+	}
+	return nil
+}
+
+// end returns once nothing more is sent, since two senders must not write one file of times.
+func (s *session) end() {
+	if s.sender == nil {
+		return
+	}
+	s.stop()
+	s.sender, s.stop, s.told = nil, nil, nil
+}

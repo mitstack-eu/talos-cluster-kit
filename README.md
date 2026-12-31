@@ -59,13 +59,13 @@ The table names the parts in the order a block uses them.
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `StartImages`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
-| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence` |
+| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, the state watcher, which [How mitstack hears how each resource does](#how-mitstack-hears-how-each-resource-does) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence`, `StateWatcherManifests`, `StateWatcher` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
 | `rollout` | Gives a running cluster a release's component set, the manifests one kit release carries; [How a running cluster takes a release's components](#how-a-running-cluster-takes-a-releases-components) defines each term. A block commits the set's files to the cluster repository, where Argo CD applies each component through an Application of its own, which is Argo CD's record of one repository directory it keeps applied to the cluster. Files that an earlier release committed and this release no longer states are retired, which means deleted. Each component's sync runs a handover Job, which has Talos give up the fields it set when it created the component's objects, so they hold only what the release states. After OpenBao's sync, OpenBao's rollout Job moves each member onto the StatefulSet's new revision, as [How OpenBao's members take a new revision](#how-openbaos-members-take-a-new-revision) explains, which also says what a member, a StatefulSet and a revision are. Every Application reads the cluster repository at `Release.RepoURL`, the one address the cluster holds a credential for. The read-back then checks from the node report that the cluster runs each component as the release states it. A component's Job or Argo CD hook reaches the repository only as a hook the kit renders to run at every sync, or stays with the build when it is on [the list of documents Talos creates once](#how-a-running-cluster-takes-a-releases-components), at the cluster's first build. A release refuses a component that renders any other Job or hook | `Release.Files`, `Release.Retired`, `Release.ReadBack`, `Release.ToolsImage`, `Release.RepoURL`, `LegacyFiles` |
 | `controlplane` | Builds and deletes a Talos control plane on Hetzner Cloud: a network, a firewall, a builder that makes the cluster's own snapshot, one or three nodes with a gateway and an ingress load balancer beside each, and an API load balancer. Three nodes run in `fsn1`, `nbg1` and `hel1`, and one node runs in `fsn1`. Each call reads the resources by their labels and takes the one change still missing, and [How a request reads the Cloud once](#how-a-request-reads-the-cloud-once) says how one request lists each kind once, and [How a health check reads the Cloud once](#how-a-health-check-reads-the-cloud-once) says how one health check does. A refusal is a `*Refusal` with a `Class` and a `Message`, which the block answers as its own framework's refusal | `Plane`, `Plane.NodeLocations`, `DefaultSize`, `KeySize`, `Plane.Read`, `Plane.ReadNetworks`, `ReadOncePerRequest`, `RequestReads`, `NewRequestReads`, `CheckReads`, `WithoutRequestReads`, `Plane.EnsureNetwork`, `Plane.SizeRefusal`, `Plane.NextStep`, `Plane.Problems`, `Plane.Unhealthy`, `Plane.Outputs`, `Plane.CopyIdentityStep`, `Plane.IngressTrust`, `Plane.IngressWait`, `Plane.WorkerStep`, `State.IngressAddresses`, `Plane.Release`, `ErrNoIngressAddress`, `Plane.GatewaysAwaitRelease`, `Plane.GatewaysServeRelease`, `Plane.Delete`, `Plane.Busy`, `Plane.Unsettled`, `NewAPI`, `Calls`, `Refusal`, `TopologyLabels`, `GatewayUpgradeBound`, `GatewayCertRenewBefore`, `KeyGatewayCertExpires`, `EgressGuardOutput` |
-| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache`, `cmd/process-list`, `cmd/worker-image`, `cmd/route-keeper`, `cmd/push-listener`, `cmd/egress-report` and OpenBao's Harbor engine, `cmd/harbor-engine`, into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
+| `tools` | Holds `tools/tools.env`, which pins the talosctl and kubectl that the tools image carries and the gateway copies out of it, and, by tag and digest, each installer, the image a Talos upgrade writes to a node's disk to boot the new release. Sidero Labs' Image Factory builds one for each platform Talos runs on, `hcloud` for a Hetzner Cloud server and `metal` for a dedicated server, and the kit pins the plain build, with no Talos add-on. `Installer` takes the platform Talos reports for a node, `hcloud` or `metal`, returns its installer, and refuses any other. `Installers` lists the installer of every platform, which the rollout Job and the gateways' mirror take. Beside them the package holds `tools/jq.env`, which pins the tools image's jq, and `tools/kube-bench-talos.yaml`, the settings kube-bench reads over its own on Talos. Its Dockerfile builds `cmd/machine-config`, `cmd/package-cache`, `cmd/process-list`, `cmd/worker-image`, `cmd/route-keeper`, `cmd/push-listener`, `cmd/state-watcher`, `cmd/egress-report` and OpenBao's Harbor engine, `cmd/harbor-engine`, into the tools image. `cmd/process-list` asks a node's Talos API for its process list and writes each control-plane component's command line into a file, which the security scan's kube-bench reads in place of the node's processes. It names the tools image a release published and the directory in that image that holds the node report's, its outside probe's, the labeller's, the retirer's, the cluster tokens', the handover's and OpenBao's rollout's scripts, and where in that image each served manifest sits | `Env`, `Pin`, `Installer`, `Installers`, `Image`, `ScriptDir`, `ManifestPath` |
 | `redundant` | Carries a removal's redundant set, each member with its reading, to the guard the block passes, block-kit's `redundancy.Set.AllowRemoval`, which this module does not import. A set's `Minimum` is how many members it keeps serving: `Majority`, `AllButOne`, or `NoRedundancy`, which lets the one member of a set of one go | `Set`, `Guard`, `Held`, `Minimum` |
 | `scaling` | Decides from the node reports alone how a Cloud pool whose minimum is below its maximum follows its cluster's load, so only the block's operator, which holds the Hetzner token, changes the pool. [How a Cloud pool scales with the load](#how-a-cloud-pool-scales-with-the-load) gives the rules | `Decide`, `Decision`, `CauseAtMaximum`, `CauseNoTypeHolds` |
 | `routekeeper` | Moves the default route off a lost gateway from inside the cluster, as [the section on the route](#what-moves-the-default-route-off-a-lost-gateway) explains. `cmd/route-keeper` runs it | `Keeper`, `Keeper.Pass`, `Lease`, `Passthrough`, `Kubernetes` |
@@ -3218,6 +3218,7 @@ a cluster yet.
 | The push listener, `mitstack-push-listener`, which [has Argo CD read a repository as a commit lands](#how-argo-cd-hears-of-a-commit-at-once) | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds and has Argo CD read every repository, so it finds a commit of that time then |
 | Argo CD's application controller | One instance in total, also on one zone | It starts on another node after about a minute and a half. What runs goes on running, and no new commit is applied until then |
 | Argo CD's notifications controller | One instance in total, without a Lease | It starts on another node after about a minute and a half |
+| The state watcher, `mitstack-state-watcher`, which [tells mitstack how each resource does](#how-mitstack-hears-how-each-resource-does) | One instance in total, without a Lease, since its account may write nothing | It starts on another node after about a minute and a half, and sends the complete list then |
 | The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | One instance on every node, which [scrapes that node alone](#what-the-cluster-copy-scrapes). The Collector's own election picks the one that also reads the cluster's events and state | Another takes over within about 20 seconds. The events of that time reach no backend |
 
 The 40 seconds are the 30 seconds a Lease lasts and one more try to take it.
@@ -7939,7 +7940,7 @@ everything a control-plane node boots with.
 | The hosting set's inline manifests, the runner services' package caches, and the signature policy of a cluster that has a signer list, each without its YAML comments | From the serving server, where the builder fetches them |
 | The telemetry Collector of a cluster that requires an OTLP backend | From the cluster repository, since only a release carries it |
 | The Talos secrets CronJobs of a cluster that hosts the platform | From the cluster repository, since only a release carries them |
-| The push listener | From the cluster repository, since only a release carries it |
+| The push listener and the state watcher | From the cluster repository, since only a release carries them |
 | The CoreDNS Deployments and DNS Service of a cluster in more than one location | From the cluster repository, since Talos creates its own CoreDNS first at the build |
 
 A node configuration carries each inline manifest without its YAML comments,
@@ -8324,6 +8325,138 @@ each change it commits to the cluster repository, through block-kit's
 with, the encrypted keys it stores there, or its removal of an old `.snyk`
 file. When the platform refuses a report, the module logs that and carries on,
 since the commit has landed and the timed read finds it.
+
+### How mitstack hears how each resource does
+
+mitstack shows for each resource whether it works, so it has to hear of a
+change as it happens. The node report leaves the cluster every five minutes and
+speaks of the cluster as a whole. The state watcher runs beside it and tells
+mitstack within seconds that one app lost its last pod.
+
+The watcher is one pod of the Deployment `mitstack-state-watcher` in the
+namespace `mitstack-node`, on a control-plane node. Argo CD applies it as part
+of a release, so a new cluster gets it with its first release and a running one
+with the Update to a version that carries it. A block that assembles its own
+components instead of calling `Plane.Release` has to add
+`report.StateWatcherManifests` to them.
+
+| File | What it holds |
+|---|---|
+| `cmd/state-watcher` | The program, a module of its own since it takes client-go, the Kubernetes client, and block-kit's sender |
+| `cmd/state-watcher/watcher` | How the program follows the objects, in `mirror.go` and `watch.go`, and how it judges each kind, in the other files |
+| `report/state-watcher.yaml` | The Deployment, its account and the objects that limit it |
+
+The watcher works in three steps:
+
+1. It opens one watch for each kind of object, so the API server tells it of
+   each change and it never asks on a timer. It follows the Deployments,
+   StatefulSets, DaemonSets, CronJobs, Jobs and pods that carry the labels
+   `mitstack.dev/subscription` and `mitstack.dev/resource`, and every node. It
+   also follows the Argo CD Applications and, on a cluster with runners, the
+   runners.
+2. It judges each resource by the objects whose labels name it. The worst of
+   them decides, and the message carries each reason for it once.
+3. It hands every state to block-kit's `helpers/statesender`, which sends the
+   ones that changed. A new probe time or a pod's new name changes no state, so
+   nothing is sent.
+
+As an example, an app of three pods loses one, and the watcher sends
+`degraded` with the reason "Only 2 of 3 pods of web are ready: the web
+container ran out of memory".
+
+| State | When the watcher sends it |
+|---|---|
+| `ok` | The resource serves as it should |
+| `degraded` | It serves with something lacking: a pod short, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, or an Argo CD Application with an error |
+| `down` | No pod of it is ready, or it is set to run none |
+| `changing` | A new version is rolling out, or a Job is running |
+
+The cluster is a resource too, under the subscription and resource it was
+rendered with. It reads `down` when no node is ready, and `degraded` in each of
+these cases:
+
+- A node is lost, or is short of disk space, memory or process ids.
+- A runner could not start.
+- The last run of one of the cluster's own schedules failed, such as the one
+  that labels its nodes.
+- One of the cluster's own Applications failed.
+
+A node counts from the moment it was first ready, and until the autoscaler
+marks it for removal.
+
+#### What the watcher cannot see of the cluster
+
+The API server holds no object that shows these conditions, or reading them
+takes a right the watcher does not have:
+
+| Condition | Where it shows |
+|---|---|
+| A runner that GitHub lists offline, a refused removal of one, or a refused GitHub token | The node report |
+| A server that was ordered and never became a ready node | The provider |
+| The health of an etcd member, or a sealed OpenBao | The node report |
+| A certificate that cert-manager did not issue, or that a kubelet serves unsigned | The node report |
+| A gateway, the egress address or the mesh failing its probe | The node report |
+| An admission rule that lets through what it must refuse | The node report, which tries one object for each rule |
+| A refused new pod of a StatefulSet or a DaemonSet | The object's events. Its missing pods still count |
+| What the autoscaler says of itself | The node report |
+
+#### What the watcher never sends
+
+A reason is at most 256 characters, and no log line, output of a command or
+secret belongs in it. The watcher therefore writes its own words for a pod's
+fault and repeats only a name or an exit code, since the messages Kubernetes
+keeps on a pod can repeat what its program printed.
+
+An Argo CD error is the one text it passes on. It keeps the first line, and
+cuts out each command, what follows an exit code, and each part shaped like a
+credential. That last cut goes by shape, so it would miss a credential that
+reads like an ordinary word.
+
+#### What happens when the watcher cannot read the cluster
+
+When a list or a watch of one kind fails, the watcher stops its sender and logs
+the kind and the error. mitstack then hears nothing, and shows the state as
+unknown after 12 minutes, so a broken watch never leaves an old `ok` standing.
+Once the watcher can read again, it sends the complete list. It does so at a
+start and every hour too.
+
+mitstack can also refuse a request. The watcher logs the answer's status and
+tries again, first after half a minute and then at most every five:
+
+| Status | What it means |
+|---|---|
+| 503 | The cluster's first node report has not arrived yet, so mitstack holds no keys to check the request with |
+| 401 | The proof does not hold, as when the clock of the node is more than a minute off |
+| 403 | mitstack refuses the address the cluster calls from |
+
+The pod keeps the time of its last state in a file on a volume of its own,
+which outlives a restart of the container and not the pod. A new pod starts
+without it. That matters only on a node whose clock is behind the last one's:
+mitstack then leaves the new states out until the clock has passed the last
+time it stored.
+
+One instance runs, without a second in another zone. When its node is lost,
+Kubernetes counts the node as lost after 50 seconds and moves the pod 30
+seconds later. The new pod sends the complete list as it starts, so a change of
+that time arrives then.
+
+#### What the watcher's account may do
+
+The account may list and watch the kinds above and mint its own token. It has
+no right to a Secret, a log or an event. The report token, which names the
+cluster to mitstack, reaches the pod as a file from the kubelet, the Kubernetes
+agent on each node. These objects, all named `mitstack-state-watcher`, hold the
+account to that:
+
+| Object | What it leaves the watcher |
+|---|---|
+| The ClusterRole, and a Role in `argocd` and in `mitstack-runners` | List and watch each kind it judges |
+| The Role in `mitstack-node` | Mint a token of its own account, the proof on each request. It is the one right to create anything |
+| The ValidatingAdmissionPolicy | Mint that token only for the platform and one request's body, for ten minutes. A token for the API server is refused |
+| The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the watcher |
+
+A Lease would let a second instance stand by, but it takes a right to write, so
+the watcher runs without one.
 
 ### How a step asks for a node report at once
 
@@ -9259,13 +9392,14 @@ Argo CD applies. It runs once per sync of a component:
    component's last document. A later wave would start only once every object
    reads Healthy, so an object that a dropped field keeps unhealthy, such as a
    DaemonSet whose pods are refused, would never be handed over. An object of
-   an earlier wave still has to read Healthy before the Job's wave starts. Five
+   an earlier wave still has to read Healthy before the Job's wave starts. Six
    manifests name a wave: the two finished-jobs manifests,
    `mitstack-report-finished-jobs` and `mitstack-lease-finished-jobs`, then
-   `mitstack-push-listener`, `mitstack-generate-database-peers` and
-   `mitstack-mesh-cloudnative-pg`. The first three put their admission policy
-   and its binding in wave -1. The generator puts its two ClusterRoles in wave
-   -1, and `mitstack-mesh-cloudnative-pg` puts its AuthorizationPolicy
+   `mitstack-push-listener`, `mitstack-state-watcher`,
+   `mitstack-generate-database-peers` and `mitstack-mesh-cloudnative-pg`. The
+   first four put their admission policy and its binding in wave -1. The
+   generator puts its two ClusterRoles in wave -1, and
+   `mitstack-mesh-cloudnative-pg` puts its AuthorizationPolicy
    `mitstack-database-instance-callers` in wave -1. Argo CD v3.5.5 has no
    health check for a ClusterRole or an AuthorizationPolicy, so it counts each
    as done once it is applied. The sync succeeds only once the Job succeeded.

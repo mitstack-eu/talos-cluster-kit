@@ -89,7 +89,12 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
-	own = append(own, components.Manifest{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: listener})
+	watcher, err := report.StateWatcherManifests(p.reportInputs())
+	if err != nil {
+		return rollout.Release{}, err
+	}
+	own = append(own, components.Manifest{Name: report.PushListener, Path: "report/push-listener.yaml", Bytes: listener},
+		components.Manifest{Name: report.StateWatcher, Path: "report/state-watcher.yaml", Bytes: watcher})
 	set, beside, err := set.OneActiveAcrossZones(nodes, p.NodeLocations(), slices.Concat(own, autoscaler), toolsImage())
 	if err != nil {
 		return rollout.Release{}, err

@@ -53,13 +53,26 @@ type servedWorkload struct {
 	} `yaml:"spec"`
 }
 
-// ServingWhileStopping is manifests with every pod of a Deployment or StatefulSet that a Service of its own manifest
-// selects serving on for stopPauseSeconds once it is told to stop, except a pod that already runs a step of its own
-// before it stops.
+// ServingWhileStopping is manifests with every pod of a Deployment or StatefulSet that a Service among them selects
+// serving on for stopPauseSeconds once it is told to stop, except a pod that already runs a step of its own before it
+// stops.
 func ServingWhileStopping(manifests []Manifest) ([]Manifest, error) {
+	var services []service
+	for _, m := range manifests {
+		for _, doc := range splitDocuments(string(m.Bytes)) {
+			if !declaresKind(doc, "Service") {
+				continue
+			}
+			var s service
+			if err := yaml.Unmarshal([]byte(doc), &s); err != nil {
+				return nil, fmt.Errorf("decoding a Service of %s: %w", m.Name, err)
+			}
+			services = append(services, s)
+		}
+	}
 	pausing := slices.Clone(manifests)
 	for i, m := range pausing {
-		edited, err := servingWhileStopping(m.Bytes)
+		edited, err := servingWhileStopping(m.Bytes, services)
 		if err != nil {
 			return nil, fmt.Errorf("the pause before a pod of %s stops: %w", m.Name, err)
 		}
@@ -68,22 +81,8 @@ func ServingWhileStopping(manifests []Manifest) ([]Manifest, error) {
 	return pausing, nil
 }
 
-func servingWhileStopping(manifest []byte) ([]byte, error) {
+func servingWhileStopping(manifest []byte, services []service) ([]byte, error) {
 	docs := splitDocuments(string(manifest))
-	var services []service
-	for _, doc := range docs {
-		if !declaresKind(doc, "Service") {
-			continue
-		}
-		var s service
-		if err := yaml.Unmarshal([]byte(doc), &s); err != nil {
-			return nil, fmt.Errorf("decoding a Service: %w", err)
-		}
-		services = append(services, s)
-	}
-	if len(services) == 0 {
-		return manifest, nil
-	}
 	for i, doc := range docs {
 		if !declaresDeployment(doc) && !declaresKind(doc, "StatefulSet") {
 			continue

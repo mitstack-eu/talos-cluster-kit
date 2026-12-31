@@ -196,11 +196,11 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		// releaseOnly is what the build cannot apply, so the release alone carries it.
 		releaseOnly []string
 	}{
-		{"a cluster that hosts no platform", nil, []string{"coredns", "mitstack-push-listener"}},
+		{"a cluster that hosts no platform", nil, []string{"coredns", "kube-dns", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform", []func(*harness){hosting},
-			[]string{"coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"mitstack-telemetry", "coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, plane, built := builtSet(t, tc.opts...)
@@ -535,15 +535,23 @@ func TestPlane_OutputsTheCollectorsOTLPReceiverOnlyForAClusterRequiringAnOTLPBac
 	}
 }
 
-func TestRelease_AClusterInFsn1Nbg1AndHel1RunsThreeCoreDNSReplicasWithASpreadThatAllowsNoTwoInOneLocation(t *testing.T) {
+func TestRelease_RunsCoreDNSInEachLocationAndOnASecondServerWhereASteadyWorkerRuns(t *testing.T) {
 	require.Equal(t, []string{"fsn1", "nbg1", "hel1"}, controlplane.Locations, "the locations a node of the cluster runs in")
-	h := newHarness(t)
+	h := builtHarness(t)
+	placedFor := func(why string, workers ...string) {
+		t.Helper()
+		want, err := components.CoreDNS(controlplane.Locations, workers)
+		require.NoError(t, err)
+		carried := h.release().Components
+		assert.Equal(t, testutil.Pausing(t, want), []components.Manifest{testutil.Manifest(t, "coredns", carried), testutil.Manifest(t, "kube-dns", carried)}, why)
+	}
 
-	release := h.release()
-
-	want, err := components.CoreDNS(controlplane.Locations)
-	require.NoError(t, err)
-	assert.Equal(t, want, []components.Manifest{testutil.Manifest(t, "coredns", release.Components)}, "the Deployment the golden coredns-3-locations.yaml pins")
+	placedFor("a cluster of control-plane nodes alone")
+	appsOnWorkers(h)
+	workerIn("hel1")(h)
+	placedFor("a cluster whose only worker is a dedicated server in hel1", "hel1")
+	steadyAndBurst(h)
+	placedFor("the same cluster with a steady pool member in fsn1 and a burst member in nbg1", "hel1", "fsn1")
 }
 
 // steadyAndBurst grows h's Cloud pool to one steady member and one burst member.

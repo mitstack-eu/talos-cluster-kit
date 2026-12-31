@@ -64,7 +64,7 @@ func talosInstallers() []Image {
 	return images
 }
 
-// coreDNSImage is the CoreDNS image the pinned Talos release deploys, which the kit's own CoreDNS Deployment names by
+// coreDNSImage is the CoreDNS image the pinned Talos release deploys, which the kit's own CoreDNS Deployments name by
 // digest.
 var coreDNSImage = Image{Name: "registry.k8s.io/coredns/coredns", Tag: "v1.14.7", Digest: "sha256:7efd3c635b03efd68c4e8398fc45f0d993d0e9ab016f72c1cefb0fd6d01aa286"}
 

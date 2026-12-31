@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"net/netip"
 	"testing"
 	"time"
@@ -19,28 +20,17 @@ import (
 
 const fsn1, nbg1, hel1 = "10.0.0.2", "10.0.0.248", "10.0.0.249"
 
-// cluster is a network in the fake cloud with its keeper, which gateways do not answer, the error each read of the
-// network fails with, and whether another keeper holds the lock; onLock runs as the keeper asks for the lock.
+// cluster is a network in the fake cloud with its keeper, which gateways do not answer, and whether another keeper holds
+// the lock; onLock runs as the keeper asks for the lock.
 type cluster struct {
 	t       *testing.T
 	cloud   *cloudtest.Fake
 	network controlplane.Network
 	dead    map[string]bool
-	unread  error
 	locked  bool
 	onLock  func()
 	now     time.Time
 	keeper  *routekeeper.Keeper
-}
-
-// unanswered is the fake cloud with every read of a network failing.
-type unanswered struct {
-	*cloudtest.Fake
-	err error
-}
-
-func (u unanswered) ListNetworks(context.Context, string) ([]controlplane.Network, error) {
-	return nil, u.err
 }
 
 func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
@@ -62,9 +52,6 @@ func newCluster(t *testing.T, routes ...controlplane.Route) *cluster {
 		Gateways: []netip.Addr{netip.MustParseAddr(fsn1), netip.MustParseAddr(nbg1), netip.MustParseAddr(hel1)},
 		Answers:  answers,
 		Through: func(ctx context.Context, gateway netip.Addr) (routekeeper.Cloud, error) {
-			if c.unread != nil {
-				return unanswered{c.cloud, c.unread}, answers(ctx, gateway)
-			}
 			return c.cloud, answers(ctx, gateway)
 		},
 		Hold: func(context.Context) (time.Time, error) {
@@ -166,23 +153,35 @@ func TestPass_AddsARouteTheNetworkLacksOnlyOnceThreePassesFoundNone(t *testing.T
 	assert.Equal(t, []controlplane.Route{via(fsn1)}, c.routes(), "the routes on the third pass")
 }
 
-func TestPass_KeepsTheRouteAnOperatorSetsAsTheKeeperIsAboutToChangeIt(t *testing.T) {
-	for name, routes := range map[string][]controlplane.Route{"moving it off the failed gateway": {via(fsn1)}, "adding one the network lacked": nil} {
+func TestPass_KeepsTheRouteAnotherCallerSetsMeanwhileUntilItsGatewayFailedThreePassesInARow(t *testing.T) {
+	for name, tc := range map[string]struct {
+		routes                   []controlplane.Route
+		gateway, says            string
+		afterItsDelete, unlisted bool
+	}{
+		"before the keeper moves its own":      {[]controlplane.Route{via(fsn1)}, hel1, "set to 10.0.0.249 meanwhile", false, false},
+		"before the keeper adds a missing one": {nil, hel1, "set to 10.0.0.249 meanwhile", false, false},
+		"once the keeper deleted its own":      {[]controlplane.Route{via(fsn1)}, hel1, "set to 10.0.0.249 meanwhile", true, false},
+		"while Hetzner does not list it yet":   {[]controlplane.Route{via(fsn1)}, hel1, "which lists none yet", true, true},
+		"via the gateway the keeper chose":     {[]controlplane.Route{via(fsn1)}, nbg1, "<nil>", true, false},
+	} {
 		t.Run(name, func(t *testing.T) {
-			c := newCluster(t, routes...)
-			c.dead[fsn1] = true
-			c.onLock = func() {
-				c.onLock = func() {}
-				for _, r := range routes {
-					require.NoError(t, c.cloud.DeleteRoute(t.Context(), c.network.ID, r))
-				}
-				require.NoError(t, c.cloud.AddRoute(t.Context(), c.network.ID, via(hel1)))
+			c := newCluster(t, tc.routes...)
+			c.dead[fsn1], c.dead[hel1] = true, true
+			set := func() {
+				c.onLock, c.cloud.UnlistedRoutes = func() {}, tc.unlisted
+				c.cloud.Networks[c.network.ID].Routes = []controlplane.Route{via(tc.gateway)}
+			}
+			if c.onLock = set; tc.afterItsDelete {
+				c.onLock, c.cloud.BeforeAddRoute = func() {}, func(controlplane.Route) { set() }
 			}
 
-			require.ErrorContains(t, c.passes(3), "set to "+hel1+" meanwhile", "the pass that found a route whose gateway it never asked")
-			require.NoError(t, c.passes(10))
-
-			assert.Equal(t, []controlplane.Route{via(hel1)}, c.routes(), "the operator's route")
+			assert.Contains(t, fmt.Sprint(c.passes(3)), tc.says, "how the pass that met the other caller ended")
+			c.cloud.UnlistedRoutes = false
+			_ = c.passes(2)
+			assert.Equal(t, []controlplane.Route{via(tc.gateway)}, c.routes(), "the routes two passes later")
+			require.NoError(t, c.passes(1))
+			assert.Equal(t, []controlplane.Route{via(nbg1)}, c.routes(), "the routes three passes later")
 		})
 	}
 }
@@ -230,15 +229,15 @@ func TestPass_NeitherMovesTheRouteNorCountsTowardsAMoveOnAFailedReadOfHetzner(t 
 	require.NoError(t, c.passes(1))
 	before := c.cloud.Writes()
 	c.now = c.now.Add(3 * time.Minute)
-	c.dead[fsn1], c.unread = true, errors.New("service unavailable")
+	c.dead[fsn1], c.cloud.FailNetworks = true, errors.New("service unavailable")
 
 	unread := c.passes(6)
-	c.unread = nil
+	c.cloud.FailNetworks = nil
 	judged := c.passes(2)
-	c.onLock = func() { c.unread = errors.New("bad gateway") }
+	c.onLock = func() { c.cloud.FailNetworks = errors.New("bad gateway") }
 	underLock := c.passes(1)
 	changed := c.cloud.Writes()
-	c.onLock, c.unread = func() {}, nil
+	c.onLock, c.cloud.FailNetworks = func() {}, nil
 	moved := c.passes(1)
 
 	assert.ErrorContains(t, unread, "service unavailable", "the pass says which read failed")

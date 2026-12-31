@@ -2,6 +2,7 @@ package nodeconfig_test
 
 import (
 	"bytes"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
@@ -777,6 +778,30 @@ func TestAdminTalosconfig_HoldsTheAdminRoleForItsTTLAlone(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []string{"os:admin"}, cert.Subject.Organization)
 	assert.Equal(t, now.Add(10*time.Minute), cert.NotAfter.UTC())
+}
+
+func TestAdminKubeconfig_HoldsAClusterAdminTheClustersOwnAuthoritySignedForItsTTLAlone(t *testing.T) {
+	now := time.Date(2026, 10, 21, 12, 0, 0, 0, time.UTC)
+
+	got, err := testutil.Secrets(t).AdminKubeconfig("https://10.0.0.3:6443", 10*time.Minute, now)
+
+	require.NoError(t, err)
+	config := testutil.Documents(t, got)[0]
+	decoded := func(path ...string) []byte {
+		data, err := base64.StdEncoding.DecodeString(testutil.Field(t, config, path...).(string))
+		require.NoError(t, err)
+		return data
+	}
+	authority := x509.NewCertPool()
+	require.True(t, authority.AppendCertsFromPEM(decoded("clusters", "0", "cluster", "certificate-authority-data")))
+	pair, err := tls.X509KeyPair(decoded("users", "0", "user", "client-certificate-data"), decoded("users", "0", "user", "client-key-data"))
+	require.NoError(t, err)
+	_, err = pair.Leaf.Verify(x509.VerifyOptions{Roots: authority, CurrentTime: now, KeyUsages: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
+	assert.NoError(t, err, "the certificate as the API server checks it")
+	assert.Equal(t, []string{"system:masters"}, pair.Leaf.Subject.Organization)
+	assert.Equal(t, now.Add(10*time.Minute), pair.Leaf.NotAfter.UTC())
+	assert.Equal(t, "https://10.0.0.3:6443", testutil.Field(t, config, "clusters", "0", "cluster", "server"))
+	assert.Equal(t, testutil.Field(t, config, "contexts", "0", "name"), config["current-context"], "the context kubectl takes")
 }
 
 func vswitchNode(t *testing.T) nodeconfig.Node {

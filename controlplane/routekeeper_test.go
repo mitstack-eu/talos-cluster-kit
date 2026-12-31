@@ -175,22 +175,53 @@ func TestPlane_AnUpgradeThatReplacesEveryGatewayMovesTheRouteItselfWhileTheRoute
 	}
 }
 
-// withoutRoute runs once, between a delete of the default route and the add that follows it.
-type withoutRoute struct {
-	controlplane.API
-	run func()
-}
+func TestPlane_AnUpgradeGoesOnFromTheRouteAnotherCallerSetBeforeItsOwnAddAndDeletesNoGatewayThatRouteGoesVia(t *testing.T) {
+	for name, tc := range map[string]struct {
+		// others is the gateway of the other caller's route, by the one the upgrade moves it off and the one it wants.
+		others func(from, wanted string) string
+		// unlisted is how many more calls end before Hetzner lists that route, whose add it still runs.
+		unlisted int
+		says     string
+	}{
+		"via the gateway the upgrade wants":        {func(_, wanted string) string { return wanted }, 0, "routed the network's default route via gateway"},
+		"via the gateway the upgrade will replace": {func(from, _ string) string { return from }, 0, "left the network's default route via 10.0.0.2, which another caller set"},
+		"via the gateway the upgrade will replace, which Hetzner lists two calls later": {func(from, _ string) string { return from }, 2,
+			"left the network's default route to another caller, since another default route stands at Hetzner, which lists none yet"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := builtHarness(t, withReports)
+			old, from := h.gatewayIDs(), h.network().Routes[0].Gateway
+			var set, kept []controlplane.Route
+			h.cloud.BeforeAddRoute = func(wanted controlplane.Route) {
+				set = []controlplane.Route{{Destination: controlplane.DefaultRoute, Gateway: tc.others(from, wanted.Gateway)}}
+				require.NoError(t, h.cloud.AddRoute(t.Context(), h.network().ID, set[0]))
+				h.cloud.UnlistedRoutes = tc.unlisted > 0
+			}
+			h.plane.GatewayEgressPorts = []int{80}
 
-func (w *withoutRoute) DeleteRoute(ctx context.Context, networkID int64, r controlplane.Route) error {
-	err := w.API.DeleteRoute(ctx, networkID, r)
-	if run := w.run; err == nil && run != nil {
-		w.run = nil
-		run()
+			h.upgrade(func() {
+				unlisted := h.cloud.UnlistedRoutes
+				h.cloud.UnlistedRoutes = false
+				h.requireRouteOnARunningGateway()
+				if set != nil && kept == nil {
+					kept = h.network().Routes
+				}
+				if unlisted {
+					require.Equal(t, set, h.network().Routes, "the routes while Hetzner lists none")
+					h.cloud.UnlistedRoutes = tc.unlisted > 0
+					tc.unlisted--
+				}
+			})
+
+			require.NotNil(t, set, "the upgrade moved the route")
+			assert.Equal(t, set, kept, "the routes as the call whose add Hetzner refused ended")
+			assert.Contains(t, strings.Join(h.events, "\n"), tc.says)
+			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
+		})
 	}
-	return err
 }
 
-func TestPlane_AnUpgradeEndsWithARouteWhetherOrNotTheRouteKeeperSetsOneWhileTheUpgradeHasDeletedItsOwn(t *testing.T) {
+func TestPlane_AnUpgradeEndsWithARouteAndNoFailedCallWhetherOrNotTheRouteKeeperSetsOneWhileTheUpgradeHasDeletedItsOwn(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		passes int
@@ -205,30 +236,19 @@ func TestPlane_AnUpgradeEndsWithARouteWhetherOrNotTheRouteKeeperSetsOneWhileTheU
 			keeper, moves := keeperBeside(h)
 			passes := 0
 			keeper.Now = func() time.Time { return h.now.Add(time.Duration(passes) * time.Hour) }
-			gap := &withoutRoute{API: h.plane.API}
-			gap.run = func() {
+			h.cloud.BeforeAddRoute = func(controlplane.Route) {
 				require.Empty(t, h.network().Routes, "the routes between the upgrade's delete and its add")
 				for passes = 1; passes <= tc.passes; passes++ {
 					_, _ = keeper.Pass(t.Context())
 				}
 			}
-			h.plane.API = gap
 			h.plane.GatewayEgressPorts = []int{80}
 			old := h.gatewayIDs()
-			h.beginUpgrade()
 
-			var refused error
-			for calls := 0; gap.run != nil; calls++ {
-				require.Less(t, calls, 400, "no call moved the route")
-				refused = h.ensure()
-				h.now = h.now.Add(time.Minute)
-				h.cloud.Advance(h.buildTakes, h.imageTakes)
-			}
-			h.requireRouteOnARunningGateway()
-			h.drive("the upgrade", func() bool { return len(h.plane.Problems(t.Context(), h.read())) == 0 }, h.requireRouteOnARunningGateway)
+			h.upgrade(h.requireRouteOnARunningGateway)
 
+			assert.Nil(t, h.cloud.BeforeAddRoute, "the upgrade moved the route")
 			assert.Equal(t, tc.sets, moves.Len() > 0, "what the keeper changed: %s", moves)
-			assert.Equal(t, tc.sets, refused != nil, "the call that found the keeper's route in place of its own: %v", refused)
 			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
 		})
 	}

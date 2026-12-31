@@ -146,6 +146,7 @@ func (k *Cluster) NewPlane(api controlplane.API, subID, appName string) controlp
 		API:                controlplane.ReadOncePerRequest(api, k.requestReadsOf(subID)),
 		Block:              k.cfg.Block,
 		Subscription:       subID,
+		Resource:           k.cfg.ClusterType,
 		AppName:            appName,
 		ServerTypes:        []string{controlplane.DefaultServerType},
 		Boundary:           k.cfg.Boundary,

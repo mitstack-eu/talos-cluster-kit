@@ -33,6 +33,7 @@ const (
 	repository   = "example/cluster"
 	platformURL  = "https://platform.example.com"
 	subscription = "sub_0123456789ab"
+	resource     = "example.cluster"
 	hostname     = "example-node"
 	fingerprint  = "0123456789abcdef0123456789abcdef"
 	location     = "fsn1"
@@ -123,7 +124,7 @@ func examplePlanes() ([]controlplane.Plane, controlplane.State, error) {
 		return nil, controlplane.State{}, err
 	}
 	tenant := controlplane.Plane{
-		Subscription: subscription, PlatformURL: platformURL, RepoURL: "https://github.com/" + repository,
+		Subscription: subscription, Resource: resource, PlatformURL: platformURL, RepoURL: "https://github.com/" + repository,
 		ReportProofScript: "true\n", GatewayCA: &ca,
 		Telemetry: components.TelemetryExport{Resource: "example.telemetry", MetricsEndpoint: "https://metrics.example.com/otlp/v1/metrics",
 			LogsEndpoint: "https://logs.example.com/otlp/v1/logs", TracesEndpoint: "https://traces.example.com/otlp/v1/traces", TokenHeader: "X-TOKEN"},

@@ -486,10 +486,8 @@ func TestDedicatedWorker_AnUpdateNamingNoServerKeepsTheOneWhoseWorkerJoinedWhate
 	for _, recorded := range []string{robotcluster.WorkerFailed, robotcluster.WorkerReading, robotcluster.WorkerRead} {
 		t.Run(recorded, func(t *testing.T) {
 			t.Parallel()
-			e := addingServer(t)
-			e.SettlePresent()
+			e := holdingServer(t)
 			e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: recorded})
-			e.Params[robotcluster.ParamRobotServer] = ""
 
 			require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
 			e.Progress()

@@ -34,7 +34,7 @@ func holdingServer(t *testing.T, opts ...robotclustertest.Option) *robotclustert
 // beganOnly leaves the network's record as an install does whose first step failed together with its clean-up.
 func beganOnly(t *testing.T, e *robotclustertest.Env) {
 	t.Helper()
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerInstall: ""})
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: ""})
 }
 
 func assertReleased(t *testing.T, e *robotclustertest.Env, when string) {
@@ -115,8 +115,8 @@ func TestUnsubscribe_NamingNoServerItCannotReleaseDeletesNothingUntilItCan(t *te
 			func(_ *testing.T, e *robotclustertest.Env) { rename(e, "somebody-elses") },
 			func(_ *testing.T, e *robotclustertest.Env) { rename(e, robotcluster.RobotName(e.Sub)) }, `"somebody-elses"`},
 		"while the network records an install and not its server": {
-			func(t *testing.T, e *robotclustertest.Env) {
-				recordWorker(t, e, map[string]string{robotcluster.KeyWorkerServer: ""})
+			func(_ *testing.T, e *robotclustertest.Env) {
+				e.RecordWorker(map[string]string{robotcluster.KeyWorkerServer: ""})
 			},
 			func(_ *testing.T, e *robotclustertest.Env) {
 				e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
@@ -245,7 +245,7 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)
-	untilHelper(t, e, robotcluster.WorkerRunning)
+	e.UntilHelper(robotcluster.WorkerRunning)
 	e.Robot.SetRateLimited(true)
 
 	require.Error(t, e.Delete(), "the unsubscribe Robot gives no answer to")
@@ -278,7 +278,7 @@ func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItAlsoOnceRobotUsedU
 	e := addingServer(t, func(e *robotclustertest.Env) {
 		e.Config.CloudAPI = func(string) controlplane.API { return inTimeCloud{e.Cloud} }
 	})
-	untilHelper(t, e, robotcluster.WorkerRunning)
+	e.UntilHelper(robotcluster.WorkerRunning)
 	ctx, runOut := context.WithCancel(t.Context())
 	defer runOut()
 	instance := e.InstanceThrough(transportFunc(func(*http.Request) (*http.Response, error) {
@@ -305,7 +305,7 @@ func recordingServer(t *testing.T) *robotclustertest.Env {
 	plane.API = e.Cloud
 	network, err := plane.EnsureNetwork(ctx, controlplane.State{})
 	require.NoError(t, err, "the cluster network")
-	recordWorker(t, e, map[string]string{robotcluster.KeyWorkerServer: fmt.Sprint(dedicatedServer), robotcluster.KeyWorkerInstall: robotcluster.WorkerWritten})
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerServer: fmt.Sprint(dedicatedServer), robotcluster.KeyWorkerInstall: robotcluster.WorkerWritten})
 	var vswitch robot.VSwitch
 	untilApplied(t, func() error { _, err := client.Adopt(ctx, dedicatedServer, name); return err })
 	untilApplied(t, func() (err error) { vswitch, err = client.Couple(ctx, name, dedicatedServer); return err })

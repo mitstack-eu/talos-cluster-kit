@@ -17,21 +17,18 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 )
 
-// staleReportBound is how old the newest full report may be before the block reads the reports as stopped, three report
-// runs, so one late or failed run alone reads no problem.
+// staleReportBound is three report runs, so one late or failed run alone reads no problem.
 const staleReportBound = 3 * report.Interval
 
-// stuckRunnerBound is how long a runner may read busy with no pod before the check names it, since the sweep removes no
-// busy runner and GitHub documents no time within which it fails the job of a runner that went away.
+// stuckRunnerBound is a chosen bound, since GitHub documents no time within which it fails the job of a runner that went away.
 const stuckRunnerBound = 30 * time.Minute
 
-// CauseRunnersLeft is what needs attention on the runners of a cluster whose newest sweep left a dead runner listed.
-const CauseRunnersLeft = "GitHub lists offline runners that the runner sweep could not remove"
+const (
+	CauseRunnersLeft   = "GitHub lists offline runners that the runner sweep could not remove"
+	CauseSweepUnproven = "whether the runner sweep removed every offline runner is unknown"
+)
 
-// CauseSweepUnproven is what needs attention on the runners of a cluster no fresh sweep proves free of dead runners.
-const CauseSweepUnproven = "whether the runner sweep removed every offline runner is unknown"
-
-// runnerSweep is the part of one scale set's entry in the node report's runners member that the check reads.
+// runnerSweep is what the check reads of one scale set's entry in the node report's runners member.
 type runnerSweep struct {
 	ScaleSet  string          `json:"scaleSet"`
 	Listed    *int            `json:"listed"`
@@ -43,17 +40,14 @@ type runnerSweep struct {
 	Unlisted  int             `json:"unlisted"`
 }
 
-// refusedRunner is a runner whose removal GitHub refused, with what GitHub answered.
 type refusedRunner struct {
 	Name    string `json:"name"`
 	Status  int    `json:"status"`
 	Message string `json:"message"`
 }
 
-// RunnersDegraded names each offline runner the newest node report that read everything shows the runner sweep of any
-// scale set could not remove, and each reason that is unknown. It is nil when the report shows neither or the cluster
-// runs no scale set, so a backlog the sweep still works through reads nil. No subscribe changes the answer, since the
-// sweep runs with the node report.
+// RunnersDegraded names each offline runner the newest sweep could not remove, or why that is unknown, and is nil for a
+// backlog the sweep still works through. No subscribe changes the answer, since the sweep runs with the node report.
 func (k *Cluster) RunnersDegraded(ctx context.Context, d contract.Desired) *contract.Degraded {
 	left, unproven := k.sweepGaps(ctx, d)
 	var found []condition
@@ -68,7 +62,6 @@ func (k *Cluster) RunnersDegraded(ctx context.Context, d contract.Desired) *cont
 	return obs.Degraded
 }
 
-// sweepGaps names the runners the newest sweep of each scale set left, and why a sweep proves nothing of the rest.
 func (k *Cluster) sweepGaps(ctx context.Context, d contract.Desired) (left, unproven []string) {
 	runners, err := k.runnersFor(d)
 	switch {
@@ -98,8 +91,7 @@ func (k *Cluster) sweepGaps(ctx context.Context, d contract.Desired) (left, unpr
 	return left, unproven
 }
 
-// unprovenSweep is why one scale set's entry in a sweep does not prove every dead runner removed, or "" when it does,
-// naming no scale set for a reading the sweep writes into every entry.
+// unprovenSweep names no scale set for a reading the sweep writes into every entry, so the caller can drop repeats.
 func unprovenSweep(sweep runnerSweep, runners components.RunnerInputs) string {
 	switch names := runners.ScaleSetNames(); {
 	case sweep.Unread != "":
@@ -120,7 +112,6 @@ func unprovenSweep(sweep runnerSweep, runners components.RunnerInputs) string {
 	return ""
 }
 
-// runnersLeft names the dead runners of one scale set that the sweep of the report received at left listed.
 func runnersLeft(sweep runnerSweep, full []observe.NodeReport, at time.Time) []string {
 	var left []string
 	if len(sweep.Unremoved) > 0 {
@@ -146,8 +137,6 @@ func runnersLeft(sweep runnerSweep, full []observe.NodeReport, at time.Time) []s
 	return left
 }
 
-// freshFullReport is the newest node report that read everything, beside every one that did, or why none is fresh
-// enough to read.
 func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newest *observe.NodeReport, full []observe.NodeReport, unread string) {
 	reports, err := k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {
@@ -165,8 +154,7 @@ func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newe
 	return newest, full, ""
 }
 
-// fullReports drops each report that names a failed read, since such a report carries no runner sweep and would hide
-// the sweep of the report before it.
+// fullReports drops each report of a failed read, which carries no runner sweep and would hide the one before it.
 func fullReports(reports []observe.NodeReport) []observe.NodeReport {
 	return slices.DeleteFunc(slices.Clone(reports), func(r observe.NodeReport) bool {
 		var body struct {
@@ -176,8 +164,7 @@ func fullReports(reports []observe.NodeReport) []observe.NodeReport {
 	})
 }
 
-// sweepsOf is each scale set's entry in r's runners member, which a kit that swept one scale set wrote as that one
-// entry, and none when r carries no runners member.
+// sweepsOf also reads the single entry an earlier kit, which swept one scale set, wrote in place of a list.
 func sweepsOf(r observe.NodeReport) ([]runnerSweep, error) {
 	var body struct {
 		Runners json.RawMessage `json:"runners"`
@@ -199,8 +186,7 @@ func sweepsOf(r observe.NodeReport) ([]runnerSweep, error) {
 	return sweeps, err
 }
 
-// namedEarlier is each of names that list also finds in scaleSet's entry of the sweep of a full report received before
-// at, at least apart earlier.
+// namedEarlier is each of names that list also finds in scaleSet's sweep of a report at least apart before at.
 func namedEarlier(names []string, full []observe.NodeReport, at time.Time, apart time.Duration, scaleSet string, list func(runnerSweep) []string) []string {
 	var named []string
 	for _, r := range full {

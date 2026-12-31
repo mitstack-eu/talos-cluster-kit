@@ -565,6 +565,21 @@ func TestAutoscaler_ARefusedOrderOfAPoolAtItsMaximumReadsUnhealthyNamingBothCaus
 	assert.Nil(t, obs.Degraded, "a cluster that reads down names every cause there")
 }
 
+func TestAutoscaler_ADownClusterWhoseAutoscalerStatusCannotBeReadStaysDownAndNamesTheFailedRead(t *testing.T) {
+	t.Parallel()
+	e := settledAutoscaled(t)
+	r := e.Report()
+	r["nodes"].([]map[string]any)[0]["kubeletServing"] = map[string]any{"verified": false, "error": map[string]any{"message": "unknown authority"}}
+	r["autoscalerStatus"] = "nodeGroups: no list"
+	sendAMinuteOn(e, r)
+
+	obs := e.Observe()
+
+	require.NotNil(t, obs.Unhealthy, "a kubelet with an unverified certificate: %s", obs.StatusDetail)
+	assert.Equal(t, controlplane.CauseKubeletUnverified, obs.Unhealthy.Cause)
+	assert.Contains(t, obs.Unhealthy.Detail, "the autoscaler's status the node report carries cannot be read")
+}
+
 func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetweenCharacters(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)

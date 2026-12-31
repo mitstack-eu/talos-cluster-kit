@@ -160,9 +160,9 @@ func TestHarbor_AHostingClusterWithNoBucketBoundKeepsHarborOnALocalPathClaimNami
 
 	obs, err := e.Settle()
 
-	require.NotNil(t, unbound.Unhealthy, "the cluster's health: %s", unbound.StatusDetail)
-	assert.Equal(t, noSnapshotBucket, unbound.Unhealthy.Cause, "the one cause the cluster reads")
-	assert.NotContains(t, unbound.Unhealthy.Detail, harborBucket, "the detail names Harbor's requirement: %s", unbound.Unhealthy.Detail)
+	degraded := requireDegraded(t, unbound)
+	assert.Equal(t, noSnapshotBucket, degraded.Cause, "the one cause the cluster reads")
+	assert.NotContains(t, degraded.Detail, harborBucket, "the detail names Harbor's requirement: %s", degraded.Detail)
 	require.NoError(t, err, "the update that binds Harbor's bucket: %s", obs.StatusDetail)
 	assert.Empty(t, testutil.Kind(committedHarbor(t, e), "PersistentVolumeClaim"), "Harbor with a bucket claims no volume")
 	assert.Contains(t, e.GitHub.RepoFiles(e.Repo())[harborFile], "registry-layers", "Harbor stores its layers in the bucket its requirement binds")

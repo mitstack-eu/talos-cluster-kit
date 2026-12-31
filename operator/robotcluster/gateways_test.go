@@ -210,6 +210,32 @@ func TestValidate_NamesThePlanesStepThatDeletesAGatewayPastItsDeadlineOnceTheOth
 	assert.Len(t, e.EventsWith(fmt.Sprintf("deleted gateway %d in hel1, which runs past its deadline", failed.ID)), 1, "deletion events")
 }
 
+func TestObserve_AClusterWithAGatewayASubscribeReplacesAndNoSnapshotBucketReadsDownNamingBothUntilTheGatewayIsReplacedAndThenDegraded(t *testing.T) {
+	t.Parallel()
+	e := hostingOnHel1(t)
+	failed := gatewayIn(e, "hel1")
+	e.Now = failed.Created.Add(gateway.Deadline)
+	// The block deletes no gateway while another does not serve, so the cluster stays down on both.
+	e.Failing = []string{controlplane.GatewayAddresses["nbg1"], controlplane.GatewayAddresses["hel1"]}
+	for range 4 {
+		e.Now = e.Now.Add(report.Interval)
+		e.ReportNodes()
+		e.EnsureOrWait("a subscribe while two gateways do not serve")
+	}
+
+	down := e.ObservePresent("while two gateways do not serve")
+	e.Failing = []string{controlplane.GatewayAddresses["hel1"]}
+	e.SubscribeUntil("the subscribes until hel1's gateway is gone", func() bool { return !slices.Contains(gatewayServerIDs(e), failed.ID) })
+	e.Failing = nil
+	repaired := e.SettlePresent()
+
+	require.NotNil(t, down.Unhealthy, "a gateway a subscribe replaces reads down: %s", down.StatusDetail)
+	assert.Equal(t, controlplane.CauseGatewayOverdue, down.Unhealthy.Cause)
+	assert.True(t, strings.HasPrefix(down.Unhealthy.Detail, "also "+noSnapshotBucket), "the detail leads with the cause no subscribe repairs: %s", down.Unhealthy.Detail)
+	assert.Contains(t, down.Unhealthy.Detail, "gateway "+strconv.FormatInt(gatewayIn(e, "nbg1").ID, 10)+" in nbg1", "the gateway that failed")
+	assert.Equal(t, noSnapshotBucket, requireDegraded(t, repaired).Cause, "the cause left once the gateways serve")
+}
+
 func heldReports(err error, reports ...observe.NodeReport) *robotcluster.GatewayReports {
 	return robotcluster.NewGatewayReports(func(context.Context) ([]observe.NodeReport, error) { return reports, err })
 }

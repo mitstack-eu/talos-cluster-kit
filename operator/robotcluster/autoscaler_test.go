@@ -255,6 +255,9 @@ func statusSaid(e *robotclustertest.Env) string {
 	if obs.Unhealthy != nil {
 		return obs.StatusDetail + " " + obs.Unhealthy.Cause
 	}
+	if obs.Degraded != nil {
+		return obs.StatusDetail + " " + obs.Degraded.Cause
+	}
 	return obs.StatusDetail
 }
 
@@ -435,7 +438,7 @@ func TestAutoscaler_ThePoolsStatusCountsTheCloudWorkersTheNodeReportReads(t *tes
 	assert.Contains(t, obs.StatusDetail, "the autoscaler runs 3 Cloud workers, between 2 and 6", "the count the newest node report reads")
 }
 
-func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
+func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsDegradedAndAsksForNoSubscribe(t *testing.T) {
 	t.Parallel()
 	e := grownByTheAutoscaler(t, slices.Repeat([]controlplane.Role{"burst-cpx32-fsn1"}, 6)...)
 	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
@@ -443,8 +446,10 @@ func TestAutoscaler_APoolAtItsMaximumWhilePodsWaitReadsUnhealthy(t *testing.T) {
 
 	obs := e.Observe()
 
-	require.NotNil(t, obs.Unhealthy, "a full pool while pods wait: %s", obs.StatusDetail)
-	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause)
+	degraded := requireDegraded(t, obs)
+	assert.Equal(t, scaling.CauseAtMaximum, degraded.Cause)
+	assert.Contains(t, degraded.Detail, "mitstack-runners/runner-small", "the pod that waits")
+	assert.False(t, obs.Redrive, "a pool the autoscaler holds at its maximum starts no subscribe")
 }
 
 // settleBudget is the time mitstack gives the block's subscription to finish before it marks the subscription failed.
@@ -544,6 +549,22 @@ func TestAutoscaler_AnOrderHetznerRefusesReadsUnhealthyNamingHetznersCodeAndTheN
 	}
 }
 
+func TestAutoscaler_ARefusedOrderOfAPoolAtItsMaximumReadsUnhealthyNamingBothCauses(t *testing.T) {
+	t.Parallel()
+	e := grownByTheAutoscaler(t, slices.Repeat([]controlplane.Role{"burst-cpx32-fsn1"}, 6)...)
+	e.WaitingPods = []map[string]any{runnerAsking("runner-small", "1", "1Gi")}
+	r := e.Report()
+	r["autoscalerStatus"] = backingOff(e.Plane().Name("burst-cpx32-nbg1"), "resource_unavailable")
+	sendAMinuteOn(e, r)
+
+	obs := e.Observe()
+
+	require.NotNil(t, obs.Unhealthy, "a refused order: %s", obs.StatusDetail)
+	assert.Equal(t, scaling.RefusedOrderCause("resource_unavailable"), obs.Unhealthy.Cause)
+	assert.True(t, strings.HasPrefix(obs.Unhealthy.Detail, "also "+scaling.CauseAtMaximum), "the detail leads with the other cause: %s", obs.Unhealthy.Detail)
+	assert.Nil(t, obs.Degraded, "a cluster that reads down names every cause there")
+}
+
 func TestAutoscaler_RefusedOrdersForTwoGroupsNameBothAndALongMessageIsCutBetweenCharacters(t *testing.T) {
 	t.Parallel()
 	e := settledAutoscaled(t)
@@ -577,9 +598,8 @@ func TestAutoscaler_ANodeObjectWhoseServerIsGoneCountsNeitherInThePoolsSizeNorTo
 
 	assert.Contains(t, obs.StatusDetail, "the autoscaler runs 5 Cloud workers, between 2 and 6",
 		"the Node object the autoscaler left behind when it deleted its server is no Cloud worker")
-	if obs.Unhealthy != nil {
-		assert.NotEqual(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause, "5 servers of 6 hold no maximum: %s", obs.Unhealthy.Detail)
-	}
+	assert.Nil(t, obs.Unhealthy, "the health of a pool of 5 servers of 6")
+	assert.Nil(t, obs.Degraded, "5 servers of 6 hold no maximum")
 }
 
 func TestAutoscaler_RemovalDeletesEveryServerCarryingTheClustersLabelsAndNoOther(t *testing.T) {

@@ -183,7 +183,15 @@ func behindNodes(e *robotclustertest.Env) {
 	}
 }
 
-func TestValidate_APoolAtItsMaximumWhilePodsWaitReadsThatInTheClusterResourcesHealthAndCreatesNoWorker(t *testing.T) {
+// requireDegraded is what obs names as needing attention, on a resource that must not read down.
+func requireDegraded(t *testing.T, obs contract.Observation) contract.Degraded {
+	t.Helper()
+	require.Nil(t, obs.Unhealthy, "the resource reads down: %s", obs.StatusDetail)
+	require.NotNil(t, obs.Degraded, "the resource names nothing that needs attention: %s", obs.StatusDetail)
+	return *obs.Degraded
+}
+
+func TestValidate_APoolAtItsMaximumWhilePodsWaitReadsDegradedNamingWhatToRaiseAndCreatesNoWorker(t *testing.T) {
 	t.Parallel()
 	e := scalingCluster(t, 0, 1)
 	worker := grow(e, 1)[0]
@@ -193,11 +201,13 @@ func TestValidate_APoolAtItsMaximumWhilePodsWaitReadsThatInTheClusterResourcesHe
 	dryRun := e.Post("validate")
 	err := e.Ensure()
 
-	require.NotNil(t, obs.Unhealthy, "the health of a pool held at its maximum while pods wait")
-	assert.Equal(t, scaling.CauseAtMaximum, obs.Unhealthy.Cause, "the cause the cluster resource reads")
-	assert.Equal(t, "2 pods wait for a node, and the Cloud pool holds its maximum of 1: ci/job-0, ci/job-1", obs.Unhealthy.Detail)
+	degraded := requireDegraded(t, obs)
+	assert.Equal(t, scaling.CauseAtMaximum, degraded.Cause, "the cause the cluster resource reads")
+	assert.Contains(t, degraded.Cause, "raise cloudPoolMax", "the setting to raise")
+	assert.Equal(t, "2 pods wait for a node, and the Cloud pool holds its maximum of 1: ci/job-0, ci/job-1", degraded.Detail)
 	assert.False(t, dryRun.Redrive, "a pool held at its maximum starts no subscribe")
 	require.NoError(t, err, "a subscribe while the pool is held")
+	assert.Equal(t, degraded, requireDegraded(t, e.Observe()), "what the cluster names after a subscribe, which repairs no held pool")
 	assert.Len(t, cloudWorkers(e), 1, "the pool's workers, held at its maximum")
 }
 
@@ -264,7 +274,27 @@ func TestSubscribe_APoolOfASetSizeCreatesNoWorkerForWaitingPodsAndReadsNoHeldCau
 
 	require.NoError(t, err)
 	assert.Nil(t, obs.Unhealthy, "the health of a pool of a set size")
+	assert.Nil(t, obs.Degraded, "what a pool of a set size names as needing attention")
 	assert.Len(t, cloudWorkers(e), 2, "the pool's workers")
+}
+
+func TestObserve_APoolThatGrowsForAWaitingPodReadsNeitherDownNorDegradedBeforeWhileAndAfterItGrows(t *testing.T) {
+	t.Parallel()
+	e := scalingCluster(t, 0, 3)
+	reportPods(e, waitingPods(1))
+
+	before := e.Observe()
+	require.NoError(t, e.Ensure(), "the subscribe that grows the pool")
+	joining := e.Observe()
+	e.WaitingPods = []map[string]any{runningOn(cloudWorkers(e)[0], "job-0")}
+	e.Settled("subscribe")
+	grown := e.ObservePresent("once the pool grew")
+
+	assert.True(t, before.Redrive, "the check before asks for the subscribe that grows the pool: %s", before.StatusDetail)
+	for when, obs := range map[string]contract.Observation{"before": before, "while the worker joins": joining, "after": grown} {
+		assert.Nil(t, obs.Unhealthy, "the health %s the pool grows", when)
+		assert.Nil(t, obs.Degraded, "what needs attention %s the pool grows", when)
+	}
 }
 
 func TestUpgrade_APoolOfASetSizeUpgradedToBoundsScalesFromThenOnAndKeepsItsWorker(t *testing.T) {

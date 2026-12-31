@@ -254,6 +254,22 @@ func TestSubscribe_RefusesARepositoryWithoutTheSubscriptionsMark(t *testing.T) {
 	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the refusal")
 }
 
+func TestUnsubscribe_KeepsARepositoryThatCarriesAnotherSubscriptionsMarkAndSaysSoWhileItDeletesTheHetznerResources(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t)
+	e.GitHub.Mark(e.Repo(), clusterrepo.Mark(robotclustertest.Block, "sub_other")...)
+	held, before := e.GitHub.RepoFiles(e.Repo()), len(e.EventsSoFar())
+
+	require.NoError(t, e.Delete())
+
+	assert.True(t, e.GitHub.Exists(e.Repo()), "another subscription's repository after the unsubscribe")
+	assert.True(t, maps.Equal(held, e.GitHub.RepoFiles(e.Repo())), "the kept repository holds the files it held before")
+	assert.Zero(t, e.Count(hel1Server), "Hetzner resources after the unsubscribe")
+	said := e.EventsSoFar()[before:]
+	assert.Contains(t, said, "keeping the repository "+e.Repo()+", which does not carry this subscription's mark")
+	assert.NotContains(t, said, "deleting the cluster repository")
+}
+
 func TestSubscribe_AnInstallThatFailedIsRefusedNamingAnUpdateOfTheSameServerOrAnUnsubscribeAndObservedSo(t *testing.T) {
 	t.Parallel()
 	e := onHel1Server(t, instantBuild)

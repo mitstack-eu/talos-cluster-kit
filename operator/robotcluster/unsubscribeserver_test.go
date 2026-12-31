@@ -356,6 +356,23 @@ func TestUnsubscribe_BesideASubscribeThatNamesTheWrittenServerAgainReleasesTheSe
 	assertReleased(t, e, "once the subscribe has ended")
 }
 
+func TestSubscribe_ThatPlannedARepairOfAServerReleasedBeforeItsClaimLeavesTheServerReleased(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
+	open := robot.Firewall{Status: "active", Input: []robot.Rule{{Name: "allow all", Action: "accept"}}}
+	e.Robot.SetFirewall(dedicatedServer, open)
+	released := false
+	e.Watch(robotclustertest.Watched{BeforeClaim: func() { releasedByHand(t, e); released = true }})
+
+	e.EnsureOrWait("the subscribe that planned to write the firewall")
+
+	require.True(t, released, "precondition: the server's release before the claim")
+	assert.Empty(t, e.Robot.State(dedicatedServer).Name, "the server's Robot name")
+	assert.Equal(t, open.Input, e.Robot.Firewall(dedicatedServer).Input, "the released server's firewall")
+	assert.Empty(t, e.Claims(), "the claims standing")
+}
+
 func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInstance(t *testing.T) {
 	t.Parallel()
 	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {

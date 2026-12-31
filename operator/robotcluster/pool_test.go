@@ -183,7 +183,6 @@ func behindNodes(e *robotclustertest.Env) {
 	}
 }
 
-// requireDegraded is what obs names as needing attention, on a resource that must not read down.
 func requireDegraded(t *testing.T, obs contract.Observation) contract.Degraded {
 	t.Helper()
 	require.Nil(t, obs.Unhealthy, "the resource reads down: %s", obs.StatusDetail)

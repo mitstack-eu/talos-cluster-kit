@@ -45,7 +45,6 @@ func bindHarborBucket(e *robotclustertest.Env) {
 		"bucket": "registry-layers", "bucketRegion": "nl-ams", "bucketEndpoint": "https://s3.nl-ams.example.com"}
 }
 
-// offerRegistry has the block declare Harbor's registry under the name registry.
 func offerRegistry(e *robotclustertest.Env) { e.Config.Registry = registry }
 
 func countNodeReports(reads *atomic.Int64) robotclustertest.Option {

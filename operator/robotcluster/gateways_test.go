@@ -231,8 +231,9 @@ func TestObserve_AClusterWithAGatewayASubscribeReplacesAndNoSnapshotBucketReadsD
 
 	require.NotNil(t, down.Unhealthy, "a gateway a subscribe replaces reads down: %s", down.StatusDetail)
 	assert.Equal(t, controlplane.CauseGatewayOverdue, down.Unhealthy.Cause)
-	assert.True(t, strings.HasPrefix(down.Unhealthy.Detail, "also "+noSnapshotBucket), "the detail leads with the cause no subscribe repairs: %s", down.Unhealthy.Detail)
-	assert.Contains(t, down.Unhealthy.Detail, "gateway "+strconv.FormatInt(gatewayIn(e, "nbg1").ID, 10)+" in nbg1", "the gateway that failed")
+	assert.True(t, strings.HasPrefix(down.Unhealthy.Detail, "gateway "+strconv.FormatInt(gatewayIn(e, "nbg1").ID, 10)+" in nbg1"),
+		"the failed gateway leads the detail, which the platform cuts short after a long cause: %s", down.Unhealthy.Detail)
+	assert.Contains(t, down.Unhealthy.Detail, "also "+noSnapshotBucket, "the cause no subscribe repairs")
 	assert.Equal(t, noSnapshotBucket, requireDegraded(t, repaired).Cause, "the cause left once the gateways serve")
 }
 

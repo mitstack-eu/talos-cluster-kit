@@ -101,6 +101,15 @@ func TestCluster_RunnersDegradedNamesEachRunnerTheNewestReportsSweepCouldNotRemo
 		"each runner whose removal GitHub refused reads degraded naming it, its scale set and GitHub's answer": {
 			reports: []observe.NodeReport{sweepReport(t, sweptAt, refusedSweep)}, cause: left,
 			named: []string{"scale set mitstack-ci: mitstack-ci-runner-tlmgf, mitstack-ci-runner-h5j6k (403 Resource not accessible by integration, 500 Server Error)"}},
+		"a runner whose removal met GitHub's rate limit reads no problem, since the next sweep carries on": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt.Add(-5*time.Minute), sweepWith(map[string]any{"deferred": 3, "unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 429, "Too Many Requests")}})),
+				sweepReport(t, sweptAt, sweepWith(map[string]any{"deferred": 2, "unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 403, "You have exceeded a secondary rate limit.")}}))}},
+		"a refused runner stays named while later sweeps ask for other runners or meet the rate limit at it": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt, sweepWith(map[string]any{"unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 429, "Too Many Requests")}})),
+				sweepReport(t, sweptAt.Add(-5*time.Minute), sweepWith(map[string]any{"removed": []any{"mitstack-ci-runner-wrzwk"}, "deferred": 15})), sweepReport(t, sweptAt.Add(-10*time.Minute), refusedSweep)},
+			cause: left, named: []string{"mitstack-ci-runner-tlmgf (403"}},
+		"a later sweep that asked for every idle runner and met no refusal reads no problem, though one runner is busy": {
+			reports: []observe.NodeReport{sweepReport(t, sweptAt.Add(-5*time.Minute), refusedSweep), sweepReport(t, sweptAt, busySweep)}},
 		"a sweep that removed every offline runner reads no problem": {
 			reports: []observe.NodeReport{sweepReport(t, sweptAt, cleanSweep)}},
 		"a runner the newest sweep and an older sweep both removed reads degraded naming it, since GitHub listed it again after answering its removal as done": {

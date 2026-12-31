@@ -2,6 +2,7 @@ package robotclustertest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/base32"
@@ -38,7 +39,11 @@ type Instance interface {
 // Order is an operation that two instances of an operator take, on a cluster New makes ready for it for each run.
 type Order struct {
 	Operation string
-	New       func(t *testing.T) *Env
+	// Then is the operation TakenOverAtAnyChange sends the second instance once the first is stopped; empty is Operation again.
+	Then string
+	// GoesOnInTime lets a stopped instance go on after one call of the second, as GitHub ends a request after ten seconds.
+	GoesOnInTime bool
+	New          func(t *testing.T) *Env
 	// Instance is an instance whose provider calls go through rt; nil takes the Env's own InstanceSending.
 	Instance func(e *Env, rt http.RoundTripper) Instance
 	// Beside are the resources an instance holds beside the kit's own, which the order must leave right too.
@@ -47,10 +52,11 @@ type Order struct {
 	Kinds []string
 }
 
-// VSwitchKind and DiskWriteKind are the kinds of resource a dedicated server adds to a cluster.
+// The kinds of resource a dedicated server adds to a cluster, and the one that hosting the platform adds.
 const (
 	VSwitchKind   = "vSwitch"
 	DiskWriteKind = "disk write"
+	DeployKeyKind = "deploy key"
 )
 
 func (o Order) instance(e *Env, rt http.RoundTripper) Instance {
@@ -62,9 +68,9 @@ func (o Order) instance(e *Env, rt http.RoundTripper) Instance {
 
 func (o Order) beside(e *Env) []string {
 	if o.Beside == nil {
-		return nil
+		return e.OwnersKeys()
 	}
-	return o.Beside(e)
+	return append(e.OwnersKeys(), o.Beside(e)...)
 }
 
 func (o Order) left(e *Env) []string { return append(e.Left(), o.beside(e)...) }
@@ -140,6 +146,9 @@ func (o Order) alone(t *testing.T) (calls []int, changes map[int]int64, left []s
 			calls, resources = append(calls, call), now
 		}
 	}
+	if o.Then != "" {
+		require.NoError(t, e.finish(own, o.Then), "the %s after one instance's %s", o.Then, o.Operation)
+	}
 	return calls, changes, o.left(e)
 }
 
@@ -163,26 +172,38 @@ func (o Order) upTo(t *testing.T, calls int) (e *Env, own Instance, operation st
 func (o Order) takenOver(t *testing.T, through *dealt, call int, want []string) {
 	e, second, operation := o.upTo(t, call)
 	stopped := o.instance(e, Changes(through))
+	inTime := o.GoesOnInTime && !through.stop.CutOff()
 	var lost, finished error
 	overtaken := false
-	d, began := e.Desired(), e.Now
+	d, began, before := e.Desired(), e.Now, e.Changes()
 	ctx, end := context.WithCancel(context.Background())
 	defer end()
 	through.stop.Between(func() {
 		answered, err := e.sending(ctx, stopped, operation, d)
-		if lost = err; !overtaken {
+		if lost = err; !overtaken || inTime {
 			answered()
 		}
 	}, func() {
 		overtaken = true
 		through.cutOff.Store(through.stop.CutOff())
-		finished = e.finish(second, operation)
+		if inTime {
+			var answered func()
+			answered, finished = e.send(second, operation)
+			answered()
+			return
+		}
+		finished = e.finish(second, cmp.Or(o.Then, operation))
 		// The handler ends a call at its limit: a provider can still carry out the change the call waits on, but it sends no other.
 		if e.Now.Sub(began) >= (contract.Request{Operation: operation}).CallLimit() {
 			end()
 		}
 	})
 	through.underWay.Wait()
+	if inTime {
+		assert.NotErrorAs(t, finished, new(*handler.Refused), "the call the second instance took beside it")
+		next, _ := e.after(operation, errors.Join(lost, finished), before)
+		finished = e.finish(second, cmp.Or(o.Then, next))
+	}
 
 	assert.NoError(t, finished, "the order sent again to a second instance")
 	assert.NotErrorAs(t, lost, new(*handler.Refused), "the call the stopped instance took")
@@ -236,8 +257,8 @@ func (o Order) atOnce(t *testing.T, call int, want []string) {
 func (o Order) requireLeft(t *testing.T, e *Env, c Instance, want []string) {
 	t.Helper()
 	again := "subscribe"
-	if o.Operation == "unsubscribe" {
-		again = o.Operation
+	if cmp.Or(o.Then, o.Operation) == "unsubscribe" {
+		again = "unsubscribe"
 	}
 	assert.NoError(t, e.finish(c, again), "the finished order sent once more")
 	assert.Equal(t, want, o.left(e), "what the two orders leave")
@@ -273,6 +294,9 @@ func (e *Env) after(operation string, err error, before int) (next string, settl
 	e.Mail.Advance(time.Minute)
 	if operation == "unsubscribe" {
 		e.Robot.Settle()
+		if err == nil {
+			e.Own = nil
+		}
 		return operation, err == nil
 	}
 	e.Progress()
@@ -406,6 +430,9 @@ func (e *Env) resources(kinds []string) []string {
 	add(DiskWriteKind, make([]int64, e.Installed()))
 	if e.GitHub.Exists(e.Repo()) {
 		add("repository", []int64{1})
+		for _, k := range e.GitHub.DeployKeys(e.Repo()) {
+			add(DeployKeyKind, []int64{k.ID})
+		}
 	}
 	slices.Sort(ids)
 	return ids

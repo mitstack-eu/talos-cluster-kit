@@ -66,15 +66,55 @@ func (e *Env) SubscribeUntil(what string, done func() bool) {
 
 func (e *Env) UntilWriteIsNext() {
 	e.T.Helper()
+	e.untilNext("the write", func() bool { return len(e.ByRole(robotcluster.RoleImageServer)) > 0 })
+}
+
+// UntilInstallIsNext sends subscribes until the next one makes the cluster's first servers.
+func (e *Env) UntilInstallIsNext() {
+	e.T.Helper()
+	e.untilNext("the install", func() bool {
+		plane, err := e.Cluster.PlaneFor(e.Cloud, e.Desired())
+		require.NoError(e.T, err, "the cluster's plane")
+		st, err := plane.Read(context.Background())
+		require.NoError(e.T, err, "the cluster's resources")
+		if len(st.Networks) == 0 {
+			return false
+		}
+		step, _, err := plane.NextStep(context.Background(), st, st.Networks[0])
+		require.NoError(e.T, err, "the cluster's next step")
+		return step.What == "create the gateway and the builders"
+	})
+}
+
+func (e *Env) untilNext(what string, next func() bool) {
+	e.T.Helper()
 	for range rounds {
-		if len(e.ByRole(robotcluster.RoleImageServer)) > 0 {
+		if next() {
 			return
 		}
-		e.EnsureOrWait("a subscribe before the image server stands")
+		e.EnsureOrWait("a subscribe before " + what)
 		e.Now = e.Now.Add(time.Minute)
 		e.Progress()
 	}
-	e.T.Fatalf("no image server stands after %d subscribes: %v", rounds, e.EventsSoFar())
+	e.T.Fatalf("%s is not next after %d subscribes: %v", what, rounds, e.EventsSoFar())
+}
+
+// ServerOfAnotherCall stands a server of role that another call made for the cluster and has not started.
+func (e *Env) ServerOfAnotherCall(role controlplane.Role) {
+	e.T.Helper()
+	_, err := e.Cloud.CreateServers(context.Background(), controlplane.ServerSpec{Name: e.Plane().LocatedName(role, controlplane.GatewayLocation),
+		ServerType: e.Params["cloudPoolServerTypes"], Location: controlplane.GatewayLocation, Labels: e.Plane().Labels(role), Stopped: true})
+	require.NoError(e.T, err, "another call's %s", role)
+}
+
+// Ordered is how many servers of role the cluster ever ordered.
+func (e *Env) Ordered(role controlplane.Role) (servers int) {
+	for _, spec := range e.Cloud.ServerSpecs {
+		if spec.Labels[controlplane.KeyRole] == string(role) {
+			servers++
+		}
+	}
+	return servers
 }
 
 // WriteBegun is whether the write waits on its one helper with the network recording it running.

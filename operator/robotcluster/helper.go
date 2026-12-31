@@ -42,7 +42,6 @@ const (
 	helperUnreadable  = "the helper's step left no answer the operator could read"
 )
 
-// HelperSelector selects the helpers, and their firewalls, of subscription subID of block.
 func HelperSelector(block, subID string) string {
 	return controlplane.KeyBlock + "=" + block + "," + KeyHelperOf + "=" + subID
 }
@@ -157,7 +156,6 @@ func (k *Cluster) helperFor(ctx context.Context, p controlplane.Plane, client *r
 	return robot.Helper{Robot: client, Cloud: cloud, Mailboxes: namedBox{boxes, cloud.step}, Script: robotworker.Script()}, nil
 }
 
-// namedBox writes the id of the mailbox it opens into step.
 type namedBox struct {
 	robot.Mailboxes
 	step map[string]string
@@ -184,7 +182,6 @@ func (h helperCloud) unrecordedStep(ctx context.Context, status string) (map[str
 		KeyWorkerBooted: bootUnknown}, nil
 }
 
-// pendingStep is the step the network's labels record begun and not yet taken.
 func pendingStep(labels map[string]string) (robot.Pending, bool) {
 	id, err := strconv.ParseInt(labels[KeyWorkerHelper], 10, 64)
 	if err != nil || id <= 0 || labels[KeyWorkerMailbox] == "" {

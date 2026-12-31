@@ -822,7 +822,6 @@ func (f *Fake) ListNetworks(_ context.Context, sel string) ([]controlplane.Netwo
 	}, sel), nil
 }
 
-// holdsAny reports whether a server or a load balancer is on the network.
 func (f *Fake) holdsAny(networkID int64) bool {
 	for _, s := range f.Servers {
 		if s.PrivateIPs[networkID] != "" {

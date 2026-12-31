@@ -137,8 +137,7 @@ func (t robotTarget) nameAgain(ctx context.Context, own []robot.VSwitch) error {
 	return err
 }
 
-// begunAgain is whether another call began a step on the server after this one released it. A step that read the name
-// before it was cleared joins the server to the vSwitch without one.
+// begunAgain is whether another call began a step on the server after this one released it.
 func (t robotTarget) begunAgain(ctx context.Context) (bool, error) {
 	server, err := t.robot.GetServer(ctx, t.server)
 	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
@@ -158,7 +157,6 @@ func (t robotTarget) begunAgain(ctx context.Context) (bool, error) {
 	return on, err
 }
 
-// onVSwitch is the first of own the server is on.
 func (t robotTarget) onVSwitch(ctx context.Context, own []robot.VSwitch) (int64, bool, error) {
 	for _, v := range own {
 		vswitch, err := t.robot.GetVSwitch(ctx, v.ID)

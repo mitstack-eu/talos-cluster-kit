@@ -220,7 +220,6 @@ type Env struct {
 	// validates counts the validates Validate sent, so each carries its own idempotency key.
 	validates int
 	events    []string
-	// instances counts the instances InstanceSending made.
 	instances int
 	// booted holds each Cloud server the harness has seen, and jobsHeld each rollout Job Argo CD holds, which runs once,
 	// as Argo CD creates it.
@@ -529,7 +528,6 @@ func (e *Env) PlayHelpers() {
 	}
 }
 
-// letsIn is whether the dedicated server runs its rescue system behind a firewall that names helper h.
 func (e *Env) letsIn(h controlplane.Server) bool {
 	server := e.helped()
 	return e.Robot.State(server).Booted == "rescue" && slices.ContainsFunc(e.Robot.Firewall(server).Input, func(r robot.Rule) bool {

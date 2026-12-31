@@ -51,7 +51,6 @@ func networkID(n controlplane.Network) int64 { return n.ID }
 
 func firewallID(f controlplane.Firewall) int64 { return f.ID }
 
-// labelledObserver reads one kind: present when exactly one resource carries the labels, absent when none does.
 type labelledObserver struct {
 	k    *Cluster
 	kind string
@@ -101,7 +100,6 @@ func loadBalancersIn(r controlplane.Role, loc string) func(controlplane.State) [
 	}
 }
 
-// loadBalancerOutputs gives a port scan the load balancer's assigned public address and whether it should answer.
 func loadBalancerOutputs(r controlplane.Role, loc, exposure string) func(controlplane.State) map[string]string {
 	return func(st controlplane.State) map[string]string {
 		lb := controlplane.LoadBalancersIn(st.LoadBalancers[r], loc)[0]

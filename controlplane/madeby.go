@@ -11,19 +11,15 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/gateway"
 )
 
-// InstallWait outlasts any call that may still be making an install: twice block-kit's contract.VerbTimeout, which this
-// module cannot import, and a minute between Hetzner's clock and the block's.
+// InstallWait is twice block-kit's contract.VerbTimeout, which this module cannot import, and a minute between two clocks.
 const InstallWait = 5 * time.Minute
 
-// madeByInstall is the mark of the install that minted ca and makes count servers.
 func madeByInstall(ca gateway.CA, count int) string {
 	return fmt.Sprintf("%s-%d", labelDigest(string(ca.Cert)), count)
 }
 
-// cutOffInstallStep finds an install cut off before it made every server or before the block kept its gateway CA, which
-// nothing can finish, since only the call that made it held the keys. It gives no step while that call may still run,
-// then one that deletes the first gateway, so installStep clears the rest and installs anew. An install whose gateway
-// joined a network is another call's, and one with no mark an earlier release's, so neither is ever cut.
+// cutOffInstallStep deletes the first gateway of an install that only its own ended call held the keys of. An install whose
+// gateway joined a network is another call's, and one with no mark an earlier release's, so neither is ever cut.
 func (p Plane) cutOffInstallStep(st State) (step Step, ok, cut bool) {
 	gw, has := st.GatewayIn(GatewayLocation)
 	mark := gw.Labels[KeyMadeBy]
@@ -61,9 +57,8 @@ func (p Plane) cutOffInstallStep(st State) (step Step, ok, cut bool) {
 	}}, true, true
 }
 
-// deleteMadeBy deletes each server that carries mark, which the call that failed with cause put on its own, and finds
-// one whose create Hetzner took while its answer was lost. It leaves them all once one joined a network, since only
-// another call attaches it.
+// deleteMadeBy finds by mark also a server whose create Hetzner took while its answer was lost. It leaves them all once
+// one joined a network, since only another call attaches it.
 func (p Plane) deleteMadeBy(ctx context.Context, mark string, cause error) error {
 	servers, err := p.API.ListServers(ctx, p.Selector()+","+KeyMadeBy+"="+mark)
 	if err != nil {

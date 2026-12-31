@@ -76,7 +76,6 @@ func splitSnapshots(snapshots []Snapshot, booted map[int64]bool) (kept []Snapsho
 	return kept, spares
 }
 
-// bootedImages holds each image a server of the cluster or of the project booted from.
 func (st State) bootedImages() map[int64]bool {
 	booted := map[int64]bool{}
 	for _, servers := range st.Servers {
@@ -122,7 +121,6 @@ func splitSpares[T any](items []T, t twins[T]) (kept []T, spares []int64) {
 	return []T{keep}, spares
 }
 
-// groupBy splits items by key, each group in the order the first of its items came.
 func groupBy[T any](items []T, key func(T) string) [][]T {
 	var groups [][]T
 	at := map[string]int{}

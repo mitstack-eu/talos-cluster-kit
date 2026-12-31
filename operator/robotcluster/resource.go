@@ -228,7 +228,6 @@ type ensureRequest struct {
 	minted *gateway.CA
 	// dropsCA is set on a call whose answer cannot carry that CA, so its missing CA does not mean a cut-off install.
 	dropsCA bool
-	// reports are the call's node reports, read once for the plane's removals and the Cloud pool's scaling.
 	reports *GatewayReports
 	// awaited are the node reports the call's steps wait on, which the call asks the cluster for as it ends.
 	awaited *report.Ask
@@ -296,9 +295,8 @@ func (req ensureRequest) ownSecrets() map[string]string {
 }
 
 type convergence struct {
-	plane controlplane.Plane
-	state controlplane.State
-	// spares deletes each resource two calls made at the same moment, which state leaves out.
+	plane  controlplane.Plane
+	state  controlplane.State
 	spares []controlplane.Step
 	req    ensureRequest
 	repo   clusterrepo.Read

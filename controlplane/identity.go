@@ -31,8 +31,7 @@ const (
 	KeyPoweredOnAt = "mitstack.dev/powered-on-at"
 	// KeyWorkerConfig is the fingerprint of the worker configuration a worker builder and its image were built with.
 	KeyWorkerConfig = "mitstack.dev/worker-config"
-	// KeyMadeBy names the call that made a server, and for an install's how many servers it makes, so a failed call
-	// deletes its own servers alone and a later one sees an install cut off.
+	// KeyMadeBy names the call that made a server, and for an install's how many servers it makes.
 	KeyMadeBy = "mitstack.dev/made-by"
 
 	// maxNameLength is the longest hostname label, which a Hetzner server name must be.
@@ -61,10 +60,8 @@ const (
 	RoleWorkerImage   Role = "worker-image"
 	// RoleCloudWorker labels each server of the Cloud pool, which boots from the worker image.
 	RoleCloudWorker Role = "cloud-worker"
-	// RoleWorkerClaim labels the firewall by which one call at a time claims the dedicated server.
 	RoleWorkerClaim Role = "worker-claim"
-	// RoleHelper labels the short-lived server that works on the dedicated server, and that helper's firewall.
-	RoleHelper Role = "robot-helper"
+	RoleHelper      Role = "robot-helper"
 )
 
 var labelValueRe = regexp.MustCompile(`^[A-Za-z0-9]([A-Za-z0-9_.-]{0,61}[A-Za-z0-9])?$`)
@@ -91,7 +88,6 @@ func (p Plane) RoleSelector(r Role) string {
 	return p.Selector() + "," + KeyRole + "=" + string(r)
 }
 
-// Labels are the labels a resource of role r carries.
 func (p Plane) Labels(r Role) map[string]string {
 	return map[string]string{KeyBlock: p.Block, KeySubscription: p.Subscription, KeyRole: string(r)}
 }
@@ -180,7 +176,6 @@ var identityKeys = []string{KeyEnrolmentSHA256, KeyIssuerBucket}
 
 func holdsIdentity(network Network) bool { return len(missingIdentity(network)) == 0 }
 
-// missingIdentity names each identity label the network lacks, joined for a message.
 func missingIdentity(network Network) []string {
 	return slices.DeleteFunc(slices.Clone(identityKeys), func(key string) bool { return network.Labels[key] != "" })
 }

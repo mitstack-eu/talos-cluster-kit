@@ -160,14 +160,12 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 	}}), true, nil
 }
 
-// forgetServer drops the record of a released dedicated server.
 func forgetServer(labels map[string]string) {
 	for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
 		delete(labels, key)
 	}
 }
 
-// deleteImageServerStep deletes an image server a Job ordered as it was taken out of the repository.
 func (c convergence) deleteImageServerStep() (controlplane.Step, bool) {
 	servers := c.state.Servers[RoleImageServer]
 	if len(servers) == 0 {
@@ -178,7 +176,6 @@ func (c convergence) deleteImageServerStep() (controlplane.Step, bool) {
 	}}, true
 }
 
-// uncoupleStep takes the worker's address out of each ingress load balancer, then the vSwitch's subnet off the network.
 func (c convergence) uncoupleStep(network controlplane.Network) (controlplane.Step, bool) {
 	address := workerAddress.Addr().String()
 	for _, lb := range c.state.LoadBalancers[controlplane.RoleIngress] {

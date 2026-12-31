@@ -7,7 +7,6 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/nodeconfig"
 )
 
-// minted names a key bundle by the start time of its cluster and the instance of an operator that mints it.
 type minted struct {
 	now      time.Time
 	instance int
@@ -22,7 +21,6 @@ var (
 // written, since minting a bundle's RSA keys dominates an install under the race detector.
 func SharedSecrets(now time.Time) (*nodeconfig.Secrets, error) { return sharedBy(now, 0) }
 
-// SharedSecretsOf is SharedSecrets for one instance of several, each of which mints other keys.
 func SharedSecretsOf(instance int) func(time.Time) (*nodeconfig.Secrets, error) {
 	return func(now time.Time) (*nodeconfig.Secrets, error) { return sharedBy(now, instance) }
 }

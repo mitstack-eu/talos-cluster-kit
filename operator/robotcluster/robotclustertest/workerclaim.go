@@ -22,7 +22,6 @@ import (
 // WorkerClaim is the role of the firewall that holds the dedicated server for one call.
 const WorkerClaim controlplane.Role = "worker-claim"
 
-// ClaimedAt is the label with the time of that claim.
 const ClaimedAt = "mitstack.dev/claimed-at"
 
 // LoginFailed is the answer of a helper the rescue system let in at no try.
@@ -41,7 +40,6 @@ func (e *Env) ClaimAt(at time.Time, edit func(labels map[string]string)) int64 {
 	return fw.ID
 }
 
-// Claims are the firewalls that stand under the claim's name, whatever their labels.
 func (e *Env) Claims() []int64 {
 	var ids []int64
 	for id, fw := range e.Cloud.Firewalls {
@@ -66,7 +64,6 @@ func (e *Env) SubscribeUntil(what string, done func() bool) {
 	e.T.Fatalf("%s: not done after %d subscribes: %v", what, rounds, e.EventsSoFar())
 }
 
-// UntilWriteIsNext subscribes until the next call begins the write of the dedicated server.
 func (e *Env) UntilWriteIsNext() {
 	e.T.Helper()
 	for range rounds {
@@ -87,7 +84,6 @@ func (e *Env) helperAt(progress string) bool {
 	return len(e.Helpers()) == 1 && e.Network().Labels[robotcluster.KeyWorkerInstall] == progress
 }
 
-// UntilWrite drives a subscribe through the hooks the platform sends until WriteBegun.
 func (e *Env) UntilWrite() {
 	e.T.Helper()
 	e.UntilHelper(robotcluster.WorkerRunning)

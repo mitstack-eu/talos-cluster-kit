@@ -11,7 +11,6 @@ import (
 	"strings"
 )
 
-// Refusal refuses, before any change, a plane it cannot act on unambiguously.
 func (p Plane) Refusal(st State) error {
 	if err := p.SizeRefusal(st); err != nil {
 		return err
@@ -94,7 +93,6 @@ func (p Plane) NextStep(ctx context.Context, st State, network Network) (Step, b
 	return step, ok, nil
 }
 
-// upgradeRecord is the network's labels with what an upgrade's own call records, and what each record replaces.
 type upgradeRecord struct {
 	labels   map[string]string
 	replaces []string
@@ -285,7 +283,6 @@ func (p Plane) gatewayOffStep(ctx context.Context, gw, builder Server, hasBuilde
 	}}, true, nil
 }
 
-// builderFinished reports a builder that ran and powered itself off, as its script does once its image is built.
 func (p Plane) builderFinished(ctx context.Context, builder Server, hasBuilder bool) (bool, error) {
 	if !hasBuilder || builder.Status != ServerOff {
 		return false, nil
@@ -325,7 +322,6 @@ func (p Plane) workerImageStep(ctx context.Context, st State, s site) (Step, boo
 	}
 }
 
-// builtBy is the newest worker image of the configuration builder builds, which its snapshot carries.
 func builtBy(images []Snapshot, builder Server) (Snapshot, bool) {
 	var newest Snapshot
 	for _, snap := range images {

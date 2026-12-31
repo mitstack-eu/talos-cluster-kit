@@ -35,8 +35,7 @@ type installation struct {
 	gatewayCA                                               gateway.CA
 	cluster                                                 nodeconfig.Cluster
 	enrolmentDigest, issuerBucket, listMark                 string
-	// workerFingerprint names the worker configuration the worker builder builds, which its image carries.
-	workerFingerprint string
+	workerFingerprint                                       string
 }
 
 // renderedGateway keeps the issued certificate beside the user data, which holds it only as PEM, so the gateway's label
@@ -224,7 +223,6 @@ func (p Plane) buildSet(ctx context.Context, now time.Time, token string) (set, 
 	return set, base, err
 }
 
-// renderNodes renders the cluster under the plane's gateway CA, and the user data of each short-lived server of the build.
 func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Time, secrets *nodeconfig.Secrets, token, bucket string) (installation, components.Set, error) {
 	set, base, err := p.buildSet(ctx, now, token)
 	if err != nil {
@@ -282,7 +280,6 @@ func (p Plane) renderNodes(ctx context.Context, apiAddr netip.Addr, now time.Tim
 	return inst, set, nil
 }
 
-// renderGateways renders each location's gateway from the release's list, the first with the etcd bootstrap.
 func (p Plane) renderGateways(inst *installation, set components.Set, apiAddr netip.Addr, ingress []netip.Addr, now time.Time, secrets *nodeconfig.Secrets) error {
 	list, err := p.gatewayList()
 	if err != nil {

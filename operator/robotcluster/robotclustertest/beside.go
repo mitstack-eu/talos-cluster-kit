@@ -14,10 +14,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// heldFromClaim holds an instance before one of the changes it sends from its claim of the dedicated server on, and
-// counts none at GitHub, which no step on that server waits for.
+// heldFromClaim counts no change at GitHub, which no step on the dedicated server waits for.
 type heldFromClaim struct {
-	// at numbers the change it holds, the claim being 1, and sent is how many of them the instance sent.
 	at, sent   int
 	held, goOn chan struct{}
 }
@@ -36,9 +34,8 @@ func (h *heldFromClaim) RoundTrip(r *http.Request) (*http.Response, error) {
 	return Providers.RoundTrip(r)
 }
 
-// SubscribeHeld sends the subscribes of another instance until one is held before change at of those it sends from its
-// claim of the dedicated server on, 1 being the claim, and reports false once that server's helper is recorded before.
-// The instance goes on when goOn runs, which returns once its call has ended.
+// SubscribeHeld holds another instance's subscribe before change at from its claim of the dedicated server on, 1 being
+// the claim, until goOn runs, and reports false when that server's helper is recorded before.
 func (e *Env) SubscribeHeld(at int) (goOn func(), held bool) {
 	e.T.Helper()
 	h := &heldFromClaim{at: at, held: make(chan struct{}), goOn: make(chan struct{})}
@@ -128,9 +125,8 @@ func (b *before) RoundTrip(r *http.Request) (*http.Response, error) {
 	return Providers.RoundTrip(r)
 }
 
-// UnsubscribeRunning sends an unsubscribe until it waits on Robot no more, and runs meanwhile before the provider call
-// numbered at of all it sends. It reports false when the unsubscribe ended, met another call's claim or began to delete
-// the Cloud resources before that call, and fails the test when an unsubscribe that waits has deleted a node.
+// UnsubscribeRunning sends an unsubscribe until it waits no more, and runs meanwhile before provider call at. It reports
+// false when the unsubscribe ended, met another call's claim or began to delete the Cloud resources before that call.
 func (e *Env) UnsubscribeRunning(at int, meanwhile func()) (ran bool, err error) {
 	e.T.Helper()
 	calls := &before{at: at, do: meanwhile, over: func() bool {

@@ -37,7 +37,6 @@ type Instance interface {
 
 // Order is an operation that two instances of an operator take, on a cluster New makes ready for it for each run.
 type Order struct {
-	// Operation is subscribe, upgrade or unsubscribe.
 	Operation string
 	New       func(t *testing.T) *Env
 	// Instance is an instance whose provider calls go through rt; nil takes the Env's own InstanceSending.
@@ -144,7 +143,6 @@ func (o Order) alone(t *testing.T) (calls []int, changes map[int]int64, left []s
 	return calls, changes, o.left(e)
 }
 
-// counted counts the requests an instance sends through it.
 type counted struct{ atomic.Int64 }
 
 func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
@@ -152,7 +150,6 @@ func (c *counted) RoundTrip(r *http.Request) (*http.Response, error) {
 	return Providers.RoundTrip(r)
 }
 
-// upTo is a cluster that own has taken through the order's first calls, and the operation of the next one.
 func (o Order) upTo(t *testing.T, calls int) (e *Env, own Instance, operation string) {
 	t.Helper()
 	e = o.New(t)

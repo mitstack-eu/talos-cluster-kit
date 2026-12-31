@@ -23,7 +23,6 @@ import (
 )
 
 const (
-	// KeyClaimedAt is when a call claimed the dedicated server, in Unix seconds.
 	KeyClaimedAt = "mitstack.dev/claimed-at"
 	// helperRule is the name block-kit's robot.Helper gives the Robot rule that lets its helper log in.
 	helperRule = "rescue ssh"
@@ -65,7 +64,6 @@ func (c convergence) claimed(network controlplane.Network, step controlplane.Ste
 	return step
 }
 
-// claimServer is the id of the firewall that claims the dedicated server for this call, or why the call must leave it alone.
 func claimServer(ctx context.Context, p controlplane.Plane) (int64, error) {
 	mark, labels := rand.Text(), p.Labels(controlplane.RoleWorkerClaim)
 	labels[controlplane.KeyMadeBy], labels[KeyClaimedAt] = mark, strconv.FormatInt(p.Now().Unix(), 10)
@@ -99,7 +97,6 @@ func standingClaim(ctx context.Context, p controlplane.Plane) (controlplane.Fire
 	return firewalls[i], true, nil
 }
 
-// claimTime is when a call of this subscription made fw, and false for a firewall whose labels do not say.
 func claimTime(p controlplane.Plane, fw controlplane.Firewall) (time.Time, bool) {
 	for key, value := range p.Labels(controlplane.RoleWorkerClaim) {
 		if fw.Labels[key] != value {
@@ -111,7 +108,6 @@ func claimTime(p controlplane.Plane, fw controlplane.Firewall) (time.Time, bool)
 	return at, err == nil && fw.Labels[controlplane.KeyMadeBy] != "" && at.Sub(p.Now()) <= controlplane.InstallWait
 }
 
-// clearOldClaim deletes the claim fw once the call that made it has ended, waits before that, and refuses one it cannot read.
 func clearOldClaim(ctx context.Context, p controlplane.Plane, fw controlplane.Firewall) error {
 	at, readable := claimTime(p, fw)
 	if !readable {
@@ -128,7 +124,6 @@ func clearOldClaim(ctx context.Context, p controlplane.Plane, fw controlplane.Fi
 	return nil
 }
 
-// awaitClaim lets an unsubscribe go on once no other call's claim stands, deleting one whose call has ended.
 func awaitClaim(ctx context.Context, p controlplane.Plane) error {
 	standing, stands, err := standingClaim(ctx, p)
 	if err != nil || !stands {
@@ -171,7 +166,6 @@ func noStepBegunSince(ctx context.Context, p controlplane.Plane, before []contro
 	return nil
 }
 
-// stillPlanned waits when another call went on with the install after this one read network, since its step is then done.
 func (c convergence) stillPlanned(ctx context.Context, network controlplane.Network) error {
 	networks, err := c.plane.API.ListNetworks(ctx, c.plane.Selector())
 	if err != nil {

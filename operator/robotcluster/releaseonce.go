@@ -175,7 +175,6 @@ func (f *inputHash) value(v reflect.Value) {
 			f.value(v.Field(i))
 		}
 	default:
-		// A channel or an unsafe pointer counts as present or absent.
 		if v.IsNil() {
 			f.uint(0)
 		} else {

@@ -838,7 +838,6 @@ func (p Plane) recordGatewayList(ctx context.Context, st State, network Network,
 	return nil
 }
 
-// nextToReplace is the gateway built from an earlier list that an upgrade replaces next.
 func (p Plane) nextToReplace(ctx context.Context, r replacement, network Network) (Server, error) {
 	ordered, err := p.notServingFirst(ctx, r.stale, network)
 	if err != nil {
@@ -1052,7 +1051,6 @@ func (p Plane) createGateway(ctx context.Context, st State, s site, loc string, 
 	return p.createGatewayAs(ctx, st, s, loc, k, nil)
 }
 
-// createGatewayAs creates the gateway, as the successor of a running one when succ is set.
 func (p Plane) createGatewayAs(ctx context.Context, st State, s site, loc string, k *keeping, succ *succession) error {
 	ingress, err := p.ingressPublicAddresses(st, s.network)
 	if err != nil {

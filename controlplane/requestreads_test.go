@@ -190,8 +190,7 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 		created := h.create(ctx)
 		st := h.readIn(ctx)
 
-		assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
-			controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID), "the Cloud workers the read after the create lists")
+		assert.Equal(t, idsOf(created), idsOf(st.Servers[controlplane.RoleCloudWorker]), "the Cloud workers the read after the create lists")
 		assert.Equal(t, lists(2), h.cloud.Reads().Since(before), "the reads of two plane reads with a create between them")
 	})
 	t.Run("a create Hetzner refuses still has the next read list again", func(t *testing.T) {
@@ -213,8 +212,7 @@ func TestPlaneRead_ReadsAgainAfterAWrite(t *testing.T) {
 		created := h.create(controlplane.WithoutRequestReads(ctx))
 		st := h.readIn(ctx)
 
-		assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
-			controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID), "the Cloud workers the request reads next")
+		assert.Equal(t, idsOf(created), idsOf(st.Servers[controlplane.RoleCloudWorker]), "the Cloud workers the request reads next")
 	})
 	for _, tc := range everyWrite {
 		t.Run(tc.name+" has the request's next read list again", func(t *testing.T) {
@@ -296,8 +294,7 @@ func TestPlaneRead_ListsTheCloudAsItIsOutsideTheRequest(t *testing.T) {
 	now := h.readIn(controlplane.WithoutRequestReads(ctx))
 
 	assert.Empty(t, kept.Servers[controlplane.RoleCloudWorker], "the Cloud workers the request read before the create")
-	assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
-		controlplane.IDs(now.Servers[controlplane.RoleCloudWorker], controlplane.ServerID), "the Cloud workers a read outside the request lists")
+	assert.Equal(t, idsOf(created), idsOf(now.Servers[controlplane.RoleCloudWorker]), "the Cloud workers a read outside the request lists")
 }
 
 func TestPlaneRead_ListsEachTimeWithNoRequestReads(t *testing.T) {
@@ -706,8 +703,7 @@ func TestCheckReads_ARequestOfTheCheckListsWhatAWriteCreated(t *testing.T) {
 			created := write(h, &checks)
 			st := h.readIn(inCheck(&checks, testSub, firstCheck))
 
-			assert.Equal(t, controlplane.IDs(created, controlplane.ServerID),
-				controlplane.IDs(st.Servers[controlplane.RoleCloudWorker], controlplane.ServerID), "the Cloud workers the check's next request lists")
+			assert.Equal(t, idsOf(created), idsOf(st.Servers[controlplane.RoleCloudWorker]), "the Cloud workers the check's next request lists")
 		})
 	}
 }

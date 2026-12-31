@@ -251,15 +251,10 @@ func oneLocation(h *harness) {
 func (h *harness) builtByAnEarlierRelease() (digest, bucket string) {
 	h.t.Helper()
 	digest, bucket = "earlier-enrolment-digest", "mitstack-oidc-earlierbucket"
-	network := h.network()
-	labels := maps.Clone(network.Labels)
-	delete(labels, controlplane.KeyEnrolmentSHA256)
-	delete(labels, controlplane.KeyIssuerBucket)
-	require.NoError(h.t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+	h.labelNetwork("", controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
-		labels := maps.Clone(gw.Labels)
+		labels := withLabel(gw.Labels, "", controlplane.KeyMadeBy)
 		labels[controlplane.KeyEnrolmentSHA256], labels[controlplane.KeyIssuerBucket] = digest, bucket
-		delete(labels, controlplane.KeyMadeBy)
 		require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
 	}
 	return digest, bucket
@@ -523,10 +518,7 @@ func TestPlane_RefusesASizeOtherThanTheOneTheClusterWasSubscribedWithNamingThatS
 		t.Run(tc.name, func(t *testing.T) {
 			h := builtHarness(t, func(h *harness) { h.plane.Size = tc.built })
 			if tc.dropRecordedSize {
-				network := h.network()
-				labels := maps.Clone(network.Labels)
-				delete(labels, controlplane.KeySize)
-				require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+				h.labelNetwork("", controlplane.KeySize)
 			}
 			h.plane.Size = tc.asked
 			before := h.cloud.Writes()
@@ -1857,7 +1849,6 @@ func TestPlane_CopyIdentityStepCopiesTheEnrolmentAndIssuerLabelsOfAClusterBuiltE
 }
 
 func TestPlane_ANetworkThatHoldsAnotherIdentityTakesTheOneOfAnInstallsGatewayButNeverOfAGatewayBuiltEarlier(t *testing.T) {
-	identity := []string{controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket}
 	for _, tc := range []struct {
 		name  string
 		opt   func(h *harness)
@@ -1872,16 +1863,13 @@ func TestPlane_ANetworkThatHoldsAnotherIdentityTakesTheOneOfAnInstallsGatewayBut
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := builtHarness(t)
-			installed, labels := h.network().Labels, h.network().Labels
-			for _, key := range identity {
-				labels[key] = "another"
-			}
-			require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), h.network().ID, labels))
+			installed := h.network().Labels
+			h.labelNetwork("another", controlplane.KeyEnrolmentSHA256, controlplane.KeyIssuerBucket)
+			want := h.network().Labels
 			tc.opt(h)
 
 			require.NoError(t, h.converge())
 
-			want := labels
 			if tc.takes {
 				want = installed
 			}

@@ -84,12 +84,7 @@ func (h *harness) bootstrapsMade() int {
 func (h *harness) marked(mark string) {
 	h.t.Helper()
 	for _, s := range h.byRole(controlplane.RoleNode) {
-		labels := maps.Clone(s.Labels)
-		delete(labels, controlplane.KeyImageRelease)
-		if mark != "" {
-			labels[controlplane.KeyImageRelease] = mark
-		}
-		require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), s.ID, labels))
+		h.label(s, mark, controlplane.KeyImageRelease)
 	}
 }
 
@@ -117,10 +112,8 @@ func TestReinstall_ANeverEnrolledPlanePastTheGraceIsBuiltAgainFromThisReleaseOnc
 			earlier := idsOf(slices.Concat(h.byRole(controlplane.RoleNode), h.byRole(controlplane.RoleGateway), h.byRole(controlplane.RoleCloudWorker)))
 			h.pastTheGrace()
 			replacing, replacingWorker := controlplane.KeyNodeReplace+controlplane.Locations[0], controlplane.KeyWorkerReplace+"fsn1-0"
-			labels := maps.Clone(network.Labels)
-			labels[replacing] = fmt.Sprintf("%d-%d", h.byRole(controlplane.RoleNode)[0].ID, h.now.Unix())
-			labels[replacingWorker] = "1"
-			require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), network.ID, labels))
+			h.labelNetwork(fmt.Sprintf("%d-%d", h.byRole(controlplane.RoleNode)[0].ID, h.now.Unix()), replacing)
+			h.labelNetwork("1", replacingWorker)
 			removal := etcd.RemovalPath(h.byRole(controlplane.RoleNode)[0].Name)
 			repository := map[string]bool{removal: true}
 			h.plane.Removals = &controlplane.Removals{

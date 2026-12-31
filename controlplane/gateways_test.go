@@ -149,17 +149,27 @@ func (h *harness) gatewayIn(loc string) controlplane.Server {
 	return gateways[0]
 }
 
-// label sets each key to value on gw, or takes each off where value is empty.
-func (h *harness) label(gw controlplane.Server, value string, keys ...string) {
-	h.t.Helper()
-	labels := maps.Clone(gw.Labels)
+// withLabel is a copy of labels with each key set to value, or taken off where value is empty.
+func withLabel(labels map[string]string, value string, keys ...string) map[string]string {
+	labels = maps.Clone(labels)
 	for _, key := range keys {
 		labels[key] = value
 		if value == "" {
 			delete(labels, key)
 		}
 	}
-	require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), gw.ID, labels))
+	return labels
+}
+
+func (h *harness) label(server controlplane.Server, value string, keys ...string) {
+	h.t.Helper()
+	require.NoError(h.t, h.cloud.SetServerLabels(context.Background(), server.ID, withLabel(server.Labels, value, keys...)))
+}
+
+func (h *harness) labelNetwork(value string, keys ...string) {
+	h.t.Helper()
+	network := h.network()
+	require.NoError(h.t, h.cloud.SetNetworkLabels(context.Background(), network.ID, withLabel(network.Labels, value, keys...)))
 }
 
 func (h *harness) relabelGateways(list string) {
@@ -882,12 +892,7 @@ func TestPlane_AFailedGatewayCreateDeletesTheGatewayItMadeAndNoneAnotherCallMade
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newHarness(t)
-			for range 50 {
-				if gateways := h.byRole(controlplane.RoleGateway); len(gateways) > 0 && len(gateways[0].PrivateIPs) > 0 {
-					break
-				}
-				require.NoError(t, h.ensure())
-			}
+			require.NoError(t, h.converge())
 			require.NoError(t, h.cloud.DeleteServer(context.Background(), h.gatewayIn("nbg1").ID))
 			first, second := h.nextOfTwo("create the gateway in nbg1 from this release's list")
 			tc.before(h, first)

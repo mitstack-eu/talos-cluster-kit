@@ -6,7 +6,6 @@ package controlplane_test
 import (
 	"context"
 	"fmt"
-	"maps"
 	"slices"
 	"testing"
 	"time"
@@ -22,9 +21,9 @@ import (
 const installWait = 5 * time.Minute
 
 // installedHarness is a harness whose install has made every server, with none on the network.
-func installedHarness(t *testing.T) *harness {
+func installedHarness(t *testing.T, opts ...func(*harness)) *harness {
 	t.Helper()
-	h := newHarness(t)
+	h := newHarness(t, opts...)
 	install, _ := h.nextOfTwo("create the gateway and the builders")
 	require.NoError(t, h.take(install))
 	return h
@@ -61,31 +60,26 @@ func TestPlane_AnInstallCutOffIsLeftWhileACallMayStillMakeItAndThenBuiltAnew(t *
 }
 
 func TestPlane_ABlockThatKeepsNoGatewayCABuildsOnItsInstall(t *testing.T) {
-	h := newHarness(t, func(h *harness) { h.lostCA, h.plane.KeepsGatewayCA = true, false })
-	install, _ := h.nextOfTwo("create the gateway and the builders")
-	require.NoError(t, h.take(install))
-	gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	h := installedHarness(t, func(h *harness) { h.lostCA, h.plane.KeepsGatewayCA = true, false })
+	gateways := h.gatewayIDs()
 	h.now = h.now.Add(installWait)
 
 	h.convergeEvery(time.Minute, 30)
 
 	assert.Equal(t, 1, len(h.installed), "installs")
-	assert.Equal(t, gateways, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways")
+	assert.Equal(t, gateways, h.gatewayIDs(), "the gateways")
 }
 
 func TestPlane_AnInstallKeepsTheLabelAnotherCallGaveTheNetworkMeanwhile(t *testing.T) {
 	const key = "example.com/written-meanwhile"
-	h := newHarness(t)
-	keep := h.plane.Installed
-	h.plane.Installed = func(ctx context.Context, network controlplane.Network, c nodeconfig.Cluster, ca gateway.CA) error {
-		labels := maps.Clone(h.network().Labels)
-		labels[key] = "yes"
-		require.NoError(t, h.cloud.SetNetworkLabels(ctx, network.ID, labels))
-		return keep(ctx, network, c, ca)
-	}
 
-	install, _ := h.nextOfTwo("create the gateway and the builders")
-	require.NoError(t, h.take(install))
+	h := installedHarness(t, func(h *harness) {
+		keep := h.plane.Installed
+		h.plane.Installed = func(ctx context.Context, network controlplane.Network, c nodeconfig.Cluster, ca gateway.CA) error {
+			h.labelNetwork("yes", key)
+			return keep(ctx, network, c, ca)
+		}
+	})
 
 	assert.Equal(t, "yes", h.network().Labels[key], "the label written while the install ran")
 	assert.NotEmpty(t, h.network().Labels[controlplane.KeyEnrolmentSHA256], "the enrolment digest")
@@ -95,9 +89,8 @@ func TestPlane_AnInstallKeepsTheLabelAnotherCallGaveTheNetworkMeanwhile(t *testi
 func TestPlane_AfterASecondInstallTheIdentityIsItsOwnBeforeTheNetworkCarriesIt(t *testing.T) {
 	h := builtHarness(t)
 	digest, bucket := h.network().Labels[controlplane.KeyEnrolmentSHA256], h.network().Labels[controlplane.KeyIssuerBucket]
-	labels := maps.Clone(h.network().Labels)
-	labels[controlplane.KeyEnrolmentSHA256], labels[controlplane.KeyIssuerBucket] = "the-first-installs", "mitstack-oidc-thefirstinstalls"
-	require.NoError(t, h.cloud.SetNetworkLabels(context.Background(), h.network().ID, labels))
+	h.labelNetwork("the-first-installs", controlplane.KeyEnrolmentSHA256)
+	h.labelNetwork("mitstack-oidc-thefirstinstalls", controlplane.KeyIssuerBucket)
 
 	read, gap := h.read().EnrolmentDigest()
 	outputs, _ := h.plane.Outputs(h.read())
@@ -129,15 +122,14 @@ func TestPlane_AnInstallAnotherCallWentOnWithIsNotBuiltAnewAndTheCallNamesTheSer
 func TestPlane_AnInstallWhoseGatewayCarriesNoMarkIsNeverBuiltAnew(t *testing.T) {
 	h := installedHarness(t)
 	for _, gw := range h.byRole(controlplane.RoleGateway) {
-		delete(gw.Labels, controlplane.KeyMadeBy)
-		require.NoError(t, h.cloud.SetServerLabels(context.Background(), gw.ID, gw.Labels))
+		h.label(gw, "", controlplane.KeyMadeBy)
 	}
 	require.NoError(t, h.cloud.DeleteServer(context.Background(), h.byRole(controlplane.RoleBuilder)[0].ID))
-	gateways := controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID)
+	gateways := h.gatewayIDs()
 	h.now = h.now.Add(time.Hour)
 
 	err := h.converge()
 
 	assert.Equal(t, "cluster-secrets-lost", refusalClass(t, err))
-	assert.Equal(t, gateways, controlplane.IDs(h.byRole(controlplane.RoleGateway), controlplane.ServerID), "the gateways")
+	assert.Equal(t, gateways, h.gatewayIDs(), "the gateways")
 }

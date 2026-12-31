@@ -40,7 +40,7 @@ for ref in "${@:-` + onQuay + " " + copier + " " + onDocker + `}"; do
 done`
 
 // runImageCopies runs the script with a docker that finds the held copies and the copier's, and fails a call naming failing.
-func runImageCopies(t *testing.T, held, failing string, args ...string) (out string, err error, calls string) {
+func runImageCopies(t *testing.T, held, failing string, args ...string) (out, calls string, err error) {
 	t.Helper()
 	docker := `
 case "$*" in
@@ -51,11 +51,11 @@ esac
 if [ -n "` + failing + `" ]; then case "$*" in *"` + failing + `"*) echo refused >&2; exit 1 ;; esac; fi`
 	tools := testutil.NewTools(t, map[string]string{"go": fakeGo, "docker": docker})
 	out, err = testutil.RunBash(t, imageCopiesRun, tools.Env("REGISTRY_TOKEN=secret-token", "GITHUB_ACTOR=ci", "HOME="+t.TempDir()), args...)
-	return out, err, strings.Join(tools.Calls(t), "\n")
+	return out, strings.Join(tools.Calls(t), "\n"), err
 }
 
 func TestImageCopies_CopyCopiesEachMissingImageWholeByItsDigestAndSkipsOneAlreadyThere(t *testing.T) {
-	out, err, calls := runImageCopies(t, onQuayCopy, "", "copy")
+	out, calls, err := runImageCopies(t, onQuayCopy, "", "copy")
 
 	require.NoError(t, err, out)
 	assert.Regexp(t, `docker run .* `+copierCopy+` copy --all --preserve-digests --retry-times 3 docker://docker\.io/acme/base@sha256:22 docker://ghcr\.io/example/images:base(\n|$)`, calls)
@@ -65,7 +65,7 @@ func TestImageCopies_CopyCopiesEachMissingImageWholeByItsDigestAndSkipsOneAlread
 }
 
 func TestImageCopies_CopyGoesOnPastAFailedImageAndThenFailsNamingIt(t *testing.T) {
-	out, err, calls := runImageCopies(t, "", "docker://quay.io/acme/tool@sha256:11", "copy")
+	out, calls, err := runImageCopies(t, "", "docker://quay.io/acme/tool@sha256:11", "copy")
 
 	require.Error(t, err)
 	assert.Contains(t, out, "::error::"+onQuay)
@@ -73,7 +73,7 @@ func TestImageCopies_CopyGoesOnPastAFailedImageAndThenFailsNamingIt(t *testing.T
 }
 
 func TestImageCopies_CheckRefusesAPinWithNoCopyAndSaysHowToMakeOne(t *testing.T) {
-	out, err, calls := runImageCopies(t, onDockerCopy, "", "check")
+	out, calls, err := runImageCopies(t, onDockerCopy, "", "check")
 
 	require.Error(t, err)
 	assert.Contains(t, out, "::error::"+onQuay)
@@ -82,7 +82,7 @@ func TestImageCopies_CheckRefusesAPinWithNoCopyAndSaysHowToMakeOne(t *testing.T)
 	assert.NotContains(t, out, "::error::"+onDocker, "this image has its copy")
 	assert.NotContains(t, calls, "docker login", "a gateway pulls with no login, so the check does too")
 
-	out, err, _ = runImageCopies(t, onQuayCopy+" "+onDockerCopy, "", "check")
+	out, _, err = runImageCopies(t, onQuayCopy+" "+onDockerCopy, "", "check")
 	assert.NoError(t, err, out)
 }
 
@@ -143,7 +143,7 @@ func TestImageCopies_SourceAndPullNameTheCopyAndFallBackToTheImageItselfOnlyWhil
 		"a pull of an image on GitHub":     {"pull", onGitHub, "", onGitHub, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			out, err, calls := runImageCopies(t, c.held, "", c.verb, c.ref)
+			out, calls, err := runImageCopies(t, c.held, "", c.verb, c.ref)
 
 			require.NoError(t, err, out)
 			lines := strings.Split(strings.TrimSpace(out), "\n")
@@ -155,7 +155,7 @@ func TestImageCopies_SourceAndPullNameTheCopyAndFallBackToTheImageItselfOnlyWhil
 }
 
 func TestImageCopies_PullFailsWhenTheImageItselfDoesNotPull(t *testing.T) {
-	out, err, _ := runImageCopies(t, "", "pull", "pull", onQuay)
+	out, _, err := runImageCopies(t, "", "pull", "pull", onQuay)
 
 	require.Error(t, err)
 	assert.Contains(t, out, "refused")

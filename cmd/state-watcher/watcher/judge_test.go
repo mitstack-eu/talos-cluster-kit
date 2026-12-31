@@ -173,6 +173,8 @@ func TestStates_JudgesAnAppByWhatItServes(t *testing.T) {
 	rollingStateful.Status.UpdateRevision = "db-2"
 	agents := &appsv1.DaemonSet{ObjectMeta: meta("agent", "web"), Spec: appsv1.DaemonSetSpec{Template: template(digestA)},
 		Status: appsv1.DaemonSetStatus{ObservedGeneration: 1, DesiredNumberScheduled: 3, UpdatedNumberScheduled: 3, NumberReady: 2, NumberAvailable: 2}}
+	rollingAgents := agents.DeepCopy()
+	rollingAgents.Status.UpdatedNumberScheduled = 1
 	for name, tc := range map[string]struct {
 		objects watcher.Objects
 		state   contract.MessageState
@@ -197,7 +199,13 @@ func TestStates_JudgesAnAppByWhatItServes(t *testing.T) {
 		"a new version failed and the old one serves": {watcher.Objects{Deployments: []*appsv1.Deployment{progressing(deployment("web", 2, 2), corev1.ConditionFalse, "ProgressDeadlineExceeded")}, Pods: []*corev1.Pod{good, crashed}}, contract.StateDegraded, "The new version of web did not become ready in time: the app container exited with code 1"},
 		"a StatefulSet lost its pod":                  {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{stateful}, Pods: []*corev1.Pod{podWith(ownedBy(meta("db-0", "web"), "StatefulSet", "db"), false, exited(2, "Error"), corev1.ContainerState{})}}, contract.StateDown, "No pod of db is ready: the app container exited with code 2"},
 		"a StatefulSet is rolling out":                {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}}, contract.StateChanging, "A new version of db is rolling out"},
-		"a DaemonSet misses a pod":                    {watcher.Objects{DaemonSets: []*appsv1.DaemonSet{agents}}, contract.StateDegraded, "Only 2 of 3 pods of agent are ready"},
+		"a StatefulSet's new version crashes": {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}, Pods: []*corev1.Pod{podWith(ownedBy(meta("db-0", "web"), "StatefulSet", "db"), false, waiting("CrashLoopBackOff"), exited(2, "Error"))}},
+			contract.StateDown, "No pod of db is ready: the app container exited with code 2"},
+		"a StatefulSet's new version is starting": {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}, Pods: []*corev1.Pod{podWith(ownedBy(meta("db-0", "web"), "StatefulSet", "db"), false, running(), corev1.ContainerState{})}},
+			contract.StateChanging, "A new version of db is rolling out"},
+		"a DaemonSet's new version has no image": {watcher.Objects{DaemonSets: []*appsv1.DaemonSet{rollingAgents}, Pods: []*corev1.Pod{podWith(ownedBy(meta("agent-x", "web"), "DaemonSet", "agent"), false, waiting("ImagePullBackOff"), corev1.ContainerState{})}},
+			contract.StateDegraded, "Only 2 of 3 pods of agent are ready: the image of the app container cannot be pulled"},
+		"a DaemonSet misses a pod": {watcher.Objects{DaemonSets: []*appsv1.DaemonSet{agents}}, contract.StateDegraded, "Only 2 of 3 pods of agent are ready"},
 		"the worst of two workloads counts": {watcher.Objects{Deployments: []*appsv1.Deployment{deployment("web", 0, 1), deployment("api", 1, 1)}},
 			contract.StateDown, "No pod of web is ready"},
 	} {

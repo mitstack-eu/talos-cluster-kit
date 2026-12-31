@@ -242,6 +242,39 @@ func TestUnsubscribe_DuringAnInstallReleasesTheServerUnlessAPersonTookItBack(t *
 	}
 }
 
+func TestUnsubscribe_DuringAnInstallOfAServerRenamedOnTheClustersVSwitchLeavesItAloneUntilItsOwnerDecides(t *testing.T) {
+	t.Parallel()
+	named := func(e *robotclustertest.Env) { e.NameServer(dedicatedServer, robotcluster.RobotName(e.Sub)) }
+	for name, tc := range map[string]struct{ step, decide func(e *robotclustertest.Env) }{
+		"by naming it the cluster's again":               {(*robotclustertest.Env).UntilWrite, named},
+		"by naming it so while no step runs on it":       {(*robotclustertest.Env).UntilWriteIsNext, named},
+		"by taking it off the vSwitch while a step runs": {(*robotclustertest.Env).UntilWrite, func(e *robotclustertest.Env) { e.TakeOffVSwitch(dedicatedServer) }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := addingServer(t)
+			tc.step(e)
+			e.NameServer(dedicatedServer, robotclustertest.OwnersName)
+			before := e.InRobot(dedicatedServer)
+			for range 2 {
+				err := e.Delete()
+				assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner renamed")
+				assert.Contains(t, refusedAs(t, err, "dedicated-server-renamed").Detail, "name it "+robotcluster.RobotName(e.Sub), "the refusal's way to go on")
+			}
+			e.AssertStepEnded()
+
+			tc.decide(e)
+			before = e.InRobot(dedicatedServer)
+			require.NoError(t, e.Delete(), "the unsubscribe once its owner decided")
+			if before.Name == robotclustertest.OwnersName {
+				assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner kept")
+				return
+			}
+			assertReleased(t, e, name)
+		})
+	}
+}
+
 func TestUnsubscribe_NamingItsServerStopsTheHelperThatWritesItWhileRobotGivesNoAnswer(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)

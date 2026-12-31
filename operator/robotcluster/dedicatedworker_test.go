@@ -562,6 +562,123 @@ func TestDedicatedWorker_AnUpdateNamingTheServerAgainStartsItsInstallOver(t *tes
 	}
 }
 
+func TestDedicatedWorker_AServerItsOwnerTookBackOrRenamedDuringItsInstallIsLeftAloneUntilItsOwnerDecides(t *testing.T) {
+	t.Parallel()
+	for name, step := range robotclustertest.InstallPoints(dedicatedServer) {
+		for _, tc := range []struct {
+			class, asks    string
+			change, decide func(e *robotclustertest.Env)
+		}{
+			{"dedicated-server-taken-back", "restart it and set its firewall in Robot", func(e *robotclustertest.Env) { e.TakeBack(dedicatedServer) }, func(e *robotclustertest.Env) {
+				assert.Empty(e.T, e.ByRole(robotcluster.RoleImageServer), "the image servers left")
+				require.NoError(e.T, sendUpdate(e, "job_again"), "the Update that names the server again")
+				e.Progress()
+			}},
+			{"dedicated-server-renamed", "name it mitstack-", func(e *robotclustertest.Env) { e.NameServer(dedicatedServer, robotclustertest.OwnersName) }, func(e *robotclustertest.Env) {
+				assert.Len(e.T, e.VSwitches(), 1, "the cluster's vSwitch")
+				e.NameServer(dedicatedServer, robotcluster.RobotName(e.Sub))
+				e.Robot.Settle()
+			}},
+		} {
+			t.Run(tc.class+" "+name, func(t *testing.T) {
+				t.Parallel()
+				e := addingServer(t)
+				step(e)
+				tc.change(e)
+				before := e.InRobot(dedicatedServer)
+
+				for range 2 {
+					_, err := e.Settle()
+
+					assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner changed")
+					assert.Contains(t, refusedAs(t, err, tc.class).Detail, tc.asks, "what the refusal asks of its owner")
+				}
+				e.AssertStepEnded()
+
+				tc.decide(e)
+				e.SettlePresent()
+				assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+				assert.Equal(t, "disk", e.Robot.State(dedicatedServer).Booted, "the server's boot")
+			})
+		}
+	}
+}
+
+func TestDedicatedWorker_AServerAnotherSubscriptionNamedDuringItsWriteIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.UntilHelper(robotcluster.WorkerRunning)
+	e.NameServer(dedicatedServer, "mitstack-sub-another")
+	before := e.InRobot(dedicatedServer)
+
+	_, err := e.Settle()
+
+	assertRefused(t, err, "dedicated-server-taken-back")
+	assert.Equal(t, before, e.InRobot(dedicatedServer), "the other subscription's server")
+}
+
+func TestDedicatedWorker_AWrittenServerRenamedWithItsHelperStillToDeleteIsNamedAgainWithNoReset(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.SettlePresent()
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerHelper: "7", robotcluster.KeyWorkerBooted: "false"})
+	e.NameServer(dedicatedServer, robotclustertest.OwnersName)
+	resets := e.InRobot(dedicatedServer).Resets
+
+	_, last := e.DrivenUntil("subscribe", func() bool { return e.Robot.State(dedicatedServer).Name == robotcluster.RobotName(e.Sub) })
+
+	require.NoError(t, last.Err(), "the subscribe that names the server")
+	assert.Equal(t, resets, e.InRobot(dedicatedServer).Resets, "the resets sent to the server")
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+}
+
+func TestDedicatedWorker_AnUpdateNamingNoServerGivesUpAServerItsOwnerTookBackDuringItsWriteAndLeavesItAlone(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.UntilHelper(robotcluster.WorkerRunning)
+	e.TakeBack(dedicatedServer)
+	before := e.InRobot(dedicatedServer)
+	e.Params[robotcluster.ParamRobotServer] = ""
+
+	require.NoError(t, sendUpdate(e, "job_release"), "the Update that names no server")
+	e.Progress()
+	e.SettlePresent()
+
+	assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner took back")
+	assert.Empty(t, workerLabels(e)[numberLabel], "the server the network records")
+	assert.Empty(t, e.VSwitches(), "the cluster's vSwitches")
+}
+
+func TestDedicatedWorker_TheRetryOfAnUpdateThatFoundItsServerTakenBackLeavesTheServerAlone(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.UntilHelper(robotcluster.WorkerRunning)
+	e.TakeBack(dedicatedServer)
+	before := e.InRobot(dedicatedServer)
+
+	var err error
+	for range 4 {
+		err = sendUpdate(e, "job_other")
+	}
+
+	assertRefused(t, err, "dedicated-server-taken-back")
+	assert.Equal(t, before, e.InRobot(dedicatedServer), "the server its owner took back")
+}
+
+func TestDedicatedWorker_OneUpdateInstallsATakenBackServerAgainWhoseFailedStepLeftAHelper(t *testing.T) {
+	t.Parallel()
+	e := addingServer(t)
+	e.UntilHelper(robotcluster.WorkerReading)
+	e.RecordWorker(map[string]string{robotcluster.KeyWorkerInstall: robotcluster.WorkerFailed})
+	e.TakeBack(dedicatedServer)
+
+	require.NoError(t, sendUpdate(e, "job_again"), "the Update that names the server")
+	e.Progress()
+	e.SettlePresent()
+
+	assert.Equal(t, robotcluster.WorkerWritten, workerLabels(e)[robotcluster.KeyWorkerInstall], "the record of the install")
+}
+
 func TestDedicatedWorker_AFailedInstallIsNotStartedOverByItsOwnUpdatesRetryNorByASubscribeNorByAKeyWithNoJob(t *testing.T) {
 	t.Parallel()
 	e := addingServer(t)

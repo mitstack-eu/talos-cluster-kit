@@ -24,7 +24,7 @@ func judgeApplication(application *unstructured.Unstructured, p *patience) verdi
 	}
 	health := healthOf(application.Object, "status", "health", "status")
 	switch {
-	case health == "Healthy" || health == "Suspended":
+	case health == "Healthy":
 		return verdict{state: contract.StateOK}
 	case health == "" || health == "Progressing" || health == "Missing" && phase == "Running":
 		revision, _, _ := unstructured.NestedString(application.Object, "status", "sync", "revision")
@@ -33,7 +33,7 @@ func judgeApplication(application *unstructured.Unstructured, p *patience) verdi
 		}
 		return verdict{state: contract.StateChanging, reason: "The" + name[3:] + " is rolling out"}
 	}
-	return degraded("The" + name[3:] + " is " + health + because(unwellPart(application)))
+	return degraded("The" + name[3:] + " is " + health + because(partThatIs(health, application)))
 }
 
 // judgeComparing says when Argo CD no longer compares any application, since each then keeps the health it had.
@@ -58,13 +58,13 @@ func healthOf(object map[string]any, fields ...string) string {
 	return health
 }
 
-// unwellPart names the first object of an application that is degraded or missing, without its message, which can repeat what a program printed.
-func unwellPart(application *unstructured.Unstructured) string {
+// partThatIs names the first object of an application with that health, which the application has from its worst object.
+// It leaves out the object's message, which can repeat what a program printed.
+func partThatIs(health string, application *unstructured.Unstructured) string {
 	parts, _, _ := unstructured.NestedSlice(application.Object, "status", "resources")
 	for _, entry := range parts {
 		part, _ := entry.(map[string]any)
-		health := healthOf(part, "health", "status")
-		if health != "Degraded" && health != "Missing" {
+		if healthOf(part, "health", "status") != health {
 			continue
 		}
 		kind, _, _ := unstructured.NestedString(part, "kind")

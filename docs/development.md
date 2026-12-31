@@ -1445,7 +1445,6 @@ commit, and the first test in the table proves it.
 | `TestStates_NamesTheAdmissionRuleThatRefusesAnAppsPodsAndNothingElseOfTheRefusal` | A refused new pod gives a reason with the name of the rule and none of the refusal's other text | The same |
 | `TestStates_JudgesAnArgoCDApplicationByItsHealthAndSaysItsOwnConditionsMessage` | An Application reads by its error condition, its last sync and its health, and the reason carries the condition's message | The same |
 | `TestStates_AScheduledJobIsDegradedOnceItsLastFinishedRunFailed` | A CronJob reads `degraded` once its last finished run failed, and `ok` again after one that succeeded | The same |
-| `TestStates_OneLostNodeOfThreeDegradesTheClusterAndLeavesAnAppThatServesOK` | One lost node of three degrades the cluster, and an app that still serves stays `ok` | The same |
 | `TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSee` | Each condition of a node, a runner and the cluster's own parts gives the cluster its state and reason | The same |
 | `TestStates_LeavesOutAnObjectThatNamesNoResourceOrNoSubscription` | An object without either label gives no message | The same |
 | `TestStates_NoReasonHoldsTextAProgramPrinted` | Marker text in each place where a log line, an output or a secret can stand is in no reason | The same, with a marker |
@@ -1454,10 +1453,13 @@ commit, and the first test in the table proves it.
 | `TestRun_SendsSignsOfLifeAndOneCompleteListInAnHourWithoutAChange` | An hour without a change holds signs of life and one complete list | The same |
 | `TestRun_TakesUpAWatchThatEndedAndTellsTheNextChange` | A watch the API server ends is opened again and sends nothing by itself, and the next change is sent alone | The same |
 | `TestRun_SendsACompleteListWithTheMissedChangeAfterTheAPIServerBrokeAWatchOff` | A watch that breaks off with an error is followed by a complete list that holds the change made meanwhile | The same |
-| `TestRun_FallsSilentWhileItCannotReadTheClusterAndOpensWithACompleteListOnceItCan` | While one kind cannot be read nothing is sent, not even a sign of life, and the log names the kind. A complete list follows once it can be read | The same |
+| `TestRun_FallsSilentWhileItCannotReadTheClusterAndOpensWithACompleteListOnceItCan` | While one kind cannot be read nothing is sent, not even a sign of life, and the log names the kind. Once it can be read the log says so and a complete list follows | The same |
+| `TestRun_SaysWhatHasStoodStillForTooLongWithoutAnyEvent` | A rollout, a schedule, an Application and Argo CD itself that stand still are reported once their time is over and not a minute before, with no event from the API server | The same |
+| `TestRun_SaysNothingOfWhatIsSlowAndStillMoves` | A DaemonSet that rolls node by node, a scheduled run that works for hours, and Applications that Argo CD goes on to compare send nothing | The same |
 | `TestRun_SendsNothingBeforeItHasReadEveryKindOnce` | Nothing is sent before the first list of every kind arrived | The same |
 | `TestRun_SendsACompleteListOnceAResourceIsGone` | A resource whose last object is deleted leaves the next complete list | The same |
 | `TestRun_WaitsAsLongAsThePlatformAskedAlthoughResourcesAreGone` | The watcher keeps to the wait a 429 asked for, also when a resource disappears in that time | The same |
+| `TestRun_WaitsAsLongAsThePlatformAskedAlthoughTheClusterWasUnreadableMeanwhile` | The watcher keeps to that wait too when it could not read the cluster for a while in it | The same |
 | `TestRun_LogsThePlatformsRefusalWithItsStatusAndSendsOnceTheFirstNodeReportIsIn` | The 503 the platform gives before the cluster's first node report is logged with its status, and the complete list arrives once that report is in | The same |
 | `TestRun_StartsWithoutTheKeptTimesWhenTheirFileCannotBeRead` | A broken file of the kept times is logged and replaced, and the watcher sends | The same |
 | `TestRun_CutsALongReasonAt256CharactersWithoutSplittingOne` | A long reason arrives with 256 characters and none of them split | The same |
@@ -1465,6 +1467,9 @@ commit, and the first test in the table proves it.
 | `TestTokenProof_MintsATenMinuteTokenOfItsOwnAccountForThePlatformAndTheBodyAlone` | Each request's proof is a ten-minute token of the watcher's own account for the platform and that one body | client-go's fake API server |
 | `TestRun_ASettingThatCannotWorkEndsTheProgramNamingIt` | `state-watcher` exits with the usage code and names the setting that is missing or wrong | Fixed environments |
 | `TestAPIServer_ADeploymentThatLosesItsLastReadyPodSendsOneDownMessageThatNamesItsResource` | Under the rendered rights and policy, a labelled Deployment that loses its last ready pod gives one `down` message with its resource, and `ok` once a pod is ready again. It runs only under the `apiserver` build tag | A kube-apiserver and etcd from the images the kit pins, the built tools image and a stand-in for the platform over HTTPS |
+| `TestAPIServer_ARolloutOfANewImageReadsChangingAndThenOKAgainstThatImage` | A Deployment's new image reads `changing` and then `ok`, judged against that image. The test writes the status that the controllers would, since none run there | The same |
+| `TestAPIServer_ALostNodeOfThreeDegradesTheClusterAndSendsNothingOfAnAppThatServes` | One node of three that stops answering degrades the cluster by name, and an app that still serves sends nothing. The test writes the nodes' conditions and leases | The same |
+| `TestAPIServer_AFailedLabellerRunDegradesTheClusterUntilOneSucceeds` | A failed run of the schedule that labels the nodes degrades the cluster, and one that succeeds makes it `ok` again. The test writes each Job's condition | The same |
 | `TestAPIServer_TheStateWatchersAccountReadsNoSecretChangesNothingAndMintsOnlyItsOwnProof` | The API server refuses the watcher's account a Secret, a ConfigMap, a log, every change and another account's token, and each token of its own that is for the API server, for one more audience or for longer than ten minutes. It runs only under the `apiserver` build tag | A kube-apiserver and etcd from the images the kit pins |
 
 The fixtures in `testutil/testdata/` are throwaway keys made for these tests:

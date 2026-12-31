@@ -8368,9 +8368,20 @@ container ran out of memory".
 | State | When the watcher sends it |
 |---|---|
 | `ok` | The resource serves as it should |
-| `degraded` | It serves with something lacking: a pod short, also while one that scaling added starts, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, a failed Job that was not deleted, or an Argo CD Application with an error |
+| `degraded` | It serves with something lacking: a pod short, also while one that scaling added starts, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, a failed Job that was not deleted, or an Argo CD Application with an error or a part that is suspended |
 | `down` | No pod of it is ready, or it is set to run none |
 | `changing` | A new version is rolling out, or a Job is running |
+
+The API server tells the watcher of each change, and of nothing that should
+change and does not. The watcher therefore keeps the time since each of these
+last moved, and reports it once it stood still for too long:
+
+| What stands still | After | State |
+|---|---|---|
+| The rollout of a StatefulSet or a DaemonSet, for which Kubernetes sets no deadline | 10 minutes | `degraded`, or `down` when no pod is ready |
+| A schedule whose run fell due and has no pod that works | 10 minutes | `degraded` |
+| An Argo CD Application that is rolling out one commit | 30 minutes | `degraded` |
+| Argo CD itself, which compares each Application with Git every few minutes | 10 minutes | The cluster is `degraded` |
 
 The cluster is a resource too, under the subscription and resource it was
 rendered with. It reads `down` when no node is ready, and `degraded` in each of
@@ -8380,10 +8391,15 @@ these cases:
 - A runner could not start.
 - The last run of one of the cluster's own schedules failed, such as the one
   that labels its nodes.
-- One of the cluster's own Applications failed.
+- One of the cluster's own Applications failed, or another part of it is down.
 
 A node that joins does not count until it is ready, unless it stops answering
-before that. A node the autoscaler marked for removal no longer counts.
+before that. A node the autoscaler marked for removal no longer counts. A part
+of the cluster that rolls out leaves the cluster `ok`.
+
+Harbor's Deployments and StatefulSets carry the registry's name, so the
+registry reads `down` once one of them has no ready pod. Where the block
+declares no registry they carry the cluster's name, and count as a part of it.
 
 #### What the watcher cannot see of the cluster
 
@@ -8398,10 +8414,17 @@ takes a right the watcher does not have:
 | A certificate that cert-manager did not issue, or that a kubelet serves unsigned | The node report |
 | A gateway, the egress address or the mesh failing its probe | The node report |
 | An admission rule that lets through what it must refuse | The node report, which tries one object for each rule |
-| A refused new pod of a StatefulSet or a DaemonSet | The object's events. Its missing pods still count |
-| A StatefulSet's or DaemonSet's new version that runs and never passes its readiness check | Its pods. It reads `changing`, since Kubernetes sets a deadline for a Deployment alone |
-| How many pods a block's own operator should run, such as a database's. The watcher judges the pods that are there, so one that was deleted and not replaced goes unseen | The operator's own object |
+| Why the API server refuses a new pod of a StatefulSet or a DaemonSet | The object's events. Its missing pods still count, and its rollout reads as standing still |
+| How many pods a block's own operator should run, such as a database's. The watcher judges the pods that are there, so one that was deleted and not replaced goes unseen, and a resource whose pods are all gone leaves the list | The operator's own object |
+| Harbor's own database, whose pods carry no label | Harbor's Application. The cluster reads `degraded` once Argo CD no longer finds the database healthy, and the registry only once Harbor's own pods stop being ready |
+| A scheduled run that hangs while its pod works, which the next run may replace | The pod's log |
+| A schedule that someone suspended | The CronJob. Its last finished run still counts |
+| A controller manager, the Kubernetes part that writes each workload's status, that no longer runs | Its Lease in `kube-system`, which the watcher may not read. Each workload keeps the state it had |
 | What the autoscaler says of itself | The node report |
+
+The watcher keeps the time that something stands still in its memory. A new pod
+of it starts counting anew, and so does the same pod after a time in which it
+could not read the cluster.
 
 #### What the watcher never sends
 
@@ -8420,11 +8443,13 @@ miss a credential that reads like an ordinary word.
 When a list or a watch of one kind fails, the watcher stops its sender and logs
 the kind and the error. mitstack then hears nothing, and shows the state as
 unknown after 12 minutes, so a broken watch never leaves an old `ok` standing.
-Once the watcher can read again, it sends the complete list. It does so at a
-start and every hour too.
+Once the watcher can read again, it logs that and sends the complete list. It
+does so at a start and every hour too.
 
 mitstack can also refuse a request. The watcher logs the answer's status and
-tries again, first after half a minute and then at most every five:
+tries again, first after half a minute and then at most every five. When
+mitstack names a longer wait, the watcher keeps to it, also when it could not
+read the cluster in that time:
 
 | Status | What it means |
 |---|---|

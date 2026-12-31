@@ -12067,7 +12067,8 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.134.0. That release has three things
+robot cluster module inherits block-kit v0.145.1. That release closes what an
+install opened on a server its owner took back. It also has three things
 the logs reader uses. One is the log filters a block's manifest declares.
 Another is the log-values operation, a request for the nodes or services whose
 lines a person can filter on. The last is the store-failure mark, which the reader adds to an
@@ -12644,8 +12645,26 @@ answer while the network records a server or is gone, the call fails before it
 deletes anything, and can be sent again.
 
 A server you renamed and took off the cluster's vSwitch in Robot is yours
-again. The module neither releases nor restarts it, and leaves its firewall as
-it is.
+again. The module neither releases nor restarts it. When it interrupts a read
+or write on such a server, it closes only what that step opened: it clears the
+rescue boot and takes the rule `rescue ssh` out of the firewall. If the server
+may still run its rescue system, the subscription's progress asks you to reset
+it in Robot.
+
+If you only renamed it during its install, the module cannot tell whose it is.
+An unsubscribe that names the server then stops the install, leaves the server
+alone and refuses with `dedicated-server-renamed`. Give the server the name in
+the refusal to have it released, or take it off the vSwitch to keep it. Then
+unsubscribe again. An unsubscribe that leaves the number empty refuses with
+`robot-left-in-place`, as listed above, and stops nothing: a read or write that
+already runs on the server goes on.
+
+The Robot login on the connection may since belong to another Hetzner account.
+Robot then says that the server does not exist, as it does for a server you
+gave back to Hetzner. The unsubscribe finishes in both cases, and the
+subscription's progress says that nothing was released in Robot. If the server
+is still yours in the other account, clear its name and firewall there and
+cancel the vSwitch.
 
 A server whose install failed can still leave a running cluster.
 [How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
@@ -12815,16 +12834,48 @@ for the install, and the module compares it with the Update's job id.
 A write that finds the server's network card is not the one its hardware read
 found refuses with the class `worker-card-changed` instead. The rescue system
 stops before it touches the disk, and the clean-up puts back the server's
-firewall. The network label `mitstack.dev/worker-failure` holds
-`card-changed`, so the platform's retries keep that class. An Update that
-names the same server reads the card again before it writes.
+firewall. The network label `mitstack.dev/worker-failure` holds the reason, so
+the platform's retries keep that class: `card-changed` here, and
+`server-taken-back` for a server its owner took back, as described next. An
+Update that names the same server reads the card again before it writes.
+
+You can also take the server back in Robot while its install runs. Once the
+module has given the server the cluster's name, it reads that name again at the
+start of each step that restarts the server:
+
+| What Robot says of the server | What the module does |
+|---|---|
+| It has another name and is off the cluster's vSwitch, or is gone from the account, or carries another subscription's name | It stops the install, leaves the server alone and refuses with `dedicated-server-taken-back`. Any later Update that still names the server installs it again and erases its disks, whatever else it changes |
+| It has another name and is still on the cluster's vSwitch | It stops the install, leaves the server alone and refuses with `dedicated-server-renamed`. The refusal gives the name to set in Robot for the install to go on |
+| It has no name and is still on the cluster's vSwitch | It counts the server as the cluster's, names it again and goes on with the install |
+| It gives no answer | It sends the server no restart and tries again on a later call. If the write has ended by then, it records that the server is written, and a later call restarts it once Robot answers |
+
+An Update that arrives while a read or write runs goes on with that step and
+starts nothing over. If you take the server back after that, the platform's
+retries of the same Update do not install it again.
+
+The clean-up after a step reads the name again before it restarts the server.
+Two changes still go unseen, and the module may then restart the server: one
+you make in the moment after such a read, and a name you clear while a step
+already runs. Give the server a new name rather than none.
+
+Leaving a server alone means that the module neither restarts nor renames it.
+It still clears a rescue boot the step armed and takes the step's rule
+`rescue ssh` out of the firewall. While Robot is still applying a change to that
+firewall, the module waits and closes both in the next call, which the platform
+sends by itself. It closes them once, and the network label
+`mitstack.dev/worker-closed` records that for a server you only renamed. A
+rescue boot you arm after that stays armed. A server that carries another
+subscription's name gets no change at all. The server may still run its rescue
+system behind the cluster's firewall. Restart it in Robot to boot its own disk,
+and set its firewall there.
 
 Hetzner can refuse the helper because the customer's project holds as many
 servers as its limit allows. The subscribe then refuses with the class
 `server-limit-reached`, quoting Hetzner's message. The module creates the
-helper before it makes the dedicated server its own, renames it or restarts
-it, so that server keeps running as it stood. Delete a server in the project,
-or ask Hetzner to raise the limit, then subscribe again.
+helper before it restarts the dedicated server, so that server keeps running
+the system it ran, under the cluster's name and firewall. Delete a server in
+the project, or ask Hetzner to raise the limit, then subscribe again.
 
 The helper takes the first type that Hetzner sells in the dedicated server's
 location at that moment from the kit's list of supported types, the package

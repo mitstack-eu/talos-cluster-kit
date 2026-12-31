@@ -118,9 +118,9 @@ jobs:
       push: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
       extra-check: scripts/image-check.sh
       race: true
-      # The control plane's and the robot cluster's race runs outlast the test binary's default ten minutes.
-      setup: echo "GOFLAGS=-timeout=60m" >> "$GITHUB_ENV"
-      # On twenty-four runners the robot cluster's slowest share takes 45 minutes, too near that timeout.
+      # The robot cluster's slowest share can take 56 minutes, where the test binary's default is ten.
+      setup: echo "GOFLAGS=-timeout=90m" >> "$GITHUB_ENV"
+      # Fewer runners would put more of its tests in that share.
       test-shards: 32
       # Another project's finding stops a change only when the change makes it worse.
       judge-images-against-base: true

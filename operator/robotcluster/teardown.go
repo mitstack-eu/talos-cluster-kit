@@ -50,13 +50,14 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	if reading.State != contract.Absent && readable {
 		server = server.afresh()
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
-		if err := k.abandonHelper(ctx, p, server); err != nil {
+		if err := k.abandonHelper(ctx, d, p, server); err != nil {
 			return nil, err
 		}
 		k.narrate(ctx, d, "releasing the dedicated server")
 		if own, err = server.ownVSwitches(ctx); err != nil {
 			return nil, err
 		}
+		k.narrateNotInAccount(ctx, d, server, own)
 		if err := server.releaseServer(ctx, own); err != nil {
 			return nil, settlingWait(err, false)
 		}
@@ -92,16 +93,31 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	return nil, gh.DeleteOwn(ctx, func(step string) { k.narrate(ctx, d, step) })
 }
 
-// abandonHelper ends the step the cluster network records a helper running, returning the server's boot, closing its
-// mailbox and clearing the record, before the network that records it is deleted. It leaves the firewall to the release
-// that follows, which writes the released server's own, and never touches a server its owner took back.
-func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t robotTarget) error {
+// abandonHelper ends the step the cluster network records a helper running, leaving the server's firewall to the release
+// that follows and resetting none its owner took back or renamed.
+func (k *Cluster) abandonHelper(ctx context.Context, d contract.Desired, p controlplane.Plane, t robotTarget) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
 		return fmt.Errorf("reading the cluster network: %w", err)
 	}
 	for _, n := range networks {
 		if n.Labels[KeyWorkerHelper] == "" && n.Labels[KeyWorkerMailbox] == "" {
+			if unwrittenServer(n.Labels) == "" || !adopted(n.Labels) {
+				continue
+			}
+			if _, err := t.takenBack(ctx); err != nil {
+				return err
+			}
+			if releaseAsked(n) {
+				continue
+			}
+			// A subscribe planned before this would read the released server as taken back.
+			err := convergence{plane: p}.claimed(n, controlplane.Step{Run: func(ctx context.Context) error {
+				return setNetworkLabels(ctx, p, n.ID, func(l map[string]string) { l[KeyWorkerRelease] = "true" })
+			}}).Run(ctx)
+			if err != nil {
+				return err
+			}
 			continue
 		}
 		h, err := k.Helper(ctx, p, t.robot)
@@ -112,11 +128,11 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 		if err != nil {
 			return err
 		}
-		left.Prepared = false
 		takenBack, err := t.takenBack(ctx)
 		if takenBack || err != nil {
-			err = errors.Join(err, t.abandonWithoutServer(ctx, h, left))
+			err = convergence{plane: p, req: ensureRequest{k: k, d: d}}.abandonTaken(ctx, h, n, t, left, err)
 		} else {
+			left.Prepared = false
 			err = h.Abandon(ctx, t.target(), left)
 		}
 		if err != nil {

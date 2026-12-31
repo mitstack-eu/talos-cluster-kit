@@ -356,6 +356,9 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired, dropsCA bool) 
 	if c.plane.Hosting != nil {
 		c.plane.Hosting.OneInstall = c.claimedInstall
 	}
+	if network, err = c.recordJob(ctx, network); err != nil {
+		return nil, err
+	}
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err

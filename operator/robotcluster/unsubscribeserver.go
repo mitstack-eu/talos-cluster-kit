@@ -5,12 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 )
 
@@ -46,13 +46,18 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 			return nil, err
 		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
-		if err := k.abandonHelper(ctx, p, t); err != nil {
+		if err := k.abandonHelper(ctx, d, p, t); err != nil {
 			return nil, err
 		}
 		if holds {
 			k.narrate(ctx, d, "releasing the dedicated server")
 			if err := t.releaseServer(ctx, own); err != nil {
 				return nil, settlingWait(err, false)
+			}
+		} else {
+			k.narrateNotInAccount(ctx, d, t, own)
+			if err := t.robot.DeleteKeys(ctx, t.name+"-"); err != nil {
+				return nil, err
 			}
 		}
 		k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
@@ -65,6 +70,17 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		released = append(released, t)
 	}
 	return released, nil
+}
+
+// narrateNotInAccount tells of an account without server and vSwitch, since only the owner knows if the login changed.
+func (k *Cluster) narrateNotInAccount(ctx context.Context, d contract.Desired, t robotTarget, own []robot.VSwitch) {
+	if len(own) > 0 {
+		return
+	}
+	if _, err := t.robot.GetServer(ctx, t.server); robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
+		k.narrate(ctx, d, fmt.Sprintf("going on without releasing anything in Robot: the account of the connection's Robot login holds no dedicated server %d and no vSwitch named %s; "+
+			"if they are in another account, clear the server's name and firewall there and cancel the vSwitch", t.server, t.name))
+	}
 }
 
 // forgetReleased clears the server each of networks records, so an unsubscribe sent again after its Cloud delete failed
@@ -180,39 +196,77 @@ func (t robotTarget) afresh() robotTarget {
 	return t
 }
 
-// takenBack is whether the server's owner gave it another name and took it off the subscription's vSwitches.
+// takenBack is whether an adopted server is its owner's again, whom it asks about one renamed yet still on the vSwitch.
 func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 	t = t.afresh()
 	server, err := t.robot.GetServer(ctx, t.server)
-	if robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
-		return false, nil
-	}
-	if err != nil {
+	switch {
+	case robot.ErrorCode(err) == "SERVER_NOT_FOUND":
+		return true, nil
+	case err != nil:
 		return false, fmt.Errorf("reading dedicated server %d: %w", t.server, err)
-	}
-	if server.Name == t.name {
+	case server.Name == t.name:
 		return false, nil
+	case strings.HasPrefix(server.Name, robot.NamePrefix):
+		return true, nil
 	}
 	own, err := t.ownVSwitches(ctx)
 	if err != nil {
 		return false, err
 	}
-	_, on, err := t.onVSwitch(ctx, own)
-	return !on && err == nil, err
+	vswitch, on, err := t.onVSwitch(ctx, own)
+	if err != nil || !on || lostName(server) {
+		return !on && err == nil, err
+	}
+	return false, handler.Refuse("dedicated-server-renamed",
+		"dedicated server %d is on the cluster's vSwitch %d but is named %q and not %s, so its install was stopped and the server left as it is, possibly still in its rescue system; "+
+			"name it %s in Robot to let the cluster go on with it, or take it off that vSwitch there to keep it, then send this request again",
+		t.server, vswitch, server.Name, t.name, t.name)
 }
 
-// abandonWithoutServer is h.Abandon less its calls to the server, and like it goes on after ctx ended.
-func (t robotTarget) abandonWithoutServer(ctx context.Context, h robot.Helper, left robot.Pending) error {
-	ctx, cancel := claim.CleanUp(ctx, 2*time.Minute)
-	defer cancel()
-	var errs []error
-	if left.Helper != 0 {
-		errs = append(errs, h.Cloud.DeleteHelper(ctx, left.Helper))
+// KeyWorkerClosed records that what the step opened on a renamed server is closed, so a rescue boot armed since is its owner's.
+const KeyWorkerClosed = "mitstack.dev/worker-closed"
+
+// abandonTaken resets nothing, and asks the owner for a reset the step owed unless unsure says why the owner is unknown.
+func (c convergence) abandonTaken(ctx context.Context, h robot.Helper, network controlplane.Network, t robotTarget, left robot.Pending, unsure error) error {
+	if left == (robot.Pending{}) {
+		// No step was recorded, so an armed rescue system may be the owner's own.
+		return errors.Join(unsure, h.Robot.DeleteKeys(ctx, t.name+"-"))
 	}
-	if left.Mailbox != "" {
-		errs = append(errs, h.Mailboxes.Close(ctx, left.Mailbox))
+	closed := network.Labels[KeyWorkerClosed] != ""
+	owed := left.Booted && closed
+	if !closed {
+		if fw, err := t.afresh().robot.GetFirewall(ctx, t.server); err == nil && fw.Status == "in process" {
+			return &handler.Waiting{Detail: fmt.Sprintf("Robot is still applying a change to the firewall of dedicated server %d, which closing what its install opened waits for", t.server), Redrive: true}
+		}
+		left.Taken = true
+		err := h.Abandon(ctx, t.target(), left)
+		if owed = onlyTaken(err); err != nil && !owed {
+			return errors.Join(unsure, err)
+		}
 	}
-	return errors.Join(append(errs, h.Robot.DeleteKeys(ctx, t.name+"-"))...)
+	switch {
+	case unsure == nil && owed:
+		c.req.k.narrate(ctx, c.req.d, fmt.Sprintf("dedicated server %d was taken back during its install and was not reset; if it still runs the rescue system, reset it in Robot to boot its disk", t.server))
+	case !closed && errors.As(unsure, new(*handler.Refused)):
+		if err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) { l[KeyWorkerClosed] = "true" }); err != nil {
+			return errors.Join(unsure, err)
+		}
+	}
+	return unsure
+}
+
+// onlyTaken is whether err holds block-kit's refusal to reset a server its owner took back, and nothing else that failed.
+func onlyTaken(err error) bool {
+	switch e := err.(type) {
+	case *handler.Refused:
+		return e.Class == "server-taken"
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(e error) bool { return !onlyTaken(e) })
+	case interface{ Unwrap() error }:
+		return onlyTaken(e.Unwrap())
+	}
+	return false
 }
 
 // uncouple takes the worker out of the cluster's load balancers and the vSwitch's subnet off the network networkID.

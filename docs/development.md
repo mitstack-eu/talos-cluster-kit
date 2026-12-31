@@ -136,6 +136,12 @@ It also checks which service accounts may read the Secrets of every namespace.
 the accounts that may read a Secret in a namespace no manifest names, and an
 account outside that list fails it.
 
+It checks the labels of every scheduled job as well.
+`TestManifests_EveryScheduledJobNamesItsSubscriptionAndEveryObjectThatNamesOneNamesItsResource`
+names a CronJob you add without
+[the two labels](../README.md#how-a-scheduled-job-names-its-resource). Write
+them on the CronJob, its `jobTemplate` and its pod template.
+
 Talos trims the blank space at both ends of each document of a manifest before
 it decodes it, in `SetYAML` in Talos v1.14.4, so a document whose last value is
 a block scalar loses that value's final line break. A block scalar is a value
@@ -779,6 +785,7 @@ which the rest of this page calls the platform.
 | `TestManifests_ReadsTheProcessListFirstAsNonRootWithTheTalosReaderRoleAloneAndNoHostPathOrToken` | The scan's first step, the reader, runs the `processes` step of `report/scripts/security-scan.sh`, which the tools image carries, as user 65532 with every capability dropped, reads its own node by `status.hostIP`, and mounts scratch directories and the Secret of the one Talos identity in `kube-system`, which holds `os:reader` alone | The rendered CronJob and Talos ServiceAccount |
 | `TestManifests_LetsTheScanReadNoSecret` | The scan's ClusterRole only gets and lists objects, never a Secret or `*`, and binds the scan's service account alone | The rendered ClusterRole and its binding |
 | `TestManifests_RefusesInputsWithoutAProofScript` | `report.Manifests` refuses inputs whose `ProofScript` is empty, so no block renders a report that cannot sign | Inputs with an empty `ProofScript` |
+| `TestManifests_RefusesInputsWithoutTheResourceItsCronJobsAreLabelledWith` | `report.Manifests` refuses inputs whose `Resource` is empty, so no report's CronJob names an empty resource | Inputs with an empty `Resource` |
 | `TestManifests_RefusesAProofScriptOneByteOverItsLimit` | `report.Manifests` refuses a proof script one byte longer than `report.ProofScriptLimit`, naming both sizes, so no block's script takes more of the builder's user data than the kit keeps free for it | Inputs with a `ProofScript` of 2,049 bytes |
 | `TestOutsideProbe_ReadsAStandbyEntryAtItsOwnAddressUnderTheGatewayAddressItsCertificateNamesAndTheReportNamesItThere` | An entry `<standby>@<gateway address>:<port>` is read by connecting to the standby while asking for the gateway address its certificate names, and the report carries the reading under the standby address | The real `mesh-probe.sh` and `report.sh` against a local TLS peer |
 | `TestManifests_LetTheOutsideProbeReachEachStandbyAddressOn443AndNameItBesideTheGatewayAddress` | `Standbys` adds each standby as `<standby>@<gateway address>` to `GATEWAYS`, and the probe's policy admits 443 to each standby beside the gateway | The rendered CronJob and Cilium policy |

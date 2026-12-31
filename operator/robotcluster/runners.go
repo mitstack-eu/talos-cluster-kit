@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -37,6 +38,7 @@ type runnerSweep struct {
 	Removed   []string        `json:"removed"`
 	Unremoved []refusedRunner `json:"unremoved"`
 	Busy      []string        `json:"busy"`
+	Deferred  int             `json:"deferred"`
 	Unlisted  int             `json:"unlisted"`
 }
 
@@ -44,6 +46,11 @@ type refusedRunner struct {
 	Name    string `json:"name"`
 	Status  int    `json:"status"`
 	Message string `json:"message"`
+}
+
+// rateLimited reads GitHub's message too, since GitHub also answers a rate limit with 403.
+func (r refusedRunner) rateLimited() bool {
+	return r.Status == http.StatusTooManyRequests || strings.Contains(strings.ToLower(r.Message), "rate limit")
 }
 
 // RunnersDegraded names each offline runner the newest sweep could not remove, or why that is unknown, and is nil for a
@@ -114,10 +121,10 @@ func unprovenSweep(sweep runnerSweep, runners components.RunnerInputs) string {
 
 func runnersLeft(sweep runnerSweep, full []observe.NodeReport, at time.Time) []string {
 	var left []string
-	if len(sweep.Unremoved) > 0 {
+	if refusals := standingRefusals(sweep.ScaleSet, full); len(refusals) > 0 {
 		// The names go ahead of every answer, since the platform keeps a status line's first 300 bytes alone.
 		var names, answers []string
-		for _, r := range sweep.Unremoved {
+		for _, r := range refusals {
 			names = append(names, r.Name)
 			if answer := strings.TrimSpace(fmt.Sprintf("%d %s", r.Status, r.Message)); !slices.Contains(answers, answer) {
 				answers = append(answers, answer)
@@ -135,6 +142,33 @@ func runnersLeft(sweep runnerSweep, full []observe.NodeReport, at time.Time) []s
 			sweep.ScaleSet, int(stuckRunnerBound/time.Minute), strings.Join(stuck, ", ")))
 	}
 	return left
+}
+
+// standingRefusals keeps a refusal until a later sweep removes the runner or asks for every idle one without meeting it,
+// since a sweep asks for ten runners at most and so may pass over a refused one.
+func standingRefusals(scaleSet string, full []observe.NodeReport) []refusedRunner {
+	var standing []refusedRunner
+	for _, r := range slices.SortedStableFunc(slices.Values(full), func(a, b observe.NodeReport) int { return a.ReceivedAt.Compare(b.ReceivedAt) }) {
+		sweeps, err := sweepsOf(r)
+		if err != nil {
+			continue
+		}
+		for _, sweep := range sweeps {
+			if sweep.ScaleSet != scaleSet || sweep.Listed == nil {
+				continue
+			}
+			askedAll := sweep.Deferred == len(sweep.Busy)
+			standing = slices.DeleteFunc(standing, func(old refusedRunner) bool {
+				i := slices.IndexFunc(sweep.Unremoved, func(r refusedRunner) bool { return r.Name == old.Name })
+				if i >= 0 {
+					return !sweep.Unremoved[i].rateLimited()
+				}
+				return askedAll || slices.Contains(sweep.Removed, old.Name)
+			})
+			standing = append(standing, slices.DeleteFunc(slices.Clone(sweep.Unremoved), refusedRunner.rateLimited)...)
+		}
+	}
+	return standing
 }
 
 func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newest *observe.NodeReport, full []observe.NodeReport, unread string) {

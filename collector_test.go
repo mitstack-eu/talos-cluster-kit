@@ -752,7 +752,7 @@ func TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterN
 	received := map[string]float64{}
 	deadline := time.NewTimer(3 * time.Minute)
 	defer deadline.Stop()
-	for len(received) < 4 {
+	for len(received) < 6 {
 		select {
 		case got := <-rig.backend.counters:
 			if got.job != databaseJob {
@@ -760,16 +760,19 @@ func TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterN
 			}
 			received[got.name] = got.value
 			assert.True(t, got.monotonic, "%s arrives as a monotonic sum", got.name)
-			assert.Equal(t, map[string]string{"cnpg_cluster": "postgres", "k8s.pod.name": "postgres-1", "k8s.node.name": shopNode, "k8s.namespace.name": "app-shop",
-				"mitstack.app": "shop", "mitstack.subscription.id": collectorSubscription,
-				"datname": "shop", "queryid": "0a1b-2c3d-4e5f-6071", "query": "SELECT id FROM orders WHERE customer = $1"}, got.attributes, "the labels of %s", got.name)
+			labels := map[string]string{"cnpg_cluster": "postgres", "k8s.pod.name": "postgres-1", "k8s.node.name": shopNode, "k8s.namespace.name": "app-shop",
+				"mitstack.app": "shop", "mitstack.subscription.id": collectorSubscription, "datname": "shop"}
+			if strings.HasPrefix(got.name, "postgres_query_") {
+				labels["queryid"], labels["query"] = "0a1b-2c3d-4e5f-6071", "SELECT id FROM orders WHERE customer = $1"
+			}
+			assert.Equal(t, labels, got.attributes, "the labels of %s", got.name)
 		case <-deadline.C:
-			require.FailNow(t, "the backend did not receive the four query figures", "it received %v, and the Collector printed:\n%s", received, rig.collector.log())
+			require.FailNow(t, "the backend did not receive the four query figures and the two totals", "it received %v, and the Collector printed:\n%s", received, rig.collector.log())
 		}
 	}
 
 	assert.Equal(t, map[string]float64{"postgres_query_calls_total": 12, "postgres_query_seconds_total": 3.5, "postgres_query_rows_total": 48,
-		"postgres_query_blocks_total": 960}, received, "each arrives without the exporter's cnpg_, and the page's other counters stay in the cluster")
+		"postgres_query_blocks_total": 960, "postgres_database_active_seconds_total": 7, "postgres_database_blocks_total": 1200}, received, "each arrives without the exporter's cnpg_, and the page's other counters stay in the cluster")
 }
 
 func TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod(t *testing.T) {
@@ -821,6 +824,10 @@ cnpg_pg_stat_archiver_archived_count 12
 cnpg_pg_stat_archiver_last_archived_time 1.7645472e+09
 # TYPE cnpg_pg_stat_archiver_last_failed_time gauge
 cnpg_pg_stat_archiver_last_failed_time -1
+# TYPE cnpg_postgres_database_active_seconds_total counter
+cnpg_postgres_database_active_seconds_total{datname="shop"} 7
+# TYPE cnpg_postgres_database_blocks_total counter
+cnpg_postgres_database_blocks_total{datname="shop"} 1200
 # TYPE cnpg_postgres_query_blocks_total counter
 cnpg_postgres_query_blocks_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 960
 # TYPE cnpg_postgres_query_calls_total counter

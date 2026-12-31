@@ -301,7 +301,7 @@ data:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:postgres[._]query[._]blocks[._]total|postgres[._]query[._]calls[._]total|postgres[._]query[._]rows[._]total|postgres[._]query[._]seconds[._]total|argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:postgres[._]database[._]active[._]seconds[._]total|postgres[._]database[._]blocks[._]total|postgres[._]query[._]blocks[._]total|postgres[._]query[._]calls[._]total|postgres[._]query[._]rows[._]total|postgres[._]query[._]seconds[._]total|argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -489,12 +489,12 @@ data:
                 # A failover can move the archive's times to another pod, so a rule follows a database by this name.
                 - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
               metric_relabel_configs:
-                - {source_labels: [__name__], regex: cnpg_pg_stat_archiver_last_archived_time|cnpg_pg_stat_archiver_last_failed_time|barman_cloud_cloudnative_pg_io_last_available_backup_timestamp|barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp|cnpg_postgres_query_blocks_total|cnpg_postgres_query_calls_total|cnpg_postgres_query_rows_total|cnpg_postgres_query_seconds_total, action: keep}
+                - {source_labels: [__name__], regex: cnpg_pg_stat_archiver_last_archived_time|cnpg_pg_stat_archiver_last_failed_time|barman_cloud_cloudnative_pg_io_last_available_backup_timestamp|barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp|cnpg_postgres_database_active_seconds_total|cnpg_postgres_database_blocks_total|cnpg_postgres_query_blocks_total|cnpg_postgres_query_calls_total|cnpg_postgres_query_rows_total|cnpg_postgres_query_seconds_total, action: keep}
     processors:
       # The backend bills each sample, so the cluster's own metrics leave only under a name the kit keeps.
       filter/kept:
         metric_conditions:
-          - not IsMatch(metric.name, "^(?:postgres[._]query[._]blocks[._]total|postgres[._]query[._]calls[._]total|postgres[._]query[._]rows[._]total|postgres[._]query[._]seconds[._]total|argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
+          - not IsMatch(metric.name, "^(?:postgres[._]database[._]active[._]seconds[._]total|postgres[._]database[._]blocks[._]total|postgres[._]query[._]blocks[._]total|postgres[._]query[._]calls[._]total|postgres[._]query[._]rows[._]total|postgres[._]query[._]seconds[._]total|argocd[._]app[._]info|egress[._]guard[._]refused[._]tunnels[._]total|k8s[._]container[._]restarts|k8s[._]daemonset[._]desired[._]scheduled[._]nodes|k8s[._]daemonset[._]ready[._]nodes|k8s[._]deployment[._]available|k8s[._]deployment[._]desired|k8s[._]node[._]condition[._]ready|k8s[._]node[._]cpu[._]usage|k8s[._]node[._]filesystem[._]available|k8s[._]node[._]filesystem[._]capacity|k8s[._]node[._]filesystem[._]usage|k8s[._]node[._]memory[._]working[._]set|k8s[._]pod[._]cpu[._]usage|k8s[._]pod[._]memory[._]working[._]set|k8s[._]pod[._]phase|k8s[._]statefulset[._]desired[._]pods|k8s[._]statefulset[._]ready[._]pods|k8s[._]volume[._]available|k8s[._]volume[._]capacity|up|vault[._]core[._]unsealed|container[._]memory[._]working[._]set|k8s[._]container[._]memory[._]limit|k8s[._]container[._]ready|k8s[._]job[._]failed[._]pods|k8s[._]node[._]memory[._]available|cnpg[._]pg[._]stat[._]archiver[._]last[._]archived[._]time|cnpg[._]pg[._]stat[._]archiver[._]last[._]failed[._]time|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]available[._]backup[._]timestamp|barman[._]cloud[._]cloudnative[._]pg[._]io[._]last[._]failed[._]backup[._]timestamp)$")
       k8s_attributes:
         auth_type: serviceAccount
         wait_for_metadata: true
@@ -512,7 +512,7 @@ data:
       # CloudNativePG's exporter starts every name with cnpg_, which a Postgres server run another way has no reason to send.
       transform/query_names:
         metric_statements:
-          - replace_pattern(metric.name, "^cnpg_(postgres_query_)", "$$1")
+          - replace_pattern(metric.name, "^cnpg_(postgres_(?:database|query)_)", "$$1")
       memory_limiter:
         check_interval: 1s
         limit_percentage: 80
@@ -595,7 +595,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-node
       annotations:
         # The Collector reads its configuration only when it starts, so this hash of it restarts the copy on a new one.
-        mitstack.dev/config-sha256: "54530ad1c70724bf64247228f11a49940c052a3b5c56ed63263cf920d97ef33d"
+        mitstack.dev/config-sha256: "1a6d704e91dd95289cf80d5dd8216dd52011f15155ea569eba98b7e7e867778c"
     spec:
       # The node's own resolver, so the lines still leave while the cluster's DNS is down.
       dnsPolicy: Default
@@ -702,7 +702,7 @@ spec:
         app.kubernetes.io/name: mitstack-telemetry-cluster
         mitstack.dev/app: mitstack-telemetry-cluster
       annotations:
-        mitstack.dev/config-sha256: "0a7074ab60b6c167e237f14d745863c152b657f6363e5434d78410257e7cf8f7"
+        mitstack.dev/config-sha256: "b20baf5ae101b76063594605c86c1566454639f4d5607fc6844f1536f71a7b27"
     spec:
       priorityClassName: mitstack-telemetry-cluster
       tolerations:

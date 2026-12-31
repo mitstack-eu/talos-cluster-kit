@@ -164,24 +164,27 @@ func TestTelemetryDashboards_OneTableReadsTheCallsTimeRowsAndBlocksOfEachDatabas
 
 	var read []string
 	for _, query := range queriesOf(table, map[string]string{"${datasource}": "metrics"}) {
-		cost := regexp.MustCompile(`^sum by \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query\) \(((?:increase|last_over_time)\([a-z_]+)\[\$__range]\)\)$`).FindStringSubmatch(query.Text)
+		cost := regexp.MustCompile(`^sum by \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query\) \(((?:max by \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query, role, k8s_pod_name\) \()?(?:increase|last_over_time)\([a-z_]+)\[\$__range]\)\)?\)(?: / on \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster\) group_left \(\) sum by \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster\) \((increase\([a-z_]+)\[\$__range]\)\))?$`).FindStringSubmatch(query.Text)
 		require.NotNil(t, cost, "%s sums over the pods the primary's role moved between, and names no cluster and no number of queries", query.Text)
-		read = append(read, cost[1])
+		read = append(read, strings.TrimSuffix(cost[1]+" / "+cost[2], " / "))
 	}
 
 	assert.Equal(t, "table", table["type"])
 	assert.ElementsMatch(t, []string{"increase(postgres_query_blocks_total", "increase(postgres_query_calls_total", "increase(postgres_query_rows_total", "increase(postgres_query_seconds_total",
-		"last_over_time(postgres_query_seconds_total"}, read, "a query's first figure holds all it cost before, which no increase counts, so the table shows the whole time beside it")
+		"increase(postgres_query_seconds_total / increase(postgres_database_active_seconds_total", "increase(postgres_query_blocks_total / increase(postgres_database_blocks_total", "max by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query, role, k8s_pod_name) (last_over_time(postgres_query_seconds_total"}, read, "a share is of the whole server's figure, and a query's first figure holds all it cost before, which no increase counts, so the table shows the whole time beside it, once for a pod that moved to another node")
 }
 
-func TestTelemetryDashboards_TheGraphOfTheQueriesTimeLeavesNoSampleOutHoweverLongTheChosenTime(t *testing.T) {
-	graph := panelTitled(t, readDashboard(t, "queries.json"), "When the costliest queries took their time")
+func TestTelemetryDashboards_TheGraphsOfADatabasesTimeLeaveNoSampleOutHoweverLongTheChosenTime(t *testing.T) {
+	server := "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster) "
+	for title, want := range map[string][]panelQuery{
+		"When the costliest queries took their time":                   {{Text: "sum by (mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid) (rate(postgres_query_seconds_total[$__rate_interval]))"}},
+		"How much of each server's time the costliest queries explain": {{Text: server + "(rate(postgres_database_active_seconds_total[$__rate_interval]))"}, {Text: server + "(rate(postgres_query_seconds_total[$__rate_interval]))"}},
+	} {
+		graph := panelTitled(t, readDashboard(t, "queries.json"), title)
 
-	queries := queriesOf(graph, map[string]string{"${datasource}": "metrics"})
-
-	require.Len(t, queries, 1)
-	assert.Contains(t, queries[0].Text, "rate(postgres_query_seconds_total[$__rate_interval])", "a fixed window misses every sample between two steps longer than it")
-	assert.Equal(t, "60s", graph["interval"], "the Collector scrapes a database every minute, and Grafana takes the window from this")
+		assert.Equal(t, want, queriesOf(graph, nil), "%s: a fixed window misses every sample between two steps longer than it", title)
+		assert.Equal(t, "60s", graph["interval"], "%s: the Collector scrapes a database every minute, and Grafana takes the window from this", title)
+	}
 }
 
 func TestTelemetryRules_HoldOneNamedGroupPerFileUnderTheKindThatEvaluatesIt(t *testing.T) {

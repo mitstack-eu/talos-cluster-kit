@@ -200,7 +200,7 @@ func TestTelemetryCollector_OnAClusterThatRunsTheGuardTheClusterCopyScrapesEachR
 func TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsBackupTimesAndQueryFigures(t *testing.T) {
 	backupTimes := []string{"cnpg_pg_stat_archiver_last_archived_time", "cnpg_pg_stat_archiver_last_failed_time",
 		"barman_cloud_cloudnative_pg_io_last_available_backup_timestamp", "barman_cloud_cloudnative_pg_io_last_failed_backup_timestamp"}
-	queryFigures := []string{"postgres_query_blocks_total", "postgres_query_calls_total", "postgres_query_rows_total", "postgres_query_seconds_total"}
+	queryFigures := []string{"postgres_database_active_seconds_total", "postgres_database_blocks_total", "postgres_query_blocks_total", "postgres_query_calls_total", "postgres_query_rows_total", "postgres_query_seconds_total"}
 	// CloudNativePG's exporter starts every name it serves with cnpg_, and the backend stores the figures without it.
 	served := append(slices.Clone(backupTimes), "cnpg_"+strings.Join(queryFigures, "|cnpg_"))
 

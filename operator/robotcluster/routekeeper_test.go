@@ -123,6 +123,16 @@ func TestUpgrade_ThatBringsTheReleaseAndTheRouteKeeperTogetherEndsOnlyOnceItsTok
 	assert.Contains(t, e.ObservePresent("after its Update").StatusDetail, saysRouteKeeper, "the status after the Update")
 }
 
+func TestUpgrade_AsksTheRunningRouteKeepersOffEachGatewayTheRouteGoesViaInOneCommitAndGivesItBackInAnother(t *testing.T) {
+	t.Parallel()
+	e := subscribedOnHel1(t, hostsPlatform(t), routeKeeping, robotclustertest.RunRouteKeepers)
+	e.RelabelGateways("an-earlier-list")
+	e.SettledUpgrade()
+	assert.Equal(t, []string{"cluster/route-keeper-leaves-10-0-0-2.yaml", "cluster/route-keeper-leaves-10-0-0-248.yaml"}, e.RouteLeft, "what the keepers moved the route by")
+	assert.Equal(t, e.RouteLeft, e.GitHub.Titled(e.Repo(), "Keep the route keepers off a gateway to be replaced").Written, "the files the plane wrote")
+	assert.Equal(t, e.RouteLeft, e.GitHub.Titled(e.Repo(), "Let the route keepers use a gateway's address again").TakenOut, "the files the plane took out")
+}
+
 func TestRouteKeeper_SwitchingItOnLaterReplacesNoServer(t *testing.T) {
 	t.Parallel()
 	e := hostingOnHel1(t)

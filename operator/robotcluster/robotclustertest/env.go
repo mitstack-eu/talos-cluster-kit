@@ -173,6 +173,9 @@ type Env struct {
 	Failing []string
 	// EditReport changes each report body before ReportNodes sends it.
 	EditReport func(report map[string]any)
+	// RouteLeft is the file of each policy the keepers of RunRouteKeepers moved the default route by, oldest first.
+	RouteLeft []string
+	keepers   bool
 	// AppRevision is the revision each read of Argo CD gives the named Application in place of main's head.
 	AppRevision map[string]string
 	Created     []contract.CreatedResource
@@ -704,6 +707,7 @@ func (e *Env) syncArgo() {
 	}
 	e.runWorkerImageJobs(files)
 	e.playMembers(files)
+	e.playRouteKeepers()
 	e.holdDrains(files)
 	for path, content := range files {
 		if !pools.IsRemovalPath(path) || !strings.Contains(path, "remove-node") {
@@ -1076,6 +1080,7 @@ func (e *Env) Report() map[string]any {
 		report["pods"] = pods
 	}
 	e.playInstances(report)
+	e.reportRouteKeepers(report)
 	if e.EditReport != nil {
 		e.EditReport(report)
 	}

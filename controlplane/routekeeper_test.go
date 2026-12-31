@@ -1,7 +1,7 @@
 package controlplane_test
 
-// The route keeper reads the Hetzner token on the control plane alone, and leaves a planned replacement of the gateways
-// to move the default route itself.
+// The route keeper reads the Hetzner token on the control plane alone, and moves the default route off a gateway to be
+// replaced where the plane can ask it to.
 
 import (
 	"bytes"
@@ -9,6 +9,7 @@ import (
 	"errors"
 	"net/netip"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -252,4 +253,255 @@ func TestPlane_AnUpgradeEndsWithARouteAndNoFailedCallWhetherOrNotTheRouteKeeperS
 			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
 		})
 	}
+}
+
+// behindTheRoute is Hetzner as called from the cluster whose default route is its only way out, so a call that deletes
+// that route hangs until a pass of the cluster's route keeper set another.
+type behindTheRoute struct {
+	controlplane.API
+	h    *harness
+	pass func()
+}
+
+func (b behindTheRoute) DeleteRoute(ctx context.Context, networkID int64, r controlplane.Route) error {
+	if err := b.API.DeleteRoute(ctx, networkID, r); err != nil {
+		return err
+	}
+	for range 10 {
+		if _, ok := controlplane.DefaultRouteOf(b.h.network()); ok {
+			return nil
+		}
+		b.pass()
+	}
+	return context.DeadlineExceeded
+}
+
+// keptCluster is a cluster whose reports list its route keepers' pods, with one keeper that reaches each gateway no
+// applied policy denies it, and the pass that keeper makes far enough after its last to read the network again.
+func keptCluster(t *testing.T) (h *harness, c *cluster, keeper *routekeeper.Keeper, pass func(), moves *bytes.Buffer) {
+	t.Helper()
+	h, c = withCluster(t, routeKeeping)
+	c.keepers = "running"
+	h.now = h.now.Add(reportEvery)
+	keeper, moves = keeperBeside(h)
+	reaches, passes := keeper.Answers, 0
+	keeper.Answers = func(ctx context.Context, gateway netip.Addr) error {
+		if c.denies(gateway.String()) {
+			return errors.New("i/o timeout")
+		}
+		return reaches(ctx, gateway)
+	}
+	keeper.Now = func() time.Time { return h.now.Add(time.Duration(passes) * 3 * time.Minute) }
+	return h, c, keeper, func() { passes++; _, _ = keeper.Pass(t.Context()) }, moves
+}
+
+// commitsUntil calls the upgraded plane until it wrote a file to the cluster repository.
+func (h *harness) commitsUntil(c *cluster) {
+	h.t.Helper()
+	h.beginUpgrade()
+	for range 30 {
+		if len(c.commits) > 0 {
+			return
+		}
+		h.pass(1, func() {})
+	}
+	require.NotEmpty(h.t, c.commits, "the files the plane wrote to the cluster repository")
+}
+
+func TestPlane_TheRouteKeeperMovesTheRouteOffEachGatewayToBeReplacedSoTheOperatorNeedsNoWayOutOfItsOwn(t *testing.T) {
+	behind := func(h *harness, _ *routekeeper.Keeper, pass func()) { h.plane.API = behindTheRoute{h.cloud, h, pass} }
+	upgrade := func(h *harness, check func()) {
+		h.plane.GatewayEgressPorts = []int{80}
+		h.upgrade(check)
+	}
+	for _, tc := range []struct {
+		name    string
+		arrange func(h *harness, keeper *routekeeper.Keeper, pass func())
+		replace func(h *harness, check func())
+	}{
+		{"an upgrade by an operator behind the route it moves", behind, upgrade},
+		{"an upgrade by an operator outside the cluster", func(*harness, *routekeeper.Keeper, func()) {}, upgrade},
+		{"an upgrade beside a keeper that tries the gateways in another order", func(h *harness, keeper *routekeeper.Keeper, pass func()) {
+			behind(h, keeper, pass)
+			slices.Reverse(keeper.Gateways)
+		}, upgrade},
+		{"the renewal of the gateways' certificates by an operator behind the route", behind, func(h *harness, check func()) {
+			h.reachRenewal()
+			h.renew(check)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c, keeper, pass, moves := keptCluster(t)
+			tc.arrange(h, keeper, pass)
+			old, labels, files, from := h.gatewayIDs(), h.network().Labels, c.argo.Files(), len(h.events)
+
+			tc.replace(h, func() {
+				for range 5 {
+					pass()
+				}
+				h.requireRouteOnARunningGateway()
+			})
+
+			assert.Empty(t, h.stillStanding(old), "the gateways from before")
+			assert.NotEmpty(t, moves.String(), "the routes the keeper moved")
+			assert.NotContains(t, strings.Join(h.events[from:], "\n"), "default route", "the route changes the operator made")
+			assert.Equal(t, files, c.argo.Files(), "the cluster repository's files once every gateway is replaced")
+			assert.Equal(t, labels, h.network().Labels, "the network's labels once every gateway is replaced")
+		})
+	}
+}
+
+func TestPlane_AnUpgradeWhoseRouteKeepersDoNotMoveTheRouteRefusesAtADeadlineWithTheRouteInPlaceAndGoesOnOnceTheyDo(t *testing.T) {
+	for name, state := range map[string]string{"keepers that run": "running", "keepers that do not run": "waiting"} {
+		t.Run(name, func(t *testing.T) {
+			h, c, _, pass, _ := keptCluster(t)
+			c.keepers = state
+			old, route := h.gatewayIDs(), h.network().Routes
+			h.plane.GatewayEgressPorts = []int{80}
+			h.commitsUntil(c)
+			asked := h.now
+			gateway := "gateway " + strconv.FormatInt(h.gatewayIn("fsn1").ID, 10) + " in fsn1"
+
+			var err error
+			for err == nil && h.now.Sub(asked) < time.Hour {
+				assert.Contains(t, h.problems(), "waits for the cluster's route keepers to move the default route off "+gateway)
+				h.now = h.now.Add(time.Minute)
+				err = h.ensure()
+			}
+
+			var refused *controlplane.Refusal
+			require.ErrorAs(t, err, &refused, "the call that ends the wait")
+			assert.Equal(t, "route-not-moved", refused.Class)
+			assert.Contains(t, refused.Message, gateway)
+			assert.LessOrEqual(t, h.now.Sub(asked), 2*reportEvery, "how long the upgrade waited")
+			assert.Equal(t, old, h.gatewayIDs(), "the gateways")
+			assert.Equal(t, route, h.network().Routes, "the network's routes")
+			assert.Len(t, c.commits, 1, "the plane's commits: %v", c.commits)
+
+			for range 5 {
+				pass()
+			}
+			h.drive("the upgrade", func() bool { return h.problems() == "" }, func() {
+				for range 5 {
+					pass()
+				}
+				h.requireRouteOnARunningGateway()
+			})
+			assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
+		})
+	}
+}
+
+func TestPlane_AnUpgradeRefusesAtTheSameDeadlineWhenItsCallerNeverListsThePolicyItCommitted(t *testing.T) {
+	h, c, _, _, _ := keptCluster(t)
+	h.plane.Removals.Held = func(ctx context.Context) ([]string, error) {
+		files, err := c.Held(ctx)
+		return slices.DeleteFunc(files, func(path string) bool { return strings.HasPrefix(path, "cluster/route-keeper-leaves-") }), err
+	}
+	h.plane.GatewayEgressPorts = []int{80}
+	h.commitsUntil(c)
+	asked := h.now
+
+	var err error
+	for err == nil && h.now.Sub(asked) < time.Hour {
+		h.now = h.now.Add(time.Minute)
+		err = h.ensure()
+	}
+
+	var refused *controlplane.Refusal
+	require.ErrorAs(t, err, &refused, "the call that ends the wait")
+	assert.Equal(t, "route-not-moved", refused.Class)
+	assert.LessOrEqual(t, h.now.Sub(asked), 2*reportEvery, "how long the upgrade waited")
+}
+
+func TestPlane_AnUpgradeWhosePolicyCouldNotBeCommittedForLongerThanTheDeadlineGoesOnOnceItCan(t *testing.T) {
+	h, _, _, pass, _ := keptCluster(t)
+	commit, until := h.plane.Removals.Commit, h.now.Add(24*time.Hour)
+	h.plane.Removals.Commit = func(ctx context.Context, path string, content []byte) error {
+		if h.now.Before(until) {
+			return errors.New("the repository's host answers 503")
+		}
+		return commit(ctx, path, content)
+	}
+	h.plane.GatewayEgressPorts = []int{80}
+	h.beginUpgrade()
+	for h.ensure() == nil && h.now.Before(until) {
+		h.now = h.now.Add(time.Minute)
+	}
+	until = h.now.Add(4 * reportEvery)
+	for h.now.Before(until) {
+		assert.ErrorContains(t, h.ensure(), "answers 503")
+		h.now = h.now.Add(time.Minute)
+	}
+
+	h.drive("the upgrade", func() bool { return h.problems() == "" }, pass)
+}
+
+func TestPlane_ARenewalWhoseRouteKeepersDoNotMoveTheRouteRenewsTheOthersAndLeavesTheClusterWithoutAProblem(t *testing.T) {
+	h, _, _, pass, _ := keptCluster(t)
+	routed := h.gatewayIn("fsn1").ID
+	h.reachRenewal()
+
+	h.drive("the renewal of the others", func() bool { return h.renewedIn("nbg1", "hel1") }, h.requireRouteOnARunningGateway)
+
+	assert.Equal(t, routed, h.gatewayIn("fsn1").ID, "the gateway the route goes via")
+	assert.Contains(t, strings.Join(h.events, "\n"), "the cluster's route keepers did not move it within 10m0s")
+	assert.Empty(t, h.problems(), "the problems of a cluster that serves")
+
+	h.renew(pass)
+}
+
+func TestPlane_AGatewayThatNeedsNoReplacementAnyMoreIsGivenBackToTheRouteKeepers(t *testing.T) {
+	h, c, _, _, _ := keptCluster(t)
+	old, labels, files := h.gatewayIDs(), h.network().Labels, c.argo.Files()
+	h.plane.GatewayEgressPorts = []int{80}
+	h.commitsUntil(c)
+
+	h.plane.GatewayEgressPorts = nil
+	h.pass(10, func() {})
+
+	left := h.network().Labels
+	delete(left, controlplane.KeyGatewayUpgrade)
+	assert.Equal(t, files, c.argo.Files(), "the cluster repository's files")
+	assert.Equal(t, labels, left, "the network's labels beside the mark of the upgrade that was given up")
+	assert.Equal(t, old, h.gatewayIDs(), "the gateways")
+	assert.Empty(t, h.problems())
+}
+
+func TestPlane_ARouteMissingWhileAGatewayIsToBeReplacedGoesBackToThatGatewayOnlyWhenNoOtherServes(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		failing []string
+		back    bool
+	}{
+		{"the others serve", nil, false},
+		{"no other serves", []string{controlplane.GatewayAddresses["nbg1"], controlplane.GatewayAddresses["hel1"]}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h, c, _, _, _ := keptCluster(t)
+			h.plane.GatewayEgressPorts = []int{80}
+			h.commitsUntil(c)
+			network := h.network()
+			require.NoError(t, h.cloud.DeleteRoute(t.Context(), network.ID, network.Routes[0]))
+			h.failing = tc.failing
+			h.now = h.now.Add(reportEvery)
+
+			require.NoError(t, h.ensure())
+
+			h.requireRouteOnARunningGateway()
+			assert.Equal(t, tc.back, h.network().Routes[0] == network.Routes[0], "whether the route the plane set goes via the gateway to be replaced")
+		})
+	}
+}
+
+func TestPlane_AnUpgradeOfAClusterWithoutRouteKeepersMovesTheRouteItself(t *testing.T) {
+	h, c, _, _, _ := keptCluster(t)
+	c.keepers = ""
+	old := h.gatewayIDs()
+	h.plane.GatewayEgressPorts = []int{80}
+
+	h.upgrade(h.requireRouteOnARunningGateway)
+
+	assert.Empty(t, h.stillStanding(old), "the gateways from before the upgrade")
+	assert.Empty(t, c.commits, "the files the plane wrote to the cluster repository")
 }

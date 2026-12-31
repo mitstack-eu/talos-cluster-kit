@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
@@ -215,6 +216,17 @@ func (gh *GitHub) Commits(repo string) []Commit {
 	gh.mu.Lock()
 	defer gh.mu.Unlock()
 	return slices.Clone(gh.commits[repo])
+}
+
+// Titled is each commit of repo whose message opens with subject, as one that writes and takes out what they do.
+func (gh *GitHub) Titled(repo, subject string) Commit {
+	all := Commit{Message: subject}
+	for _, c := range gh.Commits(repo) {
+		if title, _, _ := strings.Cut(c.Message, "\n"); title == subject {
+			all.Written, all.TakenOut = append(all.Written, c.Written...), append(all.TakenOut, c.TakenOut...)
+		}
+	}
+	return all
 }
 
 // AddDeployKey adds k to repository repo under the next id, as a key someone else added.

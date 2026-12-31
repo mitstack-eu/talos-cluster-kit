@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane/cloudtest"
 	"github.com/mitstack-eu/talos-cluster-kit/etcd"
@@ -58,6 +59,8 @@ type cluster struct {
 	// earlier one.
 	release string
 	behind  []string
+	// keepers is the state of the container in each node's route keeper pod; empty lists no such pod.
+	keepers string
 }
 
 func removalJob(name string) testutil.ObjectRef {
@@ -65,7 +68,27 @@ func removalJob(name string) testutil.ObjectRef {
 }
 
 func (c *cluster) Held(context.Context) ([]string, error) {
-	return slices.DeleteFunc(c.argo.Files(), func(path string) bool { return !etcd.IsRemovalPath(path) && !slices.Contains(c.others, path) }), nil
+	return slices.DeleteFunc(c.argo.Files(), func(path string) bool {
+		_, sent := c.sent[path]
+		return !sent && !etcd.IsRemovalPath(path) && !slices.Contains(c.others, path)
+	}), nil
+}
+
+// denies is whether a policy the plane wrote and Argo CD applied keeps the route keepers off the gateway at address.
+func (c *cluster) denies(address string) bool {
+	for _, content := range c.sent {
+		for _, doc := range testutil.Documents(c.h.t, content) {
+			if doc["kind"] != "CiliumNetworkPolicy" || c.argo.Object(testutil.RefOf(c.h.t, doc)) == nil {
+				continue
+			}
+			for _, rule := range testutil.ListOf(testutil.Field(c.h.t, doc, "spec", "egressDeny")) {
+				if slices.Contains(testutil.ListOf(testutil.Field(c.h.t, rule, "toCIDR")), any(address+"/32")) {
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (c *cluster) holds(path string) bool { return slices.Contains(c.argo.Files(), path) }
@@ -142,6 +165,10 @@ func (c *cluster) body() []byte {
 		}
 		nodes = append(nodes, node)
 		pods = append(pods, map[string]any{"namespace": "openbao", "name": member, "node": hostname})
+		if c.keepers != "" {
+			pods = append(pods, map[string]any{"namespace": components.AutoscalerNamespace, "name": components.RouteKeeperName + "-x2x7" + string(rune('a'+i)),
+				"node": hostname, "ownerKind": "DaemonSet", "phase": "Running", "containers": []map[string]any{{"name": components.RouteKeeperName, "state": c.keepers}}})
+		}
 		openBao = append(openBao, map[string]any{"name": member, "initialized": true, "sealed": !running[hostname] || slices.Contains(c.sealed, hostname)})
 	}
 	for _, hostname := range slices.Sorted(maps.Keys(c.members)) {

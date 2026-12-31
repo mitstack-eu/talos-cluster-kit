@@ -224,6 +224,68 @@ func TestPass_ChangesNothingWithoutAGatewayThatAnswersOrTheOneNetworkOfTheCluste
 	}
 }
 
+// The clock runs through what route-keeper spends: five seconds on a gateway that does not answer, a minute's watch of one
+// that does, and a pause after each pass that grows to ten seconds with the failed ones.
+func TestPass_AnotherKeeperRestoresTheRouteWhenOneDiesBetweenItsDeleteAndItsAdd(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		// denied is whether the other keeper too is kept off the gateway the route went via.
+		denied bool
+		within time.Duration
+	}{
+		{"another kept off that gateway too", true, 2 * time.Minute},
+		{"another that still finds that gateway answering", false, 4 * time.Minute},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newCluster(t, via(fsn1))
+			clock := func() time.Time { return c.now }
+			api := &leaseAPI{}
+			denied := false
+			other := *c.keeper
+			other.Hold = keeperLease(t, api, "b", clock).Hold
+			other.Answers = func(_ context.Context, gateway netip.Addr) error {
+				if denied && gateway.String() == fsn1 {
+					c.now = c.now.Add(5 * time.Second)
+					return errors.New("i/o timeout")
+				}
+				return nil
+			}
+			other.Through = func(ctx context.Context, gateway netip.Addr) (routekeeper.Cloud, error) {
+				return c.cloud, other.Answers(ctx, gateway)
+			}
+			c.keeper.Hold = keeperLease(t, api, "a", clock).Hold
+			_, err := other.Pass(t.Context())
+			require.NoError(t, err)
+			c.dead[fsn1] = true
+			c.cloud.FailRoute["add"] = errors.New("the pod is gone")
+			require.ErrorContains(t, c.passes(3), "the pod is gone")
+			require.Empty(t, c.routes(), "the routes as the first keeper dies")
+			denied = tc.denied
+
+			died, failed := c.now, 0
+			for len(c.routes()) == 0 && c.now.Sub(died) < time.Hour {
+				_, err := other.Pass(t.Context())
+				switch {
+				case len(c.routes()) > 0:
+				case err != nil:
+					failed++
+					c.now = c.now.Add(min(time.Duration(failed+1)*time.Second, 10*time.Second))
+				default:
+					failed = 0
+					c.now = c.now.Add(time.Minute + time.Second)
+				}
+			}
+
+			t.Logf("the network had no default route for %s", c.now.Sub(died))
+			assert.LessOrEqual(t, c.now.Sub(died), tc.within, "how long the network had no default route")
+			require.Len(t, c.routes(), 1)
+			if tc.denied {
+				assert.NotEqual(t, via(fsn1), c.routes()[0], "the route the other keeper set")
+			}
+		})
+	}
+}
+
 func TestPass_NeitherMovesTheRouteNorCountsTowardsAMoveOnAFailedReadOfHetzner(t *testing.T) {
 	c := newCluster(t, via(fsn1))
 	require.NoError(t, c.passes(1))

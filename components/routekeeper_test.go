@@ -75,6 +75,35 @@ func TestRouteKeeper_ReachesTheGatewaysCloudAPIPortAndTheAPIServerAlone(t *testi
 	assert.Empty(t, testutil.Grants(t, policy, pods, "another pod"))
 }
 
+func TestRouteKeeperLeaves_DeniesTheKeepersPodsAloneTheOneGatewaysCloudAPIPortUnderTheNameOfItsFile(t *testing.T) {
+	gateway := netip.MustParseAddr("10.0.0.248")
+
+	leaves, err := components.RouteKeeperLeaves(gateway)
+
+	require.NoError(t, err)
+	docs := testutil.Documents(t, leaves)
+	require.Len(t, docs, 1)
+	assert.Equal(t, "cluster/"+testutil.Field(t, docs[0], "metadata", "name").(string)+".yaml", components.RouteKeeperLeavesPath(gateway))
+	assert.Equal(t, components.AutoscalerNamespace, testutil.Field(t, docs[0], "metadata", "namespace"))
+	assert.Equal(t, map[string]any{
+		"endpointSelector": testutil.Field(t, testutil.Kind(routeKeeperDocs(t), "CiliumNetworkPolicy")[0], "spec", "endpointSelector"),
+		"egressDeny": []any{map[string]any{"toCIDR": []any{"10.0.0.248/32"},
+			"toPorts": []any{map[string]any{"ports": []any{map[string]any{"port": "8443", "protocol": "TCP"}}}}}},
+	}, docs[0]["spec"], "a deny, which Cilium puts above the keeper's own allow of that gateway")
+}
+
+func TestIsRouteKeeperLeavesPath_TellsTheFilesTheKeepersLeaveAGatewayByFromEveryOther(t *testing.T) {
+	for path, want := range map[string]bool{
+		components.RouteKeeperLeavesPath(netip.MustParseAddr("10.0.0.2")): true,
+		"cluster/component-route-keeper.yaml":                             false,
+		"cluster/route-keeper-leaves-.yaml":                               false,
+		"components/route-keeper-leaves-10-0-0-2.yaml":                    false,
+		"cluster/route-keeper-leaves-10-0-0-2/manifest.yaml":              false,
+	} {
+		assert.Equal(t, want, components.IsRouteKeeperLeavesPath(path), path)
+	}
+}
+
 func TestRouteKeeper_RefusesAClusterWithoutASecondGateway(t *testing.T) {
 	_, err := components.RouteKeeper(components.RouteKeeperInputs{Selector: "a=b", Gateways: []netip.Addr{netip.MustParseAddr("10.0.0.2")}}, testutil.ToolsImage)
 

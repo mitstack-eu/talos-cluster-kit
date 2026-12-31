@@ -116,8 +116,7 @@ func digestOf(pod corev1.PodSpec) string {
 	return digest
 }
 
-// judgeWorkloads judges each workload with what is wrong with its pods, and the pods that no workload seen runs by themselves.
-func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
+func workloadsOf(seen Objects) []workload {
 	var workloads []workload
 	for _, d := range seen.Deployments {
 		workloads = append(workloads, ofDeployment(d))
@@ -128,6 +127,12 @@ func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
 	for _, d := range seen.DaemonSets {
 		workloads = append(workloads, ofDaemonSet(d))
 	}
+	return workloads
+}
+
+// judgeWorkloads judges each workload with what is wrong with its pods, and the pods that no workload seen runs by themselves.
+func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
+	workloads := workloadsOf(seen)
 	faults := map[controller]map[string]int{}
 	for _, w := range workloads {
 		faults[w.controller] = map[string]int{}

@@ -26,8 +26,7 @@ type Config struct {
 	Kube kubernetes.Interface
 	// Dynamic reads the Argo CD applications and the runners.
 	Dynamic dynamic.Interface
-	// Sender is how block-kit's sender reaches mitstack.
-	Sender statesender.Config
+	Sender  statesender.Config
 }
 
 // TokenProof proves a request with a token of the watcher's own account for origin and for this one body.

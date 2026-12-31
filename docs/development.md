@@ -1449,7 +1449,7 @@ commit, and the first test in the table proves it.
 | `TestStates_LeavesOutAnObjectThatNamesNoResourceOrNoSubscription` | An object without either label gives no message | The same |
 | `TestStates_NoReasonHoldsTextAProgramPrinted` | Marker text in each place where a log line, an output or a secret can stand is in no reason | The same, with a marker |
 | `TestRun_OpensWithACompleteListAndThenTellsEachChangeAlone` | The watcher opens with the complete list, then sends each change by itself | client-go's fake API server, block-kit's stand-in for the platform and a clock the test moves |
-| `TestRun_NewProbeTimesResourceVersionsAndAPodsNewNameSendNothing` | New probe times and resource versions, and a pod replaced under a new name, send nothing | The same |
+| `TestRun_NewProbeTimesResourceVersionsAndAPodsNewNameSendNothing` | New probe times, resource versions and annotations, and a pod replaced under a new name, send nothing | The same |
 | `TestRun_SendsSignsOfLifeAndOneCompleteListInAnHourWithoutAChange` | An hour without a change holds signs of life and one complete list | The same |
 | `TestRun_TakesUpAWatchThatEndedAndTellsTheNextChange` | A watch the API server ends is opened again and sends nothing by itself, and the next change is sent alone | The same |
 | `TestRun_SendsACompleteListWithTheMissedChangeAfterTheAPIServerBrokeAWatchOff` | A watch that breaks off with an error is followed by a complete list that holds the change made meanwhile | The same |

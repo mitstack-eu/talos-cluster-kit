@@ -47,7 +47,6 @@ type Objects struct {
 	Runners      []*unstructured.Unstructured
 }
 
-// resource is the subscription and the resource an object's labels name.
 type resource struct{ subscription, name string }
 
 func resourceOf(labels map[string]string) resource {
@@ -56,7 +55,6 @@ func resourceOf(labels map[string]string) resource {
 
 func (r resource) named() bool { return r.subscription != "" && r.name != "" }
 
-// verdict is how one object of a resource does.
 type verdict struct {
 	state  contract.MessageState
 	reason string

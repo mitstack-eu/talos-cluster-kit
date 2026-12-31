@@ -1,7 +1,7 @@
 package robotcluster
 
-// Robot names no two calls apart, so a call that begins or clears a step on the dedicated server first claims it with a
-// Hetzner Cloud firewall, whose name the project holds once, and gives the claim back once the step has begun.
+// Robot and GitHub name no two calls apart, so a call that works on the dedicated server, or installs a cluster that hosts
+// the platform, first claims it with a Hetzner Cloud firewall, whose name the project holds once.
 
 import (
 	"context"
@@ -57,11 +57,29 @@ func (c convergence) claimed(network controlplane.Network, step controlplane.Ste
 		ctx, stop := context.WithTimeout(context.WithoutCancel(ctx), claimDeleteTime)
 		defer stop()
 		if kept := c.plane.API.DeleteFirewall(ctx, id); kept != nil {
-			return errors.Join(err, fmt.Errorf("deleting firewall %d, this call's claim on the dedicated server: %w", id, kept))
+			return errors.Join(err, fmt.Errorf("deleting firewall %d, this call's claim on the cluster's servers: %w", id, kept))
 		}
 		return err
 	}
 	return step
+}
+
+// claimedInstall is install claimed and run while no server of one stands, as can be before it labels the network.
+func (c convergence) claimedInstall(network controlplane.Network, install controlplane.Step) controlplane.Step {
+	run := install.Run
+	install.Run = func(ctx context.Context) error {
+		servers, err := c.plane.API.ListServers(ctx, c.plane.Selector())
+		if err != nil {
+			return fmt.Errorf("reading the cluster's servers again: %w", err)
+		}
+		if slices.ContainsFunc(servers, func(s controlplane.Server) bool {
+			return slices.Contains(controlplane.InstallRoles, controlplane.Role(s.Labels[controlplane.KeyRole]))
+		}) {
+			return &handler.Waiting{Detail: "another call made the cluster's servers while this one claimed them, so this one changed nothing", Redrive: true}
+		}
+		return run(ctx)
+	}
+	return c.claimed(network, install)
 }
 
 func claimServer(ctx context.Context, p controlplane.Plane) (int64, error) {
@@ -81,14 +99,14 @@ func claimServer(ctx context.Context, p controlplane.Plane) (int64, error) {
 	if err := clearOldClaim(ctx, p, standing); err != nil {
 		return 0, err
 	}
-	return 0, &handler.Waiting{Detail: "the claim an earlier call left on the dedicated server is deleted, so the next call takes it", Redrive: true}
+	return 0, &handler.Waiting{Detail: "the claim an earlier call left on the cluster's servers is deleted, so the next call takes it", Redrive: true}
 }
 
 // standingClaim finds the claim by its name, since a selector finds none whose labels were changed.
 func standingClaim(ctx context.Context, p controlplane.Plane) (controlplane.Firewall, bool, error) {
 	firewalls, err := p.API.ListFirewalls(ctx, "")
 	if err != nil {
-		return controlplane.Firewall{}, false, fmt.Errorf("looking for the claim on the dedicated server: %w", err)
+		return controlplane.Firewall{}, false, fmt.Errorf("looking for the claim on the cluster's servers: %w", err)
 	}
 	i := slices.IndexFunc(firewalls, func(fw controlplane.Firewall) bool { return fw.Name == p.Name(controlplane.RoleWorkerClaim) })
 	if i < 0 {
@@ -112,14 +130,15 @@ func clearOldClaim(ctx context.Context, p controlplane.Plane, fw controlplane.Fi
 	at, readable := claimTime(p, fw)
 	if !readable {
 		return handler.Refuse("worker-claim-unreadable",
-			"firewall %d, named %s in the Hetzner project, claims the dedicated server, but its labels do not say which call made it and when, so nothing was changed; delete that firewall in Hetzner Cloud and retry",
+			"firewall %d, named %s in the Hetzner project, claims the cluster's servers for one call, but its labels do not say which call made it and when, so nothing was changed; delete that firewall in Hetzner Cloud and retry",
 			fw.ID, fw.Name)
 	}
 	if p.Now().Sub(at) < controlplane.InstallWait {
-		return &handler.Waiting{Detail: fmt.Sprintf("another call works on the dedicated server since %s", at.UTC().Format(time.RFC3339)), Redrive: true}
+		return &handler.Waiting{Detail: fmt.Sprintf("a call that claimed the cluster's servers at %s works on them or was cut off; its claim, firewall %d, ends at %s",
+			at.UTC().Format(time.RFC3339), fw.ID, at.Add(controlplane.InstallWait).UTC().Format(time.RFC3339)), Redrive: true}
 	}
 	if err := p.API.DeleteFirewall(ctx, fw.ID); err != nil {
-		return fmt.Errorf("deleting firewall %d, an earlier call's claim on the dedicated server: %w", fw.ID, err)
+		return fmt.Errorf("deleting firewall %d, an earlier call's claim on the cluster's servers: %w", fw.ID, err)
 	}
 	return nil
 }
@@ -174,7 +193,7 @@ func (c convergence) stillPlanned(ctx context.Context, network controlplane.Netw
 	if slices.ContainsFunc(networks, func(n controlplane.Network) bool { return n.ID == network.ID && maps.Equal(n.Labels, network.Labels) }) {
 		return nil
 	}
-	return &handler.Waiting{Detail: "another call went on with the dedicated server while this one claimed it, so this one changed nothing", Redrive: true}
+	return &handler.Waiting{Detail: "another call went on with the cluster's servers while this one claimed them, so this one changed nothing", Redrive: true}
 }
 
 // leftFirewallStep deletes the claim and the helper firewall that a request carried out late left beside a settled
@@ -194,11 +213,11 @@ func (c convergence) leftFirewallStep() (controlplane.Step, bool) {
 			}}, true
 		}
 		if _, readable := claimTime(c.plane, fw); readable {
-			return controlplane.Step{What: fmt.Sprintf("delete firewall %d, a claim left on the dedicated server", fw.ID), Run: func(ctx context.Context) error {
+			return controlplane.Step{What: fmt.Sprintf("delete firewall %d, a claim left on the cluster's servers", fw.ID), Run: func(ctx context.Context) error {
 				return c.plane.API.DeleteFirewall(ctx, fw.ID)
 			}}, true
 		}
-		log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: firewall %d is named as the claim on the dedicated server, but its labels do not say which call made it, so it stays",
+		log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: firewall %d is named as the claim on the cluster's servers, but its labels do not say which call made it, so it stays",
 			c.req.k.cfg.Block, c.req.subID, fw.ID), c.req.secrets...))
 	}
 	return controlplane.Step{}, false

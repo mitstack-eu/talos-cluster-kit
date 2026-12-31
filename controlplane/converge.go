@@ -351,18 +351,24 @@ func (p Plane) earlierWorkerImageStep(st State) (Step, bool, error) {
 	return Step{}, false, nil
 }
 
-// installStep first deletes what is left of a cluster whose first gateway is gone, since the keys it holds match no
-// gateway.
+// InstallRoles are the roles of the servers an install makes.
+var InstallRoles = []Role{RoleGateway, RoleBuilder, RoleServing, RoleWorkerBuilder}
+
+// installStep first deletes what is left of a cluster whose first gateway is gone, since its keys match no gateway.
 func (p Plane) installStep(st State, s site) Step {
 	var servers []Server
-	for _, r := range []Role{RoleGateway, RoleBuilder, RoleServing, RoleWorkerBuilder} {
+	for _, r := range InstallRoles {
 		servers = append(servers, st.Servers[r]...)
 	}
 	snapshots := append(slices.Clone(st.Snapshots), st.WorkerSnapshots...)
 	if len(servers) == 0 && len(snapshots) == 0 {
 		api, _ := st.LoadBalancerIn(RoleAPI, GatewayLocation)
 		s.apiAddress = api.PrivateIPs[s.network.ID]
-		return Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, st, s) }}
+		install := Step{"create the gateway and the builders", func(ctx context.Context) error { return p.install(ctx, st, s) }}
+		if p.Hosting != nil && p.Hosting.OneInstall != nil {
+			return p.Hosting.OneInstall(s.network, install)
+		}
+		return install
 	}
 	return Step{"delete the builders and snapshots of a cluster with no gateway", func(ctx context.Context) error {
 		for _, server := range servers {

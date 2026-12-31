@@ -7595,6 +7595,13 @@ install before any server exists. An install that fails after the hook leaves
 its deploy keys on the repository, with their private halves gone, so the
 block's hook deletes keys it created earlier before it creates new ones.
 
+Two installs of one cluster at the same moment would each run that hook, and
+the repository could end up with the keys of the install that lost. A block
+whose operator runs several instances therefore also sets `OneInstall`. It
+takes the install's step and returns one that only a single call runs at a
+time. `operator/robotcluster` sets it to
+[the claim two calls share](#how-two-calls-share-one-dedicated-server).
+
 `GuardOnlyLabel` and `GuardOnlyValue` name the label that marks a namespace
 whose pods leave the cluster only through the egress guard. The block passes
 the names its framework exports, which block-kit's `helpers/egressnames`
@@ -12877,6 +12884,17 @@ Another call that finds the claim changes nothing and tries again later. A claim
 that is five minutes old belongs to a call that has ended, so the next call
 deletes it and goes on.
 
+The first install of a cluster that hosts the platform makes the same claim,
+also on a cluster without a dedicated server. That install commits the
+cluster's recovery keys and creates its deploy keys on GitHub before its first
+server exists, and GitHub cannot tell two installs apart either. Once a call
+holds the claim, it reads the cluster's servers again. It writes nothing to
+GitHub when it finds a server that an install makes. A worker left over from a
+lost cluster does not stop it. The repository therefore holds the keys of the
+install that made the servers. An install that got no answer from GitHub or
+Hetzner leaves its claim standing, so the next one starts after those five
+minutes.
+
 An unsubscribe makes no claim. It looks for one before it reads anything else,
 and waits while a claim stands. It looks again once it has released the
 dedicated server, before it deletes any Cloud resource of the cluster. It also
@@ -12892,8 +12910,8 @@ Release it there by hand: take it off the vSwitch, clear its name and firewall,
 and cancel the vSwitch.
 
 The claim's labels say which call made it and when. If they do not, the call
-refuses with `worker-claim-unreadable`, names the firewall and leaves the
-server alone. Delete that firewall in Hetzner Cloud and send the call again.
+refuses with `worker-claim-unreadable`, names the firewall and changes
+nothing. Delete that firewall in Hetzner Cloud and send the call again.
 
 The code is `operator/robotcluster/workerclaim.go`.
 

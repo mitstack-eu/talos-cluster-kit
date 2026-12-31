@@ -353,6 +353,9 @@ func (k *Cluster) ensure(ctx context.Context, d contract.Desired, dropsCA bool) 
 		return nil, err
 	}
 	c.plane.IngressTrust = c.ingressTrust
+	if c.plane.Hosting != nil {
+		c.plane.Hosting.OneInstall = c.claimedInstall
+	}
 	s, ok, err := c.nextStep(ctx, network)
 	if err != nil {
 		return nil, err

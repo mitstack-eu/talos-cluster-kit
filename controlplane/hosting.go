@@ -26,6 +26,8 @@ type Hosting struct {
 	Recipient []byte
 	// DeployKeys, called once with the keys the install mints, returns the deploy keys sealed to them; an error stops the install.
 	DeployKeys func(ctx context.Context, keys HostingKeys) (SealedDeployKeys, error)
+	// OneInstall, when set, is install run by one call at a time, since DeployKeys writes before a server's name is taken.
+	OneInstall func(network Network, install Step) Step
 	// GuardOnlyLabel and GuardOnlyValue are the label, and its value, of the namespaces whose pods reach out through the
 	// egress guard alone, as the block's framework names them; a hosting plane renders nothing without both.
 	GuardOnlyLabel, GuardOnlyValue string

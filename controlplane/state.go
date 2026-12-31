@@ -15,7 +15,7 @@ type State struct {
 	ListedAt  time.Time
 	Networks  []Network
 	Firewalls []Firewall
-	// WorkerFirewalls stand only while a call works on the dedicated server: that call's claim, and its helper's firewall.
+	// WorkerFirewalls stand only while a call works alone: that call's claim, and the firewall of a dedicated server's helper.
 	WorkerFirewalls []Firewall
 	Servers         map[Role][]Server
 	LoadBalancers   map[Role][]LoadBalancer

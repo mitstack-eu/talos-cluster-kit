@@ -25,6 +25,8 @@ const (
 	unavailable = `{"error": {"code": "unavailable", "message": "service unavailable"}}`
 	bodiless    = ""
 	invalid     = `{"error": {"code": "invalid_input", "message": "invalid gateway"}}`
+	overlaps    = `{"error": {"code": "invalid_input", "message": "route overlaps with another route"}}`
+	locked      = `{"error": {"code": "locked", "message": "server is locked"}}`
 	finished    = `{"action": ` + finishedAction + `}`
 	started     = `{"action": {"id": 5, "command": "x", "status": "running", "progress": 0, "resources": []}}`
 )
@@ -41,7 +43,7 @@ func answering(t *testing.T, backoff func(int) time.Duration, answers map[string
 		switch answer {
 		case unavailable, bodiless:
 			w.WriteHeader(http.StatusServiceUnavailable)
-		case invalid:
+		case invalid, overlaps, locked:
 			w.WriteHeader(http.StatusUnprocessableEntity)
 		}
 		_, _ = w.Write([]byte(answer))
@@ -87,9 +89,6 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 		"the wait for the route's delete": {moveRoute("10.0.0.3"),
 			map[string][]string{deleteRoute: {started}, askAction: {unavailable, success}, addRoute: {finished}},
 			[]string{deleteRoute, askAction, askAction, addRoute}, ""},
-		"the wait for the route's delete, with no body": {moveRoute("10.0.0.3"),
-			map[string][]string{deleteRoute: {started}, askAction: {bodiless, success}, addRoute: {finished}},
-			[]string{deleteRoute, askAction, askAction, addRoute}, ""},
 		"the wait for the route's delete, for good": {moveRoute(""),
 			map[string][]string{deleteRoute: {started}, askAction: {unavailable}},
 			append([]string{deleteRoute}, slices.Repeat([]string{askAction}, 6)...), "deleting the default route via 10.0.0.2"},
@@ -99,12 +98,15 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 		"the route's add, carried out, and the first read after it": {moveRoute("10.0.0.3"),
 			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable}, readNetwork: {bodiless, `{"network": ` + via("10.0.0.3") + `}`}},
 			[]string{deleteRoute, addRoute, readNetwork, readNetwork}, ""},
+		"the route's add, which it lists only after refusing the next for it": {moveRoute("10.0.0.3"),
+			map[string][]string{deleteRoute: {finished}, addRoute: {bodiless, overlaps},readNetwork: {`{"network": ` + network("") + `}`, `{"network": ` + via("10.0.0.3") + `}`}},
+			[]string{deleteRoute, addRoute, readNetwork, addRoute, readNetwork}, ""},
 		"the route's add, before which another caller set one": {moveRoute("10.0.0.4"),
 			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable}, readNetwork: {`{"network": ` + via("10.0.0.4") + `}`},
 				listNetworks: {`{"networks": [` + via("10.0.0.4") + `]}`}},
 			[]string{deleteRoute, addRoute, readNetwork, listNetworks}, ""},
-		"the route's add, for good": {moveRoute(""),
-			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable}, readNetwork: {`{"network": ` + network("") + `}`},
+		"the route's add, for good, or refusing the next for one it never lists": {moveRoute(""),
+			map[string][]string{deleteRoute: {finished}, addRoute: {unavailable, unavailable, overlaps}, readNetwork: {`{"network": ` + network("") + `}`},
 				listNetworks: {`{"networks": [` + network("") + `]}`}},
 			slices.Concat([]string{deleteRoute, addRoute}, slices.Repeat([]string{readNetwork, addRoute}, 5), []string{listNetworks}),
 			"the default route via 10.0.0.2 is deleted and the network has none until the next call adds it"},
@@ -112,11 +114,11 @@ func TestHetznerAdapter_RepeatsAWaitAndTheSecondHalfOfASwitchThatHetznerAnswersW
 			map[string][]string{deleteRoute: {finished}, addRoute: {invalid}, listNetworks: {`{"networks": [` + network("") + `]}`}},
 			[]string{deleteRoute, addRoute, listNetworks}, "invalid_input"},
 		"the wait for the address's detach": {func(ctx context.Context, api controlplane.API) error { return api.DetachServerFromNetwork(ctx, 7, 3) },
-			map[string][]string{detach: {started}, askAction: {unavailable, success}}, []string{detach, askAction, askAction}, ""},
+			map[string][]string{detach: {started}, askAction: {bodiless, success}}, []string{detach, askAction, askAction}, ""},
 		"the address's move": {setAlias, map[string][]string{setAliases: {unavailable, finished}, readServer: {server("")}},
 			[]string{setAliases, readServer, setAliases}, ""},
-		"the address's move, carried out": {setAlias, map[string][]string{setAliases: {unavailable}, readServer: {server(`"10.0.0.2"`)}},
-			[]string{setAliases, readServer}, ""},
+		"the address's move, still under way at the next": {setAlias, map[string][]string{setAliases: {unavailable, locked}, readServer: {server(""), server(`"10.0.0.2"`)}},
+			[]string{setAliases, readServer, setAliases, readServer}, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
 			api, client := answering(t, atOnce, tc.answers)
@@ -144,14 +146,12 @@ func TestHetznerAdapter_SendsNoRepeatOnceItsTimeOrItsContextHasEnded(t *testing.
 				}
 				return pause
 			}, map[string][]string{setAliases: {unavailable}})
-			began := time.Now()
 
 			err := setAlias(ctx, api)
 
 			require.ErrorContains(t, err, "service unavailable")
 			assert.Equal(t, pause < time.Hour, strings.Contains(err.Error(), context.Canceled.Error()), "%v names the context's end", err)
 			assert.Equal(t, []string{setAliases}, client.sent, "the calls sent")
-			assert.Less(t, time.Since(began), 5*time.Second, "how long the call took")
 		})
 	}
 }

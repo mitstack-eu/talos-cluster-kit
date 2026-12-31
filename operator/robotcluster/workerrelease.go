@@ -156,11 +156,7 @@ func (c convergence) releaseStep(ctx context.Context, network controlplane.Netwo
 		if err := target.release(ctx); err != nil {
 			return settlingWait(err, true)
 		}
-		return setNetworkLabels(ctx, c.plane, network.ID, func(labels map[string]string) {
-			for _, key := range []string{KeyWorkerInstall, KeyWorkerInstallAt, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerServer, KeyWorkerJob, KeyWorkerRelease, KeyWorkerEmpty, KeyWorkerFailure} {
-				delete(labels, key)
-			}
-		})
+		return setNetworkLabels(ctx, c.plane, network.ID, forgetServer)
 	}}), true, nil
 }
 

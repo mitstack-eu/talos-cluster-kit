@@ -8412,8 +8412,8 @@ keeps on a pod can repeat what its program printed.
 
 An Argo CD error is the one text it passes on. It keeps the first line, and
 cuts out each command, what follows an exit code, the value of each flag, and
-each part shaped like a credential. That last cut goes by shape, so it would miss a credential that
-reads like an ordinary word.
+each part shaped like a credential. That last cut goes by shape, so it would
+miss a credential that reads like an ordinary word.
 
 #### What happens when the watcher cannot read the cluster
 

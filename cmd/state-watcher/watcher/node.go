@@ -34,6 +34,14 @@ func readiness(node *corev1.Node) corev1.NodeCondition {
 
 func isReady(node *corev1.Node) bool { return readiness(node).Status == corev1.ConditionTrue }
 
+func lostNodes(nodes []*corev1.Node) map[string]bool {
+	lost := map[string]bool{}
+	for _, node := range nodes {
+		lost[node.Name] = !isReady(node)
+	}
+	return lost
+}
+
 // counts is whether the cluster relies on node, which it does not before the node was ready once and while the autoscaler removes it.
 func counts(node *corev1.Node) bool {
 	leaving := slices.ContainsFunc(node.Spec.Taints, func(taint corev1.Taint) bool { return taint.Key == leavingTaint })

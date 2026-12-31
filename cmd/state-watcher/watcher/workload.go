@@ -138,11 +138,7 @@ func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
 	for _, w := range workloads {
 		faults[w.controller] = map[string]int{}
 	}
-	lost := map[string]bool{}
-	for _, node := range seen.Nodes {
-		lost[node.Name] = !isReady(node)
-	}
-
+	lost := lostNodes(seen.Nodes)
 	alone := map[resource][]*corev1.Pod{}
 	for _, pod := range seen.Pods {
 		by := controllerOf(pod)

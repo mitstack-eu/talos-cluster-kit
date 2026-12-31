@@ -823,6 +823,9 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	assert.Equal(t, "mitstack-ci mitstack-ci-medium mitstack-ci-large", reportEnv["RUNNER_SCALE_SETS"], "and of each size's scale set")
 	lease := testutil.Named(t, docs, "CronJob", "mitstack-runner-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"))
+	labels, _ := testutil.Field(t, lease, "metadata").(map[string]any)["labels"].(map[string]any)
+	assert.Equal(t, testSub, labels["mitstack.dev/subscription"], "the cluster's own subscription")
+	assert.Equal(t, testResource, labels["mitstack.dev/resource"], "the cluster, which the runners are part of")
 	assert.Equal(t, "*/30 * * * *", testutil.Field(t, lease, "spec", "schedule"), "twice in the hour a token lives")
 	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec")
@@ -854,6 +857,15 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	}
 	assert.Subset(t, carried, []string{"Secret mitstack-runner-token", "Secret " + components.RunnerSweepTokenSecret, "CronJob mitstack-runner-lease", "AutoscalingRunnerSet mitstack-ci"},
 		"what Argo CD applies from the cluster repository")
+}
+
+func TestRelease_APlaneWithRunnersRendersTheRecordedLeaseCronJob(t *testing.T) {
+	controlplane.SwapToolsImage(t, recordedToolsImage)
+	h := newHarness(t, sequential, runners)
+
+	release := h.release()
+
+	testutil.Golden(t, "testdata/runner-token.golden", testutil.Manifest(t, "mitstack-runner-token", release.Components).Bytes)
 }
 
 func TestRelease_APlaneWithoutRunnersCarriesNoRunnerManifestAndTheSameClusterTokensAsWithThem(t *testing.T) {

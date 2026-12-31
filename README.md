@@ -12248,7 +12248,8 @@ the operator module's release. A block requires it as
 `require github.com/mitstack-eu/talos-cluster-kit/operator v0.83.0`, beside
 its requirement of the kit itself. It also tags the commit
 `operator/robotcluster/v` followed by the version, the robot cluster module's
-release, and pushes all three tags at once, so either all of them land or none
+release, and `cmd/state-watcher/v` followed by the version, which k3s-cluster-kit
+requires. It pushes all four tags at once, so either all of them land or none
 does.
 
 ## How the operators share their request and repository code

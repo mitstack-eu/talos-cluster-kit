@@ -30,15 +30,19 @@ import (
 	"github.com/stretchr/testify/require"
 	appsv1 "k8s.io/api/apps/v1"
 	authenticationv1 "k8s.io/api/authentication/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
+	"k8s.io/client-go/kubernetes/scheme"
 	clienttesting "k8s.io/client-go/testing"
 
 	"github.com/mitstack-eu/talos-cluster-kit/cmd/state-watcher/watcher"
@@ -430,10 +434,135 @@ func TestRun_FallsSilentWhileItCannotReadTheClusterAndOpensWithACompleteListOnce
 
 		assert.Empty(t, silent)
 		assert.Contains(t, r.logged(), "deployments cannot be read")
+		assert.Contains(t, r.logged(), "deployments can be read again")
 		require.Len(t, sent, 1)
 		assert.True(t, sent[0].Complete)
 		assert.Equal(t, map[string]contract.MessageState{"web": "down", "example.cluster": "ok"}, states(sent[0].Messages))
 	})
+}
+
+// newest is the last message of each resource in requests.
+func newest(requests []request) map[string]contract.StateMessage {
+	by := map[string]contract.StateMessage{}
+	for _, sent := range requests {
+		for _, message := range sent.Messages {
+			by[message.Resource] = message
+		}
+	}
+	return by
+}
+
+func rollingSet(updated int32) *appsv1.StatefulSet {
+	want := int32(3)
+	return &appsv1.StatefulSet{ObjectMeta: meta("db", "web"), Spec: appsv1.StatefulSetSpec{Replicas: &want, Template: template(digestB)},
+		Status: appsv1.StatefulSetStatus{ObservedGeneration: 1, CurrentRevision: "db-1", UpdateRevision: "db-2", UpdatedReplicas: updated}}
+}
+
+func rollingAgents(updated int32) *appsv1.DaemonSet {
+	return &appsv1.DaemonSet{ObjectMeta: meta("agent", "web"), Spec: appsv1.DaemonSetSpec{Template: template(digestB)},
+		Status: appsv1.DaemonSetStatus{ObservedGeneration: 1, DesiredNumberScheduled: 9, UpdatedNumberScheduled: updated, NumberReady: 8}}
+}
+
+// scheduledAt is a CronJob whose newest run was due at noon and minutes, and whose last good one ended at noon.
+func scheduledAt(minutes int) *batchv1.CronJob {
+	schedule := cronJob("nightly", meta("", "web"))
+	due, ended := metav1.NewTime(noon.Add(time.Duration(minutes)*time.Minute)), metav1.NewTime(noon)
+	schedule.Status = batchv1.CronJobStatus{LastScheduleTime: &due, LastSuccessfulTime: &ended}
+	return schedule
+}
+
+func begunRun(ready int32) *batchv1.Job {
+	return &batchv1.Job{ObjectMeta: ownedBy(meta("nightly-2", "web"), "CronJob", "nightly"), Status: batchv1.JobStatus{Active: 1, Ready: &ready}}
+}
+
+func comparedAt(minutes int) *unstructured.Unstructured {
+	compared := health("Healthy")
+	compared["reconciledAt"] = noon.Add(time.Duration(minutes) * time.Minute).Format(time.RFC3339)
+	return application("component-cilium", "", compared)
+}
+
+func (r *rig) apply(t *testing.T, objects ...runtime.Object) {
+	t.Helper()
+	for _, object := range objects {
+		resource, tracker := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}, r.dynamic.Tracker()
+		if _, custom := object.(*unstructured.Unstructured); !custom {
+			kinds, _, err := scheme.Scheme.ObjectKinds(object)
+			require.NoError(t, err)
+			resource, _ = apimeta.UnsafeGuessKindToResource(kinds[0])
+			tracker = r.kube.Tracker()
+		}
+		named, err := apimeta.Accessor(object)
+		require.NoError(t, err)
+		if err := tracker.Update(resource, object, named.GetNamespace()); apierrors.IsNotFound(err) {
+			require.NoError(t, tracker.Create(resource, object, named.GetNamespace()))
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}
+
+// No event tells of a thing that never happens, so only the time that went by can.
+func TestRun_SaysWhatHasStoodStillForTooLongWithoutAnyEvent(t *testing.T) {
+	for name, tc := range map[string]struct {
+		limit         time.Duration
+		objects       []runtime.Object
+		resource      string
+		first, state  contract.MessageState
+		reason, image string
+	}{
+		"a StatefulSet's new pod is refused": {10 * time.Minute, []runtime.Object{rollingSet(1)}, "web", "changing", "down",
+			"The new version of db did not become ready in time", digestB},
+		"a DaemonSet's new pod never starts": {10 * time.Minute, []runtime.Object{rollingAgents(3)}, "web", "changing", "degraded",
+			"The new version of agent did not become ready in time", digestB},
+		"no run of a schedule can start": {10 * time.Minute, []runtime.Object{scheduledAt(5), begunRun(0)}, "web", "ok", "degraded",
+			"No run of nightly has started for over 10 minutes", ""},
+		"a part of the cluster stays unready": {30 * time.Minute, []runtime.Object{application("component-cilium", "", health("Progressing"))},
+			cluster.Resource, "ok", "degraded", "The Argo CD application component-cilium has been rolling out for over 30 minutes", ""},
+		"an app's application stays unready": {30 * time.Minute, []runtime.Object{application("shop", "web", health("Progressing"))},
+			"web", "changing", "degraded", "The Argo CD application shop has been rolling out for over 30 minutes", ""},
+		"Argo CD itself does not run": {10 * time.Minute, []runtime.Object{comparedAt(0)}, cluster.Resource, "ok", "degraded",
+			"Argo CD has compared no application with Git for over 10 minutes", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.reportNodes(t)
+				r.apply(t, tc.objects...)
+
+				opening := newest(r.start(t))[tc.resource]
+				early := newest(r.after(tc.limit - time.Minute))
+				late := newest(r.after(2 * time.Minute))[tc.resource]
+
+				assert.Equal(t, tc.first, opening.State)
+				assert.Empty(t, early, "the changes before its time is over")
+				assert.Equal(t, tc.state, late.State)
+				assert.Contains(t, late.Reason, tc.reason)
+				assert.Equal(t, tc.image, late.JudgedAgainst)
+			})
+		})
+	}
+}
+
+func TestRun_SaysNothingOfWhatIsSlowAndStillMoves(t *testing.T) {
+	for name, at := range map[string]func(int) []runtime.Object{
+		"a DaemonSet that rolls node by node":   func(i int) []runtime.Object { return []runtime.Object{rollingAgents(int32(i))} },
+		"a scheduled run that works for hours":  func(int) []runtime.Object { return []runtime.Object{scheduledAt(5), begunRun(1)} },
+		"applications Argo CD goes on to check": func(i int) []runtime.Object { return []runtime.Object{comparedAt(6 * i)} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.reportNodes(t)
+				r.apply(t, at(0)...)
+				require.Len(t, r.start(t), 1)
+
+				for i := range 8 {
+					r.apply(t, at(i+1)...)
+					assert.Empty(t, newest(r.after(6*time.Minute)))
+				}
+			})
+		})
+	}
 }
 
 func TestRun_SendsNothingBeforeItHasReadEveryKindOnce(t *testing.T) {

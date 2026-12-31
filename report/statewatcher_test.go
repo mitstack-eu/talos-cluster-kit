@@ -85,7 +85,7 @@ func TestStateWatcherManifests_NamesWhatTheProgramReads(t *testing.T) {
 	plain, withRunners := settings(inputs(reportURL)), settings(runnerReportInputs())
 
 	for key, want := range map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.mitstack.dev", "SUBSCRIPTION_ID": "sub_0123456789ab", "RESOURCE": "example.cluster",
-		"SERVICE_ACCOUNT": stateWatcher, "ARGOCD_NAMESPACE": "argocd", "CLUSTER_APPLICATIONS": "cluster,component-*"} {
+		"SERVICE_ACCOUNT": stateWatcher, "ARGOCD_NAMESPACE": "argocd", "CLUSTER_APPLICATIONS": "cluster,repository-credentials,component-*"} {
 		assert.Equal(t, want, plain[key], key)
 	}
 	assert.NotContains(t, plain, "RUNNERS_NAMESPACE", "a cluster without runners has no such type to watch")

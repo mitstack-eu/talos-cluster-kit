@@ -380,6 +380,10 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 		return &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "runner-x2x4q", "namespace": "mitstack-runners"},
 			"status": map[string]any{"phase": phase, "reason": reason, "message": logLine}}}
 	}
+	registry := deployment("harbor-core", 0, 3)
+	registry.Labels = labeller.Labels
+	updated := registry.DeepCopy()
+	updated.Generation++
 	for name, tc := range map[string]struct {
 		objects watcher.Objects
 		state   contract.MessageState
@@ -392,6 +396,8 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 		"a pool's node leaves": {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), leaving)}, contract.StateOK, ""},
 		"a job whose health is to be ignored waits or fails": {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue),
 			Jobs: []*batchv1.Job{report(batchv1.JobStatus{}), report(finishedRun("", "", 1, batchv1.JobFailed, "BackoffLimitExceeded").Status)}}, contract.StateOK, ""},
+		"a part of its own has no ready pod":           {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue), Deployments: []*appsv1.Deployment{registry}}, contract.StateDegraded, "No pod of harbor-core is ready"},
+		"a part of its own rolls out":                  {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue), Deployments: []*appsv1.Deployment{updated}}, contract.StateOK, ""},
 		"a part of its own is degraded":                {watcher.Objects{Applications: []*unstructured.Unstructured{application("component-runner-caches", "", health("Degraded"))}}, contract.StateDegraded, "The Argo CD application component-runner-caches is Degraded"},
 		"a part of its own starts on a new node":       {watcher.Objects{Applications: []*unstructured.Unstructured{application("component-cilium", "", health("Progressing"))}}, contract.StateOK, ""},
 		"an application of neither the kit nor an app": {watcher.Objects{Applications: []*unstructured.Unstructured{application("other", "", health("Degraded"))}}, contract.StateOK, ""},

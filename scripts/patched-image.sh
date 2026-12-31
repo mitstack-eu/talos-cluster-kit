@@ -34,7 +34,15 @@ build)
   if [ -n "${GITHUB_REPOSITORY:-}" ]; then
     label=(--label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY")
   fi
-  docker build "${label[@]}" -t "$image" "$dir"
+  # The Dockerfile keeps each base image's own name, and the build reads it from its copy on GitHub once it has one.
+  contexts=()
+  while read -r from; do
+    source=$(scripts/image-copies.sh source "$from")
+    if [ "$source" != "$from" ]; then
+      contexts+=(--build-context "$from=docker-image://$source")
+    fi
+  done < <(sed -n 's|^FROM \([^ ]*\).*|\1|p' "$dir/Dockerfile")
+  docker build "${label[@]}" "${contexts[@]}" -t "$image" "$dir"
   binary=$(docker image inspect --format '{{if .Config.Entrypoint}}{{index .Config.Entrypoint 0}}{{else}}{{index .Config.Cmd 0}}{{end}}' "$image")
   bin=$(mktemp)
   id=$(docker create "$image")

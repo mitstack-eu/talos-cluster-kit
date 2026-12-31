@@ -613,7 +613,7 @@ func TestCollector_ThePinnedCollectorAcceptsEachCopysRenderedConfiguration(t *te
 		"hosting":             renderedCollector(t, components.HostingServed(), testutil.TelemetryExport()),
 	} {
 		docs := testutil.Documents(t, rendered)
-		image := testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string)
+		image := testutil.Pull(t, testutil.Field(t, collectorPod(t, docs, "node"), "containers", "0", "image").(string))
 		for _, which := range []string{"node", "cluster"} {
 			t.Run(name+"/"+which, func(t *testing.T) {
 				dir := sharedDir(t)
@@ -1567,7 +1567,7 @@ func startOpenBaoMember(t *testing.T, port string) (string, *http.Client) {
 		}
 	}
 	require.NotEmpty(t, configDir, "OpenBao mounts no configuration")
-	args = append(args, "--entrypoint", "bao", testutil.Field(t, container, "image").(string), "server", "-config="+configDir)
+	args = append(args, "--entrypoint", "bao", testutil.Pull(t, testutil.Field(t, container, "image").(string)), "server", "-config="+configDir)
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	testutil.Docker(t, args...)
 	followLogs(t, name).await(t, time.Minute, "OpenBao server started")
@@ -1816,7 +1816,7 @@ func runCollector(t *testing.T, docs []map[string]any, which, name string, stand
 		require.True(t, ok, "the %s copy mounts the volume %s, which this check has no stand-in for", which, volume)
 		args = append(args, "-v", source+":"+testutil.Field(t, mount, "mountPath").(string)+":ro")
 	}
-	args = append(args, testutil.Field(t, container, "image").(string))
+	args = append(args, testutil.Pull(t, testutil.Field(t, container, "image").(string)))
 	for _, arg := range testutil.Field(t, container, "args").([]any) {
 		args = append(args, arg.(string))
 	}

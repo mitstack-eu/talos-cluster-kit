@@ -9,8 +9,11 @@
 #   images.txt holds one name:tag@sha256:digest per line, and manifests.txt
 #   one "<file name> <sha256> <path in the tools image>" per line.
 #   PREPARE_BIN_DIR names where the binaries go, /usr/local/bin by default.
+#   An image outside ghcr.io comes from its copy in tools.env's IMAGE_COPIES,
+#   and from its own registry only when that gives none and UNCOPIED_DIGESTS
+#   names it.
 # It exists so the nodes pull and fetch only from the gateway, while the
-# gateway alone reaches the public registries, and only for pinned bytes.
+# gateway alone reaches a public registry, and only for pinned bytes.
 set -euo pipefail
 
 readonly registry=127.0.0.1:5000
@@ -56,14 +59,29 @@ check_bounded() {
   esac
 }
 
-# mirror_image <name:tag@digest> copies one image, its digest preserved, under its name and tag, within COPY_SECONDS.
+# copy_into_mirror <repository> <digest> <name:tag> copies one image, its digest preserved, within COPY_SECONDS.
+copy_into_mirror() {
+  timeout -k 10 "$COPY_SECONDS" docker run --rm --network host "$SKOPEO_IMAGE" copy --all --preserve-digests --retry-times 3 --dest-tls-verify=false \
+    "docker://$1@$2" "docker://${registry}/$3" 2>> "$errors"
+}
+
+# mirror_image <name:tag@digest> mirrors one image under its name and tag, and fails the build when it cannot.
 mirror_image() {
-  local ref=$1 name_tag digest status=0
+  local ref=$1 name_tag digest repository status=0
   stage="the copy of $ref"
   name_tag=${ref%@*}
   digest=${ref##*@}
-  timeout -k 10 "$COPY_SECONDS" docker run --rm --network host "$SKOPEO_IMAGE" copy --all --preserve-digests --retry-times 3 --dest-tls-verify=false \
-    "docker://${name_tag%:*}@${digest}" "docker://${registry}/${name_tag}" 2>> "$errors" || status=$?
+  repository=${name_tag%:*}
+  case $repository in
+    ghcr.io/*) copy_into_mirror "$repository" "$digest" "$name_tag" || status=$? ;;
+    *) copy_into_mirror "$IMAGE_COPIES" "$digest" "$name_tag" || status=$? ;;
+  esac
+  # A timed out copy is not tried again, so a slow registry costs one bound.
+  if [ "$status" -ne 0 ] && [ "$status" -ne 124 ] && [[ " ${UNCOPIED_DIGESTS:-} " == *" $digest "* ]]; then
+    echo "prepare: $IMAGE_COPIES did not give $ref, which this release does not pin, so it comes from its own registry"
+    status=0
+    copy_into_mirror "$repository" "$digest" "$name_tag" || status=$?
+  fi
   check_bounded "$status" "$ref did not copy into the gateway's image mirror" "$COPY_SECONDS"
 }
 

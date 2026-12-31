@@ -43,7 +43,8 @@ func ParseImage(ref string) (Image, error) {
 }
 
 // MirroredRegistries are the public registries a node's configuration sends to the private mirror, the Image Factory
-// among them, since a node's Talos pulls its upgrade's installer from there.
+// among them, since a node's Talos pulls its upgrade's installer from there. No image is pinned on public.ecr.aws, which
+// a running cluster still pulls from until its components follow this release.
 var MirroredRegistries = []string{"docker.io", "factory.talos.dev", "ghcr.io", "public.ecr.aws", "quay.io", "registry.k8s.io"}
 
 // talosInstallers are the Image Factory installers tools.env pins for each node platform, which the mirror holds so a

@@ -47,7 +47,7 @@ func (s *apiServer) startScheduler(t *testing.T) {
 		_ = exec.Command("docker", "rm", "-f", name).Run()
 	})
 	testutil.Docker(t, "run", "-d", "--name", name, "--network", "container:"+s.etcd, "-v", s.keys+":/keys:ro",
-		"--entrypoint", "/usr/local/bin/kube-scheduler", talosImage(t, "registry.k8s.io/kube-scheduler"), "--config", "/keys/scheduler.yaml")
+		"--entrypoint", "/usr/local/bin/kube-scheduler", testutil.Pull(t, talosImage(t, "registry.k8s.io/kube-scheduler")), "--config", "/keys/scheduler.yaml")
 }
 
 // server is a worker of the cluster and the jobs it already runs.

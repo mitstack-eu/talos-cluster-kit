@@ -375,7 +375,7 @@ func (s *apiServer) startApprover(t *testing.T, rendered []byte) *followedContai
 	for _, env := range testutil.Field(t, container, "env").([]any) {
 		args = append(args, "-e", envVariable(t, env, namespace))
 	}
-	args = append(args, testutil.Field(t, container, "image").(string))
+	args = append(args, testutil.Pull(t, testutil.Field(t, container, "image").(string)))
 	for _, arg := range testutil.Field(t, container, "args").([]any) {
 		args = append(args, arg.(string))
 	}
@@ -503,12 +503,12 @@ func startAPIServer(t *testing.T, flags ...string) *apiServer {
 	apiServer := s.etcd + "-apiserver"
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", apiServer, s.etcd).Run() })
 
-	testutil.Docker(t, "run", "-d", "--rm", "--name", s.etcd, "--tmpfs", "/var/lib/etcd", talosImage(t, "registry.k8s.io/etcd"),
+	testutil.Docker(t, "run", "-d", "--rm", "--name", s.etcd, "--tmpfs", "/var/lib/etcd", testutil.Pull(t, talosImage(t, "registry.k8s.io/etcd")),
 		"/usr/local/bin/etcd", "--data-dir", "/var/lib/etcd",
 		"--listen-client-urls", "http://127.0.0.1:2379", "--advertise-client-urls", "http://127.0.0.1:2379")
 	testutil.Docker(t, append([]string{"run", "-d", "--rm", "--name", apiServer, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro",
 		"-v", s.keys + ":" + constants.KubernetesAPIServerSecretsDir + ":ro", // where Talos gives the API server the cluster's authority
-		"--entrypoint", "/usr/local/bin/kube-apiserver", talosImage(t, "registry.k8s.io/kube-apiserver"),
+		"--entrypoint", "/usr/local/bin/kube-apiserver", testutil.Pull(t, talosImage(t, "registry.k8s.io/kube-apiserver")),
 		"--etcd-servers", "http://127.0.0.1:2379", "--secure-port", apiServerPort, "--authorization-mode", "RBAC",
 		"--allow-privileged=true", // as Talos runs it, so the API server admits a component that ships a privileged container
 		"--token-auth-file", "/keys/tokens.csv", "--tls-cert-file", "/keys/serving.crt", "--tls-private-key-file", "/keys/serving.key",
@@ -537,6 +537,9 @@ func (s *apiServer) run(t *testing.T, name, image string, argsAround ...string) 
 	t.Helper()
 	split := slices.Index(argsAround, "--")
 	container := s.etcd + "-" + name
+	if image != s.toolsImage {
+		image = testutil.Pull(t, image)
+	}
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", container).Run() })
 	testutil.Docker(t, slices.Concat([]string{"run", "-d", "--name", container, "--network", "container:" + s.etcd, "-v", s.keys + ":/keys:ro"},
 		argsAround[:split], []string{image}, argsAround[split+1:])...)

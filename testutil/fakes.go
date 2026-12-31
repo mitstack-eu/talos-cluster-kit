@@ -144,7 +144,7 @@ func StartGatewayRegistry(t *testing.T, unit, name string) {
 	}
 	require.NotEmpty(t, start, "the registry unit has no ExecStart")
 	out, err := exec.Command("docker", "run", "-d", "--rm", "--name", name, "--network", "host",
-		"-e", "REGISTRY_HTTP_ADDR=127.0.0.1:5000", start[len(start)-1]).CombinedOutput()
+		"-e", "REGISTRY_HTTP_ADDR=127.0.0.1:5000", Startable(t, start[len(start)-1])).CombinedOutput()
 	require.NoError(t, err, string(out))
 	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", name).Run() })
 	require.Eventually(t, func() bool {

@@ -913,6 +913,8 @@ func TestPlane_AnUpgradeThatAddsRunnerServicesReplacesEachGatewayAndTheReplaceme
 		assert.True(t, slices.ContainsFunc(h.mirrored(gw), func(ref string) bool {
 			return strings.HasPrefix(ref, "ghcr.io/actions/gha-runner-scale-set-controller:")
 		}), "the replacement in %s mirrors the controller image", loc)
+		toolsEnv := decodeCloudConfig(t, gatewayParts(t, h.cloud.UserData[gw.ID])[0]).file(t, "/etc/mitstack-gateway/tools.env").Content
+		assert.Contains(t, toolsEnv, "UNCOPIED_DIGESTS='"+dindImage[strings.Index(dindImage, "@")+1:]+"'\n", "the caller chose the dind image, so the kit's CI may hold no copy of it for the replacement in %s", loc)
 	}
 }
 

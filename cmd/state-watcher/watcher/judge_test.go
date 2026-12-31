@@ -363,15 +363,6 @@ func TestStates_AScheduledJobIsDegradedOnceItsLastFinishedRunFailed(t *testing.T
 	}
 }
 
-// An app whose pods all run on the nodes that are left goes on serving, so only the cluster's own state changes.
-func TestStates_OneLostNodeOfThreeDegradesTheClusterAndLeavesAnAppThatServesOK(t *testing.T) {
-	objects := watcher.Objects{Nodes: threeNodes(corev1.ConditionUnknown), Deployments: []*appsv1.Deployment{deployment("web", 1, 1)},
-		Pods: []*corev1.Pod{podOf("web-1", true, running(), corev1.ContainerState{})}}
-
-	assert.Equal(t, contract.StateOK, said(t, objects, "web").State)
-	assert.Equal(t, contract.StateMessage{Subscription: "sub_cluster", Resource: "example.cluster", State: contract.StateDegraded, Reason: "1 of 3 nodes is not ready: node-c"}, said(t, objects, cluster.Resource))
-}
-
 func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSee(t *testing.T) {
 	later := noon.Add(time.Hour)
 	full := node("node-c", corev1.ConditionTrue, later)
@@ -399,8 +390,6 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 		"no node is ready":     {watcher.Objects{Nodes: []*corev1.Node{node("node-a", corev1.ConditionUnknown, later), node("node-b", corev1.ConditionFalse, later)}}, contract.StateDown, "None of the 2 nodes is ready"},
 		"a pool's node joins":  {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), node("pool-1", corev1.ConditionFalse, noon))}, contract.StateOK, ""},
 		"a pool's node leaves": {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), leaving)}, contract.StateOK, ""},
-		"the run that labels its nodes failed": {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue), CronJobs: []*batchv1.CronJob{cronJob("label-nodes", labeller)},
-			Jobs: []*batchv1.Job{finishedRun("label-nodes-1", "label-nodes", 1, batchv1.JobFailed, "BackoffLimitExceeded")}}, contract.StateDegraded, "The last run of label-nodes failed (BackoffLimitExceeded)"},
 		"a job whose health is to be ignored waits or fails": {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue),
 			Jobs: []*batchv1.Job{report(batchv1.JobStatus{}), report(finishedRun("", "", 1, batchv1.JobFailed, "BackoffLimitExceeded").Status)}}, contract.StateOK, ""},
 		"a part of its own is degraded":                {watcher.Objects{Applications: []*unstructured.Unstructured{application("component-runner-caches", "", health("Degraded"))}}, contract.StateDegraded, "The Argo CD application component-runner-caches is Degraded"},

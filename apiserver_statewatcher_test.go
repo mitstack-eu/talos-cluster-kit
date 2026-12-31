@@ -1,6 +1,6 @@
 //go:build apiserver
 
-// The state watcher tells the platform once that an app lost its last ready pod, under an account that reads no Secret and changes nothing.
+// The state watcher tells the platform each change of state a real API server shows it, under an account that reads no Secret and changes nothing.
 package talosclusterkit
 
 import (
@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
 )
@@ -30,16 +31,27 @@ const (
 ---
 {apiVersion: v1, kind: Secret, metadata: {name: login, namespace: app-shop}, stringData: {password: s3cr3t-marker}}
 ---
+{apiVersion: v1, kind: ServiceAccount, metadata: {name: default, namespace: app-shop}}
+---
 {apiVersion: apps/v1, kind: Deployment, metadata: {name: web, namespace: app-shop, labels: {mitstack.dev/subscription: sub_app, mitstack.dev/resource: web}},
  spec: {selector: {matchLabels: {app: web}}, template: {metadata: {labels: {app: web}}, spec: {containers: [{name: app, image: registry.k8s.io/pause:3.10}]}}}}`
 )
 
 // stateMessage is one state of a request to the platform.
 type stateMessage struct {
-	Subscription string `json:"subscription"`
-	Resource     string `json:"resource"`
-	State        string `json:"state"`
-	Reason       string `json:"reason"`
+	Subscription  string `json:"subscription"`
+	Resource      string `json:"resource"`
+	State         string `json:"state"`
+	Reason        string `json:"reason"`
+	JudgedAgainst string `json:"judgedAgainst"`
+}
+
+func webIs(state, reason, judgedAgainst string) stateMessage {
+	return stateMessage{"sub_app", "web", state, reason, judgedAgainst}
+}
+
+func clusterIs(state, reason string) stateMessage {
+	return stateMessage{"sub_0123456789ab", "example.cluster", state, reason, ""}
 }
 
 // stateRequest is one request the platform's stand-in took, with who sent it as its proof names them.
@@ -75,10 +87,11 @@ func readStateRequest(t *testing.T, r *http.Request) stateRequest {
 // the platform's stand-in it is rendered for and the state requests that stand-in takes.
 type stateWatcherServer struct {
 	*apiServer
-	rendered []byte
-	url      string
-	caDir    string
-	taken    chan stateRequest
+	components []components.Manifest
+	rendered   []byte
+	url        string
+	caDir      string
+	taken      chan stateRequest
 }
 
 func startStateWatcherServer(t *testing.T) stateWatcherServer {
@@ -93,18 +106,59 @@ func startStateWatcherServer(t *testing.T) stateWatcherServer {
 	plane.PlatformURL = s.url
 	release, err := plane.Release(controlplane.State{})
 	require.NoError(t, err)
-	s.rendered = testutil.Manifest(t, stateWatcherAccount, release.Components).Bytes
+	s.components, s.rendered = release.Components, testutil.Manifest(t, stateWatcherAccount, release.Components).Bytes
 	s.admin(t, builtInObjects(t, s.rendered), "apply", "-f", "-")
 	s.admin(t, []byte(shopWeb), "apply", "-f", "-")
 	return s
 }
 
-// setReady writes the Deployment web's status as its controller does once ready of its one pod are ready.
+// setStatus writes status as the status of object, the way its controller or its kubelet does.
+func (s stateWatcherServer) setStatus(t *testing.T, namespace, object string, status map[string]any) {
+	t.Helper()
+	s.admin(t, nil, "patch", object, "-n", namespace, "--subresource=status", "--type", "merge", "-p", string(jsonOf(t, map[string]any{"status": status})))
+}
+
+// setRollout writes the Deployment web's status as its controller does while ready of its one pod are ready and the
+// rollout of its version generation stands at reason.
+func (s stateWatcherServer) setRollout(t *testing.T, generation, ready int, reason, message string) {
+	t.Helper()
+	s.setStatus(t, "app-shop", "deployment/web", map[string]any{"observedGeneration": generation, "replicas": 1, "updatedReplicas": 1,
+		"readyReplicas": ready, "availableReplicas": ready, "conditions": []any{condition("Progressing", "True", reason, message, time.Now())}})
+}
+
 func (s stateWatcherServer) setReady(t *testing.T, ready int, message string) {
 	t.Helper()
-	s.admin(t, nil, "patch", "deployment", "web", "-n", "app-shop", "--subresource=status", "--type", "merge", "-p", fmt.Sprintf(
-		`{"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"readyReplicas":%d,"availableReplicas":%d,`+
-			`"conditions":[{"type":"Progressing","status":"True","reason":"NewReplicaSetAvailable","message":%q}]}}`, ready, ready, message))
+	s.setRollout(t, 1, ready, "NewReplicaSetAvailable", message)
+}
+
+func condition(kind, status, reason, message string, since time.Time) map[string]any {
+	return map[string]any{"type": kind, "status": status, "reason": reason, "message": message, "lastTransitionTime": since.UTC().Format(time.RFC3339)}
+}
+
+// createPod creates a pod of the Deployment web on node as its ReplicaSet does, which runs image and is not ready.
+func (s stateWatcherServer) createPod(t *testing.T, name, node, image string) {
+	t.Helper()
+	const hash = "5d4f8c7b9"
+	s.admin(t, jsonOf(t, map[string]any{"apiVersion": "v1", "kind": "Pod", "metadata": map[string]any{"name": name, "namespace": "app-shop",
+		"labels":          map[string]any{"app": "web", "pod-template-hash": hash, "mitstack.dev/subscription": "sub_app", "mitstack.dev/resource": "web"},
+		"ownerReferences": []any{map[string]any{"apiVersion": "apps/v1", "kind": "ReplicaSet", "name": "web-" + hash, "uid": name, "controller": true}}},
+		"spec": map[string]any{"nodeName": node, "containers": []any{map[string]any{"name": "app", "image": image}}}}), "create", "-f", "-")
+	s.setPod(t, name, "False")
+}
+
+func (s stateWatcherServer) setPod(t *testing.T, name, ready string) {
+	t.Helper()
+	s.setStatus(t, "app-shop", "pod/"+name, map[string]any{"phase": "Running", "conditions": []any{condition("Ready", ready, "", "", time.Now())}})
+}
+
+// beat renews node's lease and heartbeat as its kubelet does, with a Ready condition that has stood since.
+func (s stateWatcherServer) beat(t *testing.T, node string, since time.Time) {
+	t.Helper()
+	s.admin(t, jsonOf(t, map[string]any{"apiVersion": "coordination.k8s.io/v1", "kind": "Lease", "metadata": map[string]any{"name": node, "namespace": "kube-node-lease"},
+		"spec": map[string]any{"holderIdentity": node, "leaseDurationSeconds": 40, "renewTime": time.Now().UTC().Format("2006-01-02T15:04:05.000000Z07:00")}}), "apply", "-f", "-")
+	ready := condition("Ready", "True", "KubeletReady", "kubelet is posting ready status", since)
+	ready["lastHeartbeatTime"] = time.Now().UTC().Format(time.RFC3339)
+	s.setStatus(t, "", "node/"+node, map[string]any{"conditions": []any{ready}})
 }
 
 // startWatcher runs the watcher's container as its Deployment runs it, with the cluster's report token in its volume.
@@ -151,15 +205,98 @@ func TestAPIServer_ADeploymentThatLosesItsLastReadyPodSendsOneDownMessageThatNam
 	back := server.next(t, watcher)
 
 	assert.True(t, opening.Complete, "the first request lists every resource")
-	assert.ElementsMatch(t, []stateMessage{{"sub_app", "web", "ok", ""}, {"sub_0123456789ab", "example.cluster", "ok", ""}}, opening.Messages)
-	assert.Equal(t, []stateMessage{{"sub_app", "web", "down", "No pod of web is ready"}}, lost.Messages)
-	assert.Equal(t, []stateMessage{{"sub_app", "web", "ok", ""}}, back.Messages, "nothing between the loss and the return")
+	assert.ElementsMatch(t, []stateMessage{webIs("ok", "", ""), clusterIs("ok", "")}, opening.Messages)
+	assert.Equal(t, []stateMessage{webIs("down", "No pod of web is ready", "")}, lost.Messages)
+	assert.Equal(t, []stateMessage{webIs("ok", "", "")}, back.Messages, "nothing between the loss and the return")
 	for _, sent := range []stateRequest{opening, lost, back} {
 		assert.Equal(t, watcherReportToken, sent.token, "the bearer")
 		assert.Equal(t, "system:serviceaccount:mitstack-node:"+stateWatcherAccount, sent.subject)
 		assert.Equal(t, []string{server.url, sent.digest}, sent.audience, "the proof is for this platform and this body alone")
 	}
 	assert.NotContains(t, watcher.log(), watcherReportToken)
+}
+
+func TestAPIServer_ARolloutOfANewImageReadsChangingAndThenOKAgainstThatImage(t *testing.T) {
+	server := startStateWatcherServer(t)
+	server.createPod(t, "web-old", "node-a", "registry.k8s.io/pause:3.10")
+	server.setPod(t, "web-old", "True")
+	server.setReady(t, 1, "rolled out")
+	const image = "registry.k8s.io/pause" + anyDigest
+
+	watcher := server.startWatcher(t)
+	opening := server.next(t, watcher)
+	server.admin(t, nil, "set", "image", "deployment/web", "app="+image, "-n", "app-shop")
+	server.setRollout(t, 2, 1, "ReplicaSetUpdated", "the new pod starts")
+	rolling := server.next(t, watcher)
+	server.createPod(t, "web-new", "node-a", image)
+	server.setPod(t, "web-new", "True")
+	server.admin(t, nil, "delete", "pod", "web-old", "-n", "app-shop", "--force", "--grace-period=0")
+	server.setRollout(t, 2, 1, "NewReplicaSetAvailable", "the new pod serves")
+	served := server.next(t, watcher)
+
+	digest := strings.TrimPrefix(anyDigest, "@")
+	assert.ElementsMatch(t, []stateMessage{webIs("ok", "", ""), clusterIs("ok", "")}, opening.Messages)
+	assert.Equal(t, []stateMessage{webIs("changing", "A new version of web is rolling out", digest)}, rolling.Messages)
+	assert.Equal(t, []stateMessage{webIs("ok", "", digest)}, served.Messages, "nothing while the pods are replaced")
+}
+
+func TestAPIServer_ALostNodeOfThreeDegradesTheClusterAndSendsNothingOfAnAppThatServes(t *testing.T) {
+	server := startStateWatcherServer(t)
+	nodes := []string{"node-a", "node-b", "node-c"}
+	joined := time.Now()
+	for _, node := range nodes {
+		server.admin(t, []byte(`{apiVersion: v1, kind: Node, metadata: {name: `+node+`}}`), "create", "-f", "-")
+		server.beat(t, node, joined)
+	}
+	server.createPod(t, "web-1", "node-a", "registry.k8s.io/pause:3.10")
+	server.setPod(t, "web-1", "True")
+	server.setReady(t, 1, "rolled out")
+	// The node was created a moment ago, and only one that ran for over a minute counts as lost.
+	ran := joined.Add(5 * time.Minute)
+
+	watcher := server.startWatcher(t)
+	opening := server.next(t, watcher)
+	server.beat(t, "node-a", joined)
+	server.beat(t, "node-b", joined)
+	server.setStatus(t, "", "node/node-c", map[string]any{"conditions": []any{condition("Ready", "Unknown", "NodeStatusUnknown", "Kubelet stopped posting node status.", ran)}})
+	lost := server.next(t, watcher)
+	server.beat(t, "node-a", joined)
+	server.beat(t, "node-c", ran.Add(time.Minute))
+	back := server.next(t, watcher)
+
+	assert.ElementsMatch(t, []stateMessage{webIs("ok", "", ""), clusterIs("ok", "")}, opening.Messages)
+	assert.Equal(t, []stateMessage{clusterIs("degraded", "1 of 3 nodes is not ready: node-c")}, lost.Messages, "neither a heartbeat nor the app")
+	assert.Equal(t, []stateMessage{clusterIs("ok", "")}, back.Messages)
+}
+
+func TestAPIServer_AFailedLabellerRunDegradesTheClusterUntilOneSucceeds(t *testing.T) {
+	server := startStateWatcherServer(t)
+	server.setReady(t, 1, "rolled out")
+	rendered := testutil.Manifest(t, "mitstack-node-topology", server.components).Bytes
+	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
+	labeller := testutil.Field(t, testutil.Kind(testutil.Documents(t, rendered), "CronJob")[0], "metadata", "name").(string)
+	begun := time.Now().Add(-time.Minute).Truncate(time.Second)
+	run := func(name string, status map[string]any) {
+		server.admin(t, nil, "create", "job", name, "--from=cronjob/"+labeller, "-n", "kube-system")
+		server.setStatus(t, "kube-system", "job/"+name, map[string]any{"startTime": begun.UTC().Format(time.RFC3339), "active": 1})
+		status["active"] = 0
+		server.setStatus(t, "kube-system", "job/"+name, status)
+	}
+
+	watcher := server.startWatcher(t)
+	opening := server.next(t, watcher)
+	failedAt := begun.Add(10 * time.Second)
+	run("first", map[string]any{"failed": 1, "conditions": []any{condition("FailureTarget", "True", "BackoffLimitExceeded", "", failedAt),
+		condition("Failed", "True", "BackoffLimitExceeded", "Job has reached the specified backoff limit", failedAt)}})
+	failed := server.next(t, watcher)
+	doneAt := begun.Add(20 * time.Second)
+	run("second", map[string]any{"succeeded": 1, "completionTime": doneAt.UTC().Format(time.RFC3339), "conditions": []any{
+		condition("SuccessCriteriaMet", "True", "CompletionsReached", "", doneAt), condition("Complete", "True", "CompletionsReached", "", doneAt)}})
+	succeeded := server.next(t, watcher)
+
+	assert.ElementsMatch(t, []stateMessage{webIs("ok", "", ""), clusterIs("ok", "")}, opening.Messages)
+	assert.Equal(t, []stateMessage{clusterIs("degraded", "The last run of "+labeller+" failed (BackoffLimitExceeded)")}, failed.Messages)
+	assert.Equal(t, []stateMessage{clusterIs("ok", "")}, succeeded.Messages)
 }
 
 func TestAPIServer_TheStateWatchersAccountReadsNoSecretChangesNothingAndMintsOnlyItsOwnProof(t *testing.T) {

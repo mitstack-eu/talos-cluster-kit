@@ -303,30 +303,25 @@ func TestRun_OpensWithACompleteListAndThenTellsEachChangeAlone(t *testing.T) {
 		opening := r.start(t)
 		r.set(t, deployment("web", 0, 1))
 		lost := r.after(settled)
-		rolledOut := deployment("web", 1, 1)
-		rolledOut.Spec.Template = template(digestB)
-		r.set(t, progressing(rolledOut.DeepCopy(), corev1.ConditionTrue, "ReplicaSetUpdated"))
-		started := r.after(settled)
-		r.set(t, rolledOut)
-		finished := r.after(settled)
+		r.set(t, deployment("web", 1, 1))
+		back := r.after(settled)
 
 		require.Len(t, opening, 1)
 		assert.True(t, opening[0].Complete)
 		assert.Equal(t, map[string]contract.MessageState{"web": "ok", "example.cluster": "ok"}, states(opening[0].Messages))
 		for name, change := range map[string]struct {
-			sent                 []request
-			state, reason, image string
+			sent          []request
+			state, reason string
 		}{
-			"its last pod is lost":   {lost, "down", "No pod of web is ready", digestA},
-			"a new version rolls":    {started, "changing", "A new version of web is rolling out", digestB},
-			"the new version serves": {finished, "ok", "", digestB},
+			"its last pod is lost": {lost, "down", "No pod of web is ready"},
+			"its pod is back":      {back, "ok", ""},
 		} {
 			require.Len(t, change.sent, 1, name)
 			require.Len(t, change.sent[0].Messages, 1, name)
 			got := change.sent[0].Messages[0]
 			assert.False(t, change.sent[0].Complete, name)
 			assert.Equal(t, contract.StateMessage{Subscription: "sub_app", Resource: "web", State: contract.MessageState(change.state),
-				Reason: change.reason, JudgedAgainst: change.image, At: got.At}, got, name)
+				Reason: change.reason, JudgedAgainst: digestA, At: got.At}, got, name)
 		}
 	})
 }
@@ -491,6 +486,32 @@ func TestRun_WaitsAsLongAsThePlatformAskedAlthoughResourcesAreGone(t *testing.T)
 		require.NotEmpty(t, sent)
 		assert.True(t, sent[0].Complete)
 		assert.Equal(t, map[string]contract.MessageState{"example.cluster": "ok"}, states(sent[0].Messages))
+	})
+}
+
+func TestRun_WaitsAsLongAsThePlatformAskedAlthoughTheClusterWasUnreadableMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		r.busyUntil(time.Now().Add(10 * time.Minute))
+		r.set(t, deployment("web", 0, 1))
+		r.after(settled)
+		require.Equal(t, 1, r.turnedAway(), "the request the platform answers with a wait")
+		for range 2 {
+			r.answerWith(errors.New("connection refused"))
+			r.endWatch(t)
+			assert.Empty(t, r.after(time.Minute))
+			r.answerWith(nil)
+			assert.Empty(t, r.after(2*time.Minute))
+		}
+		assert.Equal(t, 1, r.turnedAway(), "the requests before the wait was over")
+		sent := r.after(10 * time.Minute)
+
+		require.NotEmpty(t, sent)
+		assert.True(t, sent[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"web": "down", "example.cluster": "ok"}, states(sent[0].Messages))
 	})
 }
 

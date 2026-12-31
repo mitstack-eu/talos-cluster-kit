@@ -38,7 +38,7 @@ const telemetryCollectionInterval = "60s"
 
 // telemetryReadMetrics are the names, as the backend stores them, of the cluster's own metrics a kit dashboard or metric
 // rule reads.
-var telemetryReadMetrics = []string{
+var telemetryReadMetrics = slices.Concat(telemetryQueryMetrics, []string{
 	"argocd_app_info",
 	"egress_guard_refused_tunnels_total",
 	"k8s_container_restarts",
@@ -61,7 +61,7 @@ var telemetryReadMetrics = []string{
 	"k8s_volume_capacity",
 	"up",
 	"vault_core_unsealed",
-}
+})
 
 // telemetryRootCauseMetrics are the names no dashboard or rule reads yet, which a person tracing why a pod, a node or a
 // Job broke reads.
@@ -178,23 +178,23 @@ func (s Set) TelemetryCollector(e TelemetryExport, subscription string) ([]Manif
 		return nil, err
 	}
 	data := map[string]any{
-		"Image":                 collectorImage.Ref(),
-		"SubscriptionID":        subscription,
-		"MetricsEndpoint":       e.MetricsEndpoint,
-		"LogsEndpoint":          e.LogsEndpoint,
-		"TracesEndpoint":        e.TracesEndpoint,
-		"TokenHeader":           e.TokenHeader,
-		"OpenBaoAddress":        s.openBaoAddress(),
-		"EgressGuard":           s.egressGuard(),
-		"CollectionInterval":    telemetryCollectionInterval,
-		"KeptMetrics":           keptMetricsPattern(),
-		"DatabaseBackupMetrics": strings.Join(telemetryDatabaseBackupMetrics, "|"),
-		"OTLPService":           telemetryOTLPService,
-		"OTLPPort":              telemetryOTLPPort,
-		"HealthPort":            telemetryHealthPort,
-		"Namespace":             TelemetryNamespace,
-		"ClusterCopy":           telemetryClusterCopy,
-		"Backends":              e.clusterCopyBackends(),
+		"Image":              collectorImage.Ref(),
+		"SubscriptionID":     subscription,
+		"MetricsEndpoint":    e.MetricsEndpoint,
+		"LogsEndpoint":       e.LogsEndpoint,
+		"TracesEndpoint":     e.TracesEndpoint,
+		"TokenHeader":        e.TokenHeader,
+		"OpenBaoAddress":     s.openBaoAddress(),
+		"EgressGuard":        s.egressGuard(),
+		"CollectionInterval": telemetryCollectionInterval,
+		"KeptMetrics":        keptMetricsPattern(),
+		"DatabaseMetrics":    strings.Join(slices.Concat(telemetryDatabaseBackupMetrics, cloudNativePGQueryMetrics()), "|"),
+		"OTLPService":        telemetryOTLPService,
+		"OTLPPort":           telemetryOTLPPort,
+		"HealthPort":         telemetryHealthPort,
+		"Namespace":          TelemetryNamespace,
+		"ClusterCopy":        telemetryClusterCopy,
+		"Backends":           e.clusterCopyBackends(),
 	}
 	sums := map[string]string{}
 	for _, which := range []string{"node", "cluster"} {

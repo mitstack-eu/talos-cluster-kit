@@ -5880,18 +5880,18 @@ one measurement with its labels, such as one Application's `argocd_app_info`.
 An alert rule is a rule in Scaleway Cockpit that fires on a series. Each
 scrape job is the Collector's name for one endpoint and the addresses it reads
 it at. Argo CD's and OpenBao's jobs have a filter that keeps only the one
-series an alert rule reads, and the databases' job has one that keeps four. The
-egress guard's job needs none, since the guard serves its one counter alone.
-After the scrape, `filter/kept`, which
+series an alert rule reads, and the databases' job has one that keeps eight
+names. The egress guard's job needs none, since the guard serves its one
+counter alone. After the scrape, `filter/kept`, which
 [Which metrics leave the cluster](#which-metrics-leave-the-cluster) describes,
 judges every job's series by name:
 
-| Scrape job | Where it reads | What an alert rule reads from it |
+| Scrape job | Where it reads | What an alert rule or a dashboard reads from it |
 |---|---|---|
 | `argocd` | The container port named `metrics`, 8082, on the pod of Argo CD's application controller | `argocd_app_info`, one series per Application, with its `name`, `namespace`, `dest_namespace`, `sync_status` and `health_status` |
 | `openbao` | Only on a cluster that hosts the platform: `/v1/sys/metrics` on `openbao-0`, `openbao-1` and `openbao-2`, each at `<member>.openbao-internal.openbao.svc:9101` over TLS, which the Collector checks against the `openbao-ca` ConfigMap | `vault_core_unsealed`, 1 while the member is unsealed and 0 while it is sealed, with the member's pod as `k8s_pod_name` |
 | `egress-guard` | Only on a cluster that runs the egress guard: port 4751, the container port named `metrics`, on each guard pod in `mitstack-egress` | The counter of refused tunnels block-kit names, by its reason label, with the replica's pod as `k8s_pod_name` |
-| `cloudnative-pg` | The container port named `metrics`, 9187, on each CloudNativePG instance, meaning each pod labelled `cnpg.io/podRole=instance`. The Collector finds these pods in every namespace, and [reads those in a database slice](#when-a-database-was-last-backed-up) | [The four backup times](#when-a-database-was-last-backed-up) of each database server, with the server's name as `cnpg_cluster` |
+| `cloudnative-pg` | The container port named `metrics`, 9187, on each CloudNativePG instance, meaning each pod labelled `cnpg.io/podRole=instance`. The Collector finds these pods in every namespace, and [reads those in a database slice](#when-a-database-was-last-backed-up) | [The four backup times](#when-a-database-was-last-backed-up) of each database server, and [what its costliest queries cost](#what-a-databases-costliest-queries-cost) where the server counts them, with the server's name as `cnpg_cluster` |
 
 Each of those filters judges only the series a target serves. On every
 scrape the Collector adds `up`, 1 when it read the target and 0 when it could
@@ -5996,6 +5996,55 @@ answer the job's plain HTTP. Either one's `up` reads 0. The tests judge the
 rendered policies and run the Collector with no policy in between, so none
 here sends the scrape through a running mesh.
 
+### What a database's costliest queries cost
+
+A CloudNativePG server reports what its queries cost only when its `Cluster`
+asks for it. The `Cluster` turns on `pg_stat_statements`, the extension with
+which Postgres counts each query, and names a list of
+[custom queries](https://github.com/cloudnative-pg/cloudnative-pg/blob/v1.30.1/docs/src/monitoring.md#user-defined-metrics)
+for CloudNativePG's metrics page. Whoever writes the `Cluster` writes that list.
+The kit keeps these four names. A custom query named `postgres_query` gives them
+when its columns are `calls_total`, `seconds_total`, `rows_total` and
+`blocks_total`:
+
+| Name in the backend | What it counts for one query |
+|---|---|
+| `postgres_query_calls_total` | How often it ran |
+| `postgres_query_seconds_total` | How long its runs took together |
+| `postgres_query_rows_total` | The rows it returned or changed |
+| `postgres_query_blocks_total` | The 8 KiB blocks it read, from Postgres's cache or into it |
+
+CloudNativePG starts the name of every figure on its page with `cnpg_`, as in
+`cnpg_postgres_query_calls_total`, and has no setting against it. The Collector
+removes that part from these four before its filter reads the names. A Postgres
+server that runs without CloudNativePG can thus send the same names, and the
+figures of both compare.
+
+Each is a counter, a value that only grows until the server starts counting
+again. The dashboard "Database queries" expects three labels on each: `datname`,
+the database, `queryid`, the query's id, and `query`, its text. It reads them for
+every server of every cluster that sends to the backend, and a server that
+counts nothing is missing from it.
+
+The kit passes on whatever text and however many queries the server's list
+gives, so the list must limit the number of queries and clear their values:
+
+- Each query adds four series, and the backend bills each sample of them.
+- `pg_stat_statements` replaces the values in a query with `$1`, `$2` and so on.
+  It leaves them in a statement such as `ALTER ROLE … PASSWORD`, unless the
+  parameter `pg_stat_statements.track_utility` is `off`, and in the text of a
+  query whose entry it dropped while that query ran.
+
+The Collector's own [masking](#how-each-record-is-tagged-and-masked) is no
+replacement for that, since it knows only certain kinds of secret. It can also
+mask part of a harmless text, such as `token = $1`.
+
+The four names stand in `components/telemetry_queries.go` and the dashboard in
+`components/telemetry/dashboards/queries.json`. Neither names a cluster or a
+kind of cluster, so a kit for another kind can hold the same two files. Its
+Collector must add the labels the dashboard groups by: `cnpg_cluster`,
+`k8s_namespace_name` and `mitstack_subscription_id`.
+
 ### Which metrics leave the cluster
 
 The Collector is the telemetry agent that this kit, the talos-cluster-kit
@@ -6034,8 +6083,10 @@ three kinds of name:
 1. Each name a kit dashboard or metric rule reads. A kit dashboard is one of
    the Grafana dashboards in `components/telemetry/dashboards/` that the kit
    keeps for every cluster. A metric rule is one of the alert rules in
-   `components/telemetry/rules/metrics/`. Together they query 22 names, and
-   you can check all 22 in `telemetryReadMetrics` in `components/telemetry.go`.
+   `components/telemetry/rules/metrics/`. Together they query 26 names, and
+   you can check all 26 in `telemetryReadMetrics` in `components/telemetry.go`,
+   which takes [the four on a database's queries](#what-a-databases-costliest-queries-cost)
+   from `telemetryQueryMetrics`.
    They include `up` and `egress_guard_refused_tunnels_total`, the count of
    tunnels the egress guard refused. The egress guard is block-kit's proxy and
    the one way out of a namespace that runs a block's own code, as
@@ -6064,7 +6115,7 @@ to `telemetryReadMetrics` together with the dashboard panel or rule that reads
 it.
 
 The tests below hold the list to what is read, and the cluster copy to the
-calls and rights it needs. The last three sit in `collector_test.go` under the
+calls and rights it needs. The last four sit in `collector_test.go` under the
 build tags `apiserver` and `collector`. Each of those runs the pinned
 Collector, meaning the Collector release that `collectorImage` in `components/telemetry.go` fixes by version and digest. A
 stand-in kubelet is a small server inside the test that answers the kubelet's
@@ -6078,7 +6129,8 @@ count each time a process touched memory the kernel had to fetch.
 |---|---|
 | `TestTelemetryAnswers_APanelOrRuleReadingAMetricOffTheKeepListOrARangeUnderTwoReadsFailsNamingIt` | `telemetryReadMetrics` is exactly the names the kit's metric queries read, and every range a metric query reads, such as `[5m]`, spans at least two reads |
 | `TestTelemetryCollector_ANewClusterBoundToACockpitSendsOnlyTheKeptNamesEvery60SecondsAndWhatAnAppPushesUnchanged` | Each copy reads every 60 seconds, its filter passes each kept name with dots or underscores and drops names such as `k8s.node.memory.rss` and `scrape_duration_seconds`, and the `metrics/otlp` pipeline holds no name filter |
-| `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsFourBackupTimes` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times alone |
+| `TestTelemetryDashboards_OneTableReadsTheCallsTimeRowsAndBlocksOfEachDatabaseServersQueriesOnAnyCluster` | One table of "Database queries" reads each of the four figures of a database's queries, adds them up over the server's pods, and names no cluster |
+| `TestTelemetryCollector_TheClusterCopyLooksForEveryNamespacesDatabaseInstancesAndKeepsOfEachItsBackupTimesAndQueryFigures` | The `cloudnative-pg` job selects each database instance's `metrics` port in every namespace, names its server and keeps the four backup times and the four query figures alone |
 | `TestTelemetryCollector_TheClusterCopyReachesTheAPIServerItsScrapeTargetsAndItsBackendAlone` | The rendered Cilium policy gives the cluster copy those calls and no caller, and the mesh policy refuses its identity on every port that is no metrics port |
 | `TestTelemetryCollector_TheClusterCopyRunsInANamespaceAndUnderAnAccountOfItsOwnWhileTheNodeCopyStaysInKubeSystem` | The cluster copy's namespace and account, and that the node copy stays in `kube-system` |
 | `TestTelemetryCollector_NoCopyJoinsTheNodesNetworkOrListensPastThePodNetworkAndNoExporterSkipsItsTLSCheck` | No copy sets `hostNetwork` or a host port, no object routes outside traffic in, and each exporter sends over https |
@@ -6092,7 +6144,8 @@ count each time a process touched memory the kernel had to fetch.
 | `TestTelemetryCollector_EachCopysAccountHoldsOnlyTheRightsItsReceiversUse` | The rights of each copy's account, no more than its receivers use |
 | `TestCollector_TheNodeCopySendsOfTheKubeletsNodeGaugesOnlyThoseTheKitKeeps` | The pinned Collector, run against a stand-in kubelet, sends its node's kept gauges and drops `rss`, `usage` and the page faults |
 | `TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKeepListUnderTheNameItsPageGivesIt` | The pinned Collector's cluster copy scrapes a guard pod's page and sends its counter as `egress_guard_refused_tunnels_total`, the name the guard's rule reads |
-| `TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod` | The pinned Collector's cluster copy, reading a stand-in page for a database of three instances and one of a single instance in another namespace, with no policy in between, sends the four backup times alone, each with its server, namespace, pod, app and subscription |
+| `TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod` | The pinned Collector's cluster copy, reading a stand-in page for a database of three instances and one of a single instance in another namespace, with no policy in between, sends the four backup times, each with its server, namespace, pod, app and subscription |
+| `TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterNamingItsServerDatabaseAndQuery` | The pinned Collector's cluster copy, reading the same stand-in page, sends the four query figures as counters, each with its server, database, query id and text, and drops the page's other counters |
 
 ### How each record is tagged and masked
 
@@ -6327,15 +6380,16 @@ code. A backend here is the hosted service a cluster sends its metrics, logs
 and traces to, with a Grafana to show them. The kit renders none of these files
 onto a cluster. `components.TelemetryDashboards()` and
 `components.TelemetryRules()` each return an `fs.FS`, a read-only file tree,
-that holds these files. The block that sets up the backend reads those trees.
-It is a separate mitstack building block with its own repository, and it
-writes each dashboard into the backend's Grafana, and each rule group
-into its ruler, the backend service that evaluates alert rules on a schedule.
+that holds these files. Neither writes a file into a backend. Whatever sets up the
+backend must write each dashboard it wants into the backend's Grafana, and each
+rule group into its ruler, the backend service that evaluates alert rules on a
+schedule. Until then no page shows a dashboard this kit adds.
 
 | File | What it holds |
 |---|---|
 | `components/telemetry/dashboards/answers.json` | The dashboard "Cluster answers": 46 panels that say what needs attention on each cluster and where to look next |
 | `components/telemetry/dashboards/cluster.json` | The dashboard "Clusters": the nodes, pods and claimed volumes of each cluster |
+| `components/telemetry/dashboards/queries.json` | The dashboard "Database queries": [what the costliest queries](#what-a-databases-costliest-queries-cost) of each database server cost, and when they took their time |
 | `components/telemetry/rules/metrics/cluster.yaml` | The group `mitstack-cluster`, evaluated every minute: silent nodes and clusters, full disks and volumes, Argo CD drift, OpenBao, and the Collector's cluster copy |
 | `components/telemetry/rules/metrics/answers.yaml` | The five metric rules of the group `mitstack-cluster-answers`, evaluated every 5 minutes |
 | `components/telemetry/rules/metrics/egress-guard.yaml` | The group `mitstack-egress-guard`, evaluated every minute: the alert `EgressGuardRefusingTunnels`, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes |
@@ -6347,9 +6401,9 @@ can build the dashboard's Grafana uid, its unique id, from the name. A
 dashboard names no data source by its id, since that id differs in every
 backend. Each panel and query instead reads its source through a variable of
 type `datasource`: `metrics`, `logs` and `traces` in "Cluster answers", and
-`datasource` in "Clusters". Such a variable offers every source of its type in
-that Grafana, so the block that writes the dashboard can set it to the
-cluster's own source.
+`datasource` in "Clusters" and "Database queries". Such a variable offers
+every source of its type in that Grafana, so the block that writes the
+dashboard can set it to the cluster's own source.
 
 A rule group file sits under the folder of the ruler that evaluates it.
 `metrics/` holds rules in PromQL, Prometheus's query language, and `logs/`

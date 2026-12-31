@@ -607,7 +607,7 @@ spec:
                 # A failover can move the archive's times to another pod, so a rule follows a database by this name.
                 - {source_labels: [__meta_kubernetes_pod_label_cnpg_io_cluster], target_label: cnpg_cluster}
               metric_relabel_configs:
-                - {source_labels: [__name__], regex: {{ .DatabaseBackupMetrics }}, action: keep}
+                - {source_labels: [__name__], regex: {{ .DatabaseMetrics }}, action: keep}
     processors:
 {{- template "keptMetrics" . }}
       k8s_attributes:
@@ -624,6 +624,10 @@ spec:
           - set(log.severity_text, "WARN") where log.body["object"]["type"] == "Warning"
           - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.body["object"]["type"] == "Normal"
           - set(log.severity_text, "INFO") where log.body["object"]["type"] == "Normal"
+      # CloudNativePG's exporter starts every name with cnpg_, and a Postgres server run another way sends the same figures without it.
+      transform/query_names:
+        metric_statements:
+          - replace_pattern(metric.name, "^cnpg_(postgres_query_)", "$$1")
 {{- template "shared" . }}
       k8s_leader_elector:
         auth_type: serviceAccount
@@ -639,7 +643,7 @@ spec:
           exporters: [otlp_http/logs]
         metrics:
           receivers: [k8s_cluster, prometheus]
-          processors: [memory_limiter, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
+          processors: [memory_limiter, transform/query_names, filter/kept, k8s_attributes, redaction, resource/subscription, transform/datapoints, batch]
           exporters: [otlp_http/metrics]
 {{- end }}
 ---

@@ -316,6 +316,46 @@ func recordingServer(t *testing.T) *robotclustertest.Env {
 	return e
 }
 
+func TestUnsubscribe_ReleasesAServerThatAnotherCallsStepLeftOnTheVSwitchWithoutItsName(t *testing.T) {
+	t.Parallel()
+	for name, number := range map[string]string{"naming no server": "", "naming its server": fmt.Sprint(dedicatedServer)} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			e := recordingServer(t)
+			e.Params[robotcluster.ParamRobotServer] = number
+			e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "" })
+
+			require.NoError(t, e.Delete(), "the unsubscribe")
+
+			assertReleased(t, e, name)
+		})
+	}
+}
+
+func TestUnsubscribe_BesideASubscribeThatNamesTheWrittenServerAgainReleasesTheServer(t *testing.T) {
+	t.Parallel()
+	e := holdingServer(t)
+	e.Params[robotcluster.ParamRobotServer] = fmt.Sprint(dedicatedServer)
+	e.Robot.EditServer(dedicatedServer, func(_ *robottest.Server, s *robottest.State) { s.Name = "" })
+	unsubscribes, sent := e.InstanceSending(robotclustertest.Providers), 0
+	var answer error
+	names := e.InstanceThrough(robotclustertest.Changes(transportFunc(func(r *http.Request) (*http.Response, error) {
+		for ; sent == 0 || sent < 4 && robotclustertest.Waiting(answer); sent++ {
+			_, answer = unsubscribes.Delete(context.Background(), e.Desired())
+		}
+		return robotclustertest.Providers.RoundTrip(r)
+	})))
+
+	_, _, err := names.EnsureResourcesOwning(context.Background(), e.Desired())
+
+	require.Positive(t, sent, "precondition: the unsubscribes beside the subscribe, which answered %v", err)
+	if answer != nil {
+		require.True(t, robotclustertest.Waiting(answer), "the unsubscribe beside the subscribe: %v", answer)
+		require.NoError(t, e.Delete(), "the unsubscribe sent again")
+	}
+	assertReleased(t, e, "once the subscribe has ended")
+}
+
 func TestUnsubscribe_NamingNoServerStoppedAtAnyRobotCallIsFinishedByAnotherInstance(t *testing.T) {
 	t.Parallel()
 	for stop := range kittest.StopAtEachCall(http.DefaultTransport) {

@@ -35,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes/fake"
@@ -51,6 +52,12 @@ const (
 	// settled is longer than the sender's two seconds between requests and shorter than its sign of life.
 	settled = 4 * time.Second
 )
+
+// TestMain drops client-go's error handlers, one of which sleeps from the machine's time to a test's own time, years away.
+func TestMain(m *testing.M) {
+	utilruntime.ErrorHandlers = nil
+	os.Exit(m.Run())
+}
 
 // request is one state request the stand-in took.
 type request struct {
@@ -200,8 +207,16 @@ func (r *rig) watchDeployments(clienttesting.Action) (bool, watch.Interface, err
 			events <- event
 		}
 	}()
-	return true, watch.NewProxyWatcher(events), nil
+	return true, relay{source, events}, nil
 }
+
+// relay carries the events of a watch, and ends that watch when the reader stops.
+type relay struct {
+	watch.Interface
+	events chan watch.Event
+}
+
+func (r relay) ResultChan() <-chan watch.Event { return r.events }
 
 // endWatch ends the watch of the Deployments after it carried the events last.
 func (r *rig) endWatch(t *testing.T, last ...watch.Event) {

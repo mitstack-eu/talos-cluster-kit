@@ -744,6 +744,34 @@ func TestCollector_TheClusterCopySendsTheEgressGuardsRefusalCounterThroughTheKee
 	}
 }
 
+func TestCollector_TheClusterCopySendsADatabasesQueryFiguresAloneEachAsACounterNamingItsServerDatabaseAndQuery(t *testing.T) {
+	rig := startClusterRig(t)
+	rig.server.admin(t, []byte(appShopNamespace), "apply", "-f", "-")
+	rig.startDatabase(t, "app-shop", "postgres", "postgres-1")
+
+	received := map[string]float64{}
+	deadline := time.NewTimer(3 * time.Minute)
+	defer deadline.Stop()
+	for len(received) < 4 {
+		select {
+		case got := <-rig.backend.counters:
+			if got.job != databaseJob {
+				continue
+			}
+			received[got.name] = got.value
+			assert.True(t, got.monotonic, "%s arrives as a monotonic sum", got.name)
+			assert.Equal(t, map[string]string{"cnpg_cluster": "postgres", "k8s.pod.name": "postgres-1", "k8s.node.name": shopNode, "k8s.namespace.name": "app-shop",
+				"mitstack.app": "shop", "mitstack.subscription.id": collectorSubscription,
+				"datname": "shop", "queryid": "0a1b-2c3d-4e5f-6071", "query": "SELECT id FROM orders WHERE customer = $1"}, got.attributes, "the labels of %s", got.name)
+		case <-deadline.C:
+			require.FailNow(t, "the backend did not receive the four query figures", "it received %v, and the Collector printed:\n%s", received, rig.collector.log())
+		}
+	}
+
+	assert.Equal(t, map[string]float64{"postgres_query_calls_total": 12, "postgres_query_seconds_total": 3.5, "postgres_query_rows_total": 48,
+		"postgres_query_blocks_total": 960}, received, "each arrives without the exporter's cnpg_, and the page's other counters stay in the cluster")
+}
+
 func TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingItsServerNamespaceAndPod(t *testing.T) {
 	rig := startClusterRig(t)
 	rig.server.admin(t, []byte(appShopNamespace+"\n---\n"+appOtherNamespace), "apply", "-f", "-")
@@ -779,8 +807,8 @@ func TestCollector_TheClusterCopySendsEachDatabasesFourBackupTimesAloneNamingIts
 // databaseJob is the cluster copy's scrape job for the CloudNativePG instances.
 const databaseJob = "cloudnative-pg"
 
-// databasePage is part of what a primary's metrics handler answers when its last archive and last base backup went
-// well, in the Prometheus text format its handler writes.
+// databasePage is part of what the metrics handler of a primary that counts its queries answers when its last archive
+// and last base backup went well, in the Prometheus text format its handler writes.
 const databasePage = `# TYPE cnpg_backends_total gauge
 cnpg_backends_total{application_name="shop",datname="shop",state="active",usename="shop"} 4
 # TYPE cnpg_collector_up gauge
@@ -793,6 +821,16 @@ cnpg_pg_stat_archiver_archived_count 12
 cnpg_pg_stat_archiver_last_archived_time 1.7645472e+09
 # TYPE cnpg_pg_stat_archiver_last_failed_time gauge
 cnpg_pg_stat_archiver_last_failed_time -1
+# TYPE cnpg_postgres_query_blocks_total counter
+cnpg_postgres_query_blocks_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 960
+# TYPE cnpg_postgres_query_calls_total counter
+cnpg_postgres_query_calls_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 12
+# TYPE cnpg_postgres_query_rows_total counter
+cnpg_postgres_query_rows_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 48
+# TYPE cnpg_postgres_query_seconds_total counter
+cnpg_postgres_query_seconds_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 3.5
+# TYPE cnpg_postgres_query_wal_bytes_total counter
+cnpg_postgres_query_wal_bytes_total{datname="shop",query="SELECT id FROM orders WHERE customer = $1",queryid="0a1b-2c3d-4e5f-6071"} 128
 # TYPE barman_cloud_cloudnative_pg_io_first_recoverability_point gauge
 barman_cloud_cloudnative_pg_io_first_recoverability_point 1.76e+09
 # TYPE barman_cloud_cloudnative_pg_io_last_available_backup_timestamp gauge

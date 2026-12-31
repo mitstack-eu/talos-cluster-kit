@@ -159,6 +159,31 @@ func TestTelemetryDashboards_ReadEverySourceThroughADataSourceVariable(t *testin
 	}
 }
 
+func TestTelemetryDashboards_OneTableReadsTheCallsTimeRowsAndBlocksOfEachDatabaseServersQueriesOnAnyCluster(t *testing.T) {
+	table := panelTitled(t, readDashboard(t, "queries.json"), "What the costliest queries cost")
+
+	var read []string
+	for _, query := range queriesOf(table, map[string]string{"${datasource}": "metrics"}) {
+		cost := regexp.MustCompile(`^sum by \(mitstack_subscription_id, k8s_namespace_name, cnpg_cluster, datname, queryid, query\) \(((?:increase|last_over_time)\([a-z_]+)\[\$__range]\)\)$`).FindStringSubmatch(query.Text)
+		require.NotNil(t, cost, "%s sums over the pods the primary's role moved between, and names no cluster and no number of queries", query.Text)
+		read = append(read, cost[1])
+	}
+
+	assert.Equal(t, "table", table["type"])
+	assert.ElementsMatch(t, []string{"increase(postgres_query_blocks_total", "increase(postgres_query_calls_total", "increase(postgres_query_rows_total", "increase(postgres_query_seconds_total",
+		"last_over_time(postgres_query_seconds_total"}, read, "a query's first figure holds all it cost before, which no increase counts, so the table shows the whole time beside it")
+}
+
+func TestTelemetryDashboards_TheGraphOfTheQueriesTimeLeavesNoSampleOutHoweverLongTheChosenTime(t *testing.T) {
+	graph := panelTitled(t, readDashboard(t, "queries.json"), "When the costliest queries took their time")
+
+	queries := queriesOf(graph, map[string]string{"${datasource}": "metrics"})
+
+	require.Len(t, queries, 1)
+	assert.Contains(t, queries[0].Text, "rate(postgres_query_seconds_total[$__rate_interval])", "a fixed window misses every sample between two steps longer than it")
+	assert.Equal(t, "60s", graph["interval"], "the Collector scrapes a database every minute, and Grafana takes the window from this")
+}
+
 func TestTelemetryRules_HoldOneNamedGroupPerFileUnderTheKindThatEvaluatesIt(t *testing.T) {
 	named := map[string]string{}
 

@@ -2,6 +2,7 @@ package robotclustertest
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot/robottest"
+	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -68,6 +70,17 @@ func (e *Env) untilRobotStopsAnsweringAtTheName(server int64, name string) {
 	require.Equal(e.T, name, e.InRobot(server).Name, "the server's name before Robot stopped answering")
 	e.Robot.SetRateLimited(false)
 	e.Restart()
+}
+
+// RecordOnlyTheCleanUp sends a subscribe that takes the write's answer, but can neither delete the helper nor record the outcome.
+func (e *Env) RecordOnlyTheCleanUp() {
+	e.T.Helper()
+	e.Cloud.FailDeleteOf = map[controlplane.Role]error{robotcluster.RoleHelper: errors.New("the delete was refused by the test")}
+	e.Cloud.FailLabelsHolding = map[string]error{robotcluster.KeyWorkerInstall: errors.New("the network update was refused by the test")}
+	require.ErrorContains(e.T, e.Ensure(), "refused by the test", "the subscribe that took the write's answer")
+	labels := e.Network().Labels
+	require.Equal(e.T, []string{robotcluster.WorkerRunning, "true", "false"}, []string{labels[robotcluster.KeyWorkerInstall],
+		labels[robotcluster.KeyWorkerPrepared], labels[robotcluster.KeyWorkerBooted]}, "the install, the clean-up and the reset recorded")
 }
 
 // EnsureWhileRobotIsLimited sends a subscribe all of whose Robot calls are refused past the request limit, or only those up to

@@ -799,15 +799,21 @@ func TestDedicatedWorker_AnUpdateThatWaitedOnAWriteInstallsNothingWhenItIsSentAg
 
 func TestDedicatedWorker_AWriteThatEndsWhileRobotIsLimitedIsRecordedWrittenAndResetOnceUnlessItsOwnerTookItBack(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ endsAtTheRead, takenBack bool }{
-		"limited to the call's end": {false, false}, "limited to the call's end, then taken back": {false, true},
-		"limited for its first read": {true, false}, "limited for its first read, then taken back": {true, true},
+	for name, tc := range map[string]struct{ endsAtTheRead, takenBack, alreadyReset bool }{
+		"limited to the call's end": {}, "limited to the call's end, then taken back": {takenBack: true},
+		"limited for its first read": {endsAtTheRead: true}, "limited for its first read, then taken back": {endsAtTheRead: true, takenBack: true},
+		"limited for its first read once an earlier call reset the server, then taken back": {true, true, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			e := addingServer(t)
 			e.UntilWrite()
 			e.Progress()
+			recorded := []string{robotcluster.WorkerWritten, "true", "true"}
+			if tc.alreadyReset {
+				e.RecordOnlyTheCleanUp()
+				recorded = []string{robotcluster.WorkerLost, "true", "false"}
+			}
 			before := e.InRobot(dedicatedServer)
 
 			err := e.EnsureWhileRobotIsLimited(dedicatedServer, tc.endsAtTheRead)
@@ -816,8 +822,8 @@ func TestDedicatedWorker_AWriteThatEndsWhileRobotIsLimitedIsRecordedWrittenAndRe
 			assert.NotContains(t, fmt.Sprint(err), "taken back", "the call's answer about a server it could not read")
 			assert.Equal(t, before, e.InRobot(dedicatedServer), "the server while its owner is unknown")
 			labels := workerLabels(e)
-			assert.Equal(t, []string{robotcluster.WorkerWritten, "true", "true"}, []string{labels[robotcluster.KeyWorkerInstall],
-				labels[robotcluster.KeyWorkerPrepared], labels[robotcluster.KeyWorkerBooted]}, "the install, the clean-up and the reset recorded")
+			assert.Equal(t, recorded, []string{labels[robotcluster.KeyWorkerInstall], labels[robotcluster.KeyWorkerPrepared],
+				labels[robotcluster.KeyWorkerBooted]}, "the install, the clean-up and the reset recorded")
 			if tc.takenBack {
 				e.TakeBack(dedicatedServer)
 				_, err := e.Settle()

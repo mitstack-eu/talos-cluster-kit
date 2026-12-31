@@ -624,7 +624,7 @@ spec:
           - set(log.severity_text, "WARN") where log.body["object"]["type"] == "Warning"
           - set(log.severity_number, SEVERITY_NUMBER_INFO) where log.body["object"]["type"] == "Normal"
           - set(log.severity_text, "INFO") where log.body["object"]["type"] == "Normal"
-      # CloudNativePG's exporter starts every name with cnpg_, and a Postgres server run another way sends the same figures without it.
+      # CloudNativePG's exporter starts every name with cnpg_, which a Postgres server run another way has no reason to send.
       transform/query_names:
         metric_statements:
           - replace_pattern(metric.name, "^cnpg_(postgres_query_)", "$$1")

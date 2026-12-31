@@ -6017,14 +6017,20 @@ when its columns are `calls_total`, `seconds_total`, `rows_total` and
 CloudNativePG starts the name of every figure on its page with `cnpg_`, as in
 `cnpg_postgres_query_calls_total`, and has no setting against it. The Collector
 removes that part from these four before its filter reads the names. A Postgres
-server that runs without CloudNativePG can thus send the same names, and the
-figures of both compare.
+server that runs without CloudNativePG can thus send the same names. The label
+that tells one server from another, `cnpg_cluster`, is still CloudNativePG's own.
 
 Each is a counter, a value that only grows until the server starts counting
 again. The dashboard "Database queries" expects three labels on each: `datname`,
-the database, `queryid`, the query's id, and `query`, its text. It reads them for
-every server of every cluster that sends to the backend, and a server that
-counts nothing is missing from it.
+the database, `queryid`, the query's id, and `query`, its text. It adds up over
+any further label, such as the role that ran the query. It reads them for every
+server of every cluster that sends to the backend, and a server that counts
+nothing is missing from it.
+
+A counter shows its growth only from the first time the backend stored it. A
+query that ran once and only then entered its server's list has therefore cost
+nothing by that measure, so the dashboard's table also shows the whole time each
+query took since counting began.
 
 The kit passes on whatever text and however many queries the server's list
 gives, so the list must limit the number of queries and clear their values:
@@ -6041,9 +6047,10 @@ mask part of a harmless text, such as `token = $1`.
 
 The four names stand in `components/telemetry_queries.go` and the dashboard in
 `components/telemetry/dashboards/queries.json`. Neither names a cluster or a
-kind of cluster, so a kit for another kind can hold the same two files. Its
-Collector must add the labels the dashboard groups by: `cnpg_cluster`,
-`k8s_namespace_name` and `mitstack_subscription_id`.
+kind of cluster, so a kit for another kind can read the same dashboard through
+`components.TelemetryDashboards()`. Its Collector must keep the same names and
+add the labels the dashboard groups by: `cnpg_cluster`, `k8s_namespace_name` and
+`mitstack_subscription_id`.
 
 ### Which metrics leave the cluster
 
@@ -6380,10 +6387,10 @@ code. A backend here is the hosted service a cluster sends its metrics, logs
 and traces to, with a Grafana to show them. The kit renders none of these files
 onto a cluster. `components.TelemetryDashboards()` and
 `components.TelemetryRules()` each return an `fs.FS`, a read-only file tree,
-that holds these files. Neither writes a file into a backend. Whatever sets up the
-backend must write each dashboard it wants into the backend's Grafana, and each
-rule group into its ruler, the backend service that evaluates alert rules on a
-schedule. Until then no page shows a dashboard this kit adds.
+that holds these files. Neither writes a file into a backend. Whatever sets up
+the backend must write each dashboard it wants into the backend's Grafana, and
+each rule group into its ruler, the backend service that evaluates alert rules
+on a schedule. Until then no page shows a dashboard this kit adds.
 
 | File | What it holds |
 |---|---|
@@ -6402,8 +6409,8 @@ dashboard names no data source by its id, since that id differs in every
 backend. Each panel and query instead reads its source through a variable of
 type `datasource`: `metrics`, `logs` and `traces` in "Cluster answers", and
 `datasource` in "Clusters" and "Database queries". Such a variable offers
-every source of its type in that Grafana, so the block that writes the
-dashboard can set it to the cluster's own source.
+every source of its type in that Grafana, so whatever writes the dashboard can
+set it to the cluster's own source.
 
 A rule group file sits under the folder of the ruler that evaluates it.
 `metrics/` holds rules in PromQL, Prometheus's query language, and `logs/`

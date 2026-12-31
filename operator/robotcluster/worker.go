@@ -976,12 +976,37 @@ func HoldsWorkerRules(fw robot.Firewall, want robot.Firewall) bool {
 	return true
 }
 
-// repairStep repairs the server's name, vSwitch or firewall, and refuses a cancelled vSwitch, which took the worker's VLAN.
-func (t robotTarget) repairStep(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+// claimedRepair is the repair the server needs, made only while a reading taken from its claim on still asks for it,
+// since an unsubscribe can have released the server after the first one.
+func (c convergence) claimedRepair(ctx context.Context, network controlplane.Network) (controlplane.Step, bool, error) {
+	t := c.robotTarget()
 	st, err := t.read(ctx)
 	if err != nil {
 		return controlplane.Step{}, false, err
 	}
+	planned, ok, err := t.repairStep(network, st)
+	if !ok || err != nil {
+		return controlplane.Step{}, false, err
+	}
+	return c.claimed(network, controlplane.Step{What: planned.What, Run: func(ctx context.Context) error {
+		t := t.afresh()
+		st, err := t.readAfresh(ctx)
+		if err != nil {
+			return err
+		}
+		step, ok, err := t.repairStep(network, st)
+		if err != nil {
+			return err
+		}
+		if !ok || step.What != planned.What {
+			return &handler.Waiting{Detail: fmt.Sprintf("another call changed dedicated server %d while this one claimed it, so this one changed nothing", t.server), Redrive: true}
+		}
+		return step.Run(ctx)
+	}}), true, nil
+}
+
+// repairStep repairs the server's name, vSwitch or firewall, and refuses a cancelled vSwitch, which took the worker's VLAN.
+func (t robotTarget) repairStep(network controlplane.Network, st robotState) (controlplane.Step, bool, error) {
 	switch {
 	case st.server.Name != t.name:
 		return controlplane.Step{What: fmt.Sprintf("name dedicated server %d %s again", t.server, t.name), Run: func(ctx context.Context) error {

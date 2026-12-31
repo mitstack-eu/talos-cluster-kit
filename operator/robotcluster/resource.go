@@ -460,11 +460,7 @@ func (c convergence) settledServerStep(ctx context.Context, network controlplane
 		if step, ok := c.leftFirewallStep(); ok {
 			return step, true, nil
 		}
-		step, ok, err := c.robotTarget().repairStep(ctx, network)
-		if !ok || err != nil {
-			return step, ok, err
-		}
-		return c.claimed(network, step), true, nil
+		return c.claimedRepair(ctx, network)
 	}
 	if releaseAsked(network) {
 		return c.releaseStep(ctx, network)

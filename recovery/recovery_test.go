@@ -69,6 +69,8 @@ func TestRun_RefusesBeforeItChangesAnythingAndNamesWhatIsWrong(t *testing.T) {
 		"a server that names no machine type":              {"machinetype-10.0.0.97", "", "look for an old control server", `could not read the machine type of cp-1`},
 		"a server that carries another name":               {"nodename-10.0.0.97", "cp-9", "look for an old control server", `10\.0\.0\.97 is cp-9, not cp-1`},
 		"a server that is a worker":                        {"machinetype-10.0.0.97", "worker", "look for an old control server", `cp-1 \(10\.0\.0\.97\).*worker`},
+		"a server whose cluster has its API elsewhere":     {"endpoint-10.0.0.98", "https://10.0.0.7:6443", "look for an old control server", `cp-2 \(10\.0\.0\.98\).*https://10\.0\.0\.7:6443, not.*10\.0\.0\.3:6443`},
+		"a server that does not tell where its API is":     {"endpoint-10.0.0.99", "", "look for an old control server", `could not read.*API.*cp-3 \(10\.0\.0\.99\)`},
 		"a tool that is not the one the kit pins":          {"sha256sum", "1", "fetch the tools", "talosctl"},
 		"a connection that breaks before both copies came": {"ssh", "cut short", "receive the keys and the copies", "bytes arrived"},
 	} {

@@ -85,6 +85,7 @@ case "$*" in
   *" version"*) [ -z "$(state undeletable "")" ] || chmod 0500 "${0%/*}"; exit "$(state "talos-$node" 0)" ;;
   *" get machinetype"*) state "machinetype-$node" controlplane ;;
   *" get nodename"*) state "nodename-$node" "cp-$((${node##*.} - 96))" ;;
+  *" get apiserverconfig kube-apiserver"*) state "endpoint-$node" https://10.0.0.3:6443 ;;
   *" service etcd"*)
     [ -z "$(state "unregistered-$node" "")" ] || { echo 'service "etcd" is not registered on any nodes' >&2; exit 1; }
     [ -e "$HOME/restored" ] && now=Running health=OK || now=Preparing health=?

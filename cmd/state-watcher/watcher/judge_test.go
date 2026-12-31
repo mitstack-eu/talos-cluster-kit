@@ -175,6 +175,11 @@ func TestStates_JudgesAnAppByWhatItServes(t *testing.T) {
 		Status: appsv1.DaemonSetStatus{ObservedGeneration: 1, DesiredNumberScheduled: 3, UpdatedNumberScheduled: 3, NumberReady: 2, NumberAvailable: 2}}
 	rollingAgents := agents.DeepCopy()
 	rollingAgents.Status.UpdatedNumberScheduled = 1
+	restarted := func(times int32) *corev1.Pod {
+		pod := podWith(ownedBy(meta("db-0", "web"), "StatefulSet", "db"), false, running(), exited(2, "Error"))
+		pod.Status.ContainerStatuses[0].RestartCount = times
+		return pod
+	}
 	for name, tc := range map[string]struct {
 		objects watcher.Objects
 		state   contract.MessageState
@@ -203,6 +208,10 @@ func TestStates_JudgesAnAppByWhatItServes(t *testing.T) {
 			contract.StateDown, "No pod of db is ready: the app container exited with code 2"},
 		"a StatefulSet's new version is starting": {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}, Pods: []*corev1.Pod{podWith(ownedBy(meta("db-0", "web"), "StatefulSet", "db"), false, running(), corev1.ContainerState{})}},
 			contract.StateChanging, "A new version of db is rolling out"},
+		"a StatefulSet's new version restarted once": {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}, Pods: []*corev1.Pod{restarted(1)}},
+			contract.StateChanging, "A new version of db is rolling out"},
+		"a StatefulSet's new version restarts on": {watcher.Objects{StatefulSets: []*appsv1.StatefulSet{rollingStateful}, Pods: []*corev1.Pod{restarted(2)}},
+			contract.StateDown, "No pod of db is ready: the app container exited with code 2"},
 		"a DaemonSet's new version has no image": {watcher.Objects{DaemonSets: []*appsv1.DaemonSet{rollingAgents}, Pods: []*corev1.Pod{podWith(ownedBy(meta("agent-x", "web"), "DaemonSet", "agent"), false, waiting("ImagePullBackOff"), corev1.ContainerState{})}},
 			contract.StateDegraded, "Only 2 of 3 pods of agent are ready: the image of the app container cannot be pulled"},
 		"a DaemonSet misses a pod": {watcher.Objects{DaemonSets: []*appsv1.DaemonSet{agents}}, contract.StateDegraded, "Only 2 of 3 pods of agent are ready"},
@@ -219,23 +228,47 @@ func TestStates_JudgesAnAppByWhatItServes(t *testing.T) {
 	}
 }
 
+func TestStates_NamesTheImageOfTheWorkloadThatDecides(t *testing.T) {
+	web := deployment("web", 0, 1)
+	web.Spec.Template = template(digestB)
+
+	got := said(t, watcher.Objects{Deployments: []*appsv1.Deployment{deployment("api", 1, 1), web}}, "web")
+
+	assert.Equal(t, contract.StateDown, got.State)
+	assert.Equal(t, digestB, got.JudgedAgainst)
+}
+
 // An operator's database pods have no controller the watcher follows, so they are judged on their own.
 func TestStates_JudgesPodsWithNoWorkloadOfTheirOwnTogether(t *testing.T) {
 	pod := func(name string, ready bool) *corev1.Pod {
 		return podWith(ownedBy(meta(name, "database"), "Cluster", "shop-db"), ready, running(), corev1.ContainerState{})
 	}
+	evicted := pod("db-1", false)
+	evicted.Status.Phase, evicted.Status.ContainerStatuses = corev1.PodFailed, nil
+	leaving := func(kind, node string) *corev1.Pod {
+		stopping := podWith(ownedBy(meta("db-1", "database"), kind, "shop-db"), false, running(), corev1.ContainerState{})
+		stopping.DeletionTimestamp, stopping.Spec.NodeName = &metav1.Time{Time: noon}, node
+		return stopping
+	}
+	nodes := threeNodes(corev1.ConditionUnknown)
 	for name, tc := range map[string]struct {
 		pods   []*corev1.Pod
 		state  contract.MessageState
 		reason string
 	}{
-		"both are ready":  {[]*corev1.Pod{pod("db-1", true), pod("db-2", true)}, contract.StateOK, ""},
-		"one is ready":    {[]*corev1.Pod{pod("db-1", true), pod("db-2", false)}, contract.StateDegraded, "Only 1 of 2 pods is ready: the app container does not pass its readiness check"},
-		"neither is":      {[]*corev1.Pod{pod("db-1", false), pod("db-2", false)}, contract.StateDown, "None of the 2 pods is ready: the app container does not pass its readiness check"},
-		"the only one is": {[]*corev1.Pod{pod("db-1", false)}, contract.StateDown, "Its pod is not ready: the app container does not pass its readiness check"},
+		"both are ready":                    {[]*corev1.Pod{pod("db-1", true), pod("db-2", true)}, contract.StateOK, ""},
+		"one is ready":                      {[]*corev1.Pod{pod("db-1", true), pod("db-2", false)}, contract.StateDegraded, "Only 1 of 2 pods is ready: the app container does not pass its readiness check"},
+		"neither is":                        {[]*corev1.Pod{pod("db-1", false), pod("db-2", false)}, contract.StateDown, "None of the 2 pods is ready: the app container does not pass its readiness check"},
+		"the only one is":                   {[]*corev1.Pod{pod("db-1", false)}, contract.StateDown, "Its pod is not ready: the app container does not pass its readiness check"},
+		"the only one hangs on a lost node": {[]*corev1.Pod{leaving("Cluster", "node-c")}, contract.StateDown, "Its pod is not ready: its node is not ready"},
+		"one hangs on a lost node":          {[]*corev1.Pod{leaving("Cluster", "node-c"), pod("db-2", true)}, contract.StateDegraded, "Only 1 of 2 pods is ready: its node is not ready"},
+		"one hangs there and is replaced":   {[]*corev1.Pod{leaving("ReplicaSet", "node-c"), pod("db-2", true)}, contract.StateOK, ""},
+		"one is stopping":                   {[]*corev1.Pod{leaving("Cluster", "node-a"), pod("db-2", true)}, contract.StateOK, ""},
+		"an evicted one is replaced":        {[]*corev1.Pod{evicted, pod("db-2", true)}, contract.StateOK, ""},
+		"the only one is evicted":           {[]*corev1.Pod{evicted}, contract.StateDown, "Its pod is not ready"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			got := said(t, watcher.Objects{Pods: tc.pods}, "database")
+			got := said(t, watcher.Objects{Pods: tc.pods, Nodes: nodes}, "database")
 
 			assert.Equal(t, tc.state, got.State)
 			assert.Equal(t, tc.reason, got.Reason)
@@ -291,6 +324,8 @@ func TestStates_JudgesAnArgoCDApplicationByItsHealthAndSaysItsOwnConditionsMessa
 			contract.StateDegraded, "The Argo CD application shop reports: failed to generate manifest: a command failed exit status 1"},
 		"credentials in its text": {withCondition("SyncError", "https://bot:s3cr3t-marker@git.example.com/shop?key=s3cr3t-marker refused password=s3cr3t-marker and "+token+" (retried 4 times).\n"+logLine),
 			contract.StateDegraded, "The Argo CD application shop reports: https://git.example.com/shop refused password=(hidden) and (hidden)"},
+		"a credential given as a flag": {withCondition("ComparisonError", "plugin failed: login --username bot --password s3cr3t-marker -p 's3cr3t-marker x' refused"),
+			contract.StateDegraded, "The Argo CD application shop reports: plugin failed: login --username (hidden) --password (hidden) -p (hidden) refused"},
 		"a warning alone": {withCondition("OrphanedResourceWarning", "3 orphaned resources"), contract.StateOK, ""},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -345,6 +380,11 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 	leaving.Spec.Taints = []corev1.Taint{{Key: "ToBeDeletedByClusterAutoscaler"}}
 	labeller := meta("", "")
 	labeller.Labels = map[string]string{"mitstack.dev/subscription": cluster.Subscription, "mitstack.dev/resource": cluster.Resource}
+	report := func(status batchv1.JobStatus) *batchv1.Job {
+		asked := *labeller.DeepCopy()
+		asked.Name, asked.Annotations = "node-report-asked", map[string]string{"argocd.argoproj.io/ignore-healthcheck": "true"}
+		return &batchv1.Job{ObjectMeta: asked, Status: status}
+	}
 	runner := func(phase, reason string) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]any{"metadata": map[string]any{"name": "runner-x2x4q", "namespace": "mitstack-runners"},
 			"status": map[string]any{"phase": phase, "reason": reason, "message": logLine}}}
@@ -361,6 +401,8 @@ func TestStates_JudgesTheClusterByEachConditionOfItsNodesPoolsAndOwnPartsItCanSe
 		"a pool's node leaves": {watcher.Objects{Nodes: append(threeNodes(corev1.ConditionTrue), leaving)}, contract.StateOK, ""},
 		"the run that labels its nodes failed": {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue), CronJobs: []*batchv1.CronJob{cronJob("label-nodes", labeller)},
 			Jobs: []*batchv1.Job{finishedRun("label-nodes-1", "label-nodes", 1, batchv1.JobFailed, "BackoffLimitExceeded")}}, contract.StateDegraded, "The last run of label-nodes failed (BackoffLimitExceeded)"},
+		"a job whose health is to be ignored waits or fails": {watcher.Objects{Nodes: threeNodes(corev1.ConditionTrue),
+			Jobs: []*batchv1.Job{report(batchv1.JobStatus{}), report(finishedRun("", "", 1, batchv1.JobFailed, "BackoffLimitExceeded").Status)}}, contract.StateOK, ""},
 		"a part of its own is degraded":                {watcher.Objects{Applications: []*unstructured.Unstructured{application("component-runner-caches", "", health("Degraded"))}}, contract.StateDegraded, "The Argo CD application component-runner-caches is Degraded"},
 		"a part of its own starts on a new node":       {watcher.Objects{Applications: []*unstructured.Unstructured{application("component-cilium", "", health("Progressing"))}}, contract.StateOK, ""},
 		"an application of neither the kit nor an app": {watcher.Objects{Applications: []*unstructured.Unstructured{application("other", "", health("Degraded"))}}, contract.StateOK, ""},

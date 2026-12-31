@@ -77,6 +77,8 @@ type rig struct {
 	mu       sync.Mutex
 	taken    []request
 	seen     int
+	busy     time.Time
+	away     int
 	log      []string
 	unready  error
 	watching watch.Interface
@@ -148,6 +150,11 @@ func (r *rig) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	req.Body = io.NopCloser(strings.NewReader(string(body)))
 	rec := httptest.NewRecorder()
+	if wait := r.turnAway(); wait > 0 {
+		rec.Header().Set("Retry-After", fmt.Sprintf("%.0f", wait.Seconds()))
+		rec.WriteHeader(http.StatusTooManyRequests)
+		return rec.Result(), nil
+	}
 	r.platform.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		return rec.Result(), nil
@@ -163,6 +170,30 @@ func (r *rig) RoundTrip(req *http.Request) (*http.Response, error) {
 	defer r.mu.Unlock()
 	r.taken = append(r.taken, taken)
 	return rec.Result(), nil
+}
+
+// busyUntil has the platform answer each request with 429 and the wait until then.
+func (r *rig) busyUntil(until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.busy = until
+}
+
+// turnAway counts a request that comes while the platform is busy, and returns how long it is to wait.
+func (r *rig) turnAway() time.Duration {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	wait := time.Until(r.busy)
+	if wait > 0 {
+		r.away++
+	}
+	return wait
+}
+
+func (r *rig) turnedAway() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.away
 }
 
 func (r *rig) logf(format string, args ...any) {
@@ -435,6 +466,29 @@ func TestRun_SendsACompleteListOnceAResourceIsGone(t *testing.T) {
 		sent := r.after(settled)
 
 		require.Len(t, sent, 1)
+		assert.True(t, sent[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"example.cluster": "ok"}, states(sent[0].Messages))
+	})
+}
+
+func TestRun_WaitsAsLongAsThePlatformAskedAlthoughResourcesAreGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1), deployment("api", 1, 1), deployment("shop", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		r.busyUntil(time.Now().Add(10 * time.Minute))
+		r.set(t, deployment("web", 0, 1))
+		r.after(settled)
+		require.Equal(t, 1, r.turnedAway(), "the request the platform answers with a wait")
+		for _, name := range []string{"web", "api", "shop"} {
+			require.NoError(t, r.kube.AppsV1().Deployments("app-shop").Delete(t.Context(), name, metav1.DeleteOptions{}))
+			assert.Empty(t, r.after(time.Minute))
+		}
+		assert.Equal(t, 1, r.turnedAway(), "the requests before the wait was over")
+		sent := r.after(10 * time.Minute)
+
+		require.NotEmpty(t, sent)
 		assert.True(t, sent[0].Complete)
 		assert.Equal(t, map[string]contract.MessageState{"example.cluster": "ok"}, states(sent[0].Messages))
 	})

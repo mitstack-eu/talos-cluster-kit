@@ -795,7 +795,9 @@ the snapshot, `worker-builder`, `worker-image`, `serving`, `api` and
 `ingress`. Each call reads the labels back and takes
 the one change still missing, such as creating the firewall once the network
 exists. A block names its plane once per call, from its own id and the
-subscription. `calls` is a `controlplane.Calls` holding the block's HTTP
+subscription. The plane also names the cluster's resource, which
+[each scheduled job carries as a label](#how-a-scheduled-job-names-its-resource).
+`calls` is a `controlplane.Calls` holding the block's HTTP
 client and its poll schedule. A block on block-kit takes both from that kit's
 `capabilities/hetzner/cloud` package:
 
@@ -805,6 +807,7 @@ plane := controlplane.Plane{
 	API:               controlplane.NewAPI(token, "hcloud-hrobot-talos-cluster", calls), // token: the app's Hetzner Cloud API token
 	Block:             "hcloud-hrobot-talos-cluster",
 	Subscription:      "sub_0123456789ab",
+	Resource:          "example.cluster", // the cluster's resource name, as the block's manifest declares it
 	AppName:           "shop",
 	Size:              3,                         // 1 or 3 control-plane nodes; 0 builds 3
 	ServerTypes:       []string{"cx23", "cpx22"}, // in order of preference; each node takes the first whose disk holds the cluster's snapshot
@@ -4095,6 +4098,30 @@ for an app's. A failed run shows in these places instead:
   [the section on the alert rules](#the-dashboards-and-alert-rules-the-kit-keeps)
   explains.
 
+### How a scheduled job names its resource
+
+A subscription is one customer's order of a block, and a block's manifest
+declares each resource that order creates. Every CronJob the kit renders
+carries two labels, so a reader can tell what a failed run belongs to:
+
+- `mitstack.dev/subscription` holds the subscription's id.
+- `mitstack.dev/resource` holds the name the block's manifest gives the
+  resource the job is part of. A job no other resource stands for names the
+  cluster itself.
+
+The Jobs a CronJob starts, and their pods, carry both labels too. A Job that
+Argo CD runs once at a sync is no scheduled job, so its own labels name
+neither.
+
+`Plane.Resource` holds the cluster's name, and `Plane.Release` refuses a plane
+that leaves it empty. `HarborInputs.Resource` holds the name for Harbor's jobs,
+and a block that leaves it empty has them name the cluster. A block built on
+`operator/robotcluster` sets neither. The module takes the cluster's name from
+`Config.ClusterType` and the registry's from `Config.Registry`.
+
+A test in `rendered_set_test.go` names each CronJob that lacks either label,
+and each object that carries the first without the second.
+
 ### How a cluster checks who signed an image
 
 A digest says which image runs. It does not say who built it. A block can
@@ -4677,7 +4704,7 @@ change `report/scripts/report.sh`.
 | `cloudNativePG` | Each Cluster with its phase, instance counts and `currentPrimary`, and each Database and DatabaseRole with whether it applied. A Cluster also carries `continuousArchiving` and `lastBackup`, its conditions `ContinuousArchiving` and `LastBackupSucceeded`, each as `{status, reason, message}` with the message cut to 256 characters, or `null` while the Cluster holds no such condition. A Cluster's `instanceStatus` lists each of its instance pods by `name`, with the pod's `cnpg.io/instanceRole` label as `role`, `primary`, `replica` or `null`, and whether the pod is `ready`. Both come from the pod read, so they stand even when the instance itself could not be read. Each also carries `isPrimary` and `isWalReceiverActive` as the pod's instance manager, the CloudNativePG process inside each Postgres pod, answers them on its route `/pg/status`, on the status port the pod names. A standby whose `isWalReceiverActive` is `false` has no WAL receiver running, the Postgres process that streams the primary's write-ahead log. The block postgres-db-kube runs a Postgres server for each app, and the database CA is the authority that signs that server's certificate. The hosting set, the manifests a cluster that hosts the platform adds, creates the database CA, as [the section on the two authorities](#how-the-two-authorities-reach-every-namespace) explains. The report reads that route only over TLS, and trusts the answer only when the certificate is one the database CA signed for the Cluster's read-write Service, `<cluster>-rw.<namespace>.svc`. The report checks the certificate against the `mitstack-database-ca` ConfigMap, the copy of the database CA that trust-manager, cert-manager's companion, writes in every namespace. An instance the report could not read carries `unreadable` in place of the two flags, with the reason, such as `the call timed out`, `curl exit 7` or `HTTP 500`. Three reasons come from that check: `the certificate is not one the database CA signed for <cluster>-rw.<namespace>.svc`, `the instance manager serves its status without TLS`, and, on a cluster without the hosting set, `the report holds no database CA to check the certificate with`. A Cluster whose certificate comes from CloudNativePG's own CA, rather than the database CA that postgres-db-kube asks for, therefore reads each instance `unreadable`. `instanceStatus` is `null` when the report could not read the pods through `kubectl get pods -A`, or could not keep one instance's answer. The report cuts no entry from this list: it holds every object the read returned, or the read's failure in the list's place | CloudNativePG's objects, and each instance manager's status route |
 | `cloudNativePGPlugins` | The name of each plugin CloudNativePG can find, sorted: the `cnpg.io/pluginName` label of each Service in `cnpg-system`. A cluster with no plugin carries an empty list | The read of claims, StorageClasses and Services |
 | `cloudNativePGObjectStores` | Each ObjectStore of the Barman Cloud plugin with its `namespace`, `name` and `subscription` label, and under `recoveryWindows` one entry per server that writes to it, holding `firstRecoverabilityPoint`, `lastSuccessfulBackupTime` and `lastFailedBackupTime`, each a time or `null`. A cluster without the plugin serves no ObjectStore, so the member holds that read's failure | `kubectl get objectstores.barmancloud.cnpg.io -A` |
-| `scheduledJobs` | Each CronJob a block labels `mitstack.dev/subscription`, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. The kit's Argo CD reads a CronJob as Healthy whatever its last run did, so this member is what names the run that failed; a Job runs once and is judged by Argo CD. A CronJob without that label has no entry here. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
+| `scheduledJobs` | Each CronJob labelled `mitstack.dev/subscription`, which is every one the kit renders and each a block labels, in one list sorted by namespace and name, with its `namespace`, `name`, `subscription`, `schedule`, whether it is `suspended`, when it last started (`lastScheduleTime`) and when it last succeeded (`lastSuccessfulTime`), each a time or `null`. A CronJob whose Job failed after its last success, or has failed while it has no success yet, also carries `failedSinceSuccess`: that newest failed Job's `job` name, the time `at` it failed, its `reason` and its `message` cut to 256 bytes without splitting a character. Of two failures at one time the greater Job name is named, and a Job whose `Failed` condition is not true, or that only counts failures, names nothing. A CronJob with no such failure has no `failedSinceSuccess`, and a Job that is still running does not hide an older failure. The kit's Argo CD reads a CronJob as Healthy whatever its last run did, so this member is what names the run that failed; a Job runs once and is judged by Argo CD. A CronJob without that label has no entry here. The list holds at most 100 CronJobs: `cut` is true when more were read, and `found` counts the CronJobs read. A failed read leaves `{exitStatus, stderr}` in place of the member | The report's workload read, `kubectl get deployments,statefulsets,daemonsets,jobs,cronjobs -A` |
 | `openbao` | Each member's `initialized`, `sealed` and `active`, and the active member's name as `leader`. `knownValue` holds the `sha256` of the known value the member serves, or an `error` naming the read that failed, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `sys/seal-status` and `sys/leader` on each member in `OPENBAO_MEMBERS`, then a login and the read of one secret, all verified against `OPENBAO_CA_FILE`. On a cluster that runs no OpenBao, `OPENBAO_MEMBERS` names no member and the list is empty |
 | `serviceProbe` | Only on a cluster that runs OpenBao: the test objects whose status tells whether External Secrets, cert-manager and Sealed Secrets work, as [the section on a drill](#how-a-drill-reads-what-a-cluster-still-serves) describes | `kubectl get externalsecrets,certificates,sealedsecrets -n mitstack-service-probe`, each by its full resource name |
 | `storage` and `services` | Each claim with its storage class, phase, `requestedSize` (what it asks for) and `capacity` (what is bound, `null` while it is Pending), the default storage classes, and every Service with its type | One read of claims, StorageClasses and Services |
@@ -6654,6 +6681,7 @@ plane.Harbor = &components.HarborInputs{
 	Region:        "nl-ams",                         // its bucketRegion output
 	Endpoint:      "https://s3.storage.example.com", // its bucketEndpoint output
 	LeaseResource: "registry-bucket",                // the requirement the key is leased from
+	Resource:      "example.registry",               // the registry's resource name, or empty for the cluster's
 }
 ```
 
@@ -9703,8 +9731,9 @@ explains.
 
 A store that a kit release before 0.172.0 initialised holds no `cluster-setup`
 role. The Job's login fails there, so it reads and writes nothing, and it ends
-naming OpenBao's answer and the owner's step. The CronJob carries the label
-`mitstack.dev/subscription`, which the node report reads, so its failed run
+naming OpenBao's answer and the owner's step. The CronJob carries
+[the labels of every scheduled job](#how-a-scheduled-job-names-its-resource),
+of which the node report reads `mitstack.dev/subscription`, so its failed run
 shows in the node report's
 `scheduledJobs` member, which [What the node report carries](#what-the-node-report-carries)
 describes.

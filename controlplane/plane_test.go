@@ -31,6 +31,7 @@ import (
 const (
 	testBlock    = "a-block"
 	testSub      = "sub_0123456789ab"
+	testResource = "example.cluster"
 	testApp      = "shop"
 	testRepoURL  = "https://github.com/acme/shop-cluster"
 	platformURL  = "https://api.mitstack.dev"

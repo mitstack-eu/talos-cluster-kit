@@ -178,6 +178,42 @@ func TestManifests_NoCronJobLetsARunThatNeverEndsHoldBackItsLaterRunsOrCutsARunS
 	assert.Empty(t, cut, "Replace ends a run still active at the next one, so a run within its deadline must end before then")
 }
 
+func TestManifests_EveryScheduledJobNamesItsSubscriptionAndEveryObjectThatNamesOneNamesItsResource(t *testing.T) {
+	var scheduled, withoutSubscription, withoutResource []string
+	for _, d := range renderedDocs(t) {
+		parts, isScheduled := map[string]any{d.String(): d.doc}, d.doc["kind"] == "CronJob"
+		if isScheduled {
+			scheduled = append(scheduled, d.String())
+			run := testutil.Field(t, d.doc, "spec", "jobTemplate")
+			parts[d.String()+", its Jobs"], parts[d.String()+", its pods"] = run, testutil.Field(t, run, "spec", "template")
+		}
+		for name, part := range parts {
+			labels := labelsOf(part)
+			namesSubscription := labels["mitstack.dev/subscription"] != nil
+			if isScheduled && !namesSubscription {
+				withoutSubscription = append(withoutSubscription, name)
+			}
+			if (isScheduled || namesSubscription) && labels["mitstack.dev/resource"] == nil {
+				withoutResource = append(withoutResource, name)
+			}
+		}
+	}
+
+	slices.Sort(withoutSubscription)
+	slices.Sort(withoutResource)
+	require.NotEmpty(t, scheduled, "the CronJobs the kit renders")
+	assert.Empty(t, withoutSubscription, "of %d scheduled jobs, those without mitstack.dev/subscription", len(scheduled))
+	assert.Empty(t, withoutResource, "scheduled jobs and labelled objects without mitstack.dev/resource")
+}
+
+// labelsOf is the labels object's metadata holds, and nil when it holds none.
+func labelsOf(object any) map[string]any {
+	doc, _ := object.(map[string]any)
+	metadata, _ := doc["metadata"].(map[string]any)
+	labels, _ := metadata["labels"].(map[string]any)
+	return labels
+}
+
 // shortestGap is the shortest time between two runs of a schedule that runs every day.
 func shortestGap(t *testing.T, schedule string) time.Duration {
 	t.Helper()

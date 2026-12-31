@@ -70,6 +70,8 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 		return "", nil
 	}
 	labels[KeyWorkerJob] = c.req.job
+	// Only an Update after a failed install asks for a server taken back.
+	keepAdopted := adopted(labels) && labels[KeyWorkerInstall] != WorkerFailed
 	switch {
 	case labels[KeyWorkerInstall] == WorkerRunning:
 		labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(p.Now().Unix(), 10)
@@ -83,6 +85,9 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 	}
 	for _, key := range []string{KeyWorkerRelease, KeyWorkerMAC, KeyWorkerVLAN, KeyWorkerLocation, KeyWorkerEmpty, KeyWorkerFailure} {
 		delete(labels, key)
+	}
+	if keepAdopted {
+		markAdopted(labels)
 	}
 	return fmt.Sprintf("any unfinished install of dedicated server %d", c.req.params.robotServer), nil
 }
@@ -99,8 +104,7 @@ func (k *Cluster) recordedTarget(d contract.Desired, server string) (robotTarget
 	return robotTarget{robot: client, server: number, name: RobotName(d.SubscriptionID), plane: k.readPlane(nil, d)}, err
 }
 
-// droppedRefusal refuses a request that names no server while the network records one, unless the server is unwritten
-// and an Update asks, or asked, for its release.
+// droppedRefusal refuses a request naming no server while one is recorded, unless an Update released it unwritten.
 func (c convergence) droppedRefusal(network controlplane.Network) error {
 	detail := serverDropped(network)
 	if detail == "" {

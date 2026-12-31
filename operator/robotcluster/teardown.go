@@ -57,6 +57,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 		if own, err = server.ownVSwitches(ctx); err != nil {
 			return nil, err
 		}
+		k.narrateNotInAccount(ctx, d, server, own)
 		if err := server.releaseServer(ctx, own); err != nil {
 			return nil, settlingWait(err, false)
 		}
@@ -92,9 +93,8 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	return nil, gh.DeleteOwn(ctx, func(step string) { k.narrate(ctx, d, step) })
 }
 
-// abandonHelper ends the step the cluster network records a helper running, returning the server's boot, closing its
-// mailbox and clearing the record, before the network that records it is deleted. It leaves the firewall to the release
-// that follows, which writes the released server's own, and never touches a server its owner took back or renamed.
+// abandonHelper ends the step the cluster network records a helper running, leaving the server's firewall to the release
+// that follows and the whole server alone once its owner took it back or renamed it.
 func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t robotTarget) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
@@ -102,10 +102,21 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 	}
 	for _, n := range networks {
 		if n.Labels[KeyWorkerHelper] == "" && n.Labels[KeyWorkerMailbox] == "" {
-			if unwrittenServer(n.Labels) != "" && adopted(n.Labels) {
-				if _, err := t.takenBack(ctx); err != nil {
-					return err
-				}
+			if unwrittenServer(n.Labels) == "" || !adopted(n.Labels) {
+				continue
+			}
+			if _, err := t.takenBack(ctx); err != nil {
+				return err
+			}
+			if releaseAsked(n) {
+				continue
+			}
+			// A subscribe planned before this would read the released server as taken back.
+			err := convergence{plane: p}.claimed(n, controlplane.Step{Run: func(ctx context.Context) error {
+				return setNetworkLabels(ctx, p, n.ID, func(l map[string]string) { l[KeyWorkerRelease] = "true" })
+			}}).Run(ctx)
+			if err != nil {
+				return err
 			}
 			continue
 		}

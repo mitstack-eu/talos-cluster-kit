@@ -56,6 +56,11 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 			if err := t.releaseServer(ctx, own); err != nil {
 				return nil, settlingWait(err, false)
 			}
+		} else {
+			k.narrateNotInAccount(ctx, d, t, own)
+			if err := t.robot.DeleteKeys(ctx, t.name+"-"); err != nil {
+				return nil, err
+			}
 		}
 		k.narrate(ctx, d, "cancelling the dedicated server's vSwitch")
 		if err := uncouple(ctx, p, n.ID); err != nil {
@@ -67,6 +72,17 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 		released = append(released, t)
 	}
 	return released, nil
+}
+
+// narrateNotInAccount tells of an account without server and vSwitch, since only the owner knows if the login changed.
+func (k *Cluster) narrateNotInAccount(ctx context.Context, d contract.Desired, t robotTarget, own []robot.VSwitch) {
+	if len(own) > 0 {
+		return
+	}
+	if _, err := t.robot.GetServer(ctx, t.server); robot.ErrorCode(err) == "SERVER_NOT_FOUND" {
+		k.narrate(ctx, d, fmt.Sprintf("going on without releasing anything in Robot: the account of the connection's Robot login holds no dedicated server %d and no vSwitch named %s; "+
+			"if they are in another account, clear the server's name and firewall there and cancel the vSwitch", t.server, t.name))
+	}
 }
 
 // forgetReleased clears the server each of networks records, so an unsubscribe sent again after its Cloud delete failed

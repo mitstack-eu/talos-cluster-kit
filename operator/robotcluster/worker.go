@@ -160,11 +160,13 @@ func (c convergence) beginStep(network controlplane.Network, what, status string
 				return err
 			}
 		}
+		if !adopted(network.Labels) {
+			if err := c.adopt(ctx, network.ID); err != nil {
+				return err
+			}
+		}
 		p, err := h.Begin(ctx, c.robotTarget().target(), args...)
 		if err != nil && !cleanUpFailed(err) {
-			if recordErr := c.recordAdopted(ctx, network); recordErr != nil {
-				err = errors.Join(err, recordErr)
-			}
 			return settlingWait(err, true)
 		}
 		labels, labelErr := pendingLabels(p)
@@ -196,7 +198,6 @@ func recordLeftBegun(ctx context.Context, p controlplane.Plane, networkID int64,
 			delete(l, KeyWorkerInstall)
 		}
 		maps.Copy(l, labels)
-		markAdopted(l)
 	}, left)
 }
 
@@ -211,20 +212,19 @@ func markAdopted(labels map[string]string) {
 	}
 }
 
-// recordAdopted marks the server adopted when a Begin that did not finish gave it the cluster's name.
-func (c convergence) recordAdopted(ctx context.Context, network controlplane.Network) error {
-	if adopted(network.Labels) {
-		return nil
-	}
-	t := c.robotTarget().afresh()
-	server, err := t.robot.GetServer(ctx, t.server)
+// adopt names the server the cluster's and records that before any further Robot call, whose failure would hide it.
+func (c convergence) adopt(ctx context.Context, networkID int64) error {
+	t := c.robotTarget()
+	server, err := t.robot.Adoptable(ctx, t.server, t.name)
 	if err != nil {
-		return fmt.Errorf("reading dedicated server %d: %w", t.server, err)
+		return err
 	}
 	if server.Name != t.name {
-		return nil
+		if err := t.robot.SetServerName(ctx, t.server, t.name); err != nil {
+			return fmt.Errorf("naming dedicated server %d %s: %w", t.server, t.name, err)
+		}
 	}
-	return setNetworkLabels(ctx, c.plane, network.ID, markAdopted)
+	return setNetworkLabels(ctx, c.plane, networkID, markAdopted)
 }
 
 // settlingWait asks the platform to call again while Robot still applies a change, and returns any other error as it is.
@@ -476,7 +476,7 @@ func (c convergence) abandonStep(network controlplane.Network, t robotTarget) co
 		// A written worker that owes no reset runs in the cluster, which repairs its name and vSwitch, and an Update that
 		// starts the install over has the server's owner ask for the reset.
 		written := workerProgress(network) == WorkerWritten
-		if written && p.Booted || !written && adopted(network.Labels) {
+		if written && p.Booted || !written && (adopted(network.Labels) || c.req.params.cloudOnly) {
 			if takenBack, err := t.takenBack(ctx); takenBack || err != nil {
 				return c.leaveAlone(ctx, h, network, t, p, err)
 			}
@@ -1160,8 +1160,8 @@ func (t robotTarget) ownVSwitches(ctx context.Context) ([]robot.VSwitch, error) 
 	return robot.VSwitchesNamed(t.name, all), nil
 }
 
-// releaseServer takes the server off own and releases it without cancelling it, which no Robot call this block makes
-// can do; it answers *robot.Settling until Robot has applied both.
+// releaseServer takes the server off own, releases it without cancelling it and deletes the install's rescue keys, which
+// Release leaves on a server that is its owner's again, and answers *robot.Settling until Robot has applied it.
 func (t robotTarget) releaseServer(ctx context.Context, own []robot.VSwitch) error {
 	if err := t.nameAgain(ctx, own); err != nil {
 		return err
@@ -1171,7 +1171,10 @@ func (t robotTarget) releaseServer(ctx context.Context, own []robot.VSwitch) err
 			return fmt.Errorf("taking dedicated server %d off vSwitch %d: %w", t.server, v.ID, err)
 		}
 	}
-	return t.robot.Release(ctx, t.server, t.name)
+	if err := t.robot.Release(ctx, t.server, t.name); err != nil {
+		return err
+	}
+	return t.robot.DeleteKeys(ctx, t.name+"-")
 }
 
 // cancelVSwitches cancels own, and answers *robot.Settling while Robot still applies a change to one.

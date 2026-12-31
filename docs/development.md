@@ -1440,7 +1440,8 @@ commit, and the first test in the table proves it.
 | `TestStateWatcherManifests_OnePodAtATimeRunsWithTheReportTokenAsAFileAndLeavesALostNodeWithinAMinute` | The Deployment replaces its one pod instead of running two, mounts the report token read-only as a file, and leaves a lost node after 30 seconds | The same |
 | `TestStateWatcherManifests_NamesWhatTheProgramReads` | The pod gets each setting the program reads, with the runners' namespace only where the cluster runs them | The same |
 | `TestStates_JudgesAnAppByWhatItServes` | A Deployment, a StatefulSet and a DaemonSet read `ok`, `degraded`, `down` or `changing` with the reason, and judged against the image they run | Kubernetes objects written in the test |
-| `TestStates_JudgesPodsWithNoWorkloadOfTheirOwnTogether` | Pods that name a resource and belong to no workload the watcher sees are judged together | The same |
+| `TestStates_NamesTheImageOfTheWorkloadThatDecides` | A resource of two workloads is judged against the image of the one that gives its state | The same |
+| `TestStates_JudgesPodsWithNoWorkloadOfTheirOwnTogether` | Pods that name a resource and belong to no workload the watcher sees are judged together. One that hangs on a lost node counts as missing, and one that was replaced does not count | The same |
 | `TestStates_NamesTheAdmissionRuleThatRefusesAnAppsPodsAndNothingElseOfTheRefusal` | A refused new pod gives a reason with the name of the rule and none of the refusal's other text | The same |
 | `TestStates_JudgesAnArgoCDApplicationByItsHealthAndSaysItsOwnConditionsMessage` | An Application reads by its error condition, its last sync and its health, and the reason carries the condition's message | The same |
 | `TestStates_AScheduledJobIsDegradedOnceItsLastFinishedRunFailed` | A CronJob reads `degraded` once its last finished run failed, and `ok` again after one that succeeded | The same |
@@ -1456,6 +1457,7 @@ commit, and the first test in the table proves it.
 | `TestRun_FallsSilentWhileItCannotReadTheClusterAndOpensWithACompleteListOnceItCan` | While one kind cannot be read nothing is sent, not even a sign of life, and the log names the kind. A complete list follows once it can be read | The same |
 | `TestRun_SendsNothingBeforeItHasReadEveryKindOnce` | Nothing is sent before the first list of every kind arrived | The same |
 | `TestRun_SendsACompleteListOnceAResourceIsGone` | A resource whose last object is deleted leaves the next complete list | The same |
+| `TestRun_WaitsAsLongAsThePlatformAskedAlthoughResourcesAreGone` | The watcher keeps to the wait a 429 asked for, also when a resource disappears in that time | The same |
 | `TestRun_LogsThePlatformsRefusalWithItsStatusAndSendsOnceTheFirstNodeReportIsIn` | The 503 the platform gives before the cluster's first node report is logged with its status, and the complete list arrives once that report is in | The same |
 | `TestRun_StartsWithoutTheKeptTimesWhenTheirFileCannotBeRead` | A broken file of the kept times is logged and replaced, and the watcher sends | The same |
 | `TestRun_CutsALongReasonAt256CharactersWithoutSplittingOne` | A long reason arrives with 256 characters and none of them split | The same |

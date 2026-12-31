@@ -26,6 +26,9 @@ func runOf(job *batchv1.Job) run {
 	return run{}
 }
 
+// healthIgnored is Argo CD's annotation on an object whose health says nothing of what it belongs to.
+const healthIgnored = "argocd.argoproj.io/ignore-healthcheck"
+
 // judgeJobs judges each schedule by its last finished run, and each Job of no schedule by itself.
 func judgeJobs(seen Objects, judge func(map[string]string, verdict)) {
 	last := map[controller]run{}
@@ -33,7 +36,9 @@ func judgeJobs(seen Objects, judge func(map[string]string, verdict)) {
 		ended := runOf(job)
 		schedule := slices.IndexFunc(job.OwnerReferences, func(owner metav1.OwnerReference) bool { return owner.Kind == "CronJob" })
 		if schedule < 0 {
-			judge(job.Labels, judgeJob(job.Name, ended))
+			if job.Annotations[healthIgnored] != "true" {
+				judge(job.Labels, judgeJob(job.Name, ended))
+			}
 			continue
 		}
 		by := controller{"CronJob", job.Namespace, job.OwnerReferences[schedule].Name}

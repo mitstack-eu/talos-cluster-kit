@@ -113,14 +113,17 @@ func (c Cluster) owns(application string) bool {
 func combined(verdicts []verdict) contract.StateMessage {
 	message := contract.StateMessage{State: contract.StateOK}
 	for _, v := range verdicts {
-		message.JudgedAgainst = cmp.Or(message.JudgedAgainst, v.digest)
 		if slices.Index(worstFirst, v.state) < slices.Index(worstFirst, message.State) {
 			message.State = v.state
 		}
 	}
 	var reasons []string
 	for _, v := range verdicts {
-		if v.state == message.State && v.reason != "" && !slices.Contains(reasons, v.reason) {
+		if v.state != message.State {
+			continue
+		}
+		message.JudgedAgainst = cmp.Or(message.JudgedAgainst, v.digest)
+		if v.reason != "" && !slices.Contains(reasons, v.reason) {
 			reasons = append(reasons, v.reason)
 		}
 	}

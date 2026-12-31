@@ -8353,7 +8353,8 @@ The watcher works in three steps:
    StatefulSets, DaemonSets, CronJobs, Jobs and pods that carry the labels
    `mitstack.dev/subscription` and `mitstack.dev/resource`, and every node. It
    also follows the Argo CD Applications and, on a cluster with runners, the
-   runners.
+   runners. An app's pod template must carry both labels too, or a reason
+   cannot say what is wrong with its pods.
 2. It judges each resource by the objects whose labels name it. The worst of
    them decides, and the message carries each reason for it once.
 3. It hands every state to block-kit's `helpers/statesender`, which sends the
@@ -8367,7 +8368,7 @@ container ran out of memory".
 | State | When the watcher sends it |
 |---|---|
 | `ok` | The resource serves as it should |
-| `degraded` | It serves with something lacking: a pod short, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, or an Argo CD Application with an error |
+| `degraded` | It serves with something lacking: a pod short, also while one that scaling added starts, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, a failed Job that was not deleted, or an Argo CD Application with an error |
 | `down` | No pod of it is ready, or it is set to run none |
 | `changing` | A new version is rolling out, or a Job is running |
 
@@ -8381,8 +8382,8 @@ these cases:
   that labels its nodes.
 - One of the cluster's own Applications failed.
 
-A node counts from the moment it was first ready, and until the autoscaler
-marks it for removal.
+A node that joins does not count until it is ready, unless it stops answering
+before that. A node the autoscaler marked for removal no longer counts.
 
 #### What the watcher cannot see of the cluster
 
@@ -8399,6 +8400,7 @@ takes a right the watcher does not have:
 | An admission rule that lets through what it must refuse | The node report, which tries one object for each rule |
 | A refused new pod of a StatefulSet or a DaemonSet | The object's events. Its missing pods still count |
 | A StatefulSet's or DaemonSet's new version that runs and never passes its readiness check | Its pods. It reads `changing`, since Kubernetes sets a deadline for a Deployment alone |
+| How many pods a block's own operator should run, such as a database's. The watcher judges the pods that are there, so one that was deleted and not replaced goes unseen | The operator's own object |
 | What the autoscaler says of itself | The node report |
 
 #### What the watcher never sends
@@ -8409,8 +8411,8 @@ fault and repeats only a name or an exit code, since the messages Kubernetes
 keeps on a pod can repeat what its program printed.
 
 An Argo CD error is the one text it passes on. It keeps the first line, and
-cuts out each command, what follows an exit code, and each part shaped like a
-credential. That last cut goes by shape, so it would miss a credential that
+cuts out each command, what follows an exit code, the value of each flag, and
+each part shaped like a credential. That last cut goes by shape, so it would miss a credential that
 reads like an ordinary word.
 
 #### What happens when the watcher cannot read the cluster

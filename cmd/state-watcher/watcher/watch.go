@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net/http"
 	"os"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/helpers/reportproof"
@@ -53,7 +55,7 @@ func Run(ctx context.Context, cfg Config) error {
 	cluster := newMirror(cfg, logf)
 	var following sync.WaitGroup
 	following.Go(func() { cluster.follow(ctx) })
-	telling := session{cfg: cfg.Sender, logf: logf}
+	telling := newSession(cfg.Sender, logf)
 	defer func() {
 		stop()
 		telling.end()
@@ -86,12 +88,48 @@ type session struct {
 	// lists and told are the count of full lists and the states the session last told.
 	lists int
 	told  []contract.StateMessage
+	// owed is whether the last request failed, after which the sender sends a complete list by itself once it may.
+	owed atomic.Bool
+}
+
+func newSession(cfg statesender.Config, logf func(format string, args ...any)) *session {
+	s := &session{cfg: cfg, logf: logf}
+	client := http.Client{}
+	if cfg.Client != nil {
+		client = *cfg.Client
+	}
+	client.Transport = noting{client.Transport, &s.owed}
+	s.cfg.Client = &client
+	s.cfg.Token = func() (string, error) {
+		// The sender reads the token once it made a request, which may still name a resource that goes now.
+		s.owed.Store(false)
+		return cfg.Token()
+	}
+	return s
+}
+
+// noting notes in failed whether the request it carried was not taken.
+type noting struct {
+	next   http.RoundTripper
+	failed *atomic.Bool
+}
+
+func (n noting) RoundTrip(req *http.Request) (*http.Response, error) {
+	next := n.next
+	if next == nil {
+		next = http.DefaultTransport
+	}
+	resp, err := next.RoundTrip(req)
+	n.failed.Store(err != nil || resp.StatusCode != http.StatusOK)
+	return resp, err
 }
 
 // tell hands states to the sender, and opens a new session when a complete list is due before the hour: after a full
-// list of a kind and once a resource is gone.
+// list of a kind and once a resource is gone. A session that owes one goes on, since a new one would not keep to the
+// wait mitstack asked for.
 func (s *session) tell(ctx context.Context, states []contract.StateMessage, lists int) error {
-	if s.sender == nil || lists != s.lists || slices.ContainsFunc(s.told, func(told contract.StateMessage) bool { return !names(states, told) }) {
+	gone := slices.ContainsFunc(s.told, func(told contract.StateMessage) bool { return !names(states, told) })
+	if s.sender == nil || (lists != s.lists || gone) && !s.owed.Load() {
 		s.end()
 		if err := s.open(ctx); err != nil {
 			return err

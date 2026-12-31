@@ -90,6 +90,8 @@ var cuts = []struct {
 	{regexp.MustCompile(`(://[^\s?#]*)[?#]\S*`), "$1"},
 	{regexp.MustCompile(`(?i)\b(bearer|basic) +\S+`), "$1 " + hidden},
 	{regexp.MustCompile(`(?i)([\w-]*(?:password|passwd|secret|token|credential|key)[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
+	{regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*(?:password|passwd|secret|token|credential|key)[\w-]* +)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
+	{regexp.MustCompile(`((?:^|\s)--?[A-Za-z][\w-]*[ =]+)("[^"]*"|'[^']*'|[^\s-]\S*)`), "${1}" + hidden},
 }
 
 func withoutOutput(message string) string {

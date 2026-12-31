@@ -3,6 +3,7 @@ package watcher
 import (
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/mitstack-eu/block-kit/contract"
@@ -28,7 +29,7 @@ type workload struct {
 
 func (w workload) verdict(faults map[string]int) verdict {
 	fault := firstByRank(faults)
-	if w.kind != "Deployment" && w.ready < w.want && fault != "" && faults[fault] < rankReadiness {
+	if w.kind != "Deployment" && w.ready < w.want && fault != "" && faults[fault] < rankFirstExit {
 		// Kubernetes sets only a Deployment a deadline, so any other rollout that cannot start would go on for ever.
 		w.rolling = false
 	}
@@ -145,10 +146,12 @@ func judgeWorkloads(seen Objects, judge func(map[string]string, verdict)) {
 	alone := map[resource][]*corev1.Pod{}
 	for _, pod := range seen.Pods {
 		by := controllerOf(pod)
-		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || by.kind == "Job" {
+		ofWorkload, seenWorkload := faults[by]
+		// A pod on a lost node hangs in its deletion, and only a ReplicaSet runs another one in its place meanwhile.
+		missed := lost[pod.Spec.NodeName] && !seenWorkload && by.kind != "Deployment" && by.kind != "ReplicaSet"
+		if pod.DeletionTimestamp != nil && !missed || pod.Status.Phase == corev1.PodSucceeded || by.kind == "Job" {
 			continue
 		}
-		ofWorkload, seenWorkload := faults[by]
 		if !seenWorkload {
 			alone[resourceOf(pod.Labels)] = append(alone[resourceOf(pod.Labels)], pod)
 		} else if fault, rank := faultOf(pod, lost); fault != "" && pod.Status.Phase != corev1.PodFailed {
@@ -176,6 +179,12 @@ func controllerOf(pod *corev1.Pod) controller {
 }
 
 func judgePods(pods []*corev1.Pod, lost map[string]bool) verdict {
+	replaced := func(pod *corev1.Pod) bool {
+		return pod.Status.Phase == corev1.PodFailed && metav1.GetControllerOf(pod) != nil
+	}
+	if left := slices.DeleteFunc(slices.Clone(pods), replaced); len(left) > 0 {
+		pods = left
+	}
 	ready, faults := 0, map[string]int{}
 	for _, pod := range pods {
 		if podReady(pod) {
@@ -217,6 +226,8 @@ const (
 	rankImage
 	rankStart
 	rankRoom
+	// From here on a pod may still become ready by itself.
+	rankFirstExit
 	rankReadiness
 )
 
@@ -257,16 +268,24 @@ func startFault(status corev1.ContainerStatus) (string, int) {
 	if ended == nil && !status.Ready {
 		ended = status.LastTerminationState.Terminated
 	}
+	waiting := status.State.Waiting
+	again := status.RestartCount > 1 || waiting != nil && waiting.Reason == "CrashLoopBackOff"
+	rank := func(repeated int) int {
+		if again {
+			return repeated
+		}
+		return rankFirstExit
+	}
 	if ended != nil && ended.Reason == "OOMKilled" {
-		return container + " ran out of memory", rankMemory
+		return container + " ran out of memory", rank(rankMemory)
 	}
 	if ended != nil && ended.ExitCode != 0 {
-		return fmt.Sprintf("%s exited with code %d", container, ended.ExitCode), rankExit
+		return fmt.Sprintf("%s exited with code %d", container, ended.ExitCode), rank(rankExit)
 	}
-	if status.State.Waiting == nil {
+	if waiting == nil {
 		return "", 0
 	}
-	switch status.State.Waiting.Reason {
+	switch waiting.Reason {
 	case "ErrImagePull", "ImagePullBackOff", "InvalidImageName", "ErrImageNeverPull", "ImageInspectError", "RegistryUnavailable":
 		return "the image of " + container + " cannot be pulled", rankImage
 	case "CreateContainerConfigError", "CreateContainerError", "RunContainerError":

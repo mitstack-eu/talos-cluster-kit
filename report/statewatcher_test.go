@@ -23,36 +23,6 @@ func stateWatcherDocs(t *testing.T, in report.Inputs) []map[string]any {
 	return testutil.Documents(t, rendered)
 }
 
-// grantedTo lists each right docs give account of mitstack-node, as "<verbs> <group>/<resource> <names> in <namespace>".
-func grantedTo(t *testing.T, docs []map[string]any, account string) []string {
-	t.Helper()
-	var granted []string
-	for _, binding := range slices.Concat(testutil.Kind(docs, "RoleBinding"), testutil.Kind(docs, "ClusterRoleBinding")) {
-		require.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": account, "namespace": "mitstack-node"}}, binding["subjects"])
-		kind, name := testutil.Field(t, binding, "roleRef", "kind").(string), testutil.Field(t, binding, "roleRef", "name")
-		namespace := testutil.Field(t, binding, "metadata", "namespace")
-		role := slices.IndexFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool {
-			return testutil.Field(t, doc, "metadata", "name") == name && testutil.Field(t, doc, "metadata", "namespace") == namespace
-		})
-		require.GreaterOrEqual(t, role, 0, "the %s %v in %v that a binding names", kind, name, namespace)
-		for _, rule := range testutil.Field(t, testutil.Kind(docs, kind)[role], "rules").([]any) {
-			for _, group := range testutil.Field(t, rule, "apiGroups").([]any) {
-				for _, resource := range testutil.Field(t, rule, "resources").([]any) {
-					right := fmt.Sprintf("%v %v/%v", testutil.Field(t, rule, "verbs"), group, resource)
-					if names := testutil.ListOf(testutil.Field(t, rule, "resourceNames")); names != nil {
-						right += fmt.Sprintf(" %v", names)
-					}
-					if namespace != nil {
-						right += fmt.Sprintf(" in %v", namespace)
-					}
-					granted = append(granted, right)
-				}
-			}
-		}
-	}
-	return granted
-}
-
 func TestStateWatcherManifests_ItsAccountListsAndWatchesWhatItJudgesMintsItsOwnTokenAndHoldsNoOtherRight(t *testing.T) {
 	always := []string{
 		"[list watch] apps/deployments", "[list watch] apps/statefulsets", "[list watch] apps/daemonsets",
@@ -68,7 +38,7 @@ func TestStateWatcherManifests_ItsAccountListsAndWatchesWhatItJudgesMintsItsOwnT
 		"a cluster with runners":    {runnerReportInputs(), append(slices.Clone(always), "[list watch] actions.github.com/ephemeralrunners in mitstack-runners")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.ElementsMatch(t, tc.want, grantedTo(t, stateWatcherDocs(t, tc.in), stateWatcher))
+			assert.ElementsMatch(t, tc.want, testutil.Rights(t, stateWatcherDocs(t, tc.in), "mitstack-node", stateWatcher))
 		})
 	}
 }

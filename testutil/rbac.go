@@ -5,7 +5,39 @@ import (
 	"maps"
 	"slices"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
+
+// Rights lists each right docs give account of namespace, as "<verbs> <group>/<resource> <names> in <namespace>", and fails
+// for a binding that names any other subject.
+func Rights(t *testing.T, docs []map[string]any, namespace, account string) []string {
+	t.Helper()
+	var rights []string
+	for _, binding := range slices.Concat(Kind(docs, "RoleBinding"), Kind(docs, "ClusterRoleBinding")) {
+		require.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": account, "namespace": namespace}}, binding["subjects"])
+		kind, name, in := Field(t, binding, "roleRef", "kind").(string), Field(t, binding, "roleRef", "name"), Field(t, binding, "metadata", "namespace")
+		role := slices.IndexFunc(Kind(docs, kind), func(doc map[string]any) bool {
+			return Field(t, doc, "metadata", "name") == name && Field(t, doc, "metadata", "namespace") == in
+		})
+		require.GreaterOrEqual(t, role, 0, "the %s %v in %v that a binding names", kind, name, in)
+		for _, rule := range ListOf(Kind(docs, kind)[role]["rules"]) {
+			for _, group := range Field(t, rule, "apiGroups").([]any) {
+				for _, resource := range Field(t, rule, "resources").([]any) {
+					right := fmt.Sprintf("%v %v/%v", Field(t, rule, "verbs"), group, resource)
+					if names := ListOf(Field(t, rule, "resourceNames")); names != nil {
+						right += fmt.Sprintf(" %v", names)
+					}
+					if in != nil {
+						right += fmt.Sprintf(" in %v", in)
+					}
+					rights = append(rights, right)
+				}
+			}
+		}
+	}
+	return rights
+}
 
 // SecretReaders are the subjects, as namespace/name for a service account, group:name for a group and user:name for a
 // user, that a binding of docs lets get, list or watch the Secret named secret in namespace.

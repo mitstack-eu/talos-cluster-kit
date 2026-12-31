@@ -1,7 +1,6 @@
 package robotcluster_test
 
-// A Cloud pool keeps its minimum of steady members, which carry no burst label, marks each member above it burst, and
-// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds.
+// A Cloud pool marks each member above its minimum burst, and holds for a pod that no burst member or listed type takes.
 
 import (
 	"context"
@@ -23,7 +22,6 @@ func poolSize(min, max string) robotclustertest.Option {
 	return robotclustertest.WithParams(map[string]string{"cloudPoolMin": min, "cloudPoolMax": max})
 }
 
-// burstMembers lists the member keys of the pool's burst members, in key order.
 func burstMembers(e *robotclustertest.Env) []string {
 	var keys []string
 	for _, w := range e.ByRole(controlplane.RoleCloudWorker) {
@@ -120,7 +118,6 @@ func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsDeg
 	assert.Contains(t, degraded.Detail, "refuses every burst member", "the detail says why the pool holds")
 }
 
-// runnerAsking is a runner pod that waits for a node, whose one container requests cpu and memory.
 func runnerAsking(name, cpu, memory string) map[string]any {
 	requests := map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}
 	return map[string]any{"namespace": "mitstack-runners", "name": name, "phase": "Pending", "ownerKind": "EphemeralRunner", "unschedulable": true,
@@ -142,7 +139,6 @@ func labellerRun(minute, phase, message string) map[string]any {
 		"containers": []any{map[string]any{"name": "label", "message": message}}}
 }
 
-// budgetHeld is the last line of a labeller's run that a disruption budget kept from evicting a pod.
 const budgetHeld = "label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: " +
 	"The disruption budget argocd-server needs 1 healthy pods and has 1 currently"
 

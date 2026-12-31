@@ -103,7 +103,6 @@ func removeIdle(e *robotclustertest.Env, worker controlplane.Server) (drain stri
 	return ""
 }
 
-// cloudWorkersCreated counts every Cloud worker the cluster asked Hetzner for, the ones since deleted among them.
 func cloudWorkersCreated(e *robotclustertest.Env) int {
 	return len(slices.DeleteFunc(slices.Clone(e.Cloud.ServerSpecs), func(spec controlplane.ServerSpec) bool {
 		return controlplane.Role(spec.Labels[controlplane.KeyRole]) != pools.RoleCloudWorker
@@ -118,7 +117,6 @@ func ingressIn(e *robotclustertest.Env, loc string) controlplane.LoadBalancer {
 	return e.Cloud.LoadBalancerIn(e.T, e.Plane().RoleSelector(controlplane.RoleIngress), loc)
 }
 
-// eventsAbout is each event that holds part.
 func eventsAbout(e *robotclustertest.Env, part string) []string {
 	return slices.DeleteFunc(e.EventsSoFar(), func(ev string) bool { return !strings.Contains(ev, part) })
 }
@@ -173,7 +171,6 @@ func TestSubscribe_ACloudWorkerThePoolGrowsForAWaitingPodAfterTheRolloutJobRanRu
 	assert.Empty(t, e.Earlier, "the nodes on an earlier machine configuration once the cluster settled")
 }
 
-// behindNodes sets every node the newest report reads on an earlier release's machine configuration.
 func behindNodes(e *robotclustertest.Env) {
 	e.Earlier = map[string]string{}
 	for _, nodes := range reportedZones(e) {

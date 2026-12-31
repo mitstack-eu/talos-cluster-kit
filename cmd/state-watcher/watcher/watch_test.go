@@ -1,0 +1,531 @@
+// The watcher tells mitstack each change of state once, and falls silent while it cannot read the cluster.
+package watcher_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base32"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+	"unicode/utf8"
+
+	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/reportproof"
+	"github.com/mitstack-eu/block-kit/helpers/statesender"
+	"github.com/mitstack-eu/block-kit/verify/platformstandin"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	appsv1 "k8s.io/api/apps/v1"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/watch"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	"k8s.io/client-go/kubernetes/fake"
+	clienttesting "k8s.io/client-go/testing"
+
+	"github.com/mitstack-eu/talos-cluster-kit/cmd/state-watcher/watcher"
+)
+
+const (
+	origin         = "https://api.example.com"
+	readerToken    = "reader-token-of-this-test"
+	enrolmentToken = "enrolment-token-of-this-test"
+	kid            = "cluster"
+	// settled is longer than the sender's two seconds between requests and shorter than its sign of life.
+	settled = 4 * time.Second
+)
+
+// request is one state request the stand-in took.
+type request struct {
+	Complete bool                    `json:"complete"`
+	Messages []contract.StateMessage `json:"messages"`
+}
+
+// rig runs the watcher against a made-up API server and block-kit's stand-in of the platform, all in the test's own time.
+type rig struct {
+	kube        *fake.Clientset
+	dynamic     *dynamicfake.FakeDynamicClient
+	cfg         watcher.Config
+	platform    *platformstandin.Platform
+	reportToken string
+	key         ed25519.PrivateKey
+
+	mu       sync.Mutex
+	taken    []request
+	seen     int
+	log      []string
+	unready  error
+	watching watch.Interface
+	events   chan watch.Event
+}
+
+func newRig(t *testing.T, objects ...runtime.Object) *rig {
+	t.Helper()
+	_, key, err := ed25519.GenerateKey(rand.Reader)
+	require.NoError(t, err)
+	r := &rig{kube: fake.NewClientset(objects...), platform: platformstandin.New(origin, readerToken), key: key}
+	r.dynamic = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}:            "ApplicationList",
+		{Group: "actions.github.com", Version: "v1alpha1", Resource: "ephemeralrunners"}: "EphemeralRunnerList",
+	})
+	r.cfg = watcher.Config{Cluster: cluster, Kube: r.kube, Dynamic: r.dynamic, Sender: statesender.Config{
+		Origin: origin, Token: func() (string, error) { return r.reportToken, nil }, Client: &http.Client{Transport: r}, Logf: r.logf,
+		Prove: func(_ context.Context, body []byte) (string, error) {
+			return reportproof.Sign(key, kid, body, origin, time.Now()), nil
+		},
+	}}
+	r.enrol(t)
+	r.kube.PrependWatchReactor("deployments", r.watchDeployments)
+	r.kube.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		return r.unready != nil, nil, r.unready
+	})
+	return r
+}
+
+func (r *rig) enrol(t *testing.T) {
+	t.Helper()
+	digest := sha256.Sum256([]byte(enrolmentToken))
+	encoded := strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
+	r.call(t, http.MethodPut, platformstandin.PublishPath(cluster.Subscription), readerToken, `{"enrolmentTokenSha256":"`+encoded+`"}`)
+	r.call(t, http.MethodPut, platformstandin.BindPath(cluster.Subscription, "sub_app"), readerToken, "")
+	var enrolled struct {
+		ReportToken string `json:"reportToken"`
+	}
+	answer := r.call(t, http.MethodPost, "/v1/cluster-enrolments", enrolmentToken, `{"subscriptionId":"`+cluster.Subscription+`"}`)
+	require.NoError(t, json.Unmarshal(answer, &enrolled))
+	r.reportToken = enrolled.ReportToken
+}
+
+// reportNodes sends the cluster's first node report, which records the key set each state request is checked against.
+func (r *rig) reportNodes(t *testing.T) {
+	t.Helper()
+	r.call(t, http.MethodPost, "/v1/cluster-reports", r.reportToken, `{"checks":{"contract":"node-report/v1","names":[]},"jwks":`+
+		string(reportproof.KeySet(kid, r.key.Public().(ed25519.PublicKey)))+`,"madeAt":"`+time.Now().UTC().Format(time.RFC3339)+`","state":{"ready":true}}`)
+}
+
+func (r *rig) call(t *testing.T, method, path, bearer, body string) []byte {
+	t.Helper()
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+bearer)
+	req.Header.Set(reportproof.Header, reportproof.Sign(r.key, kid, []byte(body), origin, time.Now()))
+	rec := httptest.NewRecorder()
+	r.platform.ServeHTTP(rec, req)
+	require.Less(t, rec.Code, 300, "%s %s answered %s", method, path, rec.Body)
+	return rec.Body.Bytes()
+}
+
+// RoundTrip hands a request of the watcher to the stand-in, and fails one whose messages the stand-in refuses.
+func (r *rig) RoundTrip(req *http.Request) (*http.Response, error) {
+	body, err := io.ReadAll(req.Body)
+	if err != nil {
+		return nil, err
+	}
+	req.Body = io.NopCloser(strings.NewReader(string(body)))
+	rec := httptest.NewRecorder()
+	r.platform.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		return rec.Result(), nil
+	}
+	var answer struct {
+		Refused []any `json:"refused"`
+	}
+	var taken request
+	if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || len(answer.Refused) > 0 || json.Unmarshal(body, &taken) != nil {
+		return nil, fmt.Errorf("the stand-in refused a message: %s", rec.Body)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.taken = append(r.taken, taken)
+	return rec.Result(), nil
+}
+
+func (r *rig) logf(format string, args ...any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.log = append(r.log, fmt.Sprintf(format, args...))
+}
+
+func (r *rig) logged() string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return strings.Join(r.log, "\n")
+}
+
+// after lets passed go by and returns the requests taken since the last call.
+func (r *rig) after(passed time.Duration) []request {
+	time.Sleep(passed)
+	synctest.Wait()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	since := r.taken[r.seen:]
+	r.seen = len(r.taken)
+	return since
+}
+
+// watchDeployments relays the made-up API server's watch, so a test can end it or have it carry an error.
+func (r *rig) watchDeployments(clienttesting.Action) (bool, watch.Interface, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.unready != nil {
+		return true, nil, r.unready
+	}
+	source, err := r.kube.Tracker().Watch(appsv1.SchemeGroupVersion.WithResource("deployments"), "")
+	if err != nil {
+		return true, nil, err
+	}
+	events := make(chan watch.Event, 10)
+	r.watching, r.events = source, events
+	go func() {
+		defer close(events)
+		for event := range source.ResultChan() {
+			events <- event
+		}
+	}()
+	return true, watch.NewProxyWatcher(events), nil
+}
+
+// endWatch ends the watch of the Deployments after it carried the events last.
+func (r *rig) endWatch(t *testing.T, last ...watch.Event) {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	require.NotNil(t, r.watching, "the watcher watches the Deployments")
+	for _, event := range last {
+		r.events <- event
+	}
+	r.watching.Stop()
+}
+
+// answerWith has the API server answer each list and watch of the Deployments with err, or normally when it is nil.
+func (r *rig) answerWith(err error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.unready = err
+}
+
+func (r *rig) set(t *testing.T, object *appsv1.Deployment) {
+	t.Helper()
+	_, err := r.kube.AppsV1().Deployments(object.Namespace).Update(t.Context(), object, metav1.UpdateOptions{})
+	require.NoError(t, err)
+}
+
+// start runs the watcher until the test ends and returns the requests it opened with.
+func (r *rig) start(t *testing.T) []request {
+	t.Helper()
+	ctx, stop := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() { ended <- watcher.Run(ctx, r.cfg) }()
+	t.Cleanup(func() {
+		stop()
+		require.NoError(t, <-ended)
+	})
+	return r.after(settled)
+}
+
+func states(messages []contract.StateMessage) map[string]contract.MessageState {
+	by := map[string]contract.MessageState{}
+	for _, message := range messages {
+		by[message.Resource] = message.State
+	}
+	return by
+}
+
+func TestRun_OpensWithACompleteListAndThenTellsEachChangeAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1), node("node-a", corev1.ConditionTrue, noon.Add(time.Hour)))
+		r.reportNodes(t)
+
+		opening := r.start(t)
+		r.set(t, deployment("web", 0, 1))
+		lost := r.after(settled)
+		rolledOut := deployment("web", 1, 1)
+		rolledOut.Spec.Template = template(digestB)
+		r.set(t, progressing(rolledOut.DeepCopy(), corev1.ConditionTrue, "ReplicaSetUpdated"))
+		started := r.after(settled)
+		r.set(t, rolledOut)
+		finished := r.after(settled)
+
+		require.Len(t, opening, 1)
+		assert.True(t, opening[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"web": "ok", "example.cluster": "ok"}, states(opening[0].Messages))
+		for name, change := range map[string]struct {
+			sent                 []request
+			state, reason, image string
+		}{
+			"its last pod is lost":   {lost, "down", "No pod of web is ready", digestA},
+			"a new version rolls":    {started, "changing", "A new version of web is rolling out", digestB},
+			"the new version serves": {finished, "ok", "", digestB},
+		} {
+			require.Len(t, change.sent, 1, name)
+			require.Len(t, change.sent[0].Messages, 1, name)
+			got := change.sent[0].Messages[0]
+			assert.False(t, change.sent[0].Complete, name)
+			assert.Equal(t, contract.StateMessage{Subscription: "sub_app", Resource: "web", State: contract.MessageState(change.state),
+				Reason: change.reason, JudgedAgainst: change.image, At: got.At}, got, name)
+		}
+	})
+}
+
+func TestRun_NewProbeTimesResourceVersionsAndAPodsNewNameSendNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		pods := func(i int) *corev1.Pod {
+			return podOf(fmt.Sprintf("web-%d", i), true, running(), corev1.ContainerState{})
+		}
+		r := newRig(t, deployment("web", 1, 1), pods(0), node("node-a", corev1.ConditionTrue, noon.Add(time.Hour)))
+		r.reportNodes(t)
+		require.Len(t, r.start(t), 1)
+
+		for i := range 20 {
+			web := deployment("web", 1, 1)
+			web.ResourceVersion, web.Status.Conditions[0].LastUpdateTime = fmt.Sprint(100+i), metav1.Now()
+			r.set(t, web)
+			beating := node("node-a", corev1.ConditionTrue, noon.Add(time.Hour))
+			beating.Status.Conditions[0].LastHeartbeatTime = metav1.Now()
+			_, err := r.kube.CoreV1().Nodes().Update(t.Context(), beating, metav1.UpdateOptions{})
+			require.NoError(t, err)
+			next := pods(i + 1)
+			next.Status.Conditions[0].LastProbeTime = metav1.Now()
+			_, err = r.kube.CoreV1().Pods(next.Namespace).Create(t.Context(), next, metav1.CreateOptions{})
+			require.NoError(t, err)
+			require.NoError(t, r.kube.CoreV1().Pods(next.Namespace).Delete(t.Context(), pods(i).Name, metav1.DeleteOptions{}))
+			time.Sleep(10 * time.Second)
+		}
+
+		assert.Empty(t, r.after(settled))
+	})
+}
+
+func TestRun_SendsSignsOfLifeAndOneCompleteListInAnHourWithoutAChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		require.Len(t, r.start(t), 1)
+
+		hour := r.after(time.Hour)
+
+		complete := 0
+		for _, sent := range hour {
+			if sent.Complete {
+				complete++
+				continue
+			}
+			assert.Empty(t, sent.Messages, "a sign of life")
+		}
+		assert.Equal(t, 1, complete, "the complete lists of an hour")
+		assert.GreaterOrEqual(t, len(hour), 12, "a request at least every five minutes")
+	})
+}
+
+func TestRun_TakesUpAWatchThatEndedAndTellsTheNextChange(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		r.endWatch(t)
+		quiet := r.after(settled)
+		r.set(t, deployment("web", 0, 1))
+		sent := r.after(settled)
+
+		assert.Empty(t, quiet)
+		require.Len(t, sent, 1)
+		assert.Equal(t, map[string]contract.MessageState{"web": "down"}, states(sent[0].Messages))
+	})
+}
+
+func TestRun_SendsACompleteListWithTheMissedChangeAfterTheAPIServerBrokeAWatchOff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		r.endWatch(t, watch.Event{Type: watch.Error, Object: &apierrors.NewResourceExpired("too old resource version").ErrStatus})
+		r.set(t, deployment("web", 0, 1))
+		sent := r.after(time.Minute)
+
+		require.Len(t, sent, 1)
+		assert.True(t, sent[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"web": "down", "example.cluster": "ok"}, states(sent[0].Messages))
+	})
+}
+
+// A sign of life says the states still hold, so none may leave while the watcher cannot know whether they do.
+func TestRun_FallsSilentWhileItCannotReadTheClusterAndOpensWithACompleteListOnceItCan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		r.answerWith(errors.New("connection refused"))
+		r.endWatch(t)
+		r.set(t, deployment("web", 0, 1))
+		silent := r.after(2 * time.Hour)
+		r.answerWith(nil)
+		sent := r.after(2 * time.Minute)
+
+		assert.Empty(t, silent)
+		assert.Contains(t, r.logged(), "deployments cannot be read")
+		require.Len(t, sent, 1)
+		assert.True(t, sent[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"web": "down", "example.cluster": "ok"}, states(sent[0].Messages))
+	})
+}
+
+func TestRun_SendsNothingBeforeItHasReadEveryKindOnce(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.answerWith(errors.New("forbidden"))
+
+		opening := r.start(t)
+		later := r.after(time.Hour)
+
+		assert.Empty(t, opening)
+		assert.Empty(t, later)
+		assert.Contains(t, r.logged(), "deployments cannot be read")
+	})
+}
+
+func TestRun_SendsACompleteListOnceAResourceIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+
+		require.NoError(t, r.kube.AppsV1().Deployments("app-shop").Delete(t.Context(), "web", metav1.DeleteOptions{}))
+		sent := r.after(settled)
+
+		require.Len(t, sent, 1)
+		assert.True(t, sent[0].Complete)
+		assert.Equal(t, map[string]contract.MessageState{"example.cluster": "ok"}, states(sent[0].Messages))
+	})
+}
+
+func TestRun_LogsThePlatformsRefusalWithItsStatusAndSendsOnceTheFirstNodeReportIsIn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+
+		opening := r.start(t)
+		r.reportNodes(t)
+		sent := r.after(2 * time.Minute)
+
+		assert.Empty(t, opening)
+		assert.Contains(t, r.logged(), "mitstack answered 503")
+		require.Len(t, sent, 1)
+		assert.True(t, sent[0].Complete)
+	})
+}
+
+func TestRun_StartsWithoutTheKeptTimesWhenTheirFileCannotBeRead(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "times.json")
+	require.NoError(t, os.WriteFile(file, []byte("{half"), 0o600))
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.cfg.Sender.TimeFile = file
+		r.reportNodes(t)
+
+		opening := r.start(t)
+
+		assert.Len(t, opening, 1)
+		assert.Contains(t, r.logged(), "starts without the times it kept")
+	})
+}
+
+func TestRun_CutsALongReasonAt256CharactersWithoutSplittingOne(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.reportNodes(t)
+		long := application("shop", "web", withCondition("SyncError", strings.Repeat("é", 300)))
+		_, err := r.dynamic.Resource(schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}).
+			Namespace("argocd").Create(t.Context(), long, metav1.CreateOptions{})
+		require.NoError(t, err)
+
+		opening := r.start(t)
+
+		require.Len(t, opening, 1)
+		require.Len(t, opening[0].Messages, 2)
+		for _, message := range opening[0].Messages {
+			if message.Resource == "web" {
+				assert.Equal(t, 256, utf8.RuneCountInString(message.Reason))
+				assert.Regexp(t, "é…$", message.Reason)
+			}
+		}
+	})
+}
+
+func TestRun_ListsAndWatchesLabelledObjectsAndOnlyTheKindsTheClusterHolds(t *testing.T) {
+	const labelled = "mitstack.dev/resource,mitstack.dev/subscription"
+	for name, tc := range map[string]struct {
+		argoCD, runners string
+		want            []string
+	}{
+		"a cluster with Argo CD and runners": {"argocd", "mitstack-runners", []string{"argocd/applications", "mitstack-runners/ephemeralrunners"}},
+		"a cluster with neither":             {"", "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.cfg.ArgoCDNamespace, r.cfg.RunnersNamespace = tc.argoCD, tc.runners
+				r.reportNodes(t)
+				r.start(t)
+
+				selectors := map[string]string{}
+				for _, action := range r.kube.Actions() {
+					require.Contains(t, []string{"list", "watch"}, action.GetVerb(), "what the watcher asks of the API server")
+					if list, ok := action.(clienttesting.ListAction); ok {
+						selectors[action.GetResource().Resource] = list.GetListRestrictions().Labels.String()
+					}
+				}
+				var read []string
+				for _, action := range r.dynamic.Actions() {
+					require.Contains(t, []string{"list", "watch"}, action.GetVerb(), "what the watcher asks of the API server")
+					if action.GetVerb() == "list" {
+						read = append(read, action.GetNamespace()+"/"+action.GetResource().Resource)
+					}
+				}
+
+				assert.Equal(t, map[string]string{"deployments": labelled, "statefulsets": labelled, "daemonsets": labelled,
+					"cronjobs": labelled, "jobs": labelled, "pods": labelled, "nodes": ""}, selectors)
+				assert.ElementsMatch(t, tc.want, read)
+			})
+		})
+	}
+}
+
+func TestTokenProof_MintsATenMinuteTokenOfItsOwnAccountForThePlatformAndTheBodyAlone(t *testing.T) {
+	kube := fake.NewClientset()
+	var asked clienttesting.CreateActionImpl
+	kube.PrependReactor("create", "serviceaccounts", func(action clienttesting.Action) (bool, runtime.Object, error) {
+		asked = action.(clienttesting.CreateActionImpl)
+		return true, &authenticationv1.TokenRequest{Status: authenticationv1.TokenRequestStatus{Token: "a.b.c"}}, nil
+	})
+	body := []byte(`{"messages":[]}`)
+
+	proof, err := watcher.TokenProof(kube, "mitstack-node", "watcher", origin)(t.Context(), body)
+
+	require.NoError(t, err)
+	require.Equal(t, "a.b.c", proof)
+	assert.Equal(t, "mitstack-node/watcher/token", asked.Namespace+"/"+asked.Name+"/"+asked.Subresource)
+	spec := asked.Object.(*authenticationv1.TokenRequest).Spec
+	assert.Equal(t, []string{origin, reportproof.Audience(body)}, spec.Audiences)
+	assert.Equal(t, int64(600), *spec.ExpirationSeconds)
+}

@@ -34,7 +34,7 @@ func TestToolsDockerfile_BuildsEachGoStageWithTheToolchainTheModuleNamesPinnedBy
 	}
 	goDirective := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
 	require.NotNil(t, goDirective, "go.mod names the oldest Go a block importing the kit may build with")
-	for _, command := range []string{"egress-report", "run-with-lease"} {
+	for _, command := range []string{"egress-report", "run-with-lease", "state-watcher"} {
 		program, err := os.ReadFile("cmd/" + command + "/go.mod")
 		require.NoError(t, err)
 		assert.Equal(t, string(goDirective[1]), string(regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(program)[1]),
@@ -90,7 +90,7 @@ func TestToolsDockerfile_BuildsEgressReportFromItsOwnModuleAgainstTheKitsSourceB
 
 // Other images run run-with-lease and OpenBao's Harbor engine too, so neither may need a library of the image it was
 // built in.
-func TestToolsDockerfile_BuildsEachProgramAnotherImageRunsStaticallyFromItsOwnModule(t *testing.T) {
+func TestToolsDockerfile_BuildsEachProgramWithRequirementsOfItsOwnStaticallyFromItsOwnModule(t *testing.T) {
 	dockerfile, err := os.ReadFile("tools/Dockerfile")
 	require.NoError(t, err)
 	root, err := os.ReadFile("go.mod")
@@ -99,6 +99,7 @@ func TestToolsDockerfile_BuildsEachProgramAnotherImageRunsStaticallyFromItsOwnMo
 	for _, program := range []struct{ module, binary, installed, takes string }{
 		{"run-with-lease", "run-with-lease", "/usr/local/bin/run-with-lease", "k8s.io/client-go"},
 		{"harbor-engine", components.HarborEngine, tools.ScriptDir + "/" + components.HarborEngine, "github.com/openbao/openbao"},
+		{"state-watcher", "state-watcher", "/usr/local/bin/state-watcher", "github.com/mitstack-eu/block-kit"},
 	} {
 		for _, line := range []string{
 			`COPY cmd/` + program.module + `/go\.mod cmd/` + program.module + `/go\.sum cmd/` + program.module + `/`,
@@ -143,7 +144,7 @@ func TestToolsDockerfile_LetsInAndCopiesEverySourceAndEmbeddedFileOfTheKitsPacka
 			assert.True(t, covered(copied, file), "the machine-config stage copies %s before it builds %s", file, dir)
 		}
 	}
-	assert.Equal(t, 9, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, push-listener, egress-report, run-with-lease and harbor-engine")
+	assert.Equal(t, 10, builds, "the stage builds machine-config, package-cache, process-list, worker-image, route-keeper, push-listener, egress-report, run-with-lease, harbor-engine and state-watcher")
 }
 
 // kitFiles lists each Go source and embedded file of the kit's own packages that the package in dir imports, itself

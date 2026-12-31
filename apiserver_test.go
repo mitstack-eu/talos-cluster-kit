@@ -10,6 +10,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
+	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/base64"
@@ -19,6 +20,8 @@ import (
 	"io"
 	"maps"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -623,6 +626,39 @@ func (s *apiServer) serviceAccount(t *testing.T, namespace, account string) stri
 	writeFiles(t, dir, map[string][]byte{"token": s.admin(t, nil, "create", "token", account, "-n", namespace),
 		"ca.crt": ca, "namespace": []byte(namespace)})
 	return dir
+}
+
+// networkAddress is field of container's network: IPAddress, its own address, which a pod sharing its network listens on,
+// or Gateway, the address at which a container on that network reaches this host.
+func networkAddress(t *testing.T, container, field string) netip.Addr {
+	t.Helper()
+	out, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{."+field+"}}{{end}}", container).CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	address, err := netip.ParseAddr(strings.TrimSpace(string(out)))
+	require.NoError(t, err, "the %s of %s's network", field, container)
+	return address
+}
+
+// serveHTTPS serves handler over HTTPS at address until the test ends, and returns its URL and a directory whose ca.crt
+// a client trusts it by.
+func serveHTTPS(t *testing.T, address netip.Addr, handler http.HandlerFunc) (url, caDir string) {
+	t.Helper()
+	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})
+	require.NoError(t, err)
+	serving, err := ca.Issue(address, time.Now(), time.Hour)
+	require.NoError(t, err)
+	certificate, err := tls.X509KeyPair(serving.Cert, serving.Key)
+	require.NoError(t, err)
+	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
+	require.NoError(t, err)
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Listener = listener
+	srv.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	caDir = sharedDir(t)
+	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
+	return srv.URL, caDir
 }
 
 // talosEtcdDirectory is the mode and owner Talos gives /var/lib/etcd, as tmpfs options.

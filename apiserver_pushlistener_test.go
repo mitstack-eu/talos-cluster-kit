@@ -27,20 +27,24 @@ const (
 // objects of rendered whose types are built into Kubernetes.
 func argoServer(t *testing.T, rendered []byte, applications ...string) *apiServer {
 	t.Helper()
-	release := jobsRelease(t)
 	server := startAPIServer(t, auditedWatches...)
-	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "argocd", release).Bytes) {
-		if doc["kind"] == "CustomResourceDefinition" {
-			server.admin(t, jsonOf(t, doc), "create", "-f", "-")
-		}
-	}
-	server.admin(t, nil, "wait", "--for=condition=Established", "crd/applications.argoproj.io", "--timeout=30s")
+	server.installArgoCDTypes(t)
 	server.admin(t, builtInObjects(t, rendered), "apply", "-f", "-")
 	for _, name := range applications {
 		server.createApplication(t, map[string]any{"name": name, "namespace": "argocd", "labels": map[string]any{"kept": "yes"}, "annotations": map[string]any{"kept": "yes"},
 			"finalizers": []any{"resources-finalizer.argocd.argoproj.io"}})
 	}
 	return server
+}
+
+func (s *apiServer) installArgoCDTypes(t *testing.T) {
+	t.Helper()
+	for _, doc := range testutil.Documents(t, testutil.Manifest(t, "argocd", jobsRelease(t)).Bytes) {
+		if doc["kind"] == "CustomResourceDefinition" {
+			s.admin(t, jsonOf(t, doc), "create", "-f", "-")
+		}
+	}
+	s.admin(t, nil, "wait", "--for=condition=Established", "crd/applications.argoproj.io", "--timeout=30s")
 }
 
 func (s *apiServer) createApplication(t *testing.T, metadata map[string]any) {

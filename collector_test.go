@@ -320,17 +320,6 @@ func receivedUntil[T any](t *testing.T, from <-chan T, collector *followedContai
 	}
 }
 
-// networkAddress is field of container's network: IPAddress, its own address, which a pod sharing its network listens on,
-// or Gateway, the address at which a container on that network reaches this host.
-func networkAddress(t *testing.T, container, field string) netip.Addr {
-	t.Helper()
-	out, err := exec.Command("docker", "inspect", "--format", "{{range .NetworkSettings.Networks}}{{."+field+"}}{{end}}", container).CombinedOutput()
-	require.NoError(t, err, "%s", out)
-	address, err := netip.ParseAddr(strings.TrimSpace(string(out)))
-	require.NoError(t, err, "the %s of %s's network", field, container)
-	return address
-}
-
 func claims(extra map[string]string) []*commonpb.KeyValue {
 	var attributes []*commonpb.KeyValue
 	for _, key := range slices.Sorted(maps.Keys(otherApp)) {
@@ -1621,17 +1610,9 @@ type kubeletPoint struct {
 // gets.
 func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 	t.Helper()
-	ca, err := gateway.NewCA(time.Now(), time.Hour, []netip.Addr{address})
-	require.NoError(t, err)
-	serving, err := ca.Issue(address, time.Now(), time.Hour)
-	require.NoError(t, err)
-	certificate, err := tls.X509KeyPair(serving.Cert, serving.Key)
-	require.NoError(t, err)
-	listener, err := net.Listen("tcp", netip.AddrPortFrom(address, 0).String())
-	require.NoError(t, err)
 	received, ups, points, spans := make(chan shipped, 256), make(chan scraped, 256), make(chan pushedPoint, 256), make(chan shippedSpan, 256)
 	kubelet, counters, databases := make(chan kubeletPoint, 256), make(chan countedPoint, 256), make(chan scraped, 256)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	url, caDir := serveHTTPS(t, address, func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/otlp/v1/logs":
 			sendRecords(t, r, received)
@@ -1642,14 +1623,8 @@ func startOTLPBackend(t *testing.T, address netip.Addr) otlpBackend {
 		}
 		w.Header().Set("Content-Type", "application/x-protobuf")
 		w.WriteHeader(http.StatusOK)
-	}))
-	srv.Listener = listener
-	srv.TLS = &tls.Config{Certificates: []tls.Certificate{certificate}}
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	caDir := sharedDir(t)
-	writeFiles(t, caDir, map[string][]byte{"ca.crt": ca.Cert})
-	return otlpBackend{url: srv.URL, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, counters: counters, databases: databases, spans: spans}
+	})
+	return otlpBackend{url: url, caDir: caDir, records: received, ups: ups, points: points, kubelet: kubelet, counters: counters, databases: databases, spans: spans}
 }
 
 // decode reads the OTLP request r carries into message, and reports whether it could.

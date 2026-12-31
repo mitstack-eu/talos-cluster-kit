@@ -471,29 +471,27 @@ func TestKubectlCluster_ReadsWhatEachApplicationReadsAPageAtATimeAndAsksForANorm
 	}, ran)
 }
 
-func TestPushListenerManifests_ThePushListenerReachesTheAPIServerDNSAndThePlatformOnItsURLsPortAndNothingReachesIt(t *testing.T) {
-	for url, platform := range map[string]string{
-		"https://api.example.com/v1/cluster-reports":   "egress to api.example.com on 443/TCP",
-		"https://203.0.113.80/v1/cluster-reports":      "egress to CIDR 203.0.113.80/32 on 443/TCP",
-		"https://203.0.113.80:8443/v1/cluster-reports": "egress to CIDR 203.0.113.80/32 on 8443/TCP",
-	} {
-		rendered, err := report.PushListenerManifests(inputs(url))
-		require.NoError(t, err)
-		docs := testutil.Documents(t, rendered)
-		labels := map[string]string{}
-		for k, v := range testutil.Field(t, testutil.Named(t, docs, "Deployment", pushListener), "spec", "template", "metadata", "labels").(map[string]any) {
-			labels[k] = v.(string)
-		}
-		endpoints := map[string]testutil.CiliumEndpoint{
-			"listener": testutil.Endpoint("mitstack-node", nil, labels),
-			"dns":      testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
-			"report":   testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": "mitstack-node-report"}),
-		}
-		policy := testutil.Named(t, docs, "CiliumNetworkPolicy", pushListener)
+func TestManifests_ThePushListenerAndTheStateWatcherReachTheAPIServerDNSAndThePlatformOnItsURLsPortAndNothingReachesThem(t *testing.T) {
+	for program, render := range map[string]func(report.Inputs) ([]byte, error){pushListener: report.PushListenerManifests, stateWatcher: report.StateWatcherManifests} {
+		for url, platform := range map[string]string{
+			"https://api.example.com/v1/cluster-reports":   "egress to api.example.com on 443/TCP",
+			"https://203.0.113.80/v1/cluster-reports":      "egress to CIDR 203.0.113.80/32 on 443/TCP",
+			"https://203.0.113.80:8443/v1/cluster-reports": "egress to CIDR 203.0.113.80/32 on 8443/TCP",
+		} {
+			rendered, err := render(inputs(url))
+			require.NoError(t, err)
+			docs := testutil.Documents(t, rendered)
+			endpoints := map[string]testutil.CiliumEndpoint{
+				program:  testutil.Endpoint("mitstack-node", nil, testutil.Labels(t, testutil.Named(t, docs, "Deployment", program), "spec", "template", "metadata", "labels")),
+				"dns":    testutil.Endpoint("kube-system", nil, map[string]string{"k8s-app": "kube-dns"}),
+				"report": testutil.Endpoint("mitstack-node", nil, map[string]string{"app.kubernetes.io/name": "mitstack-node-report"}),
+			}
+			policy := testutil.Named(t, docs, "CiliumNetworkPolicy", program)
 
-		assert.ElementsMatch(t, []string{"egress with dns on 53/UDP 53/TCP through the DNS proxy", "egress to entity kube-apiserver on 6443/TCP", platform},
-			testutil.Grants(t, policy, endpoints, "listener"), "a platform at %s", url)
-		assert.Empty(t, testutil.Grants(t, policy, endpoints, "report"))
-		assert.NotEmpty(t, testutil.Field(t, policy, "spec", "ingress"), "a policy that names no ingress lets every caller in")
+			assert.ElementsMatch(t, []string{"egress with dns on 53/UDP 53/TCP through the DNS proxy", "egress to entity kube-apiserver on 6443/TCP", platform},
+				testutil.Grants(t, policy, endpoints, program), "%s and a platform at %s", program, url)
+			assert.Empty(t, testutil.Grants(t, policy, endpoints, "report"))
+			assert.NotEmpty(t, testutil.Field(t, policy, "spec", "ingress"), "a policy that names no ingress lets every caller in")
+		}
 	}
 }

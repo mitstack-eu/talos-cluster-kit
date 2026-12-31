@@ -185,6 +185,21 @@ func TestRender_DropsEveryPacketToALinkLocalAddressBeforeAnyRuleForwardsANewFlow
 	}
 }
 
+func TestRender_ResetsAConnectionTheGatewayNeverSawBeginBeforeAnyRuleForwardsIt(t *testing.T) {
+	for _, ports := range [][]int{{443}, {443, 80}} {
+		in := inputs(t)
+		in.EgressPorts = ports
+
+		_, chain, _ := strings.Cut(writtenFileOf(t, in, "/etc/nftables.conf"), "chain forward {\n")
+		rules := strings.Split(chain, "\n")
+
+		reset := slices.Index(rules, "    ip saddr 10.0.0.0/16 ct state new tcp flags & (fin | syn | rst | ack) != syn reject with tcp reset")
+		firstForwarded := slices.IndexFunc(rules, func(rule string) bool { return strings.HasPrefix(rule, "    ip saddr ") && strings.HasSuffix(rule, " accept") })
+		require.NotEqual(t, -1, reset, "the reset rule with egress ports %v", ports)
+		assert.Less(t, reset, firstForwarded, "the reset comes before the first rule that forwards a new flow with egress ports %v", ports)
+	}
+}
+
 func TestRender_ForwardsPort80ToEachIngressLoadBalancerAloneAndNowhereWithoutOne(t *testing.T) {
 	const toIngress = "          ip saddr 10.0.0.0/16 ip daddr { 198.51.100.7, 203.0.113.8 } tcp dport 80 accept\n"
 	in := inputs(t)

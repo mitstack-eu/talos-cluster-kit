@@ -266,7 +266,6 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		// A write's answer is lost once its mailbox expires, so it is taken at once, its reset left to a call that knows the owner.
 		p.Taken = unread != nil
 		out, done, err := h.Finish(ctx, c.robotTarget().target(), p)
-		err = unjudged(err, unread)
 		switch {
 		case !done && err != nil:
 			return err
@@ -275,6 +274,8 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		case !done:
 			return &handler.Waiting{Detail: fmt.Sprintf("the helper running dedicated server %d's %s has not answered since %s", server, what, workerProgressAt(network)),
 				Redrive: true, LookAgainAt: c.lookAgainAt(network)}
+		case unread != nil:
+			err = unjudged(err, unread, p)
 		}
 		var labels map[string]string
 		var status string
@@ -290,11 +291,14 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 	}})
 }
 
-// unjudged has a clean-up that finished without knowing the server's owner fail for unread, not for a server taken back.
-func unjudged(finished, unread error) error {
+// unjudged has p's clean-up, which ran without knowing the server's owner, fail for unread, not for a server taken back.
+func unjudged(finished, unread error, p robot.Pending) error {
 	var failed *robot.CleanUpFailed
-	if unread == nil || !errors.As(finished, &failed) {
-		return finished
+	if !errors.As(finished, &failed) {
+		return errors.Join(finished, &robot.CleanUpFailed{
+			Err:  unread,
+			Left: p,
+		})
 	}
 	if joined, ok := failed.Err.(interface{ Unwrap() []error }); ok {
 		failed.Err = errors.Join(append(slices.DeleteFunc(slices.Clone(joined.Unwrap()), onlyTaken), unread)...)

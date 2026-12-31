@@ -78,17 +78,18 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
-// session is one run of the sender, which opens with a complete list.
+// session has a sender send while the cluster can be read, and starts each stretch with a complete list.
 type session struct {
 	cfg  statesender.Config
 	logf func(format string, args ...any)
 
 	sender *statesender.Sender
-	stop   func()
+	// stop ends the sender's run, and is nil while it does not run.
+	stop func()
 	// lists and told are the count of full lists and the states the session last told.
 	lists int
 	told  []contract.StateMessage
-	// owed is whether the last request failed, after which the sender sends a complete list by itself once it may.
+	// owed is whether the last request failed, after which the same sender sends a complete list by itself once it may.
 	owed atomic.Bool
 }
 
@@ -124,19 +125,23 @@ func (n noting) RoundTrip(req *http.Request) (*http.Response, error) {
 	return resp, err
 }
 
-// tell hands states to the sender, and opens a new session when a complete list is due before the hour: after a full
-// list of a kind and once a resource is gone. A session that owes one goes on, since a new one would not keep to the
-// wait mitstack asked for.
+// tell hands states to the sender, and takes a new one when a complete list is due before the hour: after a full list
+// of a kind and once a resource is gone. A sender that owes one goes on, since a new one would not keep to the wait
+// mitstack asked for.
 func (s *session) tell(ctx context.Context, states []contract.StateMessage, lists int) error {
 	gone := slices.ContainsFunc(s.told, func(told contract.StateMessage) bool { return !names(states, told) })
 	if s.sender == nil || (lists != s.lists || gone) && !s.owed.Load() {
 		s.end()
-		if err := s.open(ctx); err != nil {
+		if err := s.renew(); err != nil {
 			return err
 		}
 	}
 	s.lists, s.told = lists, states
+	// A sender that runs again must not send the states from before it stopped.
 	s.sender.Report(states)
+	if s.stop == nil {
+		s.run(ctx)
+	}
 	return nil
 }
 
@@ -146,7 +151,7 @@ func names(states []contract.StateMessage, resource contract.StateMessage) bool 
 	})
 }
 
-func (s *session) open(ctx context.Context) error {
+func (s *session) renew() error {
 	sender, err := statesender.New(s.cfg)
 	if err != nil && s.cfg.TimeFile != "" {
 		s.logf("starts without the times it kept, since their file cannot be used (%v)", err)
@@ -155,27 +160,27 @@ func (s *session) open(ctx context.Context) error {
 		}
 		sender, err = statesender.New(s.cfg)
 	}
-	if err != nil {
-		return err
-	}
+	s.sender = sender
+	return err
+}
+
+func (s *session) run(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		sender.Run(ctx)
+		s.sender.Run(ctx)
 	}()
-	s.sender, s.stop = sender, func() {
+	s.stop = func() {
 		cancel()
 		<-ended
 	}
-	return nil
 }
 
 // end returns once nothing more is sent, since two senders must not write one file of times.
 func (s *session) end() {
-	if s.sender == nil {
-		return
+	if s.stop != nil {
+		s.stop()
+		s.stop = nil
 	}
-	s.stop()
-	s.sender, s.stop, s.told = nil, nil, nil
 }

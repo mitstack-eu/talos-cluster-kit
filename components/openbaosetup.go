@@ -28,8 +28,9 @@ var (
 
 // OpenBaoSetup renders the hourly Job that logs in to OpenBao through its own role and writes the declared policies
 // and roles, and the GitHub login and Harbor engine roles of each repository harbor lists, and once adopts the root
-// token an owner sealed into repository; a set running no OpenBao renders none.
-func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *HarborInputs) ([]Manifest, error) {
+// token an owner sealed into repository; a set running no OpenBao renders none. The Job carries subscription and
+// resource, the name the block's manifest declares the cluster by, as labels.
+func (s Set) OpenBaoSetup(subscription, resource, repository, toolsImage string, harbor *HarborInputs) ([]Manifest, error) {
 	if s.openBaoMembers() == nil {
 		return nil, nil
 	}
@@ -45,6 +46,9 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *H
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot label the OpenBao setup Job", subscription))
 	}
+	if err := check.LabelValue(resource); err != nil {
+		errs = append(errs, fmt.Errorf("the OpenBao setup Job's resource: %w", err))
+	}
 	if err := openbaoinit.CheckRepository(repository); err != nil {
 		errs = append(errs, err)
 	}
@@ -58,6 +62,7 @@ func (s Set) OpenBaoSetup(subscription, repository, toolsImage string, harbor *H
 		"Name":               OpenBaoSetupName,
 		"Namespace":          openbaoinit.DeployKeyNamespace,
 		"Subscription":       subscription,
+		"Resource":           resource,
 		"Image":              toolsImage,
 		"Script":             openbaoinit.SetupScript(),
 		"OpenBaoAddress":     OpenBaoActiveAddress,

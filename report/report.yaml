@@ -228,6 +228,9 @@ kind: CronJob
 metadata:
   name: mitstack-node-report
   namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .SubscriptionID }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "*/5 * * * *"
   concurrencyPolicy: Replace
@@ -237,6 +240,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .SubscriptionID }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 280
@@ -246,6 +251,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: mitstack-node-report
+            mitstack.dev/subscription: {{ .SubscriptionID }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
 {{ indent 10 .Pod }}
 {{- if .EgressGuard }}

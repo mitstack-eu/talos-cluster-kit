@@ -42,6 +42,9 @@ type Inputs struct {
 	ToolsImage string
 	// Repository is the cluster repository as owner/name.
 	Repository string
+	// Subscription is the cluster's subscription, and Resource the name the block's manifest declares the cluster by; each
+	// CronJob carries both as labels.
+	Subscription, Resource string
 }
 
 // Manifests renders the ConfigMap, the identities and the two CronJobs.
@@ -62,6 +65,8 @@ func Manifests(in Inputs) ([]byte, error) {
 		"InitConfigMap":   openbaoinit.ConfigMap,
 		"RecipientItem":   openbaoinit.RecipientItem,
 		"KnownHostsItem":  openbaoinit.KnownHostsItem,
+		"Subscription":    in.Subscription,
+		"Resource":        in.Resource,
 		"Image":           in.ToolsImage,
 		"RepositoryURL":   openbaoinit.RepositoryURL(in.Repository),
 		"SealScript":      sealScript,
@@ -76,6 +81,12 @@ func (in Inputs) validate() error {
 	}
 	if err := openbaoinit.CheckRepository(in.Repository); err != nil {
 		errs = append(errs, err)
+	}
+	if err := check.LabelValue(in.Subscription); err != nil {
+		errs = append(errs, fmt.Errorf("subscription: %w", err))
+	}
+	if err := check.LabelValue(in.Resource); err != nil {
+		errs = append(errs, fmt.Errorf("resource: %w", err))
 	}
 	return errors.Join(errs...)
 }

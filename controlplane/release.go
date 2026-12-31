@@ -1,6 +1,7 @@
 package controlplane
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +12,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/rollout"
+	"github.com/mitstack-eu/talos-cluster-kit/talossecrets"
 )
 
 // ErrNoIngressAddress is why a release cannot be rendered yet: Traefik publishes the first ingress load balancer's public
@@ -103,19 +105,20 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	}
 	var escrow []components.Manifest
 	if p.Hosting != nil {
-		talosSecrets, err := components.TalosSecrets(toolsImage(), p.Hosting.Repository)
+		talosSecrets, err := components.TalosSecrets(talossecrets.Inputs{ToolsImage: toolsImage(), Repository: p.Hosting.Repository,
+			Subscription: p.Subscription, Resource: p.Resource})
 		if err != nil {
 			return rollout.Release{}, err
 		}
 		escrow = append(escrow, talosSecrets)
 	}
-	snapshots, err := set.Snapshots(p.Snapshots, p.Subscription, toolsImage(), p.PlatformURL)
+	snapshots, err := set.Snapshots(p.Snapshots, p.Subscription, p.Resource, toolsImage(), p.PlatformURL)
 	if err != nil {
 		return rollout.Release{}, err
 	}
 	var openBaoSetup []components.Manifest
 	if p.Hosting != nil {
-		if openBaoSetup, err = set.OpenBaoSetup(p.Subscription, p.Hosting.Repository, toolsImage(), p.Harbor); err != nil {
+		if openBaoSetup, err = set.OpenBaoSetup(p.Subscription, p.Resource, p.Hosting.Repository, toolsImage(), p.Harbor); err != nil {
 			return rollout.Release{}, err
 		}
 	}
@@ -123,7 +126,7 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 	if err != nil {
 		return rollout.Release{}, err
 	}
-	harbor, err := set.Harbor(p.Harbor, p.Subscription, toolsImage(), p.PlatformURL)
+	harbor, err := set.Harbor(labelledHarbor(p.Harbor, p.Resource), p.Subscription, toolsImage(), p.PlatformURL)
 	if err != nil {
 		return rollout.Release{}, err
 	}
@@ -144,6 +147,16 @@ func (p Plane) Release(st State) (rollout.Release, error) {
 		ToolsImage: toolsImage(),
 		RepoURL:    address,
 	}, nil
+}
+
+// labelledHarbor is harbor with its Jobs labelled as resource's where it names no registry of its own.
+func labelledHarbor(harbor *components.HarborInputs, resource string) *components.HarborInputs {
+	if harbor == nil {
+		return nil
+	}
+	labelled := *harbor
+	labelled.Resource = cmp.Or(labelled.Resource, resource)
+	return &labelled
 }
 
 func (p Plane) routeKeeper() ([]components.Manifest, error) {

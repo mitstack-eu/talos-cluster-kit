@@ -113,8 +113,10 @@ type Inputs struct {
 	URL string
 	// ListsURL is the platform endpoint the report sends the Argo CD object lists the platform wants to, over HTTPS.
 	ListsURL string
-	// SubscriptionID names the cluster's subscription in every report.
+	// SubscriptionID names the cluster's subscription in every report, and labels each CronJob.
 	SubscriptionID string
+	// Resource is the name the block's manifest declares the cluster by, which labels each CronJob.
+	Resource string
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries the report's and its probe's scripts.
 	ToolsImage string
 	// ProofScript signs each report; a block passes block-kit's reportproof.TokenRequestScript, so this kit needs no framework.
@@ -223,6 +225,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"ReportURL":          in.URL,
 		"ListsURL":           in.ListsURL,
 		"SubscriptionID":     in.SubscriptionID,
+		"Resource":           in.Resource,
 		"TokenSecret":        TokenSecret,
 		"Script":             tools.ScriptDir + "/report.sh",
 		"ProofScript":        in.ProofScript,
@@ -261,6 +264,8 @@ func Manifests(in Inputs) ([]byte, error) {
 	probe, err := tmpl.Execute(meshProbeManifests, map[string]any{
 		"Namespace":         outsideProbeNamespace,
 		"ConfigMap":         outsideProbeConfigMap,
+		"SubscriptionID":    in.SubscriptionID,
+		"Resource":          in.Resource,
 		"ReportNamespace":   nodeconfig.TalosAPINamespace,
 		"Image":             in.ToolsImage,
 		"Script":            tools.ScriptDir + "/mesh-probe.sh",
@@ -292,6 +297,8 @@ func Manifests(in Inputs) ([]byte, error) {
 	scan, err := tmpl.Execute(securityScanManifests, map[string]any{
 		"Namespace":        securityScanNamespace,
 		"ConfigMap":        securityScansConfigMap,
+		"SubscriptionID":   in.SubscriptionID,
+		"Resource":         in.Resource,
 		"ReportNamespace":  nodeconfig.TalosAPINamespace,
 		"Image":            in.ToolsImage,
 		"Script":           tools.ScriptDir + "/security-scan.sh",
@@ -363,6 +370,9 @@ func (in Inputs) validate() error {
 	}
 	if !subscriptionIDRe.MatchString(in.SubscriptionID) {
 		return fmt.Errorf("subscription id %q is not a label value", in.SubscriptionID)
+	}
+	if err := check.LabelValue(in.Resource); err != nil {
+		return fmt.Errorf("resource: %w", err)
 	}
 	if err := check.DigestRef(in.ToolsImage); err != nil {
 		return fmt.Errorf("tools image: %w", err)

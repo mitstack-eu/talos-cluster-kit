@@ -23,7 +23,10 @@ type Plane struct {
 	// Block is the block's id, which every resource carries as its mitstack.dev/block label.
 	Block        string
 	Subscription string
-	AppName      string
+	// Resource is the name the block's manifest declares the cluster by, which every scheduled job carries as its
+	// mitstack.dev/resource label beside its subscription.
+	Resource string
+	AppName  string
 	// Size is how many control-plane nodes the plane runs, 1 or 3, the first Size of Locations; zero runs DefaultSize.
 	Size int
 	// ServerTypes are the control-plane nodes' and builders' types by preference, so one sold-out type does not stop

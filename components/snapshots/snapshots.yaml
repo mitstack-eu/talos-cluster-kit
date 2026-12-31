@@ -94,6 +94,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "{{ .Minute }} * * * *"
   concurrencyPolicy: Replace
@@ -103,6 +104,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .Subscription }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 1800
@@ -110,6 +113,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: {{ .EtcdJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .EtcdJob }}
 {{- template "podSecurity" . }}
@@ -181,6 +186,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "{{ .Minute }} * * * *"
   concurrencyPolicy: Replace
@@ -190,6 +196,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .Subscription }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 1800
@@ -197,6 +205,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: {{ .OpenBaoJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           affinity:
             nodeAffinity:

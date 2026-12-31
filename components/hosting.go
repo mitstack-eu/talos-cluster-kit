@@ -321,10 +321,10 @@ func (in HostingInputs) inlineManifests(sealed sealedValues) ([]Manifest, error)
 	return append(manifests, Manifest{Name: "mitstack-openbao-init", Path: "openbaoinit/openbao-init.yaml", Bytes: initJob}), nil
 }
 
-// TalosSecrets renders the CronJobs that commit the cluster's Talos secrets bundle to repository as a PGP message, which
-// only a release carries, since the served set renders no input and the inline set's user data has no room for them.
-func TalosSecrets(toolsImage, repository string) (Manifest, error) {
-	out, err := talossecrets.Manifests(talossecrets.Inputs{ToolsImage: toolsImage, Repository: repository})
+// TalosSecrets renders the CronJobs that commit the cluster's Talos secrets bundle to its repository as a PGP message,
+// which only a release carries, since the served set renders no input and the inline set's user data has no room for them.
+func TalosSecrets(in talossecrets.Inputs) (Manifest, error) {
+	out, err := talossecrets.Manifests(in)
 	if err != nil {
 		return Manifest{}, fmt.Errorf("the Talos secrets CronJobs: %w", err)
 	}

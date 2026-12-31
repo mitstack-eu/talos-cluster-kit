@@ -52,6 +52,9 @@ kind: CronJob
 metadata:
   name: {{ .Name }}
   namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "*/5 * * * *"
   concurrencyPolicy: Replace
@@ -61,10 +64,16 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .Subscription }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 0
       activeDeadlineSeconds: 120
       template:
+        metadata:
+          labels:
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .Name }}
           restartPolicy: Never

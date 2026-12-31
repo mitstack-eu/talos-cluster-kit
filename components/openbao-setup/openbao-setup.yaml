@@ -86,6 +86,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "@hourly"
   concurrencyPolicy: Replace
@@ -95,6 +96,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .Subscription }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       # One pod a run, since a retry after a failed adoption would mint a second root token the next run mints anyway.
       backoffLimit: 0
@@ -104,6 +107,8 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .Name }}
             mitstack.dev/app: openbao
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           affinity:
             nodeAffinity:

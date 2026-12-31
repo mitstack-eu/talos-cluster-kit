@@ -62,7 +62,7 @@ func CheckBucket(bucket, region, endpoint string) (bucketErr, regionErr, endpoin
 	return bucketErr, regionErr, endpointErr
 }
 
-func (s SnapshotTarget) validate(subscription, toolsImage string) error {
+func (s SnapshotTarget) validate(subscription, resource, toolsImage string) error {
 	bucketErr, regionErr, endpointErr := CheckBucket(s.Bucket, s.Region, s.Endpoint)
 	errs := []error{bucketErr, regionErr, endpointErr}
 	if s.LeaseResource == "" {
@@ -70,6 +70,9 @@ func (s SnapshotTarget) validate(subscription, toolsImage string) error {
 	}
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot name a prefix in the backup bucket", subscription))
+	}
+	if err := check.LabelValue(resource); err != nil {
+		errs = append(errs, fmt.Errorf("the snapshot Jobs' resource: %w", err))
 	}
 	if err := check.DigestRef(toolsImage); err != nil {
 		errs = append(errs, fmt.Errorf("the snapshot Jobs' tools image: %w", err))
@@ -88,12 +91,13 @@ var snapshots = tmpl.Must("the cluster snapshots", snapshotsTemplate)
 
 // Snapshots renders the hourly Jobs that save the cluster's etcd and, where the set runs OpenBao, OpenBao's raft
 // storage to t's bucket under a prefix naming subscription, each deleting its own snapshots older than 90 days. Each
-// run leases the bucket's key for an hour from the platform at platformURL, into its pod's memory alone.
-func (s Set) Snapshots(t SnapshotTarget, subscription, toolsImage, platformURL string) ([]Manifest, error) {
+// run leases the bucket's key for an hour from the platform at platformURL, into its pod's memory alone. The Jobs carry
+// subscription and resource, the name the block's manifest declares the cluster by, as labels.
+func (s Set) Snapshots(t SnapshotTarget, subscription, resource, toolsImage, platformURL string) ([]Manifest, error) {
 	if t.IsZero() {
 		return nil, nil
 	}
-	if err := t.validate(subscription, toolsImage); err != nil {
+	if err := t.validate(subscription, resource, toolsImage); err != nil {
 		return nil, err
 	}
 	keyLease, err := Lease{Image: toolsImage, PlatformURL: platformURL, Resource: t.LeaseResource, Mode: "bucket-lease",
@@ -106,6 +110,7 @@ func (s Set) Snapshots(t SnapshotTarget, subscription, toolsImage, platformURL s
 	out, err := tmpl.Execute(snapshots, map[string]any{
 		"Namespace":    SnapshotNamespace,
 		"Subscription": subscription,
+		"Resource":     resource,
 		// The minute is the subscription's own, so clusters sharing a bucket do not all write at once.
 		"Minute":         binary.BigEndian.Uint16(sum[:2]) % 60,
 		"Image":          toolsImage,

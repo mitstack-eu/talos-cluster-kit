@@ -472,8 +472,11 @@ func (k *Cluster) observeCluster(ctx context.Context, d contract.Desired) (contr
 		found = append(found, condition{cause: cause, detail: why, down: true})
 	}
 	held, err := poolConditions(ctx, d, p, st, reports)
-	if err != nil {
+	switch {
+	case err != nil && cause == "":
 		return contract.Observation{}, err
+	case err != nil:
+		found[0].detail += "; what else is wrong is unknown: " + err.Error()
 	}
 	found = append(found, held...)
 	if cause, why := missingSnapshotBucket(d); cause != "" {

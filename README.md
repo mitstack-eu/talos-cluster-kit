@@ -12067,7 +12067,8 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.134.0. That release has three things
+robot cluster module inherits block-kit v0.145.1. That release closes what an
+install opened on a server its owner took back. It also has three things
 the logs reader uses. One is the log filters a block's manifest declares.
 Another is the log-values operation, a request for the nodes or services whose
 lines a person can filter on. The last is the store-failure mark, which the reader adds to an
@@ -12644,8 +12645,11 @@ answer while the network records a server or is gone, the call fails before it
 deletes anything, and can be sent again.
 
 A server you renamed and took off the cluster's vSwitch in Robot is yours
-again. The module neither releases nor restarts it, and leaves its firewall as
-it is.
+again. The module neither releases nor restarts it. When it interrupts a read
+or write on such a server, it closes only what that step opened: it clears the
+rescue boot and takes the rule `rescue ssh` out of the firewall. If the server
+may still run its rescue system, the subscription's progress asks you to reset
+it in Robot.
 
 If you only renamed it during its install, the module cannot tell whose it is.
 An unsubscribe that names the server then stops the install, leaves the server
@@ -12846,13 +12850,18 @@ start of each step that restarts the server:
 | It has no name and is still on the cluster's vSwitch | It counts the server as the cluster's, names it again and goes on with the install |
 | It gives no answer | It sends the server nothing and tries again on a later call |
 
-The module does not see a name you change while such a step already runs, and
-may then still restart the server. An Update that leaves `robotServerNumber`
-empty, or an unsubscribe, gives the server up without that gap.
+The clean-up after a step reads the name again before it restarts the server.
+Two changes still go unseen, and the module may then restart the server: one
+you make in the moment after such a read, and a name you clear while a step
+already runs. Give the server a new name rather than none.
 
-A server that is left alone may still run its rescue system behind the
-cluster's firewall. Restart it in Robot to boot its own disk, and set its
-firewall there.
+Leaving a server alone means that the module neither restarts nor renames it.
+It still clears a rescue boot the step armed and takes the step's rule
+`rescue ssh` out of the firewall. While Robot is still applying a change to that
+firewall, the module waits and closes both in the next call, which the platform
+sends by itself. A server that carries another subscription's name gets no
+change at all. The server may still run its rescue system behind the cluster's
+firewall. Restart it in Robot to boot its own disk, and set its firewall there.
 
 Hetzner can refuse the helper because the customer's project holds as many
 servers as its limit allows. The subscribe then refuses with the class

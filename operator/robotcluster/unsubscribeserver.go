@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log"
 	"slices"
 	"strings"
 	"time"
@@ -12,8 +11,8 @@ import (
 	"github.com/mitstack-eu/block-kit/capabilities/hetzner/robot"
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
-	"github.com/mitstack-eu/block-kit/helpers/claim"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator"
 )
 
 // releaseRecorded releases the dedicated server that networks, the cluster's, record for an unsubscribe that names none,
@@ -48,7 +47,7 @@ func (k *Cluster) releaseRecorded(ctx context.Context, d contract.Desired, p con
 			return nil, err
 		}
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
-		if err := k.abandonHelper(ctx, p, t); err != nil {
+		if err := k.abandonHelper(ctx, d, p, t); err != nil {
 			return nil, err
 		}
 		if holds {
@@ -198,8 +197,7 @@ func (t robotTarget) afresh() robotTarget {
 	return t
 }
 
-// takenBack is whether a server this subscription adopted is its own no more, and refuses one renamed and still on the
-// subscription's vSwitches, since only its owner can say whose it is.
+// takenBack is whether an adopted server is its owner's again, whom it asks about one renamed yet still on the vSwitch.
 func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 	t = t.afresh()
 	server, err := t.robot.GetServer(ctx, t.server)
@@ -227,19 +225,37 @@ func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 		t.server, vswitch, server.Name, t.name, t.name)
 }
 
-// abandonWithoutServer is h.Abandon less its calls to the server, and like it goes on after ctx ended.
-func (t robotTarget) abandonWithoutServer(ctx context.Context, h robot.Helper, left robot.Pending) error {
-	ctx, cancel := claim.CleanUp(ctx, 2*time.Minute)
-	defer cancel()
-	log.Printf("%s: dedicated server %d is left as it is, possibly in its rescue system, since Robot does not name it the cluster's", t.name, t.server)
-	var errs []error
-	if left.Helper != 0 {
-		errs = append(errs, h.Cloud.DeleteHelper(ctx, left.Helper))
+// abandonTaken resets nothing, and asks the owner for a reset the step owed unless unsure says why the owner is unknown.
+func (k *Cluster) abandonTaken(ctx context.Context, d contract.Desired, h robot.Helper, t robotTarget, left robot.Pending, unsure error) error {
+	if left == (robot.Pending{}) {
+		// No step was recorded, so an armed rescue system may be the owner's own.
+		return errors.Join(unsure, h.Robot.DeleteKeys(ctx, t.name+"-"))
 	}
-	if left.Mailbox != "" {
-		errs = append(errs, h.Mailboxes.Close(ctx, left.Mailbox))
+	if fw, err := t.afresh().robot.GetFirewall(ctx, t.server); err == nil && fw.Status == "in process" {
+		return &handler.Waiting{Detail: fmt.Sprintf("Robot is still applying a change to the firewall of dedicated server %d, which closing what its install opened waits for", t.server), Redrive: true}
 	}
-	return errors.Join(append(errs, h.Robot.DeleteKeys(ctx, t.name+"-"))...)
+	left.Taken = true
+	err := h.Abandon(ctx, t.target(), left)
+	if !onlyTaken(err) {
+		return errors.Join(unsure, err)
+	}
+	if unsure == nil {
+		k.narrate(ctx, d, operator.RefusalDetail(err))
+	}
+	return unsure
+}
+
+// onlyTaken is whether err holds block-kit's refusal to reset a server its owner took back, and nothing else that failed.
+func onlyTaken(err error) bool {
+	switch e := err.(type) {
+	case *handler.Refused:
+		return e.Class == "server-taken"
+	case interface{ Unwrap() []error }:
+		return !slices.ContainsFunc(e.Unwrap(), func(e error) bool { return !onlyTaken(e) })
+	case interface{ Unwrap() error }:
+		return onlyTaken(e.Unwrap())
+	}
+	return false
 }
 
 // uncouple takes the worker out of the cluster's load balancers and the vSwitch's subnet off the network networkID.

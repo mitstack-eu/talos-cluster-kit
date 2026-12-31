@@ -50,7 +50,7 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 	if reading.State != contract.Absent && readable {
 		server = server.afresh()
 		k.narrate(ctx, d, "deleting the dedicated server's helper, if one runs")
-		if err := k.abandonHelper(ctx, p, server); err != nil {
+		if err := k.abandonHelper(ctx, d, p, server); err != nil {
 			return nil, err
 		}
 		k.narrate(ctx, d, "releasing the dedicated server")
@@ -94,8 +94,8 @@ func (k *Cluster) Delete(ctx context.Context, d contract.Desired) (map[string]st
 }
 
 // abandonHelper ends the step the cluster network records a helper running, leaving the server's firewall to the release
-// that follows and the whole server alone once its owner took it back or renamed it.
-func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t robotTarget) error {
+// that follows and resetting none its owner took back or renamed.
+func (k *Cluster) abandonHelper(ctx context.Context, d contract.Desired, p controlplane.Plane, t robotTarget) error {
 	networks, err := p.API.ListNetworks(ctx, p.Selector())
 	if err != nil {
 		return fmt.Errorf("reading the cluster network: %w", err)
@@ -128,11 +128,11 @@ func (k *Cluster) abandonHelper(ctx context.Context, p controlplane.Plane, t rob
 		if err != nil {
 			return err
 		}
-		left.Prepared = false
 		takenBack, err := t.takenBack(ctx)
 		if takenBack || err != nil {
-			err = errors.Join(err, t.abandonWithoutServer(ctx, h, left))
+			err = k.abandonTaken(ctx, d, h, t, left, err)
 		} else {
+			left.Prepared = false
 			err = h.Abandon(ctx, t.target(), left)
 		}
 		if err != nil {

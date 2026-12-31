@@ -440,9 +440,9 @@ func (c convergence) logWarning(what string, err error) {
 	log.Print(safe.LogSafe(fmt.Sprintf("%s: subscription %s: the %s of dedicated server %d left no answer: %v", c.req.k.cfg.Block, c.req.subID, what, c.req.params.robotServer, err), c.req.secrets...))
 }
 
-// leaveAlone ends p with no call to the server, and fails the install unless unsure says why its owner is unknown.
+// leaveAlone ends p with no reset of the server, and fails the install unless unsure says why its owner is unknown.
 func (c convergence) leaveAlone(ctx context.Context, h robot.Helper, network controlplane.Network, t robotTarget, p robot.Pending, unsure error) error {
-	if err := errors.Join(unsure, t.abandonWithoutServer(ctx, h, p)); err != nil {
+	if err := c.req.k.abandonTaken(ctx, c.req.d, h, t, p, unsure); err != nil {
 		return err
 	}
 	now := c.plane.Now()
@@ -476,12 +476,13 @@ func (c convergence) abandonStep(network controlplane.Network, t robotTarget) co
 		// A written worker that owes no reset runs in the cluster, which repairs its name and vSwitch, and an Update that
 		// starts the install over has the server's owner ask for the reset.
 		written := workerProgress(network) == WorkerWritten
-		if written && p.Booted || !written && (adopted(network.Labels) || c.req.params.cloudOnly) {
+		judged := written && p.Booted || !written && (adopted(network.Labels) || c.req.params.cloudOnly)
+		if judged {
 			if takenBack, err := t.takenBack(ctx); takenBack || err != nil {
 				return c.leaveAlone(ctx, h, network, t, p, err)
 			}
 		}
-		if err := h.Abandon(ctx, t.target(), p); err != nil {
+		if err := h.Abandon(ctx, t.target(), p); err != nil && (judged || !onlyTaken(err)) {
 			return errors.Join(err, recordLeft(ctx, c.plane, network.ID, err))
 		}
 		return setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) {

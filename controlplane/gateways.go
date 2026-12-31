@@ -858,6 +858,10 @@ func (p Plane) recordGatewayList(ctx context.Context, st State, network Network,
 		return err
 	}
 	rec.labels[KeyGatewayUpgrade] = r.digest
+	// A renewal or an upgrade to another list may have used up the route keepers' time.
+	if address := (handover{p, network}).withoutTime(); address != "" {
+		rec.labels[KeyRouteLeaves] = address
+	}
 	rec.replaces = append(rec.replaces, "the gateways with this release's list")
 	return nil
 }
@@ -913,7 +917,12 @@ func (p Plane) replaceStep(ctx context.Context, st State, s site) (Step, bool, e
 	if err != nil {
 		return Step{}, false, err
 	}
-	return p.replaceGateway(ctx, st, s, removal{gw: old, plan: r.digest, why: "built from an earlier list", keeper: "the upgrade", served: served})
+	step, ok, err := p.replaceGateway(ctx, st, s, removal{gw: old, plan: r.digest, why: "built from an earlier list", keeper: "the upgrade", served: served})
+	var refused *Refusal
+	if errors.As(err, &refused) && refused.Class == ClassRouteNotMoved {
+		return handover{p, s.network}.refuseUpgrade(refused), true, nil
+	}
+	return step, ok, err
 }
 
 // removal is a gateway replaced for plan, why it goes and who keeps it, as its events say, and what to record first.

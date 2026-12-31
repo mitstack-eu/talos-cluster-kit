@@ -24,9 +24,10 @@ const KeyRouteLeaves = "mitstack.dev/route-leaves"
 // ClassRouteNotMoved refuses the replacement of a gateway the route keepers did not move the default route off in time.
 const ClassRouteNotMoved = "route-not-moved"
 
-// handoverDeadline is how long the route keepers have to move the route: Argo CD's three minutes to apply the policy,
-// two for a keeper to find the gateway failing and move the route, and as much again.
-const handoverDeadline = 2 * report.Interval
+// handoverDeadline is how long the route keepers have to move the route: three minutes and a sync for Argo CD to apply
+// the policy, three for a keeper to move the route even when another died doing so, and the rest for either to fail or
+// restart once.
+const handoverDeadline = 4 * report.Interval
 
 // handover has the route keepers move the default route off a gateway to be replaced.
 type handover struct {
@@ -87,7 +88,7 @@ func (h handover) begin(ctx context.Context, old Server) (Step, bool, error) {
 			return Step{}, false, nil
 		}
 		return Step{}, false, refuse(ClassRouteNotMoved,
-			"%s keeps network %d's default route, since the cluster's route keepers did not move it within %s of %s, so nothing replaces that gateway until they do; check that Argo CD applied %s, that the %s pods in %s run, and what they log",
+			"%s keeps network %d's default route, since the cluster's route keepers did not move it within %s of %s, so nothing replaces that gateway until the route goes via another; check that Argo CD applied %s, that the %s pods in %s run, and what they log; that file stays in the cluster repository until a call that finds the route moved takes it out, and the keepers do not use that gateway while it does",
 			gatewayName(old), h.network.ID, handoverDeadline, stampOf(since), path, components.RouteKeeperName, components.AutoscalerNamespace)
 	}
 	policy, err := components.RouteKeeperLeaves(address)
@@ -115,6 +116,24 @@ func (h handover) begin(ctx context.Context, old Server) (Step, bool, error) {
 		h.p.notify(ctx, "keeps the cluster's route keepers off %s, which is to be replaced, so they route the network via another", gatewayName(old))
 		return nil
 	}}, true, nil
+}
+
+// refuseUpgrade answers an upgrade with refused and has the next call give the keepers their whole time again, since a
+// caller may take the refusal as final and send the upgrade again only later.
+func (h handover) refuseUpgrade(refused *Refusal) Step {
+	return Step{"refuse the upgrade, since the route keepers did not move the default route in time", func(ctx context.Context) error {
+		if err := h.record(ctx, h.withoutTime()); err != nil {
+			// Joined to the refusal, this failure would hide its class from the caller.
+			h.p.notify(ctx, "gives the route keepers no new time yet, so the next call refuses too: %s", err)
+		}
+		return refuse(refused.Class, "%s; once the route goes via another gateway, send the upgrade again", refused.Message)
+	}}
+}
+
+// withoutTime is the network's record without when its policy was committed, "" when it has none.
+func (h handover) withoutTime() string {
+	address, _, _ := strings.Cut(h.network.Labels[KeyRouteLeaves], "_")
+	return address
 }
 
 // end gives a gateway's address back to the route keepers once the default route goes elsewhere or the gateway stays.

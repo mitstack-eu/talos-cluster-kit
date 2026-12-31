@@ -1485,7 +1485,7 @@ gateway. An upgrade's replacement and a failed gateway's refuse with class
 `server-unavailable`.
 
 An upgrade also deletes no gateway the default route still goes through after
-the route keepers had 10 minutes to move it. It then refuses with class
+the route keepers had 20 minutes to move it. It then refuses with class
 `route-not-moved`.
 
 A plane in one location has one gateway, which is the cluster's only way out
@@ -1710,16 +1710,16 @@ its status detail, names the gateway and its deadline. `Unhealthy` returns
 cause `CauseGatewayOverdue` with the same words.
 
 An upgrade replaces the gateways one location at a time, so it takes up to
-`GatewayUpgradeBound`, 4 hours and 56 minutes, when no gateway fails. Each
+`GatewayUpgradeBound`, 5 hours and 16 minutes, when no gateway fails. Each
 location adds three intervals of the node report, `report.Interval`, to the
 replacement's deadline. Two of them cover the reading of the other gateways,
 since the report carries the outside probe's last result, and one covers the
-report whose images the replacement keeps. The bound also holds twice the 10
+report whose images the replacement keeps. The bound also holds twice the 20
 minutes the route keepers have to move the default route. They move it to the
-first location that serves, so at most two gateways hold it in turn. The bound leaves out the time the
-platform takes to call the block for each step between those waits. A block's
-settle budget must cover the bound and that time, or the platform fails an
-upgrade the plane still carries out.
+first location that serves, so at most two gateways hold it in turn. The bound
+leaves out the time the platform takes to call the block for each step between
+those waits. A block's settle budget must cover the bound and that time, or the
+platform fails an upgrade the plane still carries out.
 
 Every step that removes a gateway, an etcd member or a Cloud worker asks one
 guard first, block-kit's `redundancy.Set.AllowRemoval`. This module imports no
@@ -2473,17 +2473,26 @@ route keeper needs no default route, so the plane leaves the move to the keepers
 The policy asks a keeper for nothing new, so keepers of release v0.271.0 and
 later act on it before the upgrade has renewed them.
 
-The keepers have 10 minutes from that time. After that the upgrade refuses on
-every call, with class `route-not-moved`, and a renewal's event says why it
-keeps the gateway. The old gateway still serves, and the route still goes
-through it. The policy stays, so the upgrade goes on by itself once a keeper has
-moved the route. The message names what to check: whether Argo CD applied the
-policy, whether the keepers' pods run, and what they log. When the keepers
-cannot run, the upgrade goes on once a person has
-[moved the route by hand](#how-you-move-the-default-route-by-hand) to a gateway
-that stays. A renewal renews the other gateways meanwhile, and the cluster reads
-as healthy. The certificate of the gateway it keeps still lapses on its date, so
-act on that event.
+The keepers have 20 minutes from that time. After that the upgrade refuses, with
+class `route-not-moved`. The old gateway still serves, and the route still goes
+through it. The message names what to check: whether Argo CD applied the policy,
+whether the keepers' pods run, and what they log.
+
+Once the route goes through another gateway, send the upgrade again. It takes
+the policy and the label out and goes on. Until then the policy stays in the
+cluster repository, and the keepers do not use that gateway while it does. So a
+keeper can still move the route after the refusal. When the keepers cannot run,
+[move the route by hand](#how-you-move-the-default-route-by-hand) to a gateway
+that stays, and then send the upgrade again.
+
+An upgrade sent again before the route has moved gives the keepers another 20
+minutes, and refuses again at the end of them. The refusing call takes the time
+out of the label for that. When Hetzner does not take that write, an event says
+so, and the next call refuses too and tries the write again.
+
+A renewal refuses nothing. After the 20 minutes its event says why it keeps the
+gateway, it renews the others, and the cluster reads as healthy. The certificate
+of the gateway it keeps still lapses on its date, so act on that event.
 
 When the route is missing meanwhile, the plane adds one through another gateway
 that serves, and through the old one only when no other does.
@@ -2542,9 +2551,10 @@ those to the control plane.
 Do this on a cluster without a route keeper when a gateway is lost, calls from
 the cluster to the outside go unanswered, and you do not want to wait for the
 health check. Do it too when an upgrade refuses with class `route-not-moved` and
-the route keepers cannot run. The gateway to leave is then the one the refusal
-names, and "the lost one" below means that one. You need write access to the
-cluster's Hetzner project. These steps are untested on a live cluster.
+the route keepers cannot run, and send the upgrade again afterwards. The gateway
+to leave is then the one the refusal names, and "the lost one" below means that
+one. You need write access to the cluster's Hetzner project. These steps are
+untested on a live cluster.
 
 1. In Hetzner Cloud Console, open the cluster's project, then its network, whose
    name ends in `-network`, then its routes. The default route has the
@@ -13668,7 +13678,7 @@ A report ends one wait at most, and the next wait is as long as it would have
 been. When the run cannot follow the reports, it logs why and asks on its timer.
 
 The run waits up to 90 minutes for the kit to report a new cluster built. It
-waits up to 6 hours and 26 minutes with `-every-location`, and on a cluster that
+waits up to 6 hours and 46 minutes with `-every-location`, and on a cluster that
 already stands, since an Update may replace the three gateways one after
 another. That is `controlplane.GatewayUpgradeBound`, the longest those take, and
 the 90 minutes on top.

@@ -173,8 +173,26 @@ func (k *kind) put(object any) error {
 	if err != nil {
 		return err
 	}
-	k.change(func() { k.objects[key] = object })
+	k.change(func() {
+		if _, held := k.objects[key]; !held || noted(object) {
+			k.objects[key] = object
+		}
+	})
 	return nil
+}
+
+// noted is whether a workload's controller has taken up its newest version. Until then its status speaks of the version
+// before, and a mere annotation raises a Deployment's version too, so the mirror waits for the controller's own update.
+func noted(object any) bool {
+	switch w := object.(type) {
+	case *appsv1.Deployment:
+		return w.Status.ObservedGeneration >= w.Generation
+	case *appsv1.StatefulSet:
+		return w.Status.ObservedGeneration >= w.Generation
+	case *appsv1.DaemonSet:
+		return w.Status.ObservedGeneration >= w.Generation
+	}
+	return true
 }
 
 func (k *kind) Add(object any) error    { return k.put(object) }

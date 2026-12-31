@@ -34,6 +34,7 @@ func (w workload) verdict(faults map[string]int, p *patience) verdict {
 	// Kubernetes sets only a Deployment a deadline, so any other rollout that cannot go on would do so for ever.
 	if w.rolling && w.kind != "Deployment" {
 		late := p.lost(fmt.Sprint(w.controller), w.progress, patient)
+		// Waiting does not make such a pod ready, so its fault is told at once.
 		cannotStart := w.ready < w.want && fault != "" && faults[fault] < rankFirstExit
 		w.rolling, w.late = !late && !cannotStart, late && !cannotStart
 	}

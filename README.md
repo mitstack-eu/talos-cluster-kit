@@ -3218,7 +3218,7 @@ a cluster yet.
 | The push listener, `mitstack-push-listener`, which [has Argo CD read a repository as a commit lands](#how-argo-cd-hears-of-a-commit-at-once) | One instance in each zone of the control plane, up to three | Another takes over within about 40 seconds and has Argo CD read every repository, so it finds a commit of that time then |
 | Argo CD's application controller | One instance in total, also on one zone | It starts on another node after about a minute and a half. What runs goes on running, and no new commit is applied until then |
 | Argo CD's notifications controller | One instance in total, without a Lease | It starts on another node after about a minute and a half |
-| The state watcher, `mitstack-state-watcher`, which [tells mitstack how each resource does](#how-mitstack-hears-how-each-resource-does) | One instance in total, without a Lease, since its account may write nothing | It starts on another node after about a minute and a half, and sends the complete list then |
+| The state watcher, `mitstack-state-watcher`, which [tells mitstack how each resource does](#how-mitstack-hears-how-each-resource-does) | One instance in total, without a Lease, since its account may change no object | It starts on another node after about a minute and a half, and sends the complete list then |
 | The telemetry Collector's cluster copy, `mitstack-telemetry-cluster` | One instance on every node, which [scrapes that node alone](#what-the-cluster-copy-scrapes). The Collector's own election picks the one that also reads the cluster's events and state | Another takes over within about 20 seconds. The events of that time reach no backend |
 
 The 40 seconds are the 30 seconds a Lease lasts and one more try to take it.
@@ -8368,8 +8368,8 @@ container ran out of memory".
 | State | When the watcher sends it |
 |---|---|
 | `ok` | The resource serves as it should |
-| `degraded` | It serves with something lacking: a pod short, also while one that scaling added starts, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, a failed Job that was not deleted, or an Argo CD Application with an error or a part that is suspended |
-| `down` | No pod of it is ready, or it is set to run none |
+| `degraded` | It serves with something lacking: a pod short, also while one that scaling added starts, a rollout that did not become ready in time, a refused new pod, a failed last run of a schedule, a failed Job that was not deleted, or an Argo CD Application with an error or a part that is suspended. A Job with Argo CD's `ignore-healthcheck` annotation does not count |
+| `down` | No pod of it is ready, or its Deployment or StatefulSet is set to run none |
 | `changing` | A new version is rolling out, or a Job is running |
 
 The API server tells the watcher of each change, and of nothing that should
@@ -8379,19 +8379,25 @@ last moved, and reports it once it stood still for too long:
 | What stands still | After | State |
 |---|---|---|
 | The rollout of a StatefulSet or a DaemonSet, for which Kubernetes sets no deadline | 10 minutes | `degraded`, or `down` when no pod is ready |
-| A schedule whose run fell due and has no pod that works | 10 minutes | `degraded` |
+| A schedule whose run fell due, and whose unfinished Job has no pod that works | 10 minutes | `degraded` |
 | An Argo CD Application that is rolling out one commit | 30 minutes | `degraded` |
 | Argo CD itself, which compares each Application with Git every few minutes | 10 minutes | The cluster is `degraded` |
+
+The rollout of a StatefulSet or a DaemonSet does not get those 10 minutes when
+a pod of it cannot start, for example because its image cannot be pulled or no
+node has room. It then reads `degraded` or `down` at once.
 
 The cluster is a resource too, under the subscription and resource it was
 rendered with. It reads `down` when no node is ready, and `degraded` in each of
 these cases:
 
-- A node is lost, or is short of disk space, memory or process ids.
+- A node is lost, has no network, or is short of disk space, memory or process
+  ids.
 - A runner could not start.
 - The last run of one of the cluster's own schedules failed, such as the one
   that labels its nodes.
-- One of the cluster's own Applications failed, or another part of it is down.
+- One of the cluster's own Applications failed, or another part of it is
+  `degraded` or `down`.
 
 A node that joins does not count until it is ready, unless it stops answering
 before that. A node the autoscaler marked for removal no longer counts. A part
@@ -8418,7 +8424,7 @@ takes a right the watcher does not have:
 | How many pods a block's own operator should run, such as a database's. The watcher judges the pods that are there, so one that was deleted and not replaced goes unseen, and a resource whose pods are all gone leaves the list | The operator's own object |
 | Harbor's own database, whose pods carry no label | Harbor's Application. The cluster reads `degraded` once Argo CD no longer finds the database healthy, and the registry only once Harbor's own pods stop being ready |
 | A scheduled run that hangs while its pod works, which the next run may replace | The pod's log |
-| A schedule that someone suspended | The CronJob. Its last finished run still counts |
+| A schedule that someone suspended, or whose due run never became a Job | The CronJob. Its last finished run still counts |
 | A controller manager, the Kubernetes part that writes each workload's status, that no longer runs | Its Lease in `kube-system`, which the watcher may not read. Each workload keeps the state it had |
 | What the autoscaler says of itself | The node report |
 
@@ -8430,8 +8436,9 @@ could not read the cluster.
 
 A reason is at most 256 characters, and no log line, output of a command or
 secret belongs in it. The watcher therefore writes its own words for a pod's
-fault and repeats only a name or an exit code, since the messages Kubernetes
-keeps on a pod can repeat what its program printed.
+fault and repeats only a name, an exit code or a reason Kubernetes gives in one
+word, since the messages Kubernetes keeps on a pod can repeat what its program
+printed.
 
 An Argo CD error is the one text it passes on. It keeps the first line, and
 cuts out each command, what follows an exit code, the value of each flag, and

@@ -42,7 +42,7 @@ func lostNodes(nodes []*corev1.Node) map[string]bool {
 	return lost
 }
 
-// counts is whether the cluster relies on node, which it does not before the node was ready once and while the autoscaler removes it.
+// counts is whether the cluster relies on node: not on one that goes, nor on one that has not been ready since it joined.
 func counts(node *corev1.Node) bool {
 	leaving := slices.ContainsFunc(node.Spec.Taints, func(taint corev1.Taint) bool { return taint.Key == leavingTaint })
 	neverReady := !isReady(node) && !readiness(node).LastTransitionTime.After(node.CreationTimestamp.Add(joinWindow))

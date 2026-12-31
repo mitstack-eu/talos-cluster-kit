@@ -1,5 +1,5 @@
 // Command state-watcher tells mitstack how each resource a cluster runs does, as soon as the API server says it changed.
-// It is a program beside the node report since that one runs on a timer and may read Secrets, and this one may not.
+// It is a program of its own since the node report runs on a timer, and a change is to be told as it happens.
 //
 // Usage: MITSTACK_PLATFORM_ORIGIN=<https origin> SUBSCRIPTION_ID=<subscription> RESOURCE=<resource>
 // POD_NAMESPACE=<namespace> SERVICE_ACCOUNT=<account> REPORT_TOKEN_FILE=<file> [ARGOCD_NAMESPACE=<namespace>]

@@ -24,7 +24,7 @@ const (
 
 // Cluster is what the watcher needs to know of the cluster it runs in.
 type Cluster struct {
-	// Subscription and Resource name the cluster itself, whose state its nodes, runners and own applications give.
+	// Subscription and Resource name the cluster itself.
 	Subscription, Resource string
 	// ArgoCDNamespace holds the Argo CD applications, and is empty in a cluster without Argo CD.
 	ArgoCDNamespace string
@@ -103,6 +103,7 @@ func (c Cluster) States(seen Objects) []contract.StateMessage {
 		message := combined(verdicts)
 		message.Subscription, message.Resource = of.subscription, of.name
 		if of == own {
+			// A cluster runs many images, so no one of them is what it was judged against.
 			message.JudgedAgainst = ""
 		}
 		states = append(states, message)

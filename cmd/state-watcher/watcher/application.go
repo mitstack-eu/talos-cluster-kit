@@ -102,6 +102,7 @@ var cuts = []struct {
 	{regexp.MustCompile("`[^`]*(`|$)"), "a command"},
 	{regexp.MustCompile(`(exit (?:status|code) \d+).*`), "$1"},
 	{regexp.MustCompile(`((?:Invalid|Unsupported|Duplicate) value):.*`), "$1"},
+	// Each try raises this count, and each new reason would be sent.
 	{regexp.MustCompile(` *\(retried \d+ times\)\.?`), ""},
 	{regexp.MustCompile(`(://)[^/\s@]*@`), "$1"},
 	{regexp.MustCompile(`(://[^\s?#]*)[?#]\S*`), "$1"},
@@ -127,7 +128,7 @@ func withoutOutput(message string) string {
 
 var longWord = regexp.MustCompile(`[\w+=-]{16,}`)
 
-// looksRandom is whether word mixes digits and letters as a token does and as no Kubernetes name does.
+// looksRandom is whether word mixes digits and letters as tokens do and Kubernetes names rarely do.
 func looksRandom(word string) bool {
 	upper, lower, digit := false, false, false
 	for _, r := range word {

@@ -21,7 +21,7 @@ import (
 
 const labelled = resourceLabel + "," + subscriptionLabel
 
-// mirror holds each object the watcher reads as the API server last gave it, and knows which kinds it can no longer read.
+// mirror holds each object the watcher reads, and knows which kinds it can no longer read.
 type mirror struct {
 	logf    func(format string, args ...any)
 	changed chan struct{}
@@ -85,7 +85,7 @@ func read[L runtime.Object](m *mirror, name, selector string, from client[L]) {
 			events, err := from.Watch(ctx, opts)
 			k.answered(ctx, err)
 			if err != nil {
-				// Only this error has the reflector list again, which is what makes the kind readable.
+				// After a refused connection or a 429 the reflector would watch again without the list that makes the kind readable.
 				return nil, apierrors.NewResourceExpired("the watch could not be opened")
 			}
 			return events, nil

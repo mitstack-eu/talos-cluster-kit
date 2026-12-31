@@ -70,8 +70,8 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 		return "", nil
 	}
 	labels[KeyWorkerJob] = c.req.job
-	// Only an Update after a failed install asks for a server taken back.
-	keepAdopted := adopted(labels) && labels[KeyWorkerInstall] != WorkerFailed
+	// Only an Update after a failed install asks for a server taken back, and a release takes the name off by itself.
+	keepAdopted := adopted(labels) && labels[KeyWorkerInstall] != WorkerFailed && labels[KeyWorkerRelease] == ""
 	switch {
 	case labels[KeyWorkerInstall] == WorkerRunning:
 		labels[KeyWorkerInstall], labels[KeyWorkerInstallAt] = WorkerLost, strconv.FormatInt(p.Now().Unix(), 10)
@@ -90,6 +90,29 @@ func (c convergence) recordServerChange(_ context.Context, p controlplane.Plane,
 		markAdopted(labels)
 	}
 	return fmt.Sprintf("any unfinished install of dedicated server %d", c.req.params.robotServer), nil
+}
+
+// recordJob records an Update that goes on with a running step, so sending it again later starts nothing over.
+func (c convergence) recordJob(ctx context.Context, network controlplane.Network) (controlplane.Network, error) {
+	if c.req.params.cloudOnly || !taking(network.Labels) || !c.startsOver(network.Labels) {
+		return network, nil
+	}
+	if network.Labels[KeyWorkerRelease] != "" {
+		// Only an Update that starts over ends a release, so this one must still read as new once the step has ended.
+		return network, nil
+	}
+	record := func(labels map[string]string) {
+		labels[KeyWorkerJob] = c.req.job
+	}
+	step := controlplane.Step{Run: func(ctx context.Context) error {
+		return setNetworkLabels(ctx, c.plane, network.ID, record)
+	}}
+	if err := c.claimed(network, step).Run(ctx); err != nil {
+		return network, err
+	}
+	network.Labels = maps.Clone(network.Labels)
+	record(network.Labels)
+	return network, nil
 }
 
 // recordedTarget is the Robot target of the server the network records, refused unless the connection lists that server.

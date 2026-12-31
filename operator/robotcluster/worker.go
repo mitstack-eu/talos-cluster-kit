@@ -255,18 +255,23 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		if err != nil {
 			return err
 		}
-		// Finish takes an answer that no later call can read again, so an unread server leaves the step as it is.
-		takenBack, err := c.robotTarget().takenBack(ctx)
-		if takenBack || errors.As(err, new(*handler.Refused)) {
-			return c.leaveAlone(ctx, h, network, c.robotTarget(), p, err)
+		takenBack, unread := c.robotTarget().takenBack(ctx)
+		if takenBack || errors.As(unread, new(*handler.Refused)) {
+			return c.leaveAlone(ctx, h, network, c.robotTarget(), p, unread)
 		}
-		if err != nil {
-			return err
+		if unread != nil && (progress != WorkerRunning || network.Labels[KeyWorkerClosed] != "") {
+			// A read's answer needs Robot to be recorded, and no later call could take it again.
+			return unread
 		}
+		// A write's answer is lost once its mailbox expires, so it is taken at once, its reset left to a call that knows the owner.
+		p.Taken = unread != nil
 		out, done, err := h.Finish(ctx, c.robotTarget().target(), p)
+		err = unjudged(err, unread)
 		switch {
 		case !done && err != nil:
 			return err
+		case !done && unread != nil:
+			return unread
 		case !done:
 			return &handler.Waiting{Detail: fmt.Sprintf("the helper running dedicated server %d's %s has not answered since %s", server, what, workerProgressAt(network)),
 				Redrive: true, LookAgainAt: c.lookAgainAt(network)}
@@ -283,6 +288,18 @@ func (c convergence) takeStep(network controlplane.Network, p robot.Pending) con
 		}
 		return c.failedRefusal(network, labels[KeyWorkerFailure], c.plane.Now().UTC().Format(time.RFC3339))
 	}})
+}
+
+// unjudged has a clean-up that finished without knowing the server's owner fail for unread, not for a server taken back.
+func unjudged(finished, unread error) error {
+	var failed *robot.CleanUpFailed
+	if unread == nil || !errors.As(finished, &failed) {
+		return finished
+	}
+	if joined, ok := failed.Err.(interface{ Unwrap() []error }); ok {
+		failed.Err = errors.Join(append(slices.DeleteFunc(slices.Clone(joined.Unwrap()), onlyTaken), unread)...)
+	}
+	return finished
 }
 
 // lookAgainAt is when the step's helper should have answered, a minute from now once that has passed.
@@ -442,7 +459,7 @@ func (c convergence) logWarning(what string, err error) {
 
 // leaveAlone ends p with no reset of the server, and fails the install unless unsure says why its owner is unknown.
 func (c convergence) leaveAlone(ctx context.Context, h robot.Helper, network controlplane.Network, t robotTarget, p robot.Pending, unsure error) error {
-	if err := c.req.k.abandonTaken(ctx, c.req.d, h, t, p, unsure); err != nil {
+	if err := c.abandonTaken(ctx, h, network, t, p, unsure); err != nil {
 		return err
 	}
 	now := c.plane.Now()

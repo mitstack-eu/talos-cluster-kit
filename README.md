@@ -12848,7 +12848,11 @@ start of each step that restarts the server:
 | It has another name and is off the cluster's vSwitch, or is gone from the account, or carries another subscription's name | It stops the install, leaves the server alone and refuses with `dedicated-server-taken-back`. Any later Update that still names the server installs it again and erases its disks, whatever else it changes |
 | It has another name and is still on the cluster's vSwitch | It stops the install, leaves the server alone and refuses with `dedicated-server-renamed`. The refusal gives the name to set in Robot for the install to go on |
 | It has no name and is still on the cluster's vSwitch | It counts the server as the cluster's, names it again and goes on with the install |
-| It gives no answer | It sends the server nothing and tries again on a later call |
+| It gives no answer | It sends the server no restart and tries again on a later call. If the write has ended by then, it records that the server is written, and a later call restarts it once Robot answers |
+
+An Update that arrives while a read or write runs goes on with that step and
+starts nothing over. If you take the server back after that, the platform's
+retries of the same Update do not install it again.
 
 The clean-up after a step reads the name again before it restarts the server.
 Two changes still go unseen, and the module may then restart the server: one
@@ -12859,9 +12863,12 @@ Leaving a server alone means that the module neither restarts nor renames it.
 It still clears a rescue boot the step armed and takes the step's rule
 `rescue ssh` out of the firewall. While Robot is still applying a change to that
 firewall, the module waits and closes both in the next call, which the platform
-sends by itself. A server that carries another subscription's name gets no
-change at all. The server may still run its rescue system behind the cluster's
-firewall. Restart it in Robot to boot its own disk, and set its firewall there.
+sends by itself. It closes them once, and the network label
+`mitstack.dev/worker-closed` records that for a server you only renamed. A
+rescue boot you arm after that stays armed. A server that carries another
+subscription's name gets no change at all. The server may still run its rescue
+system behind the cluster's firewall. Restart it in Robot to boot its own disk,
+and set its firewall there.
 
 Hetzner can refuse the helper because the customer's project holds as many
 servers as its limit allows. The subscribe then refuses with the class

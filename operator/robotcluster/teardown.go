@@ -130,7 +130,7 @@ func (k *Cluster) abandonHelper(ctx context.Context, d contract.Desired, p contr
 		}
 		takenBack, err := t.takenBack(ctx)
 		if takenBack || err != nil {
-			err = k.abandonTaken(ctx, d, h, t, left, err)
+			err = convergence{plane: p, req: ensureRequest{k: k, d: d}}.abandonTaken(ctx, h, n, t, left, err)
 		} else {
 			left.Prepared = false
 			err = h.Abandon(ctx, t.target(), left)

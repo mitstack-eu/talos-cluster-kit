@@ -229,7 +229,7 @@ func pendingLabels(p robot.Pending) (map[string]string, error) {
 
 // clearStep deletes the labels that record a helper's step.
 func clearStep(l map[string]string) {
-	for _, k := range []string{KeyWorkerHelper, KeyWorkerMailbox, KeyWorkerPrepared, KeyWorkerBooted} {
+	for _, k := range []string{KeyWorkerHelper, KeyWorkerMailbox, KeyWorkerPrepared, KeyWorkerBooted, KeyWorkerClosed} {
 		delete(l, k)
 	}
 }

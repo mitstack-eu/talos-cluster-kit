@@ -12,7 +12,6 @@ import (
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/block-kit/handler"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
-	"github.com/mitstack-eu/talos-cluster-kit/operator"
 )
 
 // releaseRecorded releases the dedicated server that networks, the cluster's, record for an unsubscribe that names none,
@@ -225,22 +224,34 @@ func (t robotTarget) takenBack(ctx context.Context) (bool, error) {
 		t.server, vswitch, server.Name, t.name, t.name)
 }
 
+// KeyWorkerClosed records that what the step opened on a renamed server is closed, so a rescue boot armed since is its owner's.
+const KeyWorkerClosed = "mitstack.dev/worker-closed"
+
 // abandonTaken resets nothing, and asks the owner for a reset the step owed unless unsure says why the owner is unknown.
-func (k *Cluster) abandonTaken(ctx context.Context, d contract.Desired, h robot.Helper, t robotTarget, left robot.Pending, unsure error) error {
+func (c convergence) abandonTaken(ctx context.Context, h robot.Helper, network controlplane.Network, t robotTarget, left robot.Pending, unsure error) error {
 	if left == (robot.Pending{}) {
 		// No step was recorded, so an armed rescue system may be the owner's own.
 		return errors.Join(unsure, h.Robot.DeleteKeys(ctx, t.name+"-"))
 	}
-	if fw, err := t.afresh().robot.GetFirewall(ctx, t.server); err == nil && fw.Status == "in process" {
-		return &handler.Waiting{Detail: fmt.Sprintf("Robot is still applying a change to the firewall of dedicated server %d, which closing what its install opened waits for", t.server), Redrive: true}
+	closed := network.Labels[KeyWorkerClosed] != ""
+	owed := left.Booted && closed
+	if !closed {
+		if fw, err := t.afresh().robot.GetFirewall(ctx, t.server); err == nil && fw.Status == "in process" {
+			return &handler.Waiting{Detail: fmt.Sprintf("Robot is still applying a change to the firewall of dedicated server %d, which closing what its install opened waits for", t.server), Redrive: true}
+		}
+		left.Taken = true
+		err := h.Abandon(ctx, t.target(), left)
+		if owed = onlyTaken(err); err != nil && !owed {
+			return errors.Join(unsure, err)
+		}
 	}
-	left.Taken = true
-	err := h.Abandon(ctx, t.target(), left)
-	if !onlyTaken(err) {
-		return errors.Join(unsure, err)
-	}
-	if unsure == nil {
-		k.narrate(ctx, d, operator.RefusalDetail(err))
+	switch {
+	case unsure == nil && owed:
+		c.req.k.narrate(ctx, c.req.d, fmt.Sprintf("dedicated server %d was taken back during its install and was not reset; if it still runs the rescue system, reset it in Robot to boot its disk", t.server))
+	case !closed && errors.As(unsure, new(*handler.Refused)):
+		if err := setNetworkLabels(ctx, c.plane, network.ID, func(l map[string]string) { l[KeyWorkerClosed] = "true" }); err != nil {
+			return errors.Join(unsure, err)
+		}
 	}
 	return unsure
 }

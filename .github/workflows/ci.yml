@@ -148,9 +148,12 @@ jobs:
         run: go test -tags mirror -count=1 -run '^TestPrepareScript_Mirrors' ./gateway/
 
       # It starts the rendered dind container privileged in the runner's own cgroup namespace, so it runs here alone.
+      # br_netfilter sends a bridge's own traffic through iptables, as on a cluster's node, and this host starts without.
       - name: dind check
         if: ${{ !cancelled() }}
-        run: go test -tags dind -count=1 -run '^TestDind_' .
+        run: |
+          sudo modprobe br_netfilter
+          go test -tags dind -count=1 -run '^TestDind_' .
 
       # It starts Traefik and a registry under Docker and sends one layer for 75 seconds, so it runs here alone.
       - name: upload check

@@ -1408,22 +1408,15 @@ declares `annotations` in the template's metadata, so the API server keeps the
 field. The listener starts no Docker, so its template carries no annotation.
 The two entries live in `dockerBridges` in `components/runners.go`.
 
-Two points are open.
+A job pod ARC made on a live cluster holds both sets of rules, as
+`iptables-save -t nat` lists them inside it. `ISTIO_PRERT` opens with the
+annotation's two rules for `docker0` and its two for `br-+`. `OUTPUT` opens
+with the two rules `docker-bridge-bypass` adds, as
+[How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
+describes.
 
-1. Two sets of rules have not been seen on a pod ARC made: the ones the
-   annotation asks Istio to add, and the ones `docker-bridge-bypass` adds, as
-   [How a job's own calls reach its containers](#how-a-jobs-own-calls-reach-its-containers)
-   describes. `docker-bridge-bypass` was measured on a test cluster in a
-   separate Hetzner account, on copies of the kit's job pod made by hand that
-   carried the annotation, and no one read the annotation's rules there.
-   Both sets rest on ARC's and Istio's code until a pod ARC made shows them.
-2. The `Connection reset by peer` of case f, whose cause is not known.
-
-If a live pod does not take `br-+`, the alternative is Istio's annotation
-`ambient.istio.io/bypass-inbound-capture`. Istio 1.32.1's comment on it in
-`cni/pkg/nodeagent/net.go` says it runs the pod in "ingress mode" and "just
-disables inbound redirection". Calls into the pod would then skip the mesh's
-inbound redirect. The kit does not use it.
+One point is open: the cause of the `Connection reset by peer` in case f is
+not known.
 
 ### How a job's containers find each other by name
 
@@ -1518,9 +1511,9 @@ The rules sit only in `OUTPUT`, so they change nothing for calls the
 containers send out. Each Docker container has a network of its own behind a
 bridge, so its calls reach the pod's network from that bridge, the way packets from outside
 arrive, and pass the nat table's `PREROUTING` chain, which sees arriving
-packets. Istio hooks its chain `ISTIO_PRERT` there. Whether it reroutes those
-calls as the annotation asks is the first open point of
-[How a job's containers reach the network](#how-a-jobs-containers-reach-the-network).
+packets. Istio hooks its chain `ISTIO_PRERT` there, whose rules
+[How a job's containers reach the network](#how-a-jobs-containers-reach-the-network)
+explains.
 
 `docker-bridge-bypass` uses the dind image the pod already pulls. Every
 container of a pod shares the pod's network, so its `iptables` writes to the
@@ -1535,6 +1528,50 @@ the default bridge and every network a job creates without `--ipv6` carry IPv4
 alone. The kit turns Istio's IPv6 rules on, so by Istio's code a job's IPv6
 calls into an IPv6 network it creates would still meet the redirect. That
 case has not been tried.
+
+### How a job's containers call each other
+
+Two containers on one Docker network talk over their bridge alone, so their
+calls never need to leave it. The Linux kernel can still send such a call
+through the pod's iptables rules, and by default it does. Istio's redirect for
+`docker0` or `br-+` would then hand the call to ztunnel, which accepts the
+connection even where nothing listens at the other end.
+
+That matters to a proxy under test, such as Caddy in front of an API. A proxy
+set to retry can safely send any request again when its connection was
+refused, because the API never saw it. Once a connection has opened, Caddy by
+default sends only a `GET` again, so another request gets a 502.
+
+The `dind` container's `postStart` hook therefore writes 0 to
+`net.bridge.bridge-nf-call-iptables` and `net.bridge.bridge-nf-call-ip6tables`,
+the kernel settings that send a bridge's own traffic through iptables. The
+settings belong to the pod's network, so the node and its other pods keep
+theirs. On a job pod of a live cluster with isolation on, a container's calls
+end as follows:
+
+| A container's call | Settings at 1 | Settings at 0 |
+|---|---|---|
+| To a neighbour that listens | Answered | Answered |
+| To a neighbour's port where nothing listens | `Connection reset by peer` | `Connection refused` |
+| To an address outside the cluster, over HTTPS | Answered | Answered |
+
+A call that leaves the bridge, such as the last row's, still passes iptables,
+so the mesh and Docker's own rules treat it as before.
+
+Two limits follow for a job:
+
+1. An iptables rule the job adds itself, such as one that cuts two containers
+   off from each other, does not see their calls on one bridge. The job sets
+   both settings to 1 first if it needs such a rule.
+2. A network with `com.docker.network.bridge.enable_icc=false`, which forbids
+   its containers to call each other, makes Docker set
+   `bridge-nf-call-iptables` back to 1 for the rest of that job. Docker needs
+   iptables to refuse those calls. By Docker's code, such a network with IPv6
+   does the same to `bridge-nf-call-ip6tables`.
+
+`TestDind_AContainersCallToAnotherOnItsNetworkSkipsTheMeshsRedirectOfTheBridge`
+in `dind_test.go` adds a redirect like Istio's to the rendered daemon's
+network on a Docker host, and calls one container from another.
 
 ## How a job shares files with its containers
 

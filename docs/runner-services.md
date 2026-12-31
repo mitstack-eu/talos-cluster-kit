@@ -2176,8 +2176,9 @@ for a cluster that runs no scale set.
 
 A run asks for ten runners at most, so with a longer backlog it can pass over a
 runner GitHub refused before. The check keeps naming that runner until a later
-run removes it, or asks for every idle runner without a refusal for it. No
-subscribe is needed.
+run removes it, or asks for every idle runner without a refusal for it. It also
+stops once no report the platform still keeps carries the refusal. None of this
+needs a subscribe.
 
 The sweep never removes a busy runner, so a dead runner GitHub keeps reading
 busy would stay listed with no other sign. GitHub's docs give no time within

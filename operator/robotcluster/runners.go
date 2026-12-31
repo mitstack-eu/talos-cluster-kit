@@ -53,7 +53,7 @@ func (r refusedRunner) rateLimited() bool {
 	return r.Status == http.StatusTooManyRequests || strings.Contains(strings.ToLower(r.Message), "rate limit")
 }
 
-// RunnersDegraded names each offline runner the newest sweep could not remove, or why that is unknown, and is nil for a
+// RunnersDegraded names each offline runner the sweeps could not remove, or why that is unknown, and is nil for a
 // backlog the sweep still works through. No subscribe changes the answer, since the sweep runs with the node report.
 func (k *Cluster) RunnersDegraded(ctx context.Context, d contract.Desired) *contract.Degraded {
 	left, unproven := k.sweepGaps(ctx, d)

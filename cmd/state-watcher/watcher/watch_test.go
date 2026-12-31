@@ -312,6 +312,11 @@ func TestRun_NewProbeTimesResourceVersionsAndAPodsNewNameSendNothing(t *testing.
 		for i := range 20 {
 			web := deployment("web", 1, 1)
 			web.ResourceVersion, web.Status.Conditions[0].LastUpdateTime = fmt.Sprint(100+i), metav1.Now()
+			// A new annotation raises a Deployment's generation, which its controller notes a moment later.
+			web.Generation, web.Status.ObservedGeneration = int64(i+2), int64(i+1)
+			r.set(t, web.DeepCopy())
+			time.Sleep(time.Second)
+			web.Status.ObservedGeneration = web.Generation
 			r.set(t, web)
 			beating := node("node-a", corev1.ConditionTrue, noon.Add(time.Hour))
 			beating.Status.Conditions[0].LastHeartbeatTime = metav1.Now()

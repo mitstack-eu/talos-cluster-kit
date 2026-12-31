@@ -14338,6 +14338,14 @@ of these fails:
 - Hetzner answers a check call sent that way.
 - The kit's own first calls went that way.
 
+During the update, a call of the kit can fail on the network or on a temporary
+error. The run then prints a line that starts with `FAILED ask` and asks the kit
+again, as the caller of an operator does. After six failures in a row it stops:
+the update did not get through its own change of the route. A refusal by the kit
+ends the run at once. The run also stops when its own SSH connection to the jump
+host has ended. That failure says nothing about the cluster, so run the last
+command again without `-update-readings` to finish the update.
+
 Only the kit's calls to Hetzner's API take this path. Its other calls, such as
 those to GitHub, still leave your workstation directly. So do the run's own
 calls, which read the cluster, switch servers on again and tear it down. You can

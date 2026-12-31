@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/hetznercloud/hcloud-go/v2/hcloud"
+	"github.com/mitstack-eu/block-kit/handler"
+	"github.com/mitstack-eu/block-kit/helpers/callhold"
 	"golang.org/x/net/proxy"
 )
 
@@ -48,6 +50,44 @@ type kitForward struct {
 	routed *http.Transport
 	// kitDials counts the connections opened for the kit, without the run's check call.
 	kitDials atomic.Int64
+	// ended closes once ssh has ended, after which every call through the forward fails, whatever the cluster does.
+	ended chan struct{}
+}
+
+const (
+	// asksInARow, firstPause and longestPause are how often and how soon an operator's caller asks again after a
+	// temporary error.
+	asksInARow   = 6
+	firstPause   = time.Second
+	longestPause = 15 * time.Second
+)
+
+// kitFailures decides whether a run asks the kit again after an ask failed, since an update may cut a call that the
+// next one makes good. A run whose calls leave directly crosses no gateway, so its first failure ends it.
+type kitFailures struct {
+	through *kitForward
+	inARow  int
+}
+
+func (k *kitFailures) answered() { k.inARow = 0 }
+
+// next returns nil once it is time to ask again, and otherwise the error that ends the run.
+func (k *kitFailures) next(ctx context.Context, err error) error {
+	var refused *handler.Refused
+	if k.through == nil || errors.As(err, &refused) {
+		return err
+	}
+	if !k.through.stands() {
+		return fmt.Errorf("the run's own ssh to the jump host ended, so this failure says nothing about the cluster; "+
+			"rerun without -update-readings to finish the update: %w", err)
+	}
+	k.inARow++
+	if k.inARow == asksInARow {
+		return fmt.Errorf("the kit failed %d times in a row: %w", k.inARow, err)
+	}
+	pause := callhold.Grow(firstPause, longestPause, k.inARow-1)
+	say("FAILED ask %d of at most %d in a row, asking again in %s: %v", k.inARow, asksInARow, pause, err)
+	return askAgain(ctx, pause)
 }
 
 func checkCallsThroughClusterFlag(in inputs) []string {
@@ -168,10 +208,14 @@ func startKitForward(ctx context.Context, jump jumpHost, api netip.Addr) (*kitFo
 	if err != nil {
 		return nil, err
 	}
-	f := &kitForward{socks: dialer.(proxy.ContextDialer), api: netip.AddrPortFrom(api, 443), routed: system.Clone()}
+	f := &kitForward{socks: dialer.(proxy.ContextDialer), api: netip.AddrPortFrom(api, 443), routed: system.Clone(), ended: make(chan struct{})}
 	if f.ssh, err = startForward(ctx, jump, "-D", local); err != nil {
 		return nil, err
 	}
+	go func() {
+		_ = f.ssh.Wait()
+		close(f.ended)
+	}()
 	f.routed.Proxy = func(req *http.Request) (*url.URL, error) {
 		if system.Proxy == nil || runsOwn.Load() != nil && req.URL.Hostname() == passedHost {
 			return nil, nil
@@ -229,6 +273,15 @@ func (f *kitForward) checkKitUsesIt() error {
 	return nil
 }
 
+func (f *kitForward) stands() bool {
+	select {
+	case <-f.ended:
+		return false
+	default:
+		return true
+	}
+}
+
 // close sends the kit's later calls directly again and ends the forward's ssh.
 func (f *kitForward) close() {
 	if f == nil {
@@ -236,5 +289,6 @@ func (f *kitForward) close() {
 	}
 	runsOwn.Store(nil)
 	f.routed.CloseIdleConnections()
-	endForward(f.ssh)
+	_ = f.ssh.Process.Kill()
+	<-f.ended
 }

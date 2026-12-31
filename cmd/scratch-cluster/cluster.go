@@ -280,6 +280,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 	following, stopFollowing := context.WithCancel(ctx)
 	defer stopFollowing()
 	news := followReports(following, in, say)
+	failures := kitFailures{through: through}
 	for {
 		// The ask about to start reads any report received before it.
 		forgetReport(news)
@@ -310,14 +311,23 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 		}
 		var waiting *handler.Waiting
 		if err != nil && !errors.As(err, &waiting) {
-			return fmt.Errorf("the kit's Ensure: %w", err)
+			if err := failures.next(ctx, fmt.Errorf("the kit's Ensure: %w", err)); err != nil {
+				return err
+			}
+			// A caller repeats the call that failed, so an upgrade stays one.
+			first = op == robotcluster.OperationUpgrade
+			continue
 		}
 		redrive := false
 		if err == nil {
 			obs, err := cluster.Observe(withOperation(ctx, operationSubscribe), scratchRequest(in, recipient, own, ingress))
 			if err != nil {
-				return fmt.Errorf("the kit's Observe: %w", err)
+				if err := failures.next(ctx, fmt.Errorf("the kit's Observe: %w", err)); err != nil {
+					return err
+				}
+				continue
 			}
+			failures.answered()
 			if obs.State == contract.Present {
 				say("the cluster stands: %s", obs.StatusDetail)
 				if err := standsAt(dir, in.commit); err != nil {
@@ -334,6 +344,7 @@ func buildCluster(ctx context.Context, in inputs) (result error) {
 				atOnce, reading = sameReadingInARow(atOnce, reading, obs.StatusDetail), obs.StatusDetail
 			}
 		} else {
+			failures.answered()
 			say("waiting: %v", err)
 		}
 		if !redrive {

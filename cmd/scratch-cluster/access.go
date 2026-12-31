@@ -183,9 +183,11 @@ func (a *access) openTunnel(ctx context.Context, keyFile, knownHosts, host, loca
 type jumpHost struct{ address, keyFile, knownHosts string }
 
 // startForward returns once ssh has the forward of its option kind listening: ssh retries a jump host whose SSH is not
-// up yet, and prints its local command only after the forward is set up, exiting instead when the forward fails.
+// up yet, and prints its local command only after the forward is set up, exiting instead when the forward fails. It also
+// exits within a minute of losing the jump host, so what uses the forward fails instead of waiting on a dead line.
 func startForward(ctx context.Context, jump jumpHost, kind, forward string) (*exec.Cmd, error) {
 	cmd := exec.Command("ssh", append(sshOptions(jump.keyFile, jump.knownHosts), "-N", "-o", "ExitOnForwardFailure=yes",
+		"-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
 		"-o", "PermitLocalCommand=yes", "-o", "LocalCommand=echo "+tunnelReady, kind, forward, "root@"+jump.address)...)
 	cmd.Stderr = os.Stderr
 	// The terminal's Ctrl-C must not end a forward that stands, since the run still deletes what it made in the cluster.

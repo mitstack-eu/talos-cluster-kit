@@ -109,8 +109,7 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 
 // A label on a pod template would replace every running pod, and the state watcher needs none there to count them.
 func TestHarbor_EachDeploymentAndStatefulSetNamesTheRegistryAndItsPodTemplateStaysAsItWas(t *testing.T) {
-	onDisk := components.HarborInputs{Host: harborHost, Resource: harborResource}
-	for name, in := range map[string]components.HarborInputs{"with a bucket": harborInputs(), "on disk": onDisk} {
+	for name, in := range map[string]components.HarborInputs{"with a bucket": harborInputs(), "on disk": harborOnDisk()} {
 		t.Run(name, func(t *testing.T) {
 			docs := harborDocs(t, in)
 			workloads := slices.Concat(testutil.Kind(docs, "Deployment"), testutil.Kind(docs, "StatefulSet"))

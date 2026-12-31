@@ -13624,6 +13624,11 @@ its answer:
   [the push listener](#how-argo-cd-hears-of-a-commit-at-once), as the platform
   does. It checks the listener's token against the key set in the newest node
   report, so the stream opens once a first report has arrived.
+- It takes the states that
+  [the state watcher](#how-mitstack-hears-how-each-resource-does) sends, and
+  refuses a request without the report token or the proof of its body. It logs
+  each state with its subscription, resource and reason, so the calls printed
+  at the end of the run show what the cluster said of itself.
 
 The run's `-reach-hosts <file>` names those hosts, one
 `<block> <host> <port>` a line, such as `example-block api.example.com 443`.

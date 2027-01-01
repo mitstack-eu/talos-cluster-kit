@@ -117,15 +117,21 @@ func TestSnapshots_AClusterThatHostsNoPlatformIgnoresABoundBackupBucketAndCommit
 	assert.Len(t, e.GitHub.Landed(e.Repo()), landed, "the bound bucket commits nothing")
 }
 
-func TestSnapshots_AHostingClusterWithNoBackupBucketBoundReadsUnhealthyNamingTheRequirementToBind(t *testing.T) {
+func TestSnapshots_AHostingClusterWithNoBackupBucketBoundReadsDegradedNamingTheRequirementUntilACheckCarriesABucketAndAsksForTheSubscribe(t *testing.T) {
 	t.Parallel()
 	e := hostingCluster(t)
 
-	obs := e.ObservePresent("with no backup bucket bound")
+	degraded := requireDegraded(t, e.ObservePresent("with no backup bucket bound"))
+	e.EnsureOrWait("a subscribe with no backup bucket bound")
+	after := requireDegraded(t, e.ObservePresent("after a subscribe with no backup bucket bound"))
+	bindBucket(e)
+	bound := e.Observe()
 
-	require.NotNil(t, obs.Unhealthy, "the cluster's health: %s", obs.StatusDetail)
-	assert.Equal(t, noSnapshotBucket, obs.Unhealthy.Cause, "the cause the catalogue lists, word for word")
-	assert.Contains(t, obs.Unhealthy.Detail, backupBucket, "the cluster names the requirement to bind")
+	assert.Equal(t, noSnapshotBucket, degraded.Cause, "the cause the catalogue lists, word for word")
+	assert.Contains(t, degraded.Detail, backupBucket, "the cluster names the requirement to bind")
+	assert.Equal(t, degraded, after, "what the cluster names after a subscribe, which binds no bucket")
+	assert.True(t, bound.Redrive, "the first check that carries a bucket asks for the subscribe that commits the snapshots: %s", bound.StatusDetail)
+	assert.Nil(t, bound.Degraded, "what needs attention once a bucket is bound")
 }
 
 func TestSnapshots_AClusterThatHostsNoPlatformOrHoldsABackupBucketReadsNoSnapshotBucketMissing(t *testing.T) {
@@ -138,9 +144,8 @@ func TestSnapshots_AClusterThatHostsNoPlatformOrHoldsABackupBucketReadsNoSnapsho
 			t.Parallel()
 			obs := standingCluster(t, opts...).Observe()
 
-			if obs.Unhealthy != nil {
-				assert.NotEqual(t, noSnapshotBucket, obs.Unhealthy.Cause, "the health: %s", obs.Unhealthy.Detail)
-			}
+			assert.Nil(t, obs.Unhealthy, "the cluster's health")
+			assert.Nil(t, obs.Degraded, "what needs attention on the cluster")
 		})
 	}
 }

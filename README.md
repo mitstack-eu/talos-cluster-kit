@@ -2698,9 +2698,10 @@ label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later
 The node report keeps the last 256 bytes of a failed kit Job's log, and
 `report.Read.ScheduledFailure` reads that line back from the newest finished
 run of a CronJob. A run that succeeded after it clears it. While the newest
-finished run failed, the robot cluster module shows
-`robotcluster.CauseLabellerFailed` in the health of a cluster whose Cloud pool
-scales, with that line as the detail. A run that failed only because a node it
+finished run failed, a cluster whose Cloud pool scales reads degraded with
+`robotcluster.CauseLabellerFailed` and that line as the detail, as
+[Which causes read a cluster down, and which degraded](#which-causes-read-a-cluster-down-and-which-degraded)
+explains. A run that failed only because a node it
 names had not joined yet counts as no failure there, since a growing pool's new
 member has not joined until it boots. `topology.AwaitsJoin` recognises that
 run's last line. A node that never joins still shows: until the newest node
@@ -7411,8 +7412,8 @@ outputs `bucket`, `bucketRegion` and `bucketEndpoint`. It refuses a request
 whose binding lacks one, and it leases the bucket's key from the same
 requirement. While the platform has bound no resource to that requirement, the
 module hands the kit Harbor's host and repositories alone, so Harbor keeps its
-layers on the cluster's disks. The cluster's health, the cause and detail its
-observe reports when it reads unhealthy, then names no missing Harbor bucket.
+layers on the cluster's disks. What the cluster's observe then names as wrong
+with it holds no missing Harbor bucket.
 Both types are defined in `operator/robotcluster`, `Config` in `cluster.go` and
 `HarborRequest` in `harbor.go`:
 
@@ -11368,8 +11369,8 @@ decision answers a `Decision`:
    wait, the pool holds, with a `Detail` such as "1 pods wait for a node, and
    the placement of each refuses every burst member, so the Cloud pool holds
    1: argocd/argocd-server-0", where "holds 1" means the pool stays at its
-   one member. The robot cluster module shows `robotcluster.CauseHeldForSteady`
-   in the cluster resource's health while the pool holds this way. The cause
+   one member. While the pool holds this way, the robot cluster module reads
+   the cluster degraded with `robotcluster.CauseHeldForSteady`. The cause
    names `cloudPoolMin`, since only a steady member takes such a pod, and it
    starts no change.
 4. Below its maximum, the pool grows only for the pods a burst member of one
@@ -11380,13 +11381,14 @@ decision answers a `Decision`:
    type holds, as "1 pods wait for a node that no server type the Cloud pool
    lists and Hetzner sells holds: ci/huge". When no waiting pod is held, the
    pool holds its size. Whenever `Unheld` names a pod, the robot cluster
-   module shows `scaling.CauseNoTypeHolds` in the cluster resource's health
-   with that text, and the cause names the pod's requests and
-   `cloudPoolServerTypes` as what to change.
+   module reads the cluster degraded with `scaling.CauseNoTypeHolds` and that
+   text, and the cause names the pod's requests and `cloudPoolServerTypes` as
+   what to change.
 5. A pool that holds its maximum while pods wait answers `AtMaximum`, with a
    `Detail` such as "2 pods wait for a node, and the Cloud pool holds its
-   maximum of 3: ci/d, ci/e", which names the first three pods. The block shows `CauseAtMaximum` in the cluster resource's
-   health, and that cause starts no change. At its maximum the pool does not
+   maximum of 3: ci/d, ci/e", which names the first three pods. The cluster
+   reads degraded with `CauseAtMaximum`, which names `cloudPoolMax` as what to
+   raise, and that cause starts no change. At its maximum the pool does not
    judge which of its types holds a pod, so a pod no listed type holds also
    reads `CauseAtMaximum` there.
 6. With no pod waiting, a burst member goes when every report from the
@@ -12148,9 +12150,10 @@ otherwise acts on the pool only in these cases:
    refused the autoscaler's order for the node group ... with
    resource_limit_exceeded". When several groups are in backoff, the first
    group's code sets the cause and the detail names every group with its
-   code. Otherwise a pool the newest report reads at its
-   maximum while pods wait for a node reads unhealthy with
-   `scaling.CauseAtMaximum`.
+   code. A pool the newest report reads at its maximum while pods wait for a
+   node reads degraded with `scaling.CauseAtMaximum`. With a refused order
+   beside it the cluster stays unhealthy, and the detail names that cause
+   first.
 4. **The alert.** The `RunnerPoolFull` rule in
    `components/telemetry/rules/logs/autoscaler.yaml` fires on the
    autoscaler's `FailedToScaleUpGroup` events, and on its
@@ -12266,7 +12269,7 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.134.0. That release has three things
+robot cluster module inherits block-kit v0.145.2. That release has three things
 the logs reader uses. One is the log filters a block's manifest declares.
 Another is the log-values operation, a request for the nodes or services whose
 lines a person can filter on. The last is the store-failure mark, which the reader adds to an
@@ -12705,6 +12708,44 @@ e.Earlier = map[string]string{node: "sha256:5f0c…"}
 e.ReportNodes()
 obs := e.Observe() // obs.State is Unknown, and obs.StatusDetail names the node as behind the release
 ```
+
+### Which causes read a cluster down, and which degraded
+
+A cluster that stands can still have something wrong with it. The module then
+answers `present` with a cause, a fixed text, and a detail that names the
+servers or pods. It puts them in one of two fields of block-kit's
+`contract.Observation`, and the platform treats the two differently:
+
+- `Unhealthy` reads the cluster down. The platform sends one subscribe for it,
+  so the module uses this field for each cause a subscribe repairs.
+- `Degraded` says the cluster works and needs attention. The platform sends no
+  subscribe, so the module uses this field for a cause only a person, a later
+  scheduled run or a binding clears.
+
+| Cause | A subscribe | The cluster reads |
+|---|---|---|
+| The Cloud pool holds its maximum while pods wait, `scaling.CauseAtMaximum` | Adds no worker past `cloudPoolMax` | Degraded |
+| No listed server type holds a waiting pod, `scaling.CauseNoTypeHolds` | Orders no type the pool does not list | Degraded |
+| The pool holds for want of a steady member, `robotcluster.CauseHeldForSteady` | Adds no steady member past `cloudPoolMin` | Degraded |
+| The node labeller's newest run failed, `robotcluster.CauseLabellerFailed` | Starts no run, and the next scheduled one that succeeds clears it | Degraded |
+| The cluster hosts the platform with no snapshot bucket bound | Binds no bucket, and the first check that carries one asks for the subscribe that commits the snapshots | Degraded |
+| A gateway failed, `CauseGatewayDown` or `CauseGatewayOverdue` | Replaces the gateway | Down |
+| Hetzner refused the autoscaler's order, or any other cause `Plane.Unhealthy` names | Repairs some of them | Down |
+
+A cluster with several causes at once names each of them. The first that reads
+it down sets the field and the cause, so the cluster stays down until that one
+is gone. The detail starts with "also" and the other causes, since the platform
+shows a status line's first 300 bytes alone. When that would push the detail of
+the cause that reads the cluster down out of the line, that detail comes first.
+A long first cause, such as `CauseGatewayOverdue`, can then leave the other
+causes outside the line, though the answer still names them.
+
+The dedicated server is a resource of its own. A failed install reads it down
+although a subscribe is refused, as
+[How a failed install is tried again or given up](#how-a-failed-install-is-tried-again-or-given-up)
+says, since the server serves nothing until an Update names it. The runner
+sweep answers for a block's runner resource, as
+[the runner services page](docs/runner-services.md) says.
 
 ### How an Update reaches each node's configuration
 

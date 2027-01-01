@@ -1,15 +1,16 @@
 package robotcluster_test
 
-// A Cloud pool keeps its minimum of steady members, which carry no burst label, marks each member above it burst, and
-// holds rather than grows for pods whose placement refuses every burst member or that no listed type holds.
+// A Cloud pool marks each member above its minimum burst, and holds for a pod that no burst member or listed type takes.
 
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/mitstack-eu/block-kit/contract"
 	"github.com/mitstack-eu/talos-cluster-kit/controlplane"
+	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster"
 	"github.com/mitstack-eu/talos-cluster-kit/operator/robotcluster/robotclustertest"
 	"github.com/mitstack-eu/talos-cluster-kit/pools"
 	"github.com/mitstack-eu/talos-cluster-kit/scaling"
@@ -21,7 +22,6 @@ func poolSize(min, max string) robotclustertest.Option {
 	return robotclustertest.WithParams(map[string]string{"cloudPoolMin": min, "cloudPoolMax": max})
 }
 
-// burstMembers lists the member keys of the pool's burst members, in key order.
 func burstMembers(e *robotclustertest.Env) []string {
 	var keys []string
 	for _, w := range e.ByRole(controlplane.RoleCloudWorker) {
@@ -96,43 +96,41 @@ var componentWaiting = map[string]any{
 	}}}},
 }
 
-func observedWhileThePoolHoldsFor(t *testing.T, pod map[string]any) contract.Observation {
+func observedWhileThePoolHoldsFor(t *testing.T, pods ...map[string]any) contract.Observation {
 	t.Helper()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
 	ids := controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID)
-	e.WaitingPods = []map[string]any{pod}
+	e.WaitingPods = pods
 	subscribeAMinute(e, 5, "a subscribe while the pod waits")
 	assert.ElementsMatch(t, ids, controlplane.IDs(e.ByRole(controlplane.RoleCloudWorker), controlplane.ServerID), "the pool adds no member")
 	return e.Observe()
 }
 
-func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsUnhealthyNamingThem(t *testing.T) {
+func TestPool_HoldsWhilePodsWaitWhosePlacementRefusesEveryBurstMemberAndReadsDegradedNamingThem(t *testing.T) {
 	t.Parallel()
 
-	obs := observedWhileThePoolHoldsFor(t, componentWaiting)
+	degraded := requireDegraded(t, observedWhileThePoolHoldsFor(t, componentWaiting))
 
-	require.NotNil(t, obs.Unhealthy, "the cluster names the hold: %s", obs.StatusDetail)
-	assert.Contains(t, obs.Unhealthy.Cause, "cloudPoolMin", "the cause names the input that adds steady members")
-	assert.Contains(t, obs.Unhealthy.Detail, "argocd/argocd-repo-server-7d9f", "the detail names the waiting pod")
-	assert.Contains(t, obs.Unhealthy.Detail, "refuses every burst member", "the detail says why the pool holds")
+	assert.Equal(t, robotcluster.CauseHeldForSteady, degraded.Cause)
+	assert.Contains(t, degraded.Cause, "cloudPoolMin", "the cause names the input that adds steady members")
+	assert.Contains(t, degraded.Detail, "argocd/argocd-repo-server-7d9f", "the detail names the waiting pod")
+	assert.Contains(t, degraded.Detail, "refuses every burst member", "the detail says why the pool holds")
 }
 
-// runnerAsking is a runner pod that waits for a node, whose one container requests cpu and memory.
 func runnerAsking(name, cpu, memory string) map[string]any {
 	requests := map[string]any{"requests": map[string]any{"cpu": cpu, "memory": memory}}
 	return map[string]any{"namespace": "mitstack-runners", "name": name, "phase": "Pending", "ownerKind": "EphemeralRunner", "unschedulable": true,
 		"requests": map[string]any{"initContainers": []any{}, "containers": []any{map[string]any{"resources": requests}}}}
 }
 
-func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsUnhealthyNamingIt(t *testing.T) {
+func TestPool_OrdersNoServerForAPodNoListedTypeHoldsAndReadsDegradedNamingIt(t *testing.T) {
 	t.Parallel()
 
-	obs := observedWhileThePoolHoldsFor(t, runnerAsking("runner-huge", "64", "4Gi"))
+	degraded := requireDegraded(t, observedWhileThePoolHoldsFor(t, runnerAsking("runner-huge", "64", "4Gi")))
 
-	require.NotNil(t, obs.Unhealthy, "the cluster names the pod: %s", obs.StatusDetail)
-	assert.Equal(t, scaling.CauseNoTypeHolds, obs.Unhealthy.Cause)
-	assert.Contains(t, obs.Unhealthy.Detail, "mitstack-runners/runner-huge", "the detail names the waiting pod")
+	assert.Equal(t, scaling.CauseNoTypeHolds, degraded.Cause)
+	assert.Contains(t, degraded.Detail, "mitstack-runners/runner-huge", "the detail names the waiting pod")
 }
 
 // labellerRun is the pod of the node labeller's run scheduled at minute, as the node report carries a finished one.
@@ -141,28 +139,50 @@ func labellerRun(minute, phase, message string) map[string]any {
 		"containers": []any{map[string]any{"name": "label", "message": message}}}
 }
 
-func TestPool_ReadsUnhealthyNamingTheBudgetAndThePodWhileTheLabellersNewestRunFailedOnABudgetHoldAndNotWhileItWaitsForAJoin(t *testing.T) {
+const budgetHeld = "label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: " +
+	"The disruption budget argocd-server needs 1 healthy pods and has 1 currently"
+
+func TestPool_ReadsDegradedNamingTheBudgetAndThePodWhileTheLabellersNewestRunFailedOnABudgetHoldAndNotWhileItWaitsForAJoin(t *testing.T) {
 	t.Parallel()
 	e := robotclustertest.New(t, cloudOnlySub, cloudOnly)
 	settleWith(e, "1", "4")
-	held := "label-nodes: pod argocd/argocd-server-0 stays on burst node fsn1-3 until a later run evicts it: " +
-		"The disruption budget argocd-server needs 1 healthy pods and has 1 currently"
 
 	e.WaitingPods = []map[string]any{labellerRun("29400000", "Succeeded", ""),
-		labellerRun("29400005", "Failed", "til its disruption budget allows: Cannot evict pod\n"+held+"\n")}
+		labellerRun("29400005", "Failed", "til its disruption budget allows: Cannot evict pod\n"+budgetHeld+"\n")}
 	passAMinute(e)
-	obs := e.Observe()
 
-	require.NotNil(t, obs.Unhealthy, "the cluster names the labeller's failed run: %s", obs.StatusDetail)
-	assert.Contains(t, obs.Unhealthy.Cause, "node labeller")
-	assert.Equal(t, held, obs.Unhealthy.Detail, "the detail is the run's last line, naming the pod, its burst member and the budget")
+	degraded := requireDegraded(t, e.Observe())
+	assert.Equal(t, robotcluster.CauseLabellerFailed, degraded.Cause)
+	assert.Equal(t, budgetHeld, degraded.Detail, "the detail is the run's last line, naming the pod, its burst member and the budget")
+
+	require.NoError(t, e.Ensure(), "a subscribe while the newest run failed")
+	assert.Equal(t, degraded, requireDegraded(t, e.Observe()), "what the cluster names after a subscribe, which runs no labeller")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400010", "Succeeded", ""))
 	passAMinute(e)
-	assert.Nil(t, e.Observe().Unhealthy, "a later run that succeeded clears it")
+	assertNamesNothing(t, e, "a later run that succeeded clears it")
 
 	e.WaitingPods = append(e.WaitingPods, labellerRun("29400015", "Failed",
 		"label-nodes: fsn1-5 has not joined, so no node is labelled and each keeps the taint mitstack.dev/unlabelled\n"))
 	passAMinute(e)
-	assert.Nil(t, e.Observe().Unhealthy, "a run waiting for a new member to join is no failed run")
+	assertNamesNothing(t, e, "a run waiting for a new member to join is no failed run")
+}
+
+func assertNamesNothing(t *testing.T, e *robotclustertest.Env, why string) {
+	t.Helper()
+	obs := e.ObservePresent(why)
+	assert.Nil(t, obs.Unhealthy, why)
+	assert.Nil(t, obs.Degraded, why)
+}
+
+func TestObserve_AClusterThatHoldsItsPoolAndWhoseLabellerFailedReadsDegradedNamingBothCausesAheadOfEitherDetail(t *testing.T) {
+	t.Parallel()
+
+	degraded := requireDegraded(t, observedWhileThePoolHoldsFor(t, componentWaiting, labellerRun("29400005", "Failed", budgetHeld+"\n")))
+
+	assert.Equal(t, robotcluster.CauseHeldForSteady, degraded.Cause)
+	other, details, _ := strings.Cut(degraded.Detail, robotcluster.CauseLabellerFailed)
+	assert.Equal(t, "also ", other, "what leads the detail, which the platform cuts short: %s", degraded.Detail)
+	assert.Contains(t, details, "argocd/argocd-repo-server-7d9f", "the pod the pool holds for")
+	assert.Contains(t, details, budgetHeld, "why the labeller's run failed")
 }

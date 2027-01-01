@@ -34,8 +34,7 @@ func (k *Cluster) autoscalerPool(d contract.Desired) *components.AutoscalerPool 
 		IdleMinutes: max(1, int(pool.IdleWindow/time.Minute))}
 }
 
-// projectRefusal refuses before any change while the project holds a server that is not the cluster's, since the
-// autoscaler's token could delete it.
+// projectRefusal refuses while the project holds a server not the cluster's, since the autoscaler's token could delete it.
 func (c convergence) projectRefusal() error {
 	if c.plane.Autoscaler == nil {
 		return nil
@@ -50,8 +49,7 @@ func withoutHelpers(p controlplane.Plane, listing []controlplane.Server) []contr
 	})
 }
 
-// sharedProjectNote says how many servers that are not the cluster's its route keeper's token reaches, and is empty for
-// a cluster alone in its project or without that token; under the autoscaler projectRefusal judges them.
+// sharedProjectNote counts the other servers the route keeper's token reaches; under the autoscaler projectRefusal judges them.
 func sharedProjectNote(p controlplane.Plane, st controlplane.State) string {
 	if p.Autoscaler != nil {
 		return ""
@@ -66,8 +64,7 @@ func sharedProjectNote(p controlplane.Plane, st controlplane.State) string {
 	}
 }
 
-// autoscalerTypeRefusal refuses before any change a pool type whose disk cannot hold the worker image, as Hetzner would
-// refuse every server the autoscaler ordered of it; an image still being built is judged once it stands.
+// autoscalerTypeRefusal refuses a pool type whose disk cannot hold the worker image, which is judged once it is built.
 func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
 	image, ok := c.state.WorkerSnapshot()
 	if !ok || image.Status != controlplane.SnapshotAvailable {
@@ -97,9 +94,7 @@ func (c convergence) autoscalerTypeRefusal(ctx context.Context) error {
 		strings.Join(small, " and "), image.DiskGB, image.DiskGB)
 }
 
-// runnerFitRefusal refuses before any change a pool whose node groups' types hold no job of a size whose scale set
-// renders, or list a type that holds no small job, judged by a fresh server's room beside every DaemonSet the release
-// runs on it, since the autoscaler orders no server for a job none of its servers would hold.
+// runnerFitRefusal refuses a pool that leaves a job size no server, since the autoscaler would order none for its jobs.
 func (c convergence) runnerFitRefusal(ctx context.Context) error {
 	if c.plane.Runners == nil {
 		return nil
@@ -116,7 +111,6 @@ func (c convergence) runnerFitRefusal(ctx context.Context) error {
 		strings.Join(misfits, "; "))
 }
 
-// article is the indefinite article before the spoken number n.
 func article(n float64) string {
 	if strings.HasPrefix(fmt.Sprint(n), "8") {
 		return "an"
@@ -124,8 +118,7 @@ func article(n float64) string {
 	return "a"
 }
 
-// heldWithAutoscalerToken is held with the autoscaler's token among its components, as withAutoscalerToken adds it,
-// and held itself while the cluster seals no token or the token waits on a certificate.
+// heldWithAutoscalerToken is held with the autoscaler's token, or held itself while no token is sealed.
 func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *heldRelease, token string, reports *GatewayReports, gh *githubAccess) (*heldRelease, string, error) {
 	if !p.SealsCloudToken() {
 		return held, "", nil
@@ -137,9 +130,8 @@ func heldWithAutoscalerToken(ctx context.Context, p controlplane.Plane, held *he
 	return &heldRelease{release: release, repository: held.repository, k: held.k, resealed: resealed}, "", nil
 }
 
-// withAutoscalerToken adds the connection's token to release, sealed to the certificate the newest own report carries,
-// keeping the SealedSecret main holds while it still matches that certificate and token and marks its Secret, or with
-// no certificate, naming the wait when main holds none; resealed says why the token is sealed anew.
+// withAutoscalerToken adds the token to release, sealed to the certificate of the newest own report, and keeps the
+// SealedSecret main holds while it still matches; resealed says why the token is sealed anew.
 func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release rollout.Release, token string, reports *GatewayReports, gh *githubAccess) (_ rollout.Release, resealed, wait string, _ error) {
 	if !p.SealsCloudToken() {
 		return release, "", "", nil
@@ -177,8 +169,7 @@ func withAutoscalerToken(ctx context.Context, p controlplane.Plane, release roll
 	return release, resealed, "", nil
 }
 
-// startAutoscalerFor marks the autoscaler and its token wait among manifests with the mark sealed gives its Secret,
-// and leaves manifests as they are when they hold no autoscaler or the Secret gets no mark the token wait could see.
+// startAutoscalerFor marks the autoscaler with the mark sealed gives its Secret, so a new token restarts its pod.
 func startAutoscalerFor(manifests []components.Manifest, sealed []byte) error {
 	i := slices.IndexFunc(manifests, func(m components.Manifest) bool { return m.Name == components.AutoscalerName })
 	if i < 0 || !components.MarksItsSecret(sealed) {
@@ -192,8 +183,7 @@ func startAutoscalerFor(manifests []components.Manifest, sealed []byte) error {
 	return nil
 }
 
-// resealReason says why a token sealed anew with mark replaces held, and nothing when held carries no mark or the same
-// one, since the cluster's Sealed Secrets key is never renewed and a differing mark so names another token.
+// resealReason reads a differing mark as another token, since the cluster's Sealed Secrets key is never renewed.
 func resealReason(held []byte, mark string) string {
 	switch {
 	case held == nil:
@@ -204,9 +194,8 @@ func resealReason(held []byte, mark string) string {
 	return ""
 }
 
-// ownCertificate is the Sealed Secrets certificate of the newest report of subscription's cluster that carries one, or
-// when none does, the reason the newest of them that gives one has for carrying none; a report naming another
-// subscription is passed over, since its certificate is no key of this one.
+// ownCertificate is the certificate of the newest report of subscription's cluster that carries one, else the newest
+// reason given for none; a report of another subscription is passed over, since its certificate is no key of this one.
 func ownCertificate(ctx context.Context, reports *GatewayReports, subscription string) (cert []byte, unread string, err error) {
 	reads, err := reports.readAll(ctx)
 	if err != nil {
@@ -224,15 +213,13 @@ func ownCertificate(ctx context.Context, reports *GatewayReports, subscription s
 	return nil, unread, nil
 }
 
-// autoscalerNode is whether name is one the autoscaler gives a server it orders: its group's name, a hyphen and
-// hexadecimal digits.
+// autoscalerNode is whether name starts as the autoscaler names a server it orders, with its group's name.
 func autoscalerNode(p controlplane.Plane, name string) bool {
 	prefix := p.AutoscalerPrefix()
 	return strings.HasPrefix(name, prefix+"-steady-") || strings.HasPrefix(name, prefix+"-burst-")
 }
 
-// leftBehind is whether a node the report names is one the autoscaler ordered whose server is gone, which the retirer
-// in the cluster deletes the Node object of.
+// leftBehind is whether an autoscaler's node has lost its server; the retirer in the cluster deletes its Node object.
 func leftBehind(p controlplane.Plane, st controlplane.State, name string) bool {
 	return p.Autoscaler != nil && autoscalerNode(p, name) &&
 		!slices.ContainsFunc(st.Servers[pools.RoleCloudWorker], func(s controlplane.Server) bool { return s.Name == name })
@@ -253,8 +240,7 @@ func autoscaledWorkers(p controlplane.Plane, st controlplane.State, read report.
 	return count, nil
 }
 
-// autoscalerSize says how many Cloud workers the newest node report reads the autoscaler running, empty while there is
-// no report.
+// autoscalerSize says how many Cloud workers the autoscaler runs, empty while there is no node report.
 func autoscalerSize(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (string, error) {
 	newest, err := reports.ReadReport(ctx, time.Time{})
 	if err != nil || newest == nil {
@@ -271,7 +257,6 @@ func autoscalerSize(ctx context.Context, p controlplane.Plane, st controlplane.S
 // maxRefusalMessage bounds the autoscaler's message a health detail quotes.
 const maxRefusalMessage = 512
 
-// cutBetweenCharacters is s cut to at most n bytes at the start of a character.
 func cutBetweenCharacters(s string, n int) string {
 	if len(s) <= n {
 		return s
@@ -282,17 +267,17 @@ func cutBetweenCharacters(s string, n int) string {
 	return s[:n]
 }
 
-// autoscalerHold names the health cause of a node group whose order Hetzner refused, by the error code it answered, or
-// of a pool the autoscaler holds at its maximum while the newest node report reads pods the scheduler finds no node for.
-func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
+// autoscalerConditions names a refused server order, which reads the cluster down, and a pool at its maximum while pods wait.
+func autoscalerConditions(ctx context.Context, p controlplane.Plane, st controlplane.State, reports *GatewayReports) ([]condition, error) {
 	newest, err := reports.ReadReport(ctx, time.Time{})
 	if err != nil || newest == nil {
-		return "", "", err
+		return nil, err
 	}
 	refusals, err := newest.ScaleUpRefusals()
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
+	var found []condition
 	if len(refusals) > 0 {
 		r := refusals[0]
 		detail := fmt.Sprintf("Hetzner refused the autoscaler's order for the node group %s with %s, by the node report read at %s: %s",
@@ -300,20 +285,20 @@ func autoscalerHold(ctx context.Context, p controlplane.Plane, st controlplane.S
 		for _, other := range refusals[1:] {
 			detail += fmt.Sprintf("; and for the node group %s with %s", other.Group, other.Code)
 		}
-		return scaling.RefusedOrderCause(r.Code), detail, nil
+		found = append(found, condition{cause: scaling.RefusedOrderCause(r.Code), detail: detail, down: true})
 	}
 	count, err := autoscaledWorkers(p, st, *newest)
 	if err != nil || count < p.Autoscaler.Max {
-		return "", "", err
+		return found, err
 	}
 	waiting, err := newest.Unschedulable()
 	if err != nil || len(waiting) == 0 {
-		return "", "", err
+		return found, err
 	}
 	names := make([]string, 0, len(waiting))
 	for _, w := range waiting {
 		names = append(names, w.Name)
 	}
-	return scaling.CauseAtMaximum, fmt.Sprintf("the node report read at %s reads the autoscaler at its maximum of %d Cloud workers while %d pods wait for a node: %s",
-		newest.At.UTC().Format(time.RFC3339), p.Autoscaler.Max, len(names), strings.Join(names, ", ")), nil
+	return append(found, condition{cause: scaling.CauseAtMaximum, detail: fmt.Sprintf("the node report read at %s reads the autoscaler at its maximum of %d Cloud workers while %d pods wait for a node: %s",
+		newest.At.UTC().Format(time.RFC3339), p.Autoscaler.Max, len(names), strings.Join(names, ", "))}), nil
 }

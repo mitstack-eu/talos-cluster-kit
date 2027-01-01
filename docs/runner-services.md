@@ -1738,8 +1738,9 @@ A report that carries no health for the caches' Application, such as one sent
 before Argo CD applied it, judges nothing, and neither does a cache whose
 health Argo CD has not judged yet.
 
-While a cache is down, the plane names the cache and does not also name a
-Cloud pool held at its maximum. The pool's cause shows once the cache serves.
+While a cache is down, a Cloud pool held at its maximum is named beside it in
+the detail, after "also". The cluster reads degraded, with the pool's cause
+alone, once the cache serves.
 
 ### Where the caches run
 
@@ -2082,15 +2083,16 @@ The fields of each entry mean this:
 - `listed` counts the runners of the group that carry ARC's name for the scale
   set, online or offline, busy or idle, held by a pod or not.
 - `removed` names each runner GitHub removed, or answered 404 for.
-- `unremoved` holds each refusal, with GitHub's status and its message cut to
-  256 characters. The runner stays listed, and the next run asks again.
+- `unremoved` holds each runner GitHub was asked to remove and did not, with
+  GitHub's status and its message cut to 256 characters. The runner stays
+  listed, and a later run asks again.
 - `busy` names each picked runner GitHub still reads busy, which the sweep
   leaves for a later run.
 - `deferred` counts the busy runners and the picked runners the run did not
   ask about, past the 10 a run or after a rate limit, which wait for the next
-  run. `Cluster.RunnersProblem`, the block's check described below, reads no
-  `deferred` count, so a backlog reads no problem however many runs it takes
-  to drain.
+  run. `Cluster.RunnersDegraded`, the block's check described below, names no
+  runner for this count, so a backlog reads no problem however many runs it
+  takes to drain.
 - `unlisted` counts the runners GitHub lists in the group past the third page,
   which the sweep did not read. The group is one for all three scale sets, so
   every entry carries the same count.
@@ -2130,13 +2132,31 @@ carries its own check in place of block-kit's `ghapi.Base`, the helper that
 checks a GitHub address against a list of allowed hosts.
 
 A block built on the robot cluster module reads the member through
-`Cluster.RunnersProblem`. It reads the newest report that names no failed
-read, since a report whose other read failed carries no sweep. The text it
-returns names each way that report shows the sweep of any scale set failed,
-stopped or was blocked. It judges each entry on its own, and names once a
-reading every entry carries alike, such as `unread`. A report from a kit
-release before 0.149.0 carries one object for the small scale set, and the
-check reads that object as the small scale set's entry. It names these cases:
+`Cluster.RunnersDegraded`. It reads the newest report that names no failed
+read, since a report whose other read failed carries no sweep. It returns a
+`contract.Degraded`, a cause and a detail, which the block puts in the
+`Degraded` field of its runner resource's answer while that resource stands.
+The resource then reads as working and needing attention, and no subscribe
+follows, since the sweep runs with the node report and not with a subscribe.
+
+The check judges each entry on its own, and names once a reading every entry
+carries alike, such as `unread`. A report from a kit release before 0.149.0
+carries one object for the small scale set, and the check reads that object as
+the small scale set's entry.
+
+`CauseRunnersLeft` says GitHub lists offline runners the sweep could not
+remove. The detail names the runners and their scale set in these cases:
+
+- GitHub refused the removal, so an entry carries the runner under
+  `unremoved`, and the detail quotes GitHub's answer. A rate limit is no
+  refusal, since the next run carries on where this one stopped
+- a runner reads busy in its scale set's entry of two sweeps 30 minutes or
+  more apart
+- a runner the newest sweep counts removed was counted removed in its scale
+  set's entry of an older sweep too, so GitHub still lists it
+
+`CauseSweepUnproven` says whether the sweep removed every offline runner is
+unknown. The detail says why:
 
 - the block cannot read the cluster's runner services or its node reports
 - no report that names no failed read has reached the platform
@@ -2149,29 +2169,26 @@ check reads that object as the small scale set's entry. It names these cases:
 - an entry says neither how many runners it listed nor why it listed none
 - `unlisted` is above zero, since a dead runner past the third page stays
   listed
-- a runner reads busy in its scale set's entry of two sweeps 30 minutes or
-  more apart
-- a runner the newest sweep counts removed was counted removed in its scale
-  set's entry of an older sweep too, so GitHub still lists it
 
-The text is empty when that report shows none of these, and for a cluster
-that runs no scale set. The block reads its runner capability as unhealthy
-with the text, and a later clean run clears it.
+With cases of both, the cause is `CauseRunnersLeft`, and the detail starts with
+"also" and the other cause. The check returns nil when none of these holds, and
+for a cluster that runs no scale set.
 
-A removal GitHub refuses, on its own, leaves the check healthy. The report
-still names the runner under `unremoved`, and the next run asks GitHub again,
-so the runner goes once GitHub accepts. A removal GitHub answers as done, for a
-runner it then still lists, reads unhealthy as the last case above says.
+A run asks for ten runners at most, so with a longer backlog it can pass over a
+runner GitHub refused before. The check keeps naming that runner until a later
+run removes it, or asks for every idle runner without a refusal for it. It also
+stops once no report the platform still keeps carries the refusal. None of this
+needs a subscribe.
 
 The sweep never removes a busy runner, so a dead runner GitHub keeps reading
 busy would stay listed with no other sign. GitHub's docs give no time within
 which it fails the job of a runner that went away, so the 30 minutes is the
 kit's own choice.
 
-A backlog the sweep still works through reads empty too, however many runs it
-takes, since no case reads `deferred`. A time-based check on `deferred` would
-read unhealthy for a backlog that drains as designed at ten a run, and a group
-that outgrows the drain already reads unhealthy through `unlisted` once it
+A backlog the sweep still works through returns nil too, however many runs it
+takes, since `deferred` alone names no runner. A time-based check on it would
+read degraded for a backlog that drains as designed at ten a run, and a group
+that outgrows the drain already reads degraded through `unlisted` once it
 passes the 300 runners the sweep reads.
 
 ## The kit's runner image
@@ -2332,7 +2349,7 @@ controller starts each later job on the new image.
 | `nodeconfig/rerender.go` | `Rerender`, which reads whether a running node carries the disk eviction settings and the `mitstack-job-isolation` document |
 | `report/members.go` | The reading of a node under disk pressure |
 | `report/report.yaml` and `report/scripts/report.sh` | The runner sweep's settings, its list of EphemeralRunners and its `sweep_runners` function |
-| `operator/robotcluster/runners.go` | `Cluster.RunnersProblem`, which reads the sweep's member for a block |
+| `operator/robotcluster/runners.go` | `Cluster.RunnersDegraded`, which reads the sweep's member for a block |
 | `operator/robotcluster/jobisolation.go` | `Cluster.IsolatesJobs`, which tells a block whether every worker isolates its jobs |
 
 [The development page](development.md) explains how to render the

@@ -182,16 +182,19 @@ const (
 	nextCheck  = "chk_fedcba9876543210"
 )
 
-// verdict is what the engine reads of one resource's validate: its state and, when unhealthy, the cause.
+// verdict is what the engine reads of one resource's validate: its state and the cause it reads down or degraded for.
 type verdict struct {
-	State     contract.State
-	Unhealthy string
+	State               contract.State
+	Unhealthy, Degraded string
 }
 
 func verdictOf(obs contract.Observation) verdict {
 	v := verdict{State: obs.State}
 	if obs.Unhealthy != nil {
 		v.Unhealthy = obs.Unhealthy.Cause
+	}
+	if obs.Degraded != nil {
+		v.Degraded = obs.Degraded.Cause
 	}
 	return v
 }

@@ -26,12 +26,10 @@ const (
 	memberSeparator     = "/"
 )
 
-// CauseHeldForSteady is the resource-health cause of a pool that holds while pods wait whose placement refuses every
-// burst member, which only a steady member takes.
+// CauseHeldForSteady is the cause of a pool that holds for want of a steady member.
 const CauseHeldForSteady = "the Cloud pool holds while pods wait whose placement refuses every burst member; raise cloudPoolMin so a steady member takes them"
 
-// CauseLabellerFailed is the resource-health cause of a pool whose node labeller's newest finished run failed, with the
-// run's last line, which names a pod a disruption budget holds on a burst member and the budget, as its detail.
+// CauseLabellerFailed has the failed run's last line as its detail, which names the pod and the budget that holds it.
 const CauseLabellerFailed = "the node labeller's newest run failed, so a pod whose placement refuses every burst member may still run on one"
 
 func readCloudPool(d contract.Desired) (pools.CloudPool, error) {
@@ -201,48 +199,58 @@ func (c convergence) scaling(ctx context.Context) (scaling.Decision, error) {
 	return scaling.Decide(pool, c.state.Servers[pools.RoleCloudWorker], reads, pools.Holds(ctx, c.plane, pool))
 }
 
-// poolHold names the cluster resource's health cause for a pool at its maximum while pods wait, for pods no listed type
-// holds, for a pool held for want of a steady member, or for a pool whose node labeller's newest run failed other than
-// by waiting for a node to join; a cluster whose autoscaler is on takes the autoscaler's cause instead.
-func poolHold(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) (cause, detail string, err error) {
+// poolConditions names why the pool holds and a failed node labeller run, and no subscribe repairs one of them.
+func poolConditions(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, reports *GatewayReports) ([]condition, error) {
 	if p.Autoscaler != nil {
-		return autoscalerHold(ctx, p, st, reports)
+		return autoscalerConditions(ctx, p, st, reports)
 	}
 	pool, err := readCloudPool(d)
 	if err != nil || !pool.Scales() {
-		return "", "", nil
+		return nil, nil
 	}
 	reads, err := reports.readAll(ctx)
 	if err != nil {
-		return "", "", err
+		return nil, err
 	}
 	members := st.Servers[pools.RoleCloudWorker]
 	decision, err := scaling.Decide(pool, members, reads, pools.Holds(ctx, p, pool))
-	switch {
-	case err != nil:
-		return "", "", err
-	case decision.AtMaximum:
-		return scaling.CauseAtMaximum, decision.Detail, nil
-	case decision.Unheld != "":
-		return scaling.CauseNoTypeHolds, decision.Unheld, nil
-	case decision.Detail != "" && decision.Remove == nil && decision.Want <= len(members):
-		return CauseHeldForSteady, decision.Detail, nil
+	if err != nil {
+		return nil, err
 	}
+	var found []condition
+	switch {
+	case decision.AtMaximum:
+		found = append(found, condition{cause: scaling.CauseAtMaximum, detail: decision.Detail})
+	case decision.Unheld != "":
+		found = append(found, condition{cause: scaling.CauseNoTypeHolds, detail: decision.Unheld})
+	case decision.Detail != "" && decision.Remove == nil && decision.Want <= len(members):
+		found = append(found, condition{cause: CauseHeldForSteady, detail: decision.Detail})
+	}
+	failure, err := labellerFailure(ctx, reports)
+	if err != nil {
+		return nil, err
+	}
+	if failure != "" {
+		found = append(found, condition{cause: CauseLabellerFailed, detail: failure})
+	}
+	return found, nil
+}
+
+// labellerFailure passes over a run that waits for a node to join, as a growing pool's new member does until it boots.
+func labellerFailure(ctx context.Context, reports *GatewayReports) (string, error) {
 	newest, err := reports.ReadReport(ctx, time.Time{})
 	if err != nil || newest == nil {
-		return "", "", err
+		return "", err
 	}
 	failure, err := newest.ScheduledFailure(topology.Namespace, topology.FieldManager)
 	if err != nil {
-		return "", "", err
+		return "", err
 	}
-	if failure != "" {
-		lines := strings.Split(strings.TrimRight(failure, "\n"), "\n")
-		if last := lines[len(lines)-1]; !topology.AwaitsJoin(last) {
-			return CauseLabellerFailed, last, nil
-		}
+	lines := strings.Split(strings.TrimSpace(failure), "\n")
+	if last := lines[len(lines)-1]; !topology.AwaitsJoin(last) {
+		return last, nil
 	}
-	return "", "", nil
+	return "", nil
 }
 
 func describeCreations(specs []controlplane.ServerSpec) string {

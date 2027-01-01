@@ -27,7 +27,6 @@ const (
 
 var harborFile = rollout.ComponentFile(components.HarborName)
 
-// switchHarbor has the block name request for every request.
 func switchHarbor(request *robotcluster.HarborRequest) robotclustertest.Option {
 	return func(e *robotclustertest.Env) {
 		e.Config.Harbor = func(contract.Desired) (*robotcluster.HarborRequest, error) { return request, nil }
@@ -46,10 +45,8 @@ func bindHarborBucket(e *robotclustertest.Env) {
 		"bucket": "registry-layers", "bucketRegion": "nl-ams", "bucketEndpoint": "https://s3.nl-ams.example.com"}
 }
 
-// offerRegistry has the block declare Harbor's registry under the name registry.
 func offerRegistry(e *robotclustertest.Env) { e.Config.Registry = registry }
 
-// countNodeReports counts each read of the node reports the cluster makes.
 func countNodeReports(reads *atomic.Int64) robotclustertest.Option {
 	return func(e *robotclustertest.Env) {
 		read := e.Config.NodeReports
@@ -70,7 +67,6 @@ func observeRegistry(t *testing.T, ctx context.Context, e *robotclustertest.Env)
 	return obs
 }
 
-// harborJobPod is the pod spec of the CronJob named job in Harbor's committed file.
 func harborJobPod(t *testing.T, file, job string) any {
 	t.Helper()
 	for _, c := range testutil.Kind(testutil.Documents(t, []byte(file)), "CronJob") {
@@ -160,9 +156,9 @@ func TestHarbor_AHostingClusterWithNoBucketBoundKeepsHarborOnALocalPathClaimNami
 
 	obs, err := e.Settle()
 
-	require.NotNil(t, unbound.Unhealthy, "the cluster's health: %s", unbound.StatusDetail)
-	assert.Equal(t, noSnapshotBucket, unbound.Unhealthy.Cause, "the one cause the cluster reads")
-	assert.NotContains(t, unbound.Unhealthy.Detail, harborBucket, "the detail names Harbor's requirement: %s", unbound.Unhealthy.Detail)
+	degraded := requireDegraded(t, unbound)
+	assert.Equal(t, noSnapshotBucket, degraded.Cause, "the one cause the cluster reads")
+	assert.NotContains(t, degraded.Detail, harborBucket, "the detail names Harbor's requirement: %s", degraded.Detail)
 	require.NoError(t, err, "the update that binds Harbor's bucket: %s", obs.StatusDetail)
 	assert.Empty(t, testutil.Kind(committedHarbor(t, e), "PersistentVolumeClaim"), "Harbor with a bucket claims no volume")
 	assert.Contains(t, e.GitHub.RepoFiles(e.Repo())[harborFile], "registry-layers", "Harbor stores its layers in the bucket its requirement binds")

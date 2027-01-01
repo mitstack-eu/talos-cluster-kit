@@ -343,12 +343,11 @@ func StateWatcherManifests(in Inputs) ([]byte, error) {
 }
 
 // DirectStateWatcherManifests renders the state watcher for a running cluster whose mirror lacks ToolsImage, which must
-// be the image this kit publishes: its nodes pull that one image from GitHub itself.
+// be tools.Image: its nodes pull that one image from GitHub itself.
 func DirectStateWatcherManifests(in Inputs) ([]byte, error) {
-	published, _, _ := strings.Cut(tools.Image, ":")
 	path, onGitHub := strings.CutPrefix(in.ToolsImage, "ghcr.io/")
-	if !onGitHub || !strings.HasPrefix(in.ToolsImage, published+":") {
-		return nil, fmt.Errorf("tools image %q is not %s, the one image a node may pull past its mirror", in.ToolsImage, published)
+	if !onGitHub || in.ToolsImage != tools.Image {
+		return nil, fmt.Errorf("tools image %q is not %s, the one image a node may pull past its mirror", in.ToolsImage, tools.Image)
 	}
 	// containerd matches a mirror by the whole host, so the port alone sends this name past the one for ghcr.io.
 	return renderStateWatcher(in, "ghcr.io:443/"+path)

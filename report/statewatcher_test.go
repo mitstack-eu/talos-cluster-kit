@@ -159,6 +159,7 @@ func TestDirectStateWatcherManifests_RefuseEveryImageButTheKitsToolsImageByDiges
 		"an image whose name starts alike":   strings.Replace(tools.Image, "-tools:", "-tools-extra:", 1),
 		"the same name on another registry":  strings.Replace(tools.Image, "ghcr.io/", "quay.io/", 1),
 		"the tools image by its tag alone":   name,
+		"the tools image of another release": name + "@sha256:" + strings.Repeat("1", 64),
 		"the tools image with a port":        strings.Replace(tools.Image, "ghcr.io/", "ghcr.io:443/", 1),
 		"a digest alone":                     digest,
 	} {

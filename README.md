@@ -1577,8 +1577,9 @@ fills its gateway's mirror once, at the install, has no way to add the image to
 it later, so that cluster could not run the watcher without being built again.
 `report.DirectStateWatcherManifests` therefore renders the watcher with its
 image on `ghcr.io:443`, a name no mirror entry matches. The nodes then pull it
-from GitHub through the gateway's forwarding. The function refuses every other
-image and every reference without a digest. `check.DigestRef` and
+from GitHub through the gateway's forwarding. The function takes only
+`tools.Image`, the tools image of its own release by its digest, and refuses
+every other reference. `check.DigestRef` and
 `components.ParseImage`, which the kit reads its other references with, still
 refuse a registry with a port. A new cluster takes
 `report.StateWatcherManifests`, whose image its mirror holds.

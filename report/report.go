@@ -339,10 +339,27 @@ type customKind struct{ Namespace, Group, Resource string }
 // StateWatcherManifests renders the state watcher against the origin of URL, with a right to the runners only where the
 // cluster holds a runner pool, since the API server knows no such kind elsewhere.
 func StateWatcherManifests(in Inputs) ([]byte, error) {
+	return renderStateWatcher(in, in.ToolsImage)
+}
+
+// DirectStateWatcherManifests renders the state watcher for a running cluster whose mirror lacks ToolsImage, which must
+// be the image this kit publishes: its nodes pull that one image from GitHub itself.
+func DirectStateWatcherManifests(in Inputs) ([]byte, error) {
+	published, _, _ := strings.Cut(tools.Image, ":")
+	path, onGitHub := strings.CutPrefix(in.ToolsImage, "ghcr.io/")
+	if !onGitHub || !strings.HasPrefix(in.ToolsImage, published+":") {
+		return nil, fmt.Errorf("tools image %q is not %s, the one image a node may pull past its mirror", in.ToolsImage, published)
+	}
+	// containerd matches a mirror by the whole host, so the port alone sends this name past the one for ghcr.io.
+	return renderStateWatcher(in, "ghcr.io:443/"+path)
+}
+
+func renderStateWatcher(in Inputs, image string) ([]byte, error) {
 	data, err := in.besideThePlatform(StateWatcher)
 	if err != nil {
 		return nil, err
 	}
+	data["Image"] = image
 	custom := []customKind{{rollout.ArgoCDNamespace, "argoproj.io", "applications"}}
 	if in.Runners != nil {
 		data["Runners"] = components.RunnersNamespace

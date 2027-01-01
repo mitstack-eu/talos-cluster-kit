@@ -72,13 +72,14 @@ func textOr(other, object any, path ...string) any {
 	return other
 }
 
-// short cuts a controller's message to 256 characters, so a fact's size has a bound.
+// short is a controller's message without the logins it repeats, cut to 256 characters so a fact's size has a bound.
 func short(message any) any {
 	written, isText := message.(string)
-	if runes := []rune(written); isText && len(runes) > 256 {
-		return string(runes[:256])
+	if !isText {
+		return message
 	}
-	return message
+	runes := []rune(without(credentials, written))
+	return string(runes[:min(len(runes), 256)])
 }
 
 // condition is the first condition of a type, and nil while the object holds none.

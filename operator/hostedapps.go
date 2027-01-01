@@ -9,37 +9,52 @@ import (
 	"time"
 
 	"github.com/mitstack-eu/block-kit/contract"
+	"github.com/mitstack-eu/block-kit/helpers/statesender"
 	"github.com/mitstack-eu/block-kit/observe"
 )
 
 const reportedNamespaceKind = "namespace"
 
-// StatedHostedApps is ReportedHostedApps reading the cluster's subscription facts, and its newest node report only while
-// the cluster has never stated them.
+// StatedHostedApps is ReportedHostedApps reading the cluster's subscription facts, and its newest node report while those
+// facts are missing, too old or unreadable.
 func StatedHostedApps(facts observe.FactsAPI, reports observe.NewestNodeReportsAPI) func(context.Context, contract.Desired) ([]HostedApp, error) {
-	reported := ReportedHostedApps(reports)
 	return func(ctx context.Context, d contract.Desired) ([]HostedApp, error) {
-		index, _, err := observe.ReadFact[contract.FactIndex](ctx, facts, observe.FactAsk{Source: d.SubscriptionID, Name: contract.FactSubscriptionObjects})
-		if unread := new(observe.FactNotReadError); errors.As(err, &unread) && unread.Reason == observe.FactNeverStated {
-			return reported(ctx, d)
+		apps, err := statedHostedApps(ctx, facts, d)
+		unread := new(observe.FactNotReadError)
+		if !errors.As(err, &unread) {
+			return apps, err
 		}
-		if err != nil {
-			return nil, fmt.Errorf("reading the subscriptions the cluster states: %w", err)
+		apps, arrived, reportErr := reportedHostedApps(ctx, reports, d)
+		if reportErr != nil {
+			return nil, errors.Join(err, reportErr)
 		}
-		if !index.Complete && !slices.Contains(index.Kinds, reportedNamespaceKind) {
-			return nil, fmt.Errorf("the cluster's fact %s does not cover its namespaces", contract.FactSubscriptionObjects)
-		}
-		var apps []HostedApp
-		for _, subscription := range index.Names {
-			name := contract.SubscriptionObjectsFact(subscription)
-			stated, _, err := observe.ReadFact[subscriptionObjects](ctx, facts, observe.FactAsk{Source: d.SubscriptionID, Name: name})
-			if err != nil {
-				return nil, fmt.Errorf("reading the objects of a subscription the cluster states: %w", err)
-			}
-			apps = append(apps, stated.hostedApps(d.OrgID)...)
+		statesNone := unread.Reason == observe.FactNeverStated && unread.Name == contract.FactSubscriptionObjects
+		if !arrived && !statesNone {
+			return nil, err
 		}
 		return apps, nil
 	}
+}
+
+func statedHostedApps(ctx context.Context, facts observe.FactsAPI, d contract.Desired) ([]HostedApp, error) {
+	ask := observe.FactAsk{Source: d.SubscriptionID, Name: contract.FactSubscriptionObjects, NotBefore: time.Now().Add(-statesender.FactsFreshFor)}
+	index, _, err := observe.ReadFact[contract.FactIndex](ctx, facts, ask)
+	if err != nil {
+		return nil, fmt.Errorf("reading the subscriptions the cluster states: %w", err)
+	}
+	if !index.Complete && !slices.Contains(index.Kinds, reportedNamespaceKind) {
+		return nil, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactUnreadable, Err: errors.New("it does not cover the cluster's namespaces")}
+	}
+	var apps []HostedApp
+	for _, subscription := range index.Names {
+		ask.Name = contract.SubscriptionObjectsFact(subscription)
+		stated, _, err := observe.ReadFact[subscriptionObjects](ctx, facts, ask)
+		if err != nil {
+			return nil, fmt.Errorf("reading the objects of a subscription the cluster states: %w", err)
+		}
+		apps = append(apps, stated.hostedApps(d.OrgID)...)
+	}
+	return apps, nil
 }
 
 // subscriptionObjects are the objects that carry a subscription's label, as a node report and a subscription's fact list them.
@@ -66,18 +81,23 @@ func (o subscriptionObjects) hostedApps(orgID string) []HostedApp {
 // its own org's apps.
 func ReportedHostedApps(reports observe.NewestNodeReportsAPI) func(context.Context, contract.Desired) ([]HostedApp, error) {
 	return func(ctx context.Context, d contract.Desired) ([]HostedApp, error) {
-		listed, err := reports.NewestNodeReports(ctx, d, d.SubscriptionID, 1)
-		if err != nil {
-			return nil, fmt.Errorf("reading the cluster's newest node report: %w", err)
-		}
-		newest := NewestReport(listed, time.Time{})
-		if newest == nil {
-			return nil, nil
-		}
-		var body subscriptionObjects
-		if err := json.Unmarshal(newest.Body, &body); err != nil {
-			return nil, errors.New("the newest node report is not the node report's JSON")
-		}
-		return body.hostedApps(d.OrgID), nil
+		apps, _, err := reportedHostedApps(ctx, reports, d)
+		return apps, err
 	}
+}
+
+func reportedHostedApps(ctx context.Context, reports observe.NewestNodeReportsAPI, d contract.Desired) (apps []HostedApp, arrived bool, err error) {
+	listed, err := reports.NewestNodeReports(ctx, d, d.SubscriptionID, 1)
+	if err != nil {
+		return nil, false, fmt.Errorf("reading the cluster's newest node report: %w", err)
+	}
+	newest := NewestReport(listed, time.Time{})
+	if newest == nil {
+		return nil, false, nil
+	}
+	var body subscriptionObjects
+	if err := json.Unmarshal(newest.Body, &body); err != nil {
+		return nil, false, errors.New("the newest node report is not the node report's JSON")
+	}
+	return body.hostedApps(d.OrgID), true, nil
 }

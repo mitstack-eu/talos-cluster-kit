@@ -76,6 +76,8 @@ type facts struct {
 	kinds  []factKind
 	// known is each thing that has a fact of its own, by the prefix of such facts.
 	known map[string]map[string]bool
+	// unreadAt is when the facts only the node report reads were last null.
+	unreadAt time.Time
 }
 
 func newFacts(cfg Config, logf func(string, ...any)) *facts {
@@ -194,12 +196,9 @@ func (f *facts) asOf(at time.Time) []contract.Fact {
 	stores, read := f.byNamespace("objectstores")
 	f.things(state, contract.BackupWindowsFact, stores, read, at)
 	databases, read := f.byNamespace("clusters", "databases", "databaseroles")
-	databasesAt := at
-	if f.withInstances(databases, left) {
-		databasesAt = leftAt
-	}
-	state(contract.FactDatabases, index(databases, read), databasesAt)
-	f.things(state, contract.DatabasesFact, databases, read, databasesAt)
+	withInstances(databases, left)
+	state(contract.FactDatabases, index(databases, read), at)
+	f.things(state, contract.DatabasesFact, databases, read, at)
 	f.applications(state, at)
 	f.subscriptions(state, at)
 	return told
@@ -217,12 +216,18 @@ func (f *facts) entries(resource string) ([]entry, bool) {
 func (f *facts) left(now time.Time) (reportReadings, time.Time) {
 	kept, read := f.entries(readingsKind)
 	if !read || len(kept) == 0 || kept[0].readings == nil || now.Sub(kept[0].readings.MadeAt) > readingsLast {
+		f.unreadAt = now
 		return reportReadings{}, now
 	}
-	if kept[0].readings.MadeAt.After(now) {
-		return *kept[0].readings, now
+	made := kept[0].readings.MadeAt
+	if !made.After(f.unreadAt) {
+		// The platform passes over a value that is no newer than the null it holds.
+		made = f.unreadAt.Add(time.Millisecond)
 	}
-	return *kept[0].readings, kept[0].readings.MadeAt
+	if made.After(now) {
+		made = now
+	}
+	return *kept[0].readings, made
 }
 
 func values(entries []entry, read bool) any {
@@ -311,19 +316,14 @@ func (f *facts) knownAs(prefix string) map[string]bool {
 	return f.known[prefix]
 }
 
-// withInstances gives each database cluster what its instances told the node report, and is whether one took any of it.
-func (f *facts) withInstances(databases map[string]any, left reportReadings) bool {
-	taken := false
+// withInstances gives each database cluster what its instances told the node report.
+func withInstances(databases map[string]any, left reportReadings) {
 	for _, listed := range databases {
 		values, _ := listed.([]any)
 		for i, held := range values {
 			value := held.(map[string]any)
-			if value["kind"] != "Cluster" || left.MadeAt.IsZero() {
-				continue
-			}
-			taken = true
 			for _, seen := range left.CloudNativePG {
-				if seen.Kind == "Cluster" && seen.Namespace == value["namespace"] && seen.Name == value["name"] {
+				if value["kind"] == "Cluster" && seen.Kind == "Cluster" && seen.Namespace == value["namespace"] && seen.Name == value["name"] {
 					value = maps.Clone(value)
 					value["instanceStatus"] = seen.InstanceStatus
 				}
@@ -331,7 +331,6 @@ func (f *facts) withInstances(databases map[string]any, left reportReadings) boo
 			values[i] = value
 		}
 	}
-	return taken
 }
 
 func (f *facts) applications(state stating, at time.Time) {

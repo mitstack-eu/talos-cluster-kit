@@ -24,12 +24,12 @@ func StatedHostedApps(facts observe.FactsAPI, reports observe.NewestNodeReportsA
 		if !errors.As(err, &unread) {
 			return apps, err
 		}
-		apps, arrived, reportErr := reportedHostedApps(ctx, reports, d)
+		apps, told, reportErr :=reportedHostedApps(ctx, reports, d)
 		if reportErr != nil {
 			return nil, errors.Join(err, reportErr)
 		}
 		statesNone := unread.Reason == observe.FactNeverStated && unread.Name == contract.FactSubscriptionObjects
-		if !arrived && !statesNone {
+		if !told && !statesNone {
 			return nil, err
 		}
 		return apps, nil
@@ -86,7 +86,8 @@ func ReportedHostedApps(reports observe.NewestNodeReportsAPI) func(context.Conte
 	}
 }
 
-func reportedHostedApps(ctx context.Context, reports observe.NewestNodeReportsAPI, d contract.Desired) (apps []HostedApp, arrived bool, err error) {
+// reportedHostedApps are the apps the newest node report lists, and told is whether that report read the namespaces.
+func reportedHostedApps(ctx context.Context, reports observe.NewestNodeReportsAPI, d contract.Desired) (apps []HostedApp, told bool, err error) {
 	listed, err := reports.NewestNodeReports(ctx, d, d.SubscriptionID, 1)
 	if err != nil {
 		return nil, false, fmt.Errorf("reading the cluster's newest node report: %w", err)
@@ -95,9 +96,14 @@ func reportedHostedApps(ctx context.Context, reports observe.NewestNodeReportsAP
 	if newest == nil {
 		return nil, false, nil
 	}
-	var body subscriptionObjects
+	var body struct {
+		subscriptionObjects
+		Error json.RawMessage `json:"error"`
+		Kinds []string        `json:"subscriptionResourceKinds"`
+	}
 	if err := json.Unmarshal(newest.Body, &body); err != nil {
 		return nil, false, errors.New("the newest node report is not the node report's JSON")
 	}
-	return body.hostedApps(d.OrgID), true, nil
+	told = body.Error == nil && (body.Kinds == nil || slices.Contains(body.Kinds, reportedNamespaceKind))
+	return body.hostedApps(d.OrgID), told, nil
 }

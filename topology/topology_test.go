@@ -65,7 +65,7 @@ const budgetRefusal = "Error from server (TooManyRequests): Cannot evict pod as 
 var shop = topology.Inputs{
 	Region:     "eu-central",
 	Nodes:      []topology.Node{{Name: "shop-sub-0123-node-fsn1", Zone: "fsn1"}, {Name: "shop-sub-0123-node-nbg1", Zone: "nbg1"}},
-	ToolsImage: testutil.ToolsImage,
+	ToolsImage: testutil.ToolsImage, Subscription: "sub-0123", Resource: "example.cluster",
 }
 
 // onBurst lists the pods on a burst node: two the kit keeps off burst nodes, one leaving, one finished, a runner's
@@ -75,7 +75,7 @@ var onBurst = filepath.Join("testdata", "burst-node-pods.json")
 var withBurst = topology.Inputs{
 	Region:     "eu-central",
 	Nodes:      []topology.Node{{Name: "shop-sub-0123-node-fsn1", Zone: "fsn1"}, {Name: "shop-sub-0123-node-nbg1", Zone: "nbg1", Burst: true}},
-	ToolsImage: testutil.ToolsImage,
+	ToolsImage: testutil.ToolsImage, Subscription: "sub-0123", Resource: "example.cluster",
 }
 
 func render(t *testing.T, in topology.Inputs) []map[string]any {
@@ -412,6 +412,8 @@ func TestManifests_RefusesInputsItCannotLabelANodeWith(t *testing.T) {
 			in.ToolsImage = "ghcr.io/mitstack-eu/talos-cluster-kit-tools:v0.33.0"
 			return in
 		}, "talos-cluster-kit-tools:v0.33.0"},
+		"no subscription": {func(in topology.Inputs) topology.Inputs { in.Subscription = ""; return in }, "subscription"},
+		"no resource":     {func(in topology.Inputs) topology.Inputs { in.Resource = ""; return in }, "resource"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := topology.Manifests(tc.in(shop))

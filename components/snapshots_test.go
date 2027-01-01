@@ -27,6 +27,7 @@ import (
 
 const (
 	snapshotSubscription = "sub_000000000000"
+	snapshotResource     = "example.cluster"
 	snapshotBucket       = "mitstack-backups"
 	snapshotRegion       = "fr-par"
 	snapshotEndpoint     = "https://s3.fr-par.scw.cloud"
@@ -50,7 +51,7 @@ func snapshotTarget(t *testing.T) components.SnapshotTarget {
 
 func snapshotDocs(t *testing.T, set components.Set, target components.SnapshotTarget) []map[string]any {
 	t.Helper()
-	manifests, err := set.Snapshots(target, snapshotSubscription, testutil.ToolsImage, snapshotPlatform)
+	manifests, err := set.Snapshots(target, snapshotSubscription, snapshotResource, testutil.ToolsImage, snapshotPlatform)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the snapshots render")
 	assert.Equal(t, components.SnapshotsName, manifests[0].Name)
@@ -94,6 +95,7 @@ func TestSnapshots_ASetRunningOpenBaoRendersAnHourlyEtcdAndOpenBaoJobEachUnderIt
 		assert.Equal(t, "Replace", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "%s never runs twice at once, and a run stuck on a lost node holds back no later run", job)
 		assert.Equal(t, snapshotSubscription, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/subscription"],
 			"the node report lists %s with its last success and newest failure", job)
+		assert.Equal(t, snapshotResource, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/resource"], "%s saves the cluster's data", job)
 		assert.Equal(t, "talos-cluster-kit", testutil.Labels(t, cronJob, "spec", "jobTemplate", "metadata", "labels")["mitstack.dev/rendered-by"],
 			"the node report carries the message of %s's failed pod", job)
 		container := snapshotContainer(t, docs, job)
@@ -125,7 +127,7 @@ func TestSnapshots_ASetRunningNoOpenBaoRendersOnlyTheEtcdJob(t *testing.T) {
 }
 
 func TestSnapshots_TheZeroTargetRendersNothing(t *testing.T) {
-	manifests, err := components.HostingServed().Snapshots(components.SnapshotTarget{}, snapshotSubscription, testutil.ToolsImage, snapshotPlatform)
+	manifests, err := components.HostingServed().Snapshots(components.SnapshotTarget{}, snapshotSubscription, snapshotResource, testutil.ToolsImage, snapshotPlatform)
 
 	require.NoError(t, err)
 	assert.Empty(t, manifests, "a cluster bound to no backup bucket saves no snapshot")
@@ -135,6 +137,7 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 	for name, tc := range map[string]struct {
 		change       func(*components.SnapshotTarget)
 		subscription string
+		resource     string
 		image        string
 		says         string
 	}{
@@ -145,6 +148,7 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 		"a region that is no region name":            {change: func(s *components.SnapshotTarget) { s.Region = "fr par" }, says: "region"},
 		"no resource to lease the bucket's key from": {change: func(s *components.SnapshotTarget) { s.LeaseResource = "" }, says: "lease"},
 		"a subscription no prefix can hold":          {subscription: "sub/../other", says: "subscription"},
+		"a resource a label cannot carry":            {resource: "example cluster", says: "resource"},
 		"a tools image that is not named by digest":  {image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		"a resource to lease the key from and nothing else": {change: func(s *components.SnapshotTarget) {
 			*s = components.SnapshotTarget{LeaseResource: s.LeaseResource}
@@ -156,7 +160,7 @@ func TestSnapshots_RefusesATargetTheJobsCannotRunWith(t *testing.T) {
 				tc.change(&target)
 			}
 
-			_, err := components.HostingServed().Snapshots(target, cmp.Or(tc.subscription, snapshotSubscription), cmp.Or(tc.image, testutil.ToolsImage), snapshotPlatform)
+			_, err := components.HostingServed().Snapshots(target, cmp.Or(tc.subscription, snapshotSubscription), cmp.Or(tc.resource, snapshotResource), cmp.Or(tc.image, testutil.ToolsImage), snapshotPlatform)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.says)

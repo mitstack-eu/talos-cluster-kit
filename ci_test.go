@@ -511,9 +511,9 @@ func ciJobSteps(t *testing.T, job string) []ciStep {
 	return steps
 }
 
-// A block requires the operator module, and an operator the robot cluster module, by its own tag, so each release tags
-// both at the commit the kit's tag names.
-func TestCI_ReleaseTagsTheOperatorAndRobotClusterModulesInTheSameAtomicPushAsTheKit(t *testing.T) {
+// A block requires the operator module, an operator the robot cluster module, and k3s-cluster-kit the state watcher, each
+// by its own tag, so each release tags all three at the commit the kit's tag names.
+func TestCI_ReleaseTagsEachModuleAnotherRepositoryRequiresInTheSameAtomicPushAsTheKit(t *testing.T) {
 	steps := ciJobSteps(t, "release")
 
 	at := slices.IndexFunc(steps, func(s ciStep) bool { return strings.Contains(s.Run, `git tag "$TAG"`) })
@@ -522,8 +522,9 @@ func TestCI_ReleaseTagsTheOperatorAndRobotClusterModulesInTheSameAtomicPushAsThe
 	run := steps[at].Run
 	assert.Contains(t, run, `git tag "operator/$TAG"`, "the release tags the operator module beside the kit")
 	assert.Contains(t, run, `git tag "operator/robotcluster/$TAG"`, "the release tags the robot cluster module beside the kit")
-	assert.Contains(t, run, `git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG" "refs/tags/operator/robotcluster/$TAG"`,
-		"one atomic push carries all three tags, so a rerun finds none when the push failed")
+	assert.Contains(t, run, `git tag "cmd/state-watcher/$TAG"`, "the release tags the state watcher module beside the kit")
+	assert.Contains(t, run, `git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG" "refs/tags/operator/robotcluster/$TAG" "refs/tags/cmd/state-watcher/$TAG"`,
+		"one atomic push carries every tag, so a rerun finds none when the push failed")
 }
 
 // Main starts block-kit's egress forwarder and its fetch loop, and its test runs kittest's fetch check, so the operator module needs a release holding all three.

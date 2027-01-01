@@ -55,7 +55,7 @@ func (k *Cluster) harborFor(d contract.Desired) (*components.HarborInputs, error
 	}
 	outputs, bound := d.Bindings[req.Requirement]
 	if !bound {
-		return &components.HarborInputs{Host: req.Host, Pushers: req.Pushers}, nil
+		return &components.HarborInputs{Host: req.Host, Pushers: req.Pushers, Resource: k.cfg.Registry}, nil
 	}
 	b, err := readBucketOutputs(outputs)
 	if err != nil {
@@ -63,7 +63,7 @@ func (k *Cluster) harborFor(d contract.Desired) (*components.HarborInputs, error
 			req.Requirement, err)
 	}
 	return &components.HarborInputs{Host: req.Host, Bucket: b.bucket, Region: b.region, Endpoint: b.endpoint,
-		LeaseResource: req.Requirement, Pushers: req.Pushers}, nil
+		LeaseResource: req.Requirement, Pushers: req.Pushers, Resource: k.cfg.Registry}, nil
 }
 
 // registryCreated reports Harbor's registry while the request runs Harbor and the block declares the registry.

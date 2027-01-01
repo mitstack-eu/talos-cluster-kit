@@ -40,6 +40,8 @@
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .Subscription }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
 {{- template "run" . }}
 {{- end }}
@@ -362,6 +364,7 @@ metadata:
   namespace: {{ .JobNamespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "{{ .Minute }} */{{ .KeyRunHours }} * * *"
 {{- template "jobSpec" . }}
@@ -392,6 +395,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: {{ .KeyJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .KeyJob }}
 {{- template "podSecurity" . }}
@@ -565,6 +570,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "{{ .Minute }} {{ .PullHour }},{{ .PullHourLater }} * * *"
 {{- template "jobSpec" . }}
@@ -588,6 +594,8 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .PullJob }}
             mitstack.dev/app: {{ .PullJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .PullJob }}
 {{- template "podSecurity" . }}
@@ -701,6 +709,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "{{ .Minute }} * * * *"
 {{- template "jobSpec" . }}
@@ -709,6 +718,8 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .CheckJob }}
             mitstack.dev/app: {{ .CheckJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .CheckJob }}
           automountServiceAccountToken: false
@@ -908,6 +919,7 @@ metadata:
   namespace: {{ .Namespace }}
   labels:
     mitstack.dev/subscription: {{ .Subscription }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "30 * * * *"
 {{- template "jobSpec" . }}
@@ -916,6 +928,8 @@ spec:
           labels:
             app.kubernetes.io/name: {{ .EngineJob }}
             mitstack.dev/app: {{ .EngineJob }}
+            mitstack.dev/subscription: {{ .Subscription }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: {{ .EngineJob }}
           automountServiceAccountToken: false

@@ -459,11 +459,14 @@ func TestEngineJobs_ARefusedLoginFailsTheJobBeforeItChangesAnything(t *testing.T
 }
 
 func TestEngineJobs_RunAsTheSetupJobDoesAndReachEachMemberAtTheNameItsCertificateHolds(t *testing.T) {
-	manifests, err := components.HostingServed().OpenBaoSetup("sub_000000000000", testutil.InitRepository, testutil.ToolsImage, listing())
+	manifests, err := components.HostingServed().OpenBaoSetup("sub_000000000000", "example.cluster", testutil.InitRepository, testutil.ToolsImage, listing())
 	require.NoError(t, err)
 	setup := testutil.Field(t, testutil.Named(t, testutil.Documents(t, manifests[0].Bytes), "CronJob", components.OpenBaoSetupName),
 		"spec", "jobTemplate", "spec", "template")
 	setupContainer := testutil.Field(t, setup, "spec", "containers", "0")
+	selected := testutil.Labels(t, setup, "metadata", "labels")
+	delete(selected, "mitstack.dev/subscription")
+	delete(selected, "mitstack.dev/resource")
 	for _, name := range []string{registerJob, settleJob} {
 		t.Run(name, func(t *testing.T) {
 			job := engineJob(t, name)
@@ -472,7 +475,7 @@ func TestEngineJobs_RunAsTheSetupJobDoesAndReachEachMemberAtTheNameItsCertificat
 			env := testutil.ContainerEnv(t, container)
 
 			assert.Equal(t, openbaoinit.DeployKeyNamespace, testutil.Field(t, job, "metadata", "namespace"))
-			assert.Equal(t, testutil.Field(t, setup, "metadata", "labels"), testutil.Field(t, pod, "metadata", "labels"), "the labels the network policies select")
+			assert.Equal(t, selected, testutil.Labels(t, pod, "metadata", "labels"), "the labels the network policies select")
 			for _, field := range []string{"serviceAccountName", "automountServiceAccountToken", "affinity", "securityContext", "restartPolicy"} {
 				assert.Equal(t, testutil.Field(t, setup, "spec", field), testutil.Field(t, pod, "spec", field), field)
 			}

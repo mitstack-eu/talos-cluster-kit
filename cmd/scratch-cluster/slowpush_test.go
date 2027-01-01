@@ -33,7 +33,7 @@ const (
 // renderedHarborCheck is the check the kit's Harbor runs, as the cluster's API answers it.
 func renderedHarborCheck(t *testing.T) string {
 	t.Helper()
-	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com"},
+	harbor, err := components.HostingServed().Harbor(&components.HarborInputs{Host: "registry.example.com", Resource: "example.registry"},
 		"cluster-0a1b2c", testutil.ToolsImage, "https://platform.example.com")
 	require.NoError(t, err)
 	check, err := json.Marshal(testutil.Named(t, testutil.Documents(t, harbor[0].Bytes), "CronJob", components.HarborCheckJob))

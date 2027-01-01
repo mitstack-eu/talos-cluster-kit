@@ -136,6 +136,9 @@ kind: CronJob
 metadata:
   name: mitstack-security-scan
   namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .SubscriptionID }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "17 3 * * *"
   concurrencyPolicy: Replace
@@ -145,6 +148,8 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .SubscriptionID }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 2
       activeDeadlineSeconds: 3600
@@ -152,6 +157,8 @@ spec:
         metadata:
           labels:
             app.kubernetes.io/name: mitstack-security-scan
+            mitstack.dev/subscription: {{ .SubscriptionID }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           serviceAccountName: mitstack-security-scan
           restartPolicy: Never

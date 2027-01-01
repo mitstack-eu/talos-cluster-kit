@@ -121,6 +121,7 @@ func newStandIn(subscription string, run netip.Addr, logf func(format string, ar
 	s.mux.HandleFunc("POST /v1/gitops-notifications", taken)
 	s.mux.HandleFunc("POST /v1/gitops-commits", s.takeCommit)
 	s.mux.HandleFunc("GET /v1/cluster-signals/{subscription}", s.streamSignals)
+	s.mux.HandleFunc("POST /v1/state-messages", s.takeStates)
 	s.mux.HandleFunc("POST "+robotcluster.OperatorEventsPath, taken)
 	return s
 }

@@ -22,7 +22,7 @@ const setupRootToken = "s.setup-test-root-token"
 
 func setupDocs(t *testing.T) []map[string]any {
 	t.Helper()
-	manifests, err := components.HostingServed().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage, nil)
+	manifests, err := components.HostingServed().OpenBaoSetup(snapshotSubscription, snapshotResource, testutil.InitRepository, testutil.ToolsImage, nil)
 	require.NoError(t, err)
 	require.Len(t, manifests, 1, "the manifests the setup renders")
 	assert.Equal(t, components.OpenBaoSetupName, manifests[0].Name)
@@ -41,6 +41,7 @@ func TestOpenBaoSetup_ASetRunningOpenBaoRendersAnHourlyJobLoggingInAsItsServiceA
 	assert.Equal(t, "Replace", testutil.Field(t, cronJob, "spec", "concurrencyPolicy"), "the setup never runs twice at once, and a run stuck on a lost node holds back no later run")
 	assert.Equal(t, snapshotSubscription, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/subscription"],
 		"the node report lists the setup with its last success and newest failure")
+	assert.Equal(t, snapshotResource, testutil.Labels(t, cronJob, "metadata", "labels")["mitstack.dev/resource"], "OpenBao is part of the cluster")
 	assert.Equal(t, "talos-cluster-kit", testutil.Labels(t, cronJob, "spec", "jobTemplate", "metadata", "labels")["mitstack.dev/rendered-by"],
 		"the node report carries the message of the setup's failed pod")
 	assert.Equal(t, openbaoinit.SetupServiceAccount, pod["serviceAccountName"], "the account the setup role binds")
@@ -96,7 +97,7 @@ func TestOpenBaoSetup_LetsTheJobListTheNamespacesOverTheAPIServerAndReadNothingE
 }
 
 func TestOpenBaoSetup_ASetRunningNoOpenBaoRendersNoSetupJob(t *testing.T) {
-	manifests, err := components.Default().OpenBaoSetup(snapshotSubscription, testutil.InitRepository, testutil.ToolsImage, nil)
+	manifests, err := components.Default().OpenBaoSetup(snapshotSubscription, snapshotResource, testutil.InitRepository, testutil.ToolsImage, nil)
 
 	require.NoError(t, err)
 	assert.Empty(t, manifests, "a cluster that hosts no platform runs no OpenBao to set up")
@@ -104,14 +105,15 @@ func TestOpenBaoSetup_ASetRunningNoOpenBaoRendersNoSetupJob(t *testing.T) {
 
 func TestOpenBaoSetup_RefusesInputsTheJobCannotRunWith(t *testing.T) {
 	for name, tc := range map[string]struct {
-		subscription, repository, image, want string
+		subscription, resource, repository, image, want string
 	}{
-		"a subscription a label cannot carry": {"sub 1", testutil.InitRepository, testutil.ToolsImage, `subscription "sub 1"`},
-		"a repository with no owner":          {snapshotSubscription, "shop-cluster", testutil.ToolsImage, `repository "shop-cluster" is not owner/name`},
-		"a tools image named by tag alone":    {snapshotSubscription, testutil.InitRepository, "ghcr.io/x/tools:v1", "tools image"},
+		"a subscription a label cannot carry": {"sub 1", snapshotResource, testutil.InitRepository, testutil.ToolsImage, `subscription "sub 1"`},
+		"no resource":                         {snapshotSubscription, "", testutil.InitRepository, testutil.ToolsImage, "resource"},
+		"a repository with no owner":          {snapshotSubscription, snapshotResource, "shop-cluster", testutil.ToolsImage, `repository "shop-cluster" is not owner/name`},
+		"a tools image named by tag alone":    {snapshotSubscription, snapshotResource, testutil.InitRepository, "ghcr.io/x/tools:v1", "tools image"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, err := components.HostingServed().OpenBaoSetup(tc.subscription, tc.repository, tc.image, nil)
+			_, err := components.HostingServed().OpenBaoSetup(tc.subscription, tc.resource, tc.repository, tc.image, nil)
 
 			require.Error(t, err)
 			assert.Contains(t, err.Error(), tc.want)

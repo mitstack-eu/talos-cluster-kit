@@ -196,11 +196,11 @@ func TestRelease_CarriesWhatTheBuildAppliedButTheHostingKeysTheEnrolmentTokenAnd
 		// releaseOnly is what the build cannot apply, so the release alone carries it.
 		releaseOnly []string
 	}{
-		{"a cluster that hosts no platform", nil, []string{"coredns", "kube-dns", "mitstack-push-listener"}},
+		{"a cluster that hosts no platform", nil, []string{"coredns", "kube-dns", "mitstack-push-listener", "mitstack-state-watcher"}},
 		{"a cluster that hosts the platform", []func(*harness){hosting},
-			[]string{"coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener", "mitstack-state-watcher"}},
 		{"a cluster that hosts the platform and ships its telemetry", []func(*harness){hosting, telemetry},
-			[]string{"mitstack-telemetry", "coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener"}},
+			[]string{"mitstack-telemetry", "coredns", "kube-dns", "mitstack-talos-secrets", "mitstack-openbao-setup", "mitstack-service-probe", "mitstack-push-listener", "mitstack-state-watcher"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, plane, built := builtSet(t, tc.opts...)
@@ -823,6 +823,9 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	assert.Equal(t, "mitstack-ci mitstack-ci-medium mitstack-ci-large", reportEnv["RUNNER_SCALE_SETS"], "and of each size's scale set")
 	lease := testutil.Named(t, docs, "CronJob", "mitstack-runner-lease")
 	assert.Equal(t, "mitstack-node", testutil.Field(t, lease, "metadata", "namespace"))
+	labels, _ := testutil.Field(t, lease, "metadata").(map[string]any)["labels"].(map[string]any)
+	assert.Equal(t, testSub, labels["mitstack.dev/subscription"], "the cluster's own subscription")
+	assert.Equal(t, testResource, labels["mitstack.dev/resource"], "the cluster, which the runners are part of")
 	assert.Equal(t, "*/30 * * * *", testutil.Field(t, lease, "spec", "schedule"), "twice in the hour a token lives")
 	assert.Equal(t, "Replace", testutil.Field(t, lease, "spec", "concurrencyPolicy"), "a run stuck on a lost node holds back no later run")
 	pod := testutil.Field(t, lease, "spec", "jobTemplate", "spec", "template", "spec")
@@ -854,6 +857,15 @@ func TestRelease_APlaneWithRunnersCarriesTheRunnerTokenSecretTheLeaseCronJobOffB
 	}
 	assert.Subset(t, carried, []string{"Secret mitstack-runner-token", "Secret " + components.RunnerSweepTokenSecret, "CronJob mitstack-runner-lease", "AutoscalingRunnerSet mitstack-ci"},
 		"what Argo CD applies from the cluster repository")
+}
+
+func TestRelease_APlaneWithRunnersRendersTheRecordedLeaseCronJob(t *testing.T) {
+	controlplane.SwapToolsImage(t, recordedToolsImage)
+	h := newHarness(t, sequential, runners)
+
+	release := h.release()
+
+	testutil.Golden(t, "testdata/runner-token.golden", testutil.Manifest(t, "mitstack-runner-token", release.Components).Bytes)
 }
 
 func TestRelease_APlaneWithoutRunnersCarriesNoRunnerManifestAndTheSameClusterTokensAsWithThem(t *testing.T) {
@@ -1082,6 +1094,23 @@ func TestPlane_HarborOnAdmitsImagesUnderHarborsAddressAtBuildAndReleaseAndHarbor
 func withHarbor(h *harness) {
 	h.plane.Harbor = &components.HarborInputs{Host: "registry.example.com", Bucket: "registry-layers", Region: "nl-ams",
 		Endpoint: "https://s3.storage.example.com", LeaseResource: "storage.registry-bucket"}
+}
+
+func TestRelease_EachScheduledJobNamesTheClusterAndHarborsNameTheRegistryWhereTheBlockDeclaresOne(t *testing.T) {
+	for declared, harbors := range map[string]string{"example.registry": "example.registry", "": testResource} {
+		t.Run(fmt.Sprintf("the block declares the registry %q", declared), func(t *testing.T) {
+			release, _ := carriedRelease(t, slices.Concat(everyComponent, []func(*harness){func(h *harness) { h.plane.Harbor.Resource = declared }})...)
+
+			for _, m := range release.Components {
+				want := map[bool]string{true: harbors, false: testResource}[m.Name == components.HarborName]
+				for _, job := range testutil.Kind(testutil.Documents(t, m.Bytes), "CronJob") {
+					labels := testutil.Labels(t, job, "metadata", "labels")
+					assert.Equal(t, []string{testSub, want}, []string{labels["mitstack.dev/subscription"], labels["mitstack.dev/resource"]},
+						"the subscription and the resource of %s/%s", m.Name, testutil.Field(t, job, "metadata", "name"))
+				}
+			}
+		})
+	}
 }
 
 // carriedRelease is the release of a hosting plane built with opts, as the block commits it, and the files it commits

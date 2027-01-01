@@ -25,6 +25,7 @@
 !cmd/push-listener/
 !cmd/egress-report/
 !cmd/run-with-lease/
+!cmd/state-watcher/
 !cmd/harbor-engine/
 !packagecache/
 !components/

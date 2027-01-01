@@ -137,6 +137,8 @@ func (p Plane) runnerTokenManifests() ([]components.Manifest, error) {
 		"Image":             toolsImage(),
 		"Script":            clusterTokensScript,
 		"PlatformURL":       p.PlatformURL,
+		"SubscriptionID":    p.Subscription,
+		"Resource":          p.Resource,
 		"LeaseResource":     p.Runners.LeaseResource,
 		"BurstLabel":        components.BurstLabel,
 		"ControlPlaneLabel": components.ControlPlaneLabel,

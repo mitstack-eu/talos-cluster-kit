@@ -28,7 +28,9 @@
 # run-with-lease too, which runs a controller with no election of its own under a Lease. It is a module of its own, since
 # it takes client-go, and the pods of other images copy its binary out of this one. So does each OpenBao member with
 # harbor-engine, OpenBao's Harbor secrets engine, a module of its own since it takes OpenBao's plugin SDK. No hash of it
-# is pinned here: the Jobs that register it with OpenBao read the hash from this image's own copy.
+# is pinned here: the Jobs that register it with OpenBao read the hash from this image's own copy. state-watcher, which
+# tells the platform how each resource of the cluster does, is a module of its own too, since it takes client-go and
+# block-kit's sender.
 FROM docker.io/library/golang:1.27.5-alpine@sha256:116c17d8c68fa18fe4d06e6701246279c4640780f2b45d91282fa33b3bc8e3b1 AS machine-config
 
 WORKDIR /src
@@ -36,11 +38,14 @@ COPY go.mod go.sum ./
 COPY cmd/egress-report/go.mod cmd/egress-report/go.sum cmd/egress-report/
 COPY cmd/run-with-lease/go.mod cmd/run-with-lease/go.sum cmd/run-with-lease/
 COPY cmd/harbor-engine/go.mod cmd/harbor-engine/go.sum cmd/harbor-engine/
-RUN go mod download && go mod download -C cmd/egress-report && go mod download -C cmd/run-with-lease && go mod download -C cmd/harbor-engine
+COPY cmd/state-watcher/go.mod cmd/state-watcher/go.sum cmd/state-watcher/
+RUN go mod download && go mod download -C cmd/egress-report && go mod download -C cmd/run-with-lease && go mod download -C cmd/harbor-engine && go mod download -C cmd/state-watcher
 COPY cmd/run-with-lease/ cmd/run-with-lease/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/run-with-lease -trimpath -ldflags="-s -w" -o /run-with-lease .
 COPY cmd/harbor-engine/ cmd/harbor-engine/
 RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/harbor-engine -trimpath -ldflags="-s -w" -o /vault-plugin-secrets-harbor .
+COPY cmd/state-watcher/ cmd/state-watcher/
+RUN CGO_ENABLED=0 GOTOOLCHAIN=local go build -C cmd/state-watcher -trimpath -ldflags="-s -w" -o /state-watcher .
 COPY cmd/machine-config/ cmd/machine-config/
 COPY components/ components/
 COPY internal/ internal/
@@ -125,6 +130,7 @@ COPY --from=machine-config /route-keeper /usr/local/bin/route-keeper
 COPY --from=machine-config /push-listener /usr/local/bin/push-listener
 COPY --from=machine-config /egress-report /usr/local/bin/egress-report
 COPY --from=machine-config /run-with-lease /usr/local/bin/run-with-lease
+COPY --from=machine-config /state-watcher /usr/local/bin/state-watcher
 COPY --from=machine-config /vault-plugin-secrets-harbor /usr/local/lib/mitstack/vault-plugin-secrets-harbor
 
 USER 65532:65532

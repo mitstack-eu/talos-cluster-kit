@@ -26,5 +26,6 @@ func (p Plane) topologyManifests(poolWorkers []Server) ([]byte, error) {
 	for _, worker := range byName {
 		nodes = append(nodes, topology.Node{Name: worker.Name, Zone: worker.Location, Burst: worker.Labels[components.BurstLabel] == components.BurstValue})
 	}
-	return topology.Manifests(topology.Inputs{Region: NetworkZone, Nodes: nodes, ToolsImage: toolsImage()})
+	return topology.Manifests(topology.Inputs{Region: NetworkZone, Nodes: nodes, ToolsImage: toolsImage(),
+		Subscription: p.Subscription, Resource: p.Resource})
 }

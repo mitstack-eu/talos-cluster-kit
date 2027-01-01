@@ -68,6 +68,9 @@ const (
 type HarborInputs struct {
 	Host, Bucket, Region, Endpoint, LeaseResource string
 	Pushers                                       []HarborPusher
+	// Resource is the name the block's manifest declares the registry by, which Harbor's CronJobs, Deployments and
+	// StatefulSets carry as a label; a plane fills an empty one with its own, for a block that declares no registry.
+	Resource string
 }
 
 // OnDisk says whether Harbor keeps its layers on the cluster's own disks, holding no bucket at all.
@@ -156,6 +159,9 @@ func (in HarborInputs) validate(s Set, subscription, toolsImage string) error {
 	}
 	if !subscriptionKey.MatchString(subscription) {
 		errs = append(errs, fmt.Errorf("the subscription %q cannot name a prefix in Harbor's bucket", subscription))
+	}
+	if err := check.LabelValue(in.Resource); err != nil {
+		errs = append(errs, fmt.Errorf("the resource of Harbor's Jobs: %w", err))
 	}
 	if err := check.DigestRef(toolsImage); err != nil {
 		errs = append(errs, fmt.Errorf("the tools image of Harbor's Jobs: %w", err))
@@ -268,6 +274,7 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"JobNamespace": SnapshotNamespace,
 		"Host":         in.Host,
 		"Subscription": subscription,
+		"Resource":     in.Resource,
 		// The minute and hour are the subscription's own, so clusters sharing a bucket or a platform do not all call at once.
 		"Minute":        binary.BigEndian.Uint16(sum[:2]) % 60,
 		"PullHour":      pullHour,
@@ -342,11 +349,17 @@ func (s Set) Harbor(in *HarborInputs, subscription, toolsImage, platformURL stri
 		"kit-placeholder-region", in.Region,
 		"kit-placeholder-bucket", in.Bucket,
 		"kit-placeholder-subscription", subscription,
-	).Replace(chart)
+	).Replace(chart + "\n---\n" + string(harborRedisServers))
+	chart = harborWorkload.ReplaceAllString(chart,
+		"${0}    mitstack.dev/subscription: "+subscription+"\n    mitstack.dev/resource: "+in.Resource+"\n")
 	// Harbor keeps its data in a PostgreSQL cluster and a Redis, whose instances each elect the one that writes.
 	return []Manifest{{Name: HarborName, Path: "components/harbor/harbor.yaml", Votes: true,
-		Bytes: slices.Concat(setup, []byte("\n---\n"+chart+"\n---\n"), harborRedisServers)}}, nil
+		Bytes: slices.Concat(setup, []byte("\n---\n"+chart))}}, nil
 }
+
+// harborWorkload is the start of a Deployment or a StatefulSet up to its own labels. Those of its pod template stay as
+// rendered, since a change there would replace every running pod.
+var harborWorkload = regexp.MustCompile(`(?m)^kind: (?:Deployment|StatefulSet)\nmetadata:\n(?:  (?:name|namespace): .*\n)+  labels:\n`)
 
 // keyLeases are the lease containers of the key Job's scheduled run and of a sync's run, which leases the bucket's key
 // from in.LeaseResource.

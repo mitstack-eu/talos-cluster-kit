@@ -157,6 +157,9 @@ kind: CronJob
 metadata:
   name: mitstack-repository-token
   namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .SubscriptionID }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "*/15 * * * *"
   concurrencyPolicy: Replace
@@ -166,9 +169,15 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .SubscriptionID }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       backoffLimit: 2
       template:
+        metadata:
+          labels:
+            mitstack.dev/subscription: {{ .SubscriptionID }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           affinity:
             nodeAffinity:
@@ -316,6 +325,9 @@ kind: CronJob
 metadata:
   name: mitstack-telemetry-lease
   namespace: {{ .Namespace }}
+  labels:
+    mitstack.dev/subscription: {{ .SubscriptionID }}
+    mitstack.dev/resource: {{ .Resource }}
 spec:
   schedule: "*/15 * * * *"
   concurrencyPolicy: Replace
@@ -325,12 +337,18 @@ spec:
     metadata:
       labels:
         mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: {{ .SubscriptionID }}
+        mitstack.dev/resource: {{ .Resource }}
     spec:
       # The run asks again within itself, so a failed run starts no second pod.
       backoffLimit: 0
       # A failed run's pod goes a day on, once its lines and its Job's failure event sit in the logs.
       ttlSecondsAfterFinished: 86400
       template:
+        metadata:
+          labels:
+            mitstack.dev/subscription: {{ .SubscriptionID }}
+            mitstack.dev/resource: {{ .Resource }}
         spec:
           affinity:
             nodeAffinity:

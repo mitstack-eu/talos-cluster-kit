@@ -51,6 +51,9 @@ type Inputs struct {
 	Nodes  []Node
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries bash, kubectl and the labeller's script.
 	ToolsImage string
+	// Subscription is the cluster's subscription, and Resource the name the block's manifest declares the cluster by; the
+	// CronJob carries both as labels.
+	Subscription, Resource string
 }
 
 // Labels are the two labels a node in zone of region carries.
@@ -77,6 +80,8 @@ func Manifests(in Inputs) ([]byte, error) {
 	return tmpl.Execute(labeller, map[string]any{
 		"Name":         FieldManager,
 		"Namespace":    Namespace,
+		"Subscription": in.Subscription,
+		"Resource":     in.Resource,
 		"Image":        in.ToolsImage,
 		"NodeNames":    names,
 		"Nodes":        strings.Join(pairs, " "),
@@ -110,6 +115,12 @@ func (in Inputs) validate() error {
 	}
 	if err := check.DigestRef(in.ToolsImage); err != nil {
 		return fmt.Errorf("tools image: %w", err)
+	}
+	if err := check.LabelValue(in.Subscription); err != nil {
+		return fmt.Errorf("subscription: %w", err)
+	}
+	if err := check.LabelValue(in.Resource); err != nil {
+		return fmt.Errorf("resource: %w", err)
 	}
 	return nil
 }

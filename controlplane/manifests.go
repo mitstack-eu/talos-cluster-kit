@@ -112,7 +112,7 @@ const clusterApplicationManifest = "mitstack-cluster-application"
 // reportInputs is what the node report and the push listener render from, on a plane that holds its gateway CA.
 func (p Plane) reportInputs() report.Inputs {
 	return report.Inputs{URL: p.PlatformURL + clusterReportsPath, ListsURL: p.PlatformURL + clusterReportListsPath, SubscriptionID: p.Subscription,
-		ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
+		Resource: p.Resource, ToolsImage: toolsImage(), ProofScript: p.ReportProofScript, Gateways: p.gatewayAddrs(), Standbys: p.gatewayStandbys(), GatewayCA: p.GatewayCA.Cert,
 		Runners: p.Runners, OpenBao: p.Hosting != nil, SealingCertificate: p.SealsCloudToken(),
 		AutoscalerStatus: p.Autoscaler != nil, EgressGuard: p.egressGuard()}
 }
@@ -144,6 +144,7 @@ func (p Plane) ownComponents(enrolmentToken string, poolWorkers []Server) ([]com
 		"Script":               clusterTokensScript,
 		"PlatformURL":          p.PlatformURL,
 		"SubscriptionID":       p.Subscription,
+		"Resource":             p.Resource,
 		"RepoURL":              address,
 		"EnrolmentJob":         components.EnrolmentJob,
 		"EnrolmentToken":       enrolmentToken,

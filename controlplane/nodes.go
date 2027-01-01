@@ -15,6 +15,7 @@ import (
 	"github.com/mitstack-eu/talos-cluster-kit/noderollout"
 	"github.com/mitstack-eu/talos-cluster-kit/redundant"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
+	"github.com/mitstack-eu/talos-cluster-kit/rollout"
 )
 
 const (
@@ -24,7 +25,7 @@ const (
 	// nodeReplacePlan, followed by that record, is the plan a replaced node's removal labels name.
 	nodeReplacePlan = "node-replace-"
 	// RemovalApplication is the Application of the cluster repository that applies and prunes each removal file.
-	RemovalApplication = "cluster"
+	RemovalApplication = rollout.ClusterApplication
 	// nodeWhat names a control-plane node in the refusal of a location that can order none of its types.
 	nodeWhat = "control-plane node"
 )

@@ -107,6 +107,7 @@ func TestCloudOnlyCluster_OfAnOperatorNamingItsClusterTypeReportsAndObservesTheC
 
 	assert.Contains(t, e.Created, contract.CreatedResource{Name: runnerCluster, Type: runnerCluster, Identity: map[string]string{"subscriptionId": cloudOnlySub}},
 		"the cluster the subscribe reports")
+	assert.Equal(t, runnerCluster, e.Plane().Resource, "the resource the cluster's scheduled jobs name")
 	for _, c := range e.Created {
 		assert.NotEqual(t, robotcluster.ResourceCluster, c.Name, "a resource the subscribe reports")
 	}

@@ -628,7 +628,8 @@ jobs:
           git tag "$TAG"
           git tag "operator/$TAG"
           git tag "operator/robotcluster/$TAG"
-          git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG" "refs/tags/operator/robotcluster/$TAG"
+          git tag "cmd/state-watcher/$TAG"
+          git push --atomic origin "refs/tags/$TAG" "refs/tags/operator/$TAG" "refs/tags/operator/robotcluster/$TAG" "refs/tags/cmd/state-watcher/$TAG"
           echo "released $TAG at $(git rev-parse HEAD), on top of $GITHUB_SHA"
 
   # A push that cuts no tag still delivers its keys, so this needs both jobs to succeed and reads no output of release.

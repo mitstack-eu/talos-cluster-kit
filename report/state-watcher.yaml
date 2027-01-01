@@ -1,0 +1,250 @@
+# The state watcher: one pod that watches what the cluster runs and tells the platform each change of state. Its account
+# lists and watches the kinds it judges, and none of them is a Secret, a log or an event. Its one other right is to mint
+# its own token, the proof of each request, and the policy below, which syncs a wave before that right, leaves of it only
+# a ten-minute token for the platform and one request's body. The kubelet hands it the report token as a file, so it needs
+# no right to a Secret. It opens every connection itself, so its network policy admits nothing in and three destinations
+# out. A second instance would tell states of its own beside the first, and a Lease would take a right to write, so one
+# runs at a time and leaves a lost node after half a minute.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE]
+        resources: [serviceaccounts/token]
+  matchConditions:
+    - name: the-state-watcher
+      expression: request.userInfo.username == 'system:serviceaccount:{{ .Namespace }}:{{ .Name }}'
+  validations:
+    - expression: >-
+        object.spec.?audiences.orValue([]).size() == 2 && object.spec.audiences[0] == {{ printf "%q" .Origin }}
+        && object.spec.audiences[1].matches('^report-sha256:[0-9a-f]{64}$')
+      message: the state watcher's token proves one request to the platform and opens nothing else
+    - expression: object.spec.?expirationSeconds.orValue(3600) <= 600
+      message: the state watcher's token lives ten minutes at most
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Name }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  policyName: {{ .Name }}
+  validationActions: [Deny]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  description: "The state watcher looks names up through Cilium's DNS proxy, reaches the API server on its port and the platform on {{ .OriginPort }}, and nothing reaches it."
+  endpointSelector:
+    matchLabels:
+      k8s:app.kubernetes.io/name: {{ .Name }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+          rules:
+            dns:
+              - matchPattern: "*"
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports: [{port: "6443", protocol: TCP}]
+{{- if .OriginRange }}
+    - toCIDR: [{{ printf "%q" .OriginRange }}]
+{{- else }}
+    - toFQDNs:
+        - matchName: {{ .OriginHost }}
+{{- end }}
+      toPorts:
+        - ports: [{port: "{{ .OriginPort }}", protocol: TCP}]
+  ingress:
+    - fromEndpoints: []
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [serviceaccounts/token]
+    resourceNames: [{{ .Name }}]
+    verbs: [create]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ .Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Name }}
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, statefulsets, daemonsets]
+    verbs: [list, watch]
+  - apiGroups: [batch]
+    resources: [cronjobs, jobs]
+    verbs: [list, watch]
+  - apiGroups: [""]
+    resources: [pods, nodes]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Name }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ .Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Name }}
+    namespace: {{ .Namespace }}
+{{- range .Custom }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $.Name }}
+  namespace: {{ .Namespace }}
+rules:
+  - apiGroups: [{{ .Group }}]
+    resources: [{{ .Resource }}]
+    verbs: [list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $.Name }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $.Name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $.Name }}
+    namespace: {{ $.Namespace }}
+{{- end }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Name }}
+  namespace: {{ .Namespace }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ .Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Name }}
+    spec:
+      serviceAccountName: {{ .Name }}
+      nodeSelector:
+        {{ .ControlPlaneLabel }}: ""
+      tolerations:
+        - key: {{ .ControlPlaneLabel }}
+          operator: Exists
+          effect: NoSchedule
+        - key: node.kubernetes.io/not-ready
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+        - key: node.kubernetes.io/unreachable
+          operator: Exists
+          effect: NoExecute
+          tolerationSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: state-watcher
+          image: {{ .Image }}
+          command: [state-watcher]
+          env:
+            - name: MITSTACK_PLATFORM_ORIGIN
+              value: {{ printf "%q" .Origin }}
+            - name: SUBSCRIPTION_ID
+              value: {{ printf "%q" .SubscriptionID }}
+            - name: RESOURCE
+              value: {{ printf "%q" .Resource }}
+            - name: POD_NAMESPACE
+              value: {{ .Namespace }}
+            - name: SERVICE_ACCOUNT
+              value: {{ .Name }}
+            - name: REPORT_TOKEN_FILE
+              value: /var/run/mitstack/token
+            - name: TIME_FILE
+              value: /tmp/state-times.json
+            - name: ARGOCD_NAMESPACE
+              value: {{ .ArgoCD }}
+            - name: CLUSTER_APPLICATIONS
+              value: {{ printf "%q" .Applications }}
+{{- if .Runners }}
+            - name: RUNNERS_NAMESPACE
+              value: {{ .Runners }}
+{{- end }}
+          resources:
+            requests:
+              cpu: 10m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: report-token
+              mountPath: /var/run/mitstack
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: report-token
+          secret:
+            secretName: {{ .TokenSecret }}
+            defaultMode: 0440
+        - name: tmp
+          emptyDir: {}

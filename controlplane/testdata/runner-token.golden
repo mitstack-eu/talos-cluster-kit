@@ -1,0 +1,158 @@
+# The runner scale set's GitHub token: an empty Secret ARC reads, an empty Secret the node report's runner sweep
+# mounts, and a CronJob that leases a token from the platform under the report token, writes it to both Secrets and
+# restarts the listener so it registers with the new one.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mitstack-runner-token
+  namespace: mitstack-runners
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: mitstack-runner-sweep-token
+  namespace: mitstack-node
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: mitstack-runner-lease
+  namespace: mitstack-node
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-runner-lease
+  namespace: mitstack-runners
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [mitstack-runner-token]
+    verbs: [patch]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [deletecollection]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-runner-lease
+  namespace: mitstack-runners
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-runner-lease
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-runner-lease
+    namespace: mitstack-node
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: mitstack-runner-sweep-token
+  namespace: mitstack-node
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [mitstack-runner-sweep-token]
+    verbs: [patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: mitstack-runner-sweep-token
+  namespace: mitstack-node
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: mitstack-runner-sweep-token
+subjects:
+  - kind: ServiceAccount
+    name: mitstack-runner-lease
+    namespace: mitstack-node
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: mitstack-runner-lease
+  namespace: mitstack-node
+  labels:
+    mitstack.dev/subscription: sub_0123456789ab
+    mitstack.dev/resource: example.cluster
+spec:
+  # The GitHub token lives an hour, so a lease each half hour keeps one valid through a failed run.
+  schedule: "*/30 * * * *"
+  concurrencyPolicy: Replace
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        mitstack.dev/rendered-by: talos-cluster-kit
+        mitstack.dev/subscription: sub_0123456789ab
+        mitstack.dev/resource: example.cluster
+    spec:
+      backoffLimit: 0
+      template:
+        metadata:
+          labels:
+            mitstack.dev/subscription: sub_0123456789ab
+            mitstack.dev/resource: example.cluster
+        # The lease job writes the runner token, so it runs on the control plane, where no CI job's pod runs.
+        spec:
+          nodeSelector:
+            node-role.kubernetes.io/control-plane: ""
+          tolerations:
+            - key: node-role.kubernetes.io/control-plane
+              operator: Exists
+              effect: NoSchedule
+            - key: node.kubernetes.io/unschedulable
+              operator: Exists
+              effect: NoSchedule
+          affinity:
+            nodeAffinity:
+              requiredDuringSchedulingIgnoredDuringExecution:
+                nodeSelectorTerms:
+                  - matchExpressions:
+                      - key: mitstack.dev/burst
+                        operator: DoesNotExist
+          serviceAccountName: mitstack-runner-lease
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            fsGroup: 65532
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: lease
+              image: ghcr.io/mitstack-eu/talos-cluster-kit-tools:recorded@sha256:0000000000000000000000000000000000000000000000000000000000000000
+              terminationMessagePolicy: FallbackToLogsOnError
+              command: [bash, /usr/local/lib/mitstack/cluster-tokens.sh, runner-lease]
+              env:
+                - name: PLATFORM_URL
+                  value: "https://api.mitstack.dev"
+                - name: LEASE_RESOURCE
+                  value: "github-runner-token"
+                - name: HOME
+                  value: /tmp
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: token
+                  mountPath: /var/run/mitstack
+                  readOnly: true
+                - name: tmp
+                  mountPath: /tmp
+          volumes:
+            - name: token
+              secret:
+                secretName: mitstack-report-token
+                defaultMode: 0440
+            - name: tmp
+              emptyDir:
+                medium: Memory

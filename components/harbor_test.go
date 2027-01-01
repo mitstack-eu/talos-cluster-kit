@@ -38,6 +38,7 @@ const (
 	harborHost         = "registry.example.com"
 	harborSubscription = "cluster-0a1b2c"
 	harborLease        = "storage.registry-bucket"
+	harborResource     = "example.registry"
 	harborAdmin        = "AdminPassword0123456789"
 	harborCheckRepo    = "mitstack-check/probe"
 	harborKeyExpiry    = "2026-12-04T22:00:00Z"
@@ -50,7 +51,7 @@ var harborPushers = []components.HarborPusher{{Repository: "123456789", Project:
 
 func harborInputs() components.HarborInputs {
 	return components.HarborInputs{Host: harborHost, Bucket: "registry-layers", Region: "nl-ams",
-		Endpoint: "https://s3.storage.example.com", LeaseResource: harborLease}
+		Endpoint: "https://s3.storage.example.com", LeaseResource: harborLease, Resource: harborResource}
 }
 
 func harborDocs(t *testing.T, in components.HarborInputs) []map[string]any {
@@ -106,8 +107,26 @@ func TestHarbor_TheSwitchOnRunsThreeCopiesOfEachPartSpreadOverTheLocations(t *te
 		"a stopping main instance refuses Harbor's new connections for this many seconds before it ends the old ones")
 }
 
+// A label on a pod template would replace every running pod, and the state watcher needs none there to count them.
+func TestHarbor_EachDeploymentAndStatefulSetNamesTheRegistryAndItsPodTemplateStaysAsItWas(t *testing.T) {
+	for name, in := range map[string]components.HarborInputs{"with a bucket": harborInputs(), "on disk": harborOnDisk()} {
+		t.Run(name, func(t *testing.T) {
+			docs := harborDocs(t, in)
+			workloads := slices.Concat(testutil.Kind(docs, "Deployment"), testutil.Kind(docs, "StatefulSet"))
+
+			require.Len(t, workloads, 6, "core, jobservice, portal, registry, trivy and Redis")
+			for _, workload := range workloads {
+				part, labels := testutil.Field(t, workload, "metadata", "name"), testutil.Labels(t, workload, "metadata", "labels")
+				assert.Equal(t, harborSubscription, labels["mitstack.dev/subscription"], "the subscription of %s", part)
+				assert.Equal(t, harborResource, labels["mitstack.dev/resource"], "the resource of %s", part)
+				assert.NotContains(t, testutil.Labels(t, workload, "spec", "template", "metadata", "labels"), "mitstack.dev/resource", "the pods of %s", part)
+			}
+		})
+	}
+}
+
 func TestHarborAcrossZones_KeepsAnInstanceOfEachPartForALostZoneOnceItHasThreeAndLeavesHarborAsItIsForFewer(t *testing.T) {
-	onDisk := components.HarborInputs{Host: harborHost}
+	onDisk := components.HarborInputs{Host: harborHost, Resource: harborResource}
 	for _, tc := range []struct {
 		name  string
 		in    components.HarborInputs
@@ -295,7 +314,7 @@ func TestHarbor_StoresLayersInTheBucketWithAKeyLeasedForFourteenHoursAndReplaced
 
 // harborOnDisk switches Harbor on with no bucket, so it keeps its layers on the cluster's own disks.
 func harborOnDisk() components.HarborInputs {
-	return components.HarborInputs{Host: harborHost, Pushers: harborPushers}
+	return components.HarborInputs{Host: harborHost, Pushers: harborPushers, Resource: harborResource}
 }
 
 // rendered says whether docs hold a document of kind named name.
@@ -304,7 +323,7 @@ func rendered(t *testing.T, docs []map[string]any, kind, name string) bool {
 	return slices.ContainsFunc(testutil.Kind(docs, kind), func(doc map[string]any) bool { return testutil.Field(t, doc, "metadata", "name") == name })
 }
 
-// With a bucket bound, Harbor's render is the golden file and then its Redis as rendered, byte for byte.
+// With a bucket bound, Harbor's render is the golden file and then its Redis as rendered but for two labels, byte for byte.
 func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing.T) {
 	in := harborInputs()
 	in.Pushers = harborPushers
@@ -315,8 +334,11 @@ func TestHarbor_WithABucketBoundRendersTheManifestsOfTheReleaseBefore(t *testing
 	require.Len(t, manifests, 1, "the manifests Harbor renders")
 	redis, err := os.ReadFile("harbor/redis.yaml")
 	require.NoError(t, err)
-	chart, ends := strings.CutSuffix(string(manifests[0].Bytes), "\n---\n"+string(redis))
-	require.True(t, ends, "Harbor's manifests end with those of its Redis as rendered")
+	const server = "\n  name: harbor-redis-ha-server\n  namespace: \"harbor\"\n  labels:\n"
+	labels := "    mitstack.dev/subscription: " + harborSubscription + "\n    mitstack.dev/resource: " + harborResource + "\n"
+	labelled := strings.Replace(string(redis), "kind: StatefulSet\nmetadata:"+server, "kind: StatefulSet\nmetadata:"+server+labels, 1)
+	chart, ends := strings.CutSuffix(string(manifests[0].Bytes), "\n---\n"+labelled)
+	require.True(t, ends, "Harbor's manifests end with those of its Redis as rendered but for the labels of its StatefulSet")
 	testutil.Golden(t, "testdata/golden/harbor-with-a-bucket.yaml", []byte(chart))
 }
 
@@ -502,6 +524,7 @@ func TestHarbor_RefusesInputsItCannotRunWith(t *testing.T) {
 			in.Bucket, in.Region, in.Endpoint = "", "", ""
 		}, says: "bucket"},
 		{name: "a subscription no prefix can hold", subscription: "cluster/../other", says: "subscription"},
+		{name: "no resource its Jobs are part of", change: func(in *components.HarborInputs) { in.Resource = "" }, says: "resource"},
 		{name: "a tools image that is not named by digest", image: "ghcr.io/mitstack-eu/talos-tools:v0.1.0", says: "tools image"},
 		{name: "a set without the ingress and certificates Harbor is served through", set: components.Default(), says: "hosting"},
 		{name: "a pushing repository named by its name rather than GitHub's id", change: func(in *components.HarborInputs) {

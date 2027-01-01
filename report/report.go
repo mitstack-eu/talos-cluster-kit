@@ -39,6 +39,8 @@ var (
 	securityScanTemplate string
 	//go:embed push-listener.yaml
 	pushListenerTemplate string
+	//go:embed state-watcher.yaml
+	stateWatcherTemplate string
 	//go:embed admission/*.yaml
 	admissionFixtures embed.FS
 )
@@ -49,6 +51,7 @@ var (
 	admissionProbeManifests = tmpl.Must("the admission probe", admissionProbeTemplate)
 	securityScanManifests   = tmpl.Must("the security scan", securityScanTemplate)
 	pushListenerManifests   = tmpl.Must("the push listener", pushListenerTemplate)
+	stateWatcherManifests   = tmpl.Must("the state watcher", stateWatcherTemplate)
 )
 
 // The report dry-runs each fixture of one ConfigMap in the probe namespace, and reads what the scan last kept from another.
@@ -113,8 +116,10 @@ type Inputs struct {
 	URL string
 	// ListsURL is the platform endpoint the report sends the Argo CD object lists the platform wants to, over HTTPS.
 	ListsURL string
-	// SubscriptionID names the cluster's subscription in every report.
+	// SubscriptionID names the cluster's subscription in every report, and labels each CronJob.
 	SubscriptionID string
+	// Resource is the name the block's manifest declares the cluster by, which labels each CronJob.
+	Resource string
 	// ToolsImage is the image built from tools/Dockerfile, by digest, which carries the report's and its probe's scripts.
 	ToolsImage string
 	// ProofScript signs each report; a block passes block-kit's reportproof.TokenRequestScript, so this kit needs no framework.
@@ -223,6 +228,7 @@ func Manifests(in Inputs) ([]byte, error) {
 		"ReportURL":          in.URL,
 		"ListsURL":           in.ListsURL,
 		"SubscriptionID":     in.SubscriptionID,
+		"Resource":           in.Resource,
 		"TokenSecret":        TokenSecret,
 		"Script":             tools.ScriptDir + "/report.sh",
 		"ProofScript":        in.ProofScript,
@@ -261,6 +267,8 @@ func Manifests(in Inputs) ([]byte, error) {
 	probe, err := tmpl.Execute(meshProbeManifests, map[string]any{
 		"Namespace":         outsideProbeNamespace,
 		"ConfigMap":         outsideProbeConfigMap,
+		"SubscriptionID":    in.SubscriptionID,
+		"Resource":          in.Resource,
 		"ReportNamespace":   nodeconfig.TalosAPINamespace,
 		"Image":             in.ToolsImage,
 		"Script":            tools.ScriptDir + "/mesh-probe.sh",
@@ -292,6 +300,8 @@ func Manifests(in Inputs) ([]byte, error) {
 	scan, err := tmpl.Execute(securityScanManifests, map[string]any{
 		"Namespace":        securityScanNamespace,
 		"ConfigMap":        securityScansConfigMap,
+		"SubscriptionID":   in.SubscriptionID,
+		"Resource":         in.Resource,
 		"ReportNamespace":  nodeconfig.TalosAPINamespace,
 		"Image":            in.ToolsImage,
 		"Script":           tools.ScriptDir + "/security-scan.sh",
@@ -308,9 +318,44 @@ func Manifests(in Inputs) ([]byte, error) {
 	return withoutComments(bytes.Join([][]byte{report, probe, admission, scan}, []byte("---\n"))), nil
 }
 
-// PushListenerManifests renders the push listener against the origin of URL, whose host the network policy names as a
-// range when it is an address, since Cilium matches only a looked-up name otherwise.
+// PushListenerManifests renders the push listener against the origin of URL.
 func PushListenerManifests(in Inputs) ([]byte, error) {
+	data, err := in.besideThePlatform(PushListener)
+	if err != nil {
+		return nil, err
+	}
+	data["Refresh"] = refreshAnnotation
+	return tmpl.Execute(pushListenerManifests, data)
+}
+
+// StateWatcher names the state watcher's Deployment, its service account and each object that limits the account.
+const StateWatcher = "mitstack-state-watcher"
+
+// customKind is a kind the state watcher reads in the one namespace that holds it.
+type customKind struct{ Namespace, Group, Resource string }
+
+// StateWatcherManifests renders the state watcher against the origin of URL, with a right to the runners only where the
+// cluster holds a runner pool, since the API server knows no such kind elsewhere.
+func StateWatcherManifests(in Inputs) ([]byte, error) {
+	data, err := in.besideThePlatform(StateWatcher)
+	if err != nil {
+		return nil, err
+	}
+	custom := []customKind{{rollout.ArgoCDNamespace, "argoproj.io", "applications"}}
+	if in.Runners != nil {
+		data["Runners"] = components.RunnersNamespace
+		custom = append(custom, customKind{components.RunnersNamespace, "actions.github.com", "ephemeralrunners"})
+	}
+	data["Custom"] = custom
+	data["Resource"] = in.Resource
+	data["TokenSecret"] = TokenSecret
+	data["Applications"] = strings.Join([]string{rollout.ClusterApplication, rollout.CredentialsApplication, rollout.ApplicationPrefix + "*"}, ",")
+	return tmpl.Execute(stateWatcherManifests, data)
+}
+
+// besideThePlatform is what the manifests of name need to reach the origin of URL, whose host their network policy names
+// as a range when it is an address, since Cilium matches only a looked-up name otherwise.
+func (in Inputs) besideThePlatform(name string) (map[string]any, error) {
 	if err := in.validate(); err != nil {
 		return nil, err
 	}
@@ -322,11 +367,10 @@ func PushListenerManifests(in Inputs) ([]byte, error) {
 	if addr, err := netip.ParseAddr(platform.Hostname()); err == nil {
 		originRange = netip.PrefixFrom(addr, addr.BitLen()).String()
 	}
-	return tmpl.Execute(pushListenerManifests, map[string]any{
-		"Name":              PushListener,
+	return map[string]any{
+		"Name":              name,
 		"Namespace":         nodeconfig.TalosAPINamespace,
 		"ArgoCD":            rollout.ArgoCDNamespace,
-		"Refresh":           refreshAnnotation,
 		"Origin":            platform.Scheme + "://" + platform.Host,
 		"OriginHost":        platform.Hostname(),
 		"OriginRange":       originRange,
@@ -334,7 +378,7 @@ func PushListenerManifests(in Inputs) ([]byte, error) {
 		"SubscriptionID":    in.SubscriptionID,
 		"Image":             in.ToolsImage,
 		"ControlPlaneLabel": components.ControlPlaneLabel,
-	})
+	}, nil
 }
 
 // withoutComments drops each line starting with #, which YAML reads as a comment at column 0, because a machine config
@@ -363,6 +407,9 @@ func (in Inputs) validate() error {
 	}
 	if !subscriptionIDRe.MatchString(in.SubscriptionID) {
 		return fmt.Errorf("subscription id %q is not a label value", in.SubscriptionID)
+	}
+	if err := check.LabelValue(in.Resource); err != nil {
+		return fmt.Errorf("resource: %w", err)
 	}
 	if err := check.DigestRef(in.ToolsImage); err != nil {
 		return fmt.Errorf("tools image: %w", err)

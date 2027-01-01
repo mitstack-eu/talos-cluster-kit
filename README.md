@@ -59,7 +59,7 @@ The table names the parts in the order a block uses them.
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `StartImages`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
-| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, the state watcher, which [How mitstack hears how each resource does](#how-mitstack-hears-how-each-resource-does) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence`, `StateWatcherManifests`, `StateWatcher` |
+| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, the state watcher, which [How mitstack hears how each resource does](#how-mitstack-hears-how-each-resource-does) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence`, `StateWatcherManifests`, `DirectStateWatcherManifests`, `StateWatcher` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
@@ -1571,6 +1571,18 @@ image of the release before, nor one an app deployed. The cluster's admission
 policies alone decide which images an app may run, and the gateway adds no
 list of its own.
 
+One image has a way past the mirror: the kit's own tools image, for the state
+watcher alone, and only on a cluster built without the watcher. A block that
+fills its gateway's mirror once, at the install, has no way to add the image to
+it later, so that cluster could not run the watcher without being built again.
+`report.DirectStateWatcherManifests` therefore renders the watcher with its
+image on `ghcr.io:443`, a name no mirror entry matches. The nodes then pull it
+from GitHub through the gateway's forwarding. The function refuses every other
+image and every reference without a digest. `check.DigestRef` and
+`components.ParseImage`, which the kit reads its other references with, still
+refuse a registry with a port. A new cluster takes
+`report.StateWatcherManifests`, whose image its mirror holds.
+
 Such a gateway mirrors the release's pinned list and each image the `images`
 member of the newest node report names, which `ReadReport` gives the plane.
 It mirrors each one under its name and digest. The pinned list holds each
@@ -2585,7 +2597,7 @@ where the last row says.
 | Concern | What the rendered configuration does | Where |
 |---|---|---|
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
-| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. This release pins no image on `public.ecr.aws`, and a cluster of an earlier one runs two from it until its components follow. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
+| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. [One image on one kind of running cluster](#how-mitstack-hears-how-each-resource-does) is named past the mirror. This release pins no image on `public.ecr.aws`, and a cluster of an earlier one runs two from it until its components follow. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
 | Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy and the mesh's policies sit in the configuration | `manifestDocuments` |
 | Logs | The configuration names no log destination and no kernel log sink, since either would send each line a second time. Talos keeps each service's lines and the kernel's in files under `/var/log` without being told to, and [the telemetry Collector reads them there](#what-the-collector-reads) on a cluster that exports telemetry | None |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
@@ -8339,7 +8351,14 @@ namespace `mitstack-node`, on a control-plane node. Argo CD applies it as part
 of a release, so a new cluster gets it with its first release and a running one
 with the Update to a version that carries it. A block that assembles its own
 components instead of calling `Plane.Release` has to add
-`report.StateWatcherManifests` to them.
+`report.StateWatcherManifests` to them. Its Update gives a running cluster
+whose mirror lacks the image `report.DirectStateWatcherManifests` instead,
+whose nodes pull that one image from GitHub and not from the mirror.
+
+mitstack checks each message of the watcher against the cluster's key set, the
+public keys that verify its tokens, which only the node report sends. A cluster
+whose report lacks `jwks` can therefore run the watcher, but mitstack takes none
+of its messages.
 
 | File | What it holds |
 |---|---|

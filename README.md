@@ -8358,9 +8358,8 @@ whose mirror lacks the image `report.DirectStateWatcherManifests` instead,
 whose nodes pull that one image from GitHub and not from the mirror.
 
 mitstack checks each message of the watcher against the cluster's key set, the
-public keys that verify its tokens, which only the node report sends. A cluster
-whose report lacks `jwks` can therefore run the watcher, but mitstack takes none
-of its messages.
+public keys that verify its tokens. The watcher sends that set itself, so a
+cluster whose node report lacks `jwks` can run it too.
 
 | File | What it holds |
 |---|---|

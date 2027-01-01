@@ -645,6 +645,27 @@ func TestRun_WhatOnlyTheNodeReportReadsCarriesItsTimeAndIsNullOnceItIsOldOrMissi
 	})
 }
 
+func TestRun_AClusterWhoseNodeReportLeavesNoReadingsStatesNoFactThatOnlyTheReportReads(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.cfg.Readings = types.NamespacedName{}
+		r.reportNodes(t)
+		r.apply(t, roomOf("node-a", "4"), object("Cluster", "app-pg", "shared", nil))
+		r.refuse("configmaps", errors.New("the account has no right to a ConfigMap"))
+		r.start(t)
+		r.after(told)
+
+		for _, name := range []string{contract.FactEtcdMembers, contract.FactIngressAnswers, contract.FactGateways, contract.FactRunners} {
+			_, stated := r.read(t, name)
+			assert.False(t, stated, name)
+		}
+		for _, name := range []string{contract.FactNodes, contract.DatabasesFact("app-pg")} {
+			assert.NotNil(t, r.value(t, name), name)
+		}
+		assert.NotContains(t, r.logged(), "configmaps", "the watcher asks for no ConfigMap")
+	})
+}
+
 func TestRun_StatesTheFactsAgainOnceItCanTellTheStatesAgain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t, deployment("web", 1, 1))

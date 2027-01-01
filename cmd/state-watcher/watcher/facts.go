@@ -15,7 +15,7 @@ import (
 const (
 	// readAgain is the longest time between two readings, each of which says that the facts still hold.
 	readAgain = time.Minute
-	// gathered is how long a reading gathers the changes that belong together.
+	// gathered is how long a reading waits for further changes that belong together, three times at most.
 	gathered = time.Second
 	// proven is how long after its beginning a reading waits for its watches to end, since one over a dead connection ends
 	// only once the client misses the answer to its ping, and tells of nothing until then.
@@ -28,7 +28,6 @@ const (
 	cutOften = 10
 )
 
-// factKind is a kind of object the facts are of.
 type factKind struct {
 	schema.GroupVersionResource
 	// listed is the name a subscription's fact lists the kind under, and is empty for a kind it leaves out.
@@ -69,7 +68,6 @@ func factKinds(runnersNamespace string) []factKind {
 
 const readingsKind = "configmaps"
 
-// facts reads the cluster for the facts its blocks go by.
 type facts struct {
 	cfg    Config
 	mirror *mirror
@@ -163,7 +161,6 @@ func (f *facts) reading(ctx context.Context) ([]contract.Fact, int, bool) {
 	return read, version, !cut && ctx.Err() == nil
 }
 
-// asOf is every fact of a reading that began at that time.
 func (f *facts) asOf(at time.Time) []contract.Fact {
 	var told []contract.Fact
 	state := func(name string, value any, at time.Time) {
@@ -281,7 +278,6 @@ func (f *facts) byNamespace(resources ...string) (map[string]any, bool) {
 	return found, true
 }
 
-// index lists the things found, and is null while they cannot be read.
 func index(found map[string]any, read bool) any {
 	if !read {
 		return nil
@@ -316,7 +312,6 @@ func (f *facts) knownAs(prefix string) map[string]bool {
 	return f.known[prefix]
 }
 
-// withInstances gives each database cluster what its instances told the node report.
 func withInstances(databases map[string]any, left reportReadings) {
 	for _, listed := range databases {
 		values, _ := listed.([]any)
@@ -391,7 +386,6 @@ func (f *facts) subscriptions(state stating, at time.Time) {
 	}
 }
 
-// settled is whether each kind is watched or known to be unreadable.
 func (m *mirror) settled() bool {
 	for _, k := range m.kinds {
 		if !k.open && k.problem == "" {

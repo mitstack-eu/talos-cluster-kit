@@ -116,9 +116,9 @@ func (PlatformReports) list(ctx context.Context, subscriptionID string) (nodeRep
 	return out, nil
 }
 
-// reportProblem names why the newest node report since the cluster's last server was created does not read each Cloud
-// node, each Cloud worker and the Robot worker Ready by its hostname, or "", counting no node the autoscaler left behind
-// with its server gone.
+// reportProblem names why the newest node report or nodes fact since the cluster's last server was created does not read
+// each Cloud node, each Cloud worker and the Robot worker Ready by its hostname, or "", counting no node the autoscaler
+// left behind with its server gone.
 func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, p controlplane.Plane, st controlplane.State, worker string) string {
 	nodes, cloudWorkers := st.Servers[controlplane.RoleNode], st.Servers[pools.RoleCloudWorker]
 	last := lastCreated(slices.Concat(nodes, cloudWorkers))

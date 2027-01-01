@@ -44,7 +44,8 @@ func (f answered) Fact(context.Context, observe.FactAsk) (contract.Fact, error) 
 	return contract.Fact(f), nil
 }
 
-// withFact adds a fact newer than each of reports as one more report that holds member alone, so each reader judges the newest reading beside the ones before it.
+// withFact adds a fact read after the newest report was made as one more report of member alone, so each reader judges
+// the newest reading beside the ones before it.
 func (k *Cluster) withFact(ctx context.Context, d contract.Desired, reports []observe.NodeReport, name, member string) ([]observe.NodeReport, error) {
 	var made, received time.Time
 	if newest := operator.NewestReport(reports, time.Time{}); newest != nil {

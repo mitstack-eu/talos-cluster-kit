@@ -355,7 +355,7 @@ func objectStoreValue(object *unstructured.Unstructured) map[string]any {
 	return value
 }
 
-// applicationValue says of each object its identity, sync and health alone, so no Secret's contents leave the cluster.
+// applicationValue copies no manifest and takes the logins out of each message, so no Secret's contents leave the cluster.
 func applicationValue(object *unstructured.Unstructured) map[string]any {
 	status := field(object.Object, "status")
 	value := map[string]any{

@@ -128,7 +128,6 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 }
 
-// keySets reads the cluster's key set again and again.
 type keySets struct {
 	read    func(context.Context) ([]byte, error)
 	logf    func(format string, args ...any)

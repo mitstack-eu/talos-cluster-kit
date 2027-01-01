@@ -45,8 +45,9 @@
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
 # instead, then exits non-zero. Once a report is posted, it leaves the etcd members, each kubelet's certificate, each
 # database instance's answer, Traefik's answers, the gateways and the runner sweep in the ConfigMap
-# mitstack-node-readings, from which the state watcher tells them as facts, since only this run can read them. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
-# one-day TTL, and exits non-zero when it cannot, or when the platform did not store a list it wanted.
+# mitstack-node-readings, from which the state watcher tells them as facts, since only this run can read them. It then
+# gives its own CronJob's finished Jobs without a TTL the one-day TTL, and exits non-zero when it cannot, or when the
+# platform did not store a list it wanted.
 # Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] [KUBELET_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [ARGOCD_COMPONENT_PREFIX=component-] report.sh
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
@@ -1702,7 +1703,7 @@ name_lists() {
 }
 
 # leave_readings leaves the state watcher what only this run can read. A run that cannot has still told the platform
-# everything, so it says why and goes on, and the watcher's facts read as unknown once the last readings are too old.
+# everything, so it says why and goes on, and the facts of these readings read as unknown once the last are too old.
 leave_readings() {
   local status=0 reason
   if [ $((budget - (SECONDS - report_started))) -lt $((ttl_seconds + 5)) ]; then

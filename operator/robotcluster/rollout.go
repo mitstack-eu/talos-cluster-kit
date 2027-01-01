@@ -555,7 +555,7 @@ func (g *githubAccess) listBlobs(ctx context.Context, head string) (map[string]s
 	return held, nil
 }
 
-// readBack reads a release main holds as stated back from the newest node report.
+// readBack reads a release main holds as stated back from the newest node report and each newer fact of an Application.
 func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *heldRelease) (applied, problem string, err error) {
 	reports, err := g.k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {

@@ -24,7 +24,7 @@ func StatedHostedApps(facts observe.FactsAPI, reports observe.NewestNodeReportsA
 		if !errors.As(err, &unread) {
 			return apps, err
 		}
-		apps, told, reportErr :=reportedHostedApps(ctx, reports, d)
+		apps, told, reportErr := reportedHostedApps(ctx, reports, d)
 		if reportErr != nil {
 			return nil, errors.Join(err, reportErr)
 		}

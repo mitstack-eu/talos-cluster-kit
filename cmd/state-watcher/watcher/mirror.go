@@ -35,14 +35,12 @@ type mirror struct {
 	mu    sync.Mutex
 	kinds map[string]*kind
 	// lists counts the full lists taken, each of which may hold changes no watch told of.
-	lists int
-	// version counts the changes of what the mirror holds.
+	lists   int
 	version int
 	// breaks counts each end of a watch and each problem that passed, over which no reading may reach.
 	breaks int
 }
 
-// kind is one kind of object, and the store its reflector writes to.
 type kind struct {
 	mirror  *mirror
 	name    string
@@ -171,8 +169,8 @@ func held[T any](m *mirror, name string) []T {
 	return objects
 }
 
-// until waits until holds, which it asks with the mirror locked after each change, and is false when ctx ends or limit
-// passes first. A nil limit never passes.
+// until waits for holds, asked with the mirror locked after each change, and is false when ctx ends or a limit that is
+// not nil passes first.
 func (m *mirror) until(ctx context.Context, limit <-chan time.Time, holds func() bool) bool {
 	for {
 		m.mu.Lock()

@@ -908,6 +908,10 @@ func TestStatedHostedApps_AreTheLabelledNamespacesOfTheClustersFactsAndOfItsNode
 				return
 			}
 			assert.ErrorContains(t, err, tc.unknown, "an app the facts leave open is never an app the cluster does not host")
+			for _, unread := range []string{`{"error":"the API server did not answer"}`, `{"subscriptionResources":[],"subscriptionResourceKinds":["service"]}`} {
+				_, err = operator.StatedHostedApps(tc.facts, fakeReports{clusterSub: {receivedAt(1, unread)}})(context.Background(), clusterRequest)
+				assert.ErrorContains(t, err, tc.unknown, "a report that read no namespaces tells of no app: %s", unread)
+			}
 		})
 	}
 

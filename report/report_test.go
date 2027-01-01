@@ -517,6 +517,9 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	}
 	calls := tools.Calls(t)
 	require.NotEmpty(t, calls)
+	require.Contains(t, calls[len(calls)-1], "kubectl patch configmap mitstack-node-readings ", "the run leaves its readings once the report is posted")
+	calls = calls[:len(calls)-1]
+	require.NotEmpty(t, calls)
 	beside := []string{"kubectl " + meshProbeRead, "kubectl " + podsRead, "kubectl " + workloadsRead, "kubectl " + ingressesRead, "kubectl " + defaultDenyRead,
 		"talosctl " + etcdStatusRead, "kubectl " + sealedSecretsRead, "kubectl " + appProjectsRead, "kubectl " + fixturesRead,
 		"kubectl " + objectStoresRead, "kubectl " + serviceProbeRead,

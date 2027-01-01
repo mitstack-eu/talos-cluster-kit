@@ -46,16 +46,17 @@ func TestStateWatcherManifests_ItsAccountListsAndWatchesWhatItJudgesMintsItsOwnT
 		"a cluster with runners":    {runnerReportInputs(), append(slices.Clone(always), "[list watch] actions.github.com/ephemeralrunners in mitstack-runners")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.ElementsMatch(t, tc.want, testutil.Rights(t, rightsOf(t, stateWatcherDocs(t, tc.in), stateWatcher), "mitstack-node", stateWatcher))
+			assert.ElementsMatch(t, tc.want, testutil.Rights(t, withoutBindingsOf(t, stateWatcherDocs(t, tc.in), "mitstack-node-report"), "mitstack-node", stateWatcher))
 		})
 	}
 }
 
-// rightsOf is docs without each binding of another account than the one named.
-func rightsOf(t *testing.T, docs []map[string]any, account string) []map[string]any {
+// withoutBindingsOf is docs without each binding of account, so a binding of a third account still fails the reading of rights.
+func withoutBindingsOf(t *testing.T, docs []map[string]any, account string) []map[string]any {
 	t.Helper()
 	return slices.DeleteFunc(docs, func(doc map[string]any) bool {
-		return doc["kind"] == "RoleBinding" && testutil.Field(t, doc, "subjects", "0", "name") != account
+		kind := doc["kind"].(string)
+		return (kind == "RoleBinding" || kind == "ClusterRoleBinding") && testutil.Field(t, doc, "subjects", "0", "name") == account
 	})
 }
 
@@ -67,7 +68,7 @@ func TestStateWatcherManifests_TheNodeReportMayWriteTheOneConfigMapItLeavesItsRe
 	assert.Equal(t, "mitstack-node", testutil.Field(t, readings, "metadata", "namespace"))
 	assert.NotContains(t, readings, "data", "a sync leaves what the report wrote")
 	assert.Equal(t, []string{"[get patch] /configmaps [mitstack-node-readings] in mitstack-node"},
-		testutil.Rights(t, rightsOf(t, docs, "mitstack-node-report"), "mitstack-node", "mitstack-node-report"))
+		testutil.Rights(t, withoutBindingsOf(t, docs, stateWatcher), "mitstack-node", "mitstack-node-report"))
 }
 
 // Every reading waits ten seconds for its watches, in which a dead connection must be found out.

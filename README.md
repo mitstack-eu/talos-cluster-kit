@@ -8462,7 +8462,10 @@ is newer: a node's `kubeletServing` and a database cluster's `instanceStatus`.
 
 Where a fact without a name after it stands beside facts with one, it is their
 index. It lists what there is, so a thing missing from it is gone. An index and
-the facts of its things come from one reading.
+the facts of its things come from one reading. `subscription-objects` proves
+less, because an object can be of a kind the watcher may not read, such as a
+Secret. It and its facts name the kinds that were read, and an object missing
+from them is gone only when its kind is among those.
 
 The watcher reads the cluster again after each change, and at least every
 minute. A reading takes up to ten seconds, in which a watch over a dead

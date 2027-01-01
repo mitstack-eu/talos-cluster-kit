@@ -350,16 +350,17 @@ func (f *facts) applications(state stating, at time.Time) {
 	f.things(state, contract.AppliedObjectsFact, found, read, at)
 }
 
-// subscriptions states the objects of each subscription, and names the kinds it read while it cannot read each.
+// subscriptions states the objects of each subscription with the kinds it read, and never calls them complete, since a
+// labelled object can be of a kind the watcher may not read, such as a Secret.
 func (f *facts) subscriptions(state stating, at time.Time) {
-	found, listed, complete := map[string][]any{}, []string{}, true
+	found, listed, all := map[string][]any{}, []string{}, true
 	for _, k := range f.kinds {
 		if k.listed == "" {
 			continue
 		}
 		entries, read := f.entries(k.Resource)
 		if !read {
-			complete = false
+			all = false
 			continue
 		}
 		listed = append(listed, k.listed)
@@ -374,26 +375,19 @@ func (f *facts) subscriptions(state stating, at time.Time) {
 			found[e.subscription] = append(found[e.subscription], object)
 		}
 	}
-	about, prefix := contract.FactIndex{Complete: complete}, contract.SubscriptionObjectsFact("")
-	if complete {
+	prefix := contract.SubscriptionObjectsFact("")
+	if all {
 		f.known[prefix] = nil
-	} else {
-		about.Kinds = listed
 	}
 	known := f.knownAs(prefix)
 	for subscription := range found {
 		known[subscription] = true
 	}
-	about.Names = sorted(known)
-	state(contract.FactSubscriptionObjects, about, at)
-	for _, subscription := range about.Names {
-		value := map[string]any{"subscriptionResources": append([]any{}, found[subscription]...)}
-		if complete {
-			value["subscriptionResourcesComplete"] = true
-		} else {
-			value["subscriptionResourceKinds"] = listed
-		}
-		state(contract.SubscriptionObjectsFact(subscription), value, at)
+	names := sorted(known)
+	state(contract.FactSubscriptionObjects, contract.FactIndex{Names: names, Kinds: listed}, at)
+	for _, subscription := range names {
+		state(contract.SubscriptionObjectsFact(subscription),
+			map[string]any{"subscriptionResources": append([]any{}, found[subscription]...), "subscriptionResourceKinds": listed}, at)
 	}
 }
 

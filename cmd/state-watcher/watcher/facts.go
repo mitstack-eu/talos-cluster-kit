@@ -91,7 +91,7 @@ func newFacts(cfg Config, logf func(string, ...any)) *facts {
 	if cfg.Readings.Name == "" {
 		return f
 	}
-	readings := read(f.mirror, readingsKind, "",cfg.Dynamic.Resource(served("", "v1", readingsKind)).Namespace(cfg.Readings.Namespace))
+	readings := read(f.mirror, readingsKind, "", cfg.Dynamic.Resource(served("", "v1", readingsKind)).Namespace(cfg.Readings.Namespace))
 	readings.fields = "metadata.name=" + cfg.Readings.Name
 	readings.keep = func(object any) any {
 		left := text(object.(*unstructured.Unstructured).Object, "data", "readings")

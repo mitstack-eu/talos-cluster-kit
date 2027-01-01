@@ -170,6 +170,19 @@ func index(names ...string) map[string]any {
 	return map[string]any{"names": listed, "complete": true}
 }
 
+// ofKinds is an index that vouches for kinds alone, since a labelled object can be of a kind the watcher never reads.
+func ofKinds(kinds any, names ...string) map[string]any {
+	about := index(names...)
+	about["complete"], about["kinds"] = false, kinds
+	return about
+}
+
+func subscriptionKinds(unread string) []any {
+	return slices.DeleteFunc([]any{"namespace", "serviceaccount", "service", "resourcequota", "limitrange", "deployment.apps", "ingress.networking.k8s.io",
+		"networkpolicy.networking.k8s.io", "role.rbac.authorization.k8s.io", "rolebinding.rbac.authorization.k8s.io", "application.argoproj.io",
+		"appproject.argoproj.io", "externalsecret.external-secrets.io"}, func(kind any) bool { return kind == unread })
+}
+
 func reportFile(t *testing.T, path ...string) any {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join(append([]string{"..", "..", "..", "report", "testdata"}, path...)...))
@@ -309,10 +322,11 @@ func TestRun_EachFactReadsAsTheNodeReportOfTheSameClusterPostsIt(t *testing.T) {
 		}
 		slices.Sort(applications)
 		assert.Equal(t, index(applications...), r.value(t, contract.FactAppliedObjects))
-		assert.Equal(t, index("sub_deploy012345", "sub_slice0123456"), r.value(t, contract.FactSubscriptionObjects))
+		kinds := report["subscriptionResourceKinds"]
+		assert.Equal(t, ofKinds(kinds, "sub_deploy012345", "sub_slice0123456"), r.value(t, contract.FactSubscriptionObjects))
 		for _, subscription := range []string{"sub_deploy012345", "sub_slice0123456"} {
 			objects := slices.DeleteFunc(slices.Clone(report["subscriptionResources"].([]any)), func(entry any) bool { return entry.(map[string]any)["subscription"] != subscription })
-			assert.Equal(t, map[string]any{"subscriptionResources": objects, "subscriptionResourcesComplete": true}, r.value(t, contract.SubscriptionObjectsFact(subscription)))
+			assert.Equal(t, map[string]any{"subscriptionResources": objects, "subscriptionResourceKinds": kinds}, r.value(t, contract.SubscriptionObjectsFact(subscription)))
 		}
 	})
 }
@@ -502,7 +516,7 @@ func TestRun_AThingThatIsGoneLeavesItsIndexAndLeavesNoOldValueBehind(t *testing.
 		r.after(2 * told)
 
 		assert.Equal(t, index("app-shop"), r.value(t, contract.FactPods))
-		assert.Equal(t, index("sub_app"), r.value(t, contract.FactSubscriptionObjects))
+		assert.Equal(t, ofKinds(subscriptionKinds(""), "sub_app"), r.value(t, contract.FactSubscriptionObjects))
 		for _, name := range []string{contract.FactStorageClaims, contract.FactDatabases, contract.FactAppliedObjects} {
 			assert.Equal(t, index(), r.value(t, name), name)
 		}
@@ -516,10 +530,8 @@ func TestRun_AThingThatIsGoneLeavesItsIndexAndLeavesNoOldValueBehind(t *testing.
 func TestRun_AKindThatCannotBeReadIsNullAndTheOtherFactsAndTheStatesGoOn(t *testing.T) {
 	missing := apierrors.NewNotFound(schema.GroupResource{Resource: "any"}, "")
 	incomplete := func(left string) map[string]any {
-		kinds := slices.DeleteFunc([]any{"namespace", "serviceaccount", "service", "resourcequota", "limitrange", "deployment.apps", "ingress.networking.k8s.io",
-			"networkpolicy.networking.k8s.io", "role.rbac.authorization.k8s.io", "rolebinding.rbac.authorization.k8s.io", "application.argoproj.io",
-			"appproject.argoproj.io", "externalsecret.external-secrets.io"}, func(kind any) bool { return kind == left })
-		return map[string]any{contract.FactSubscriptionObjects: map[string]any{"names": []any{"sub_app"}, "complete": false, "kinds": kinds},
+		kinds := subscriptionKinds(left)
+		return map[string]any{contract.FactSubscriptionObjects: ofKinds(kinds, "sub_app"),
 			contract.SubscriptionObjectsFact("sub_app"): map[string]any{"subscriptionResourceKinds": kinds,
 				"subscriptionResources": []any{map[string]any{"namespace": nil, "kind": "namespace", "name": "app-shop", "subscription": "sub_app"}}}}
 	}

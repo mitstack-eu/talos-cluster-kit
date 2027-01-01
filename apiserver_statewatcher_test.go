@@ -276,10 +276,12 @@ func TestAPIServer_EachFactABlockReadsReachesThePlatformAndANodeThatJoinsAddsIts
 
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		assert.Equal(c, map[string]any{"node-a": room}, allocatable(server.facts.fact("nodes").Value))
-		for index, thing := range map[string]string{"applied-objects": "shop", "pods": "app-shop", "storage-claims": "app-shop", "databases": "app-shop", "subscription-objects": "sub_app"} {
+		for index, thing := range map[string]string{"applied-objects": "shop", "pods": "app-shop", "storage-claims": "app-shop", "databases": "app-shop"} {
 			assert.Equal(c, map[string]any{"names": []any{thing}, "complete": true}, server.facts.fact(index).Value, index)
 			assert.NotEmpty(c, server.facts.fact(index+"/"+thing).Value, "%s of %s", index, thing)
 		}
+		assert.Subset(c, server.facts.fact("subscription-objects").Value, map[string]any{"names": []any{"sub_app"}, "complete": false})
+		assert.NotEmpty(c, server.facts.fact("subscription-objects/sub_app").Value)
 		assert.NotEmpty(c, server.facts.fact("backup-windows/app-shop").Value)
 		assert.Equal(c, []any{}, server.facts.fact("ingresses").Value)
 	}, time.Minute, time.Second, "the watcher printed:\n%s", watcher.log())

@@ -298,7 +298,7 @@ func TestAPIServer_EachFactABlockReadsReachesThePlatformAndANodeThatJoinsAddsIts
 		assert.False(c, nodes.At.Before(joined), "read at %s, before the node joined", nodes.At)
 		for name, value := range map[string]any{"etcd-members": map[string]any{"leader": "1"}, "ingress-answers": []any{}, "gateways": []any{}} {
 			assert.Equal(c, value, server.facts.fact(name).Value, name)
-			assert.True(c, server.facts.fact(name).At.Equal(joined), "%s was read at %s", name, server.facts.fact(name).At)
+			assert.WithinDuration(c, joined, server.facts.fact(name).At, time.Millisecond, "%s carries the time of the report's reading, which the sender rounds down", name)
 		}
 	}, time.Minute, time.Second)
 }

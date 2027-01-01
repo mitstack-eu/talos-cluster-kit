@@ -36,7 +36,8 @@ type Config struct {
 	Kube kubernetes.Interface
 	// Dynamic reads the Argo CD applications, the runners and each object the facts are of.
 	Dynamic dynamic.Interface
-	// Readings is the ConfigMap the node report leaves in what only it can read.
+	// Readings is the ConfigMap the node report leaves in what only it can read, and has no name on a cluster whose report
+	// leaves nothing, which states no fact of it.
 	Readings types.NamespacedName
 	// KeySet reads the keys the cluster signs its tokens with, and is nil where mitstack reads them elsewhere.
 	KeySet func(context.Context) ([]byte, error)

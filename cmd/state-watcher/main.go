@@ -2,7 +2,7 @@
 // API server says they changed. It is a program of its own since the node report runs on a timer.
 //
 // Usage: MITSTACK_PLATFORM_ORIGIN=<https origin> SUBSCRIPTION_ID=<subscription> RESOURCE=<resource>
-// POD_NAMESPACE=<namespace> SERVICE_ACCOUNT=<account> REPORT_TOKEN_FILE=<file> READINGS_CONFIGMAP=<name>
+// POD_NAMESPACE=<namespace> SERVICE_ACCOUNT=<account> REPORT_TOKEN_FILE=<file> [READINGS_CONFIGMAP=<name>]
 // [ARGOCD_NAMESPACE=<namespace>] [CLUSTER_APPLICATIONS=<pattern,...>] [RUNNERS_NAMESPACE=<namespace>] [TIME_FILE=<file>]
 // state-watcher
 package main
@@ -62,7 +62,7 @@ func configured(env func(string) string, logf func(string, ...any)) (watcher.Con
 	if err != nil || origin.Host == "" || env("MITSTACK_PLATFORM_ORIGIN") != "https://"+origin.Host {
 		return watcher.Config{}, fmt.Errorf("MITSTACK_PLATFORM_ORIGIN %q is no https origin", env("MITSTACK_PLATFORM_ORIGIN"))
 	}
-	for _, key := range []string{"SUBSCRIPTION_ID", "RESOURCE", "POD_NAMESPACE", "SERVICE_ACCOUNT", "REPORT_TOKEN_FILE", "READINGS_CONFIGMAP"} {
+	for _, key := range []string{"SUBSCRIPTION_ID", "RESOURCE", "POD_NAMESPACE", "SERVICE_ACCOUNT", "REPORT_TOKEN_FILE"} {
 		if env(key) == "" {
 			return watcher.Config{}, errors.New(key + " is empty")
 		}

@@ -88,7 +88,10 @@ func newFacts(cfg Config, logf func(string, ...any)) *facts {
 		}
 		read(f.mirror, k.Resource, selector, cfg.Dynamic.Resource(k.GroupVersionResource)).keep = k.entry
 	}
-	readings := read(f.mirror, readingsKind, "", cfg.Dynamic.Resource(served("", "v1", readingsKind)).Namespace(cfg.Readings.Namespace))
+	if cfg.Readings.Name == "" {
+		return f
+	}
+	readings := read(f.mirror, readingsKind, "",cfg.Dynamic.Resource(served("", "v1", readingsKind)).Namespace(cfg.Readings.Namespace))
 	readings.fields = "metadata.name=" + cfg.Readings.Name
 	readings.keep = func(object any) any {
 		left := text(object.(*unstructured.Unstructured).Object, "data", "readings")
@@ -170,11 +173,13 @@ func (f *facts) asOf(at time.Time) []contract.Fact {
 		told = append(told, contract.Fact{Name: name, Value: raw, At: at})
 	}
 	left, leftAt := f.left(at)
-	state(contract.FactEtcdMembers, left.Etcd, leftAt)
-	state(contract.FactIngressAnswers, left.IngressAnswers, leftAt)
-	state(contract.FactGateways, left.Gateways, leftAt)
-	if f.cfg.RunnersNamespace != "" {
-		state(contract.FactRunners, left.Runners, leftAt)
+	if f.cfg.Readings.Name != "" {
+		state(contract.FactEtcdMembers, left.Etcd, leftAt)
+		state(contract.FactIngressAnswers, left.IngressAnswers, leftAt)
+		state(contract.FactGateways, left.Gateways, leftAt)
+		if f.cfg.RunnersNamespace != "" {
+			state(contract.FactRunners, left.Runners, leftAt)
+		}
 	}
 	state(contract.FactNodes, f.nodes(left), at)
 	ingresses, read := f.entries("ingresses")
@@ -204,7 +209,8 @@ type stating func(name string, value any, at time.Time)
 
 // entries is what the facts need of each object of a kind, in the order of their names, and false while it cannot be read.
 func (f *facts) entries(resource string) ([]entry, bool) {
-	return held[entry](f.mirror, resource), f.mirror.kinds[resource].read
+	k, followed := f.mirror.kinds[resource]
+	return held[entry](f.mirror, resource), followed && k.read
 }
 
 // left is what the node report left and when it read that, and empty and now while it left nothing new enough.

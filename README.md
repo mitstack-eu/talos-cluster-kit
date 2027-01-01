@@ -8470,7 +8470,9 @@ unknown.
 
 The report leaves what only it can read in the ConfigMap
 `mitstack-node-readings` in `mitstack-node`, and the watcher follows that
-object. A reading older than 15 minutes counts as none.
+object. A reading older than 15 minutes counts as none. The program takes the
+object's name from `READINGS_CONFIGMAP`, and without it states none of the
+facts in the table's last row.
 
 With every complete list the watcher also sends the cluster's key set, the
 public keys that the API server signs service accounts' tokens with. mitstack

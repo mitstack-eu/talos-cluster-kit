@@ -54,12 +54,14 @@ var (
 	stateWatcherManifests   = tmpl.Must("the state watcher", stateWatcherTemplate)
 )
 
-// The report dry-runs each fixture of one ConfigMap in the probe namespace, and reads what the scan last kept from another.
+// The report dry-runs each fixture of one ConfigMap in the probe namespace, reads what the scan last kept from another,
+// and leaves the state watcher its own readings in a third.
 const (
 	admissionProbeNamespace = "mitstack-admission-probe"
 	admissionFixturesName   = "admission-fixtures"
 	securityScanNamespace   = nodeconfig.SecurityScanNamespace
 	securityScansConfigMap  = "mitstack-security-scans"
+	readingsConfigMap       = "mitstack-node-readings"
 )
 
 // fixture is one admission fixture, under the name of the rule it breaks.
@@ -347,6 +349,7 @@ func StateWatcherManifests(in Inputs) ([]byte, error) {
 		custom = append(custom, customKind{components.RunnersNamespace, "actions.github.com", "ephemeralrunners"})
 	}
 	data["Custom"] = custom
+	data["Readings"], data["ReportAccount"] = readingsConfigMap, ReportAccount
 	data["Resource"] = in.Resource
 	data["TokenSecret"] = TokenSecret
 	data["Applications"] = strings.Join([]string{rollout.ClusterApplication, rollout.CredentialsApplication, rollout.ApplicationPrefix + "*"}, ",")

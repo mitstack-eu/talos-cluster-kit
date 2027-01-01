@@ -1,10 +1,11 @@
-# The state watcher: one pod that watches what the cluster runs and tells the platform each change of state. Its account
-# lists and watches the kinds it judges, and none of them is a Secret, a log or an event. Its one other right is to mint
-# its own token, the proof of each request, and the policy below, which syncs a wave before that right, leaves of it only
-# a ten-minute token for the platform and one request's body. The kubelet hands it the report token as a file, so it needs
-# no right to a Secret. It opens every connection itself, so its network policy admits nothing in and three destinations
-# out. A second instance would tell states of its own beside the first, and a Lease would take a right to write, so one
-# runs at a time and leaves a lost node after half a minute.
+# The state watcher: one pod that watches what the cluster runs and tells the platform each change of state and the facts
+# of what it watches. Its account lists and watches the kinds it reads, and none of them is a Secret, a log or an event.
+# Its one other right is to mint its own token, the proof of each request and of the cluster's key set, and the policy
+# below, which syncs a wave before that right, leaves of it only a ten-minute token for the platform and one of the two.
+# The kubelet hands it the report token as a file, so it needs no right to a Secret. What only the node report can read
+# reaches it in a ConfigMap, which the report alone writes. It opens every connection itself, so its network policy admits
+# nothing in and three destinations out. A second instance would tell states of its own beside the first, and a Lease
+# would take a right to write, so one runs at a time and leaves a lost node after half a minute.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -31,8 +32,8 @@ spec:
   validations:
     - expression: >-
         object.spec.?audiences.orValue([]).size() == 2 && object.spec.audiences[0] == {{ printf "%q" .Origin }}
-        && object.spec.audiences[1].matches('^report-sha256:[0-9a-f]{64}$')
-      message: the state watcher's token proves one request to the platform and opens nothing else
+        && object.spec.audiences[1].matches('^(report|jwks)-sha256:[0-9a-f]{64}$')
+      message: the state watcher's token proves one request or one key set to the platform and opens nothing else
     - expression: object.spec.?expirationSeconds.orValue(3600) <= 600
       message: the state watcher's token lives ten minutes at most
 ---
@@ -90,6 +91,10 @@ rules:
     resources: [serviceaccounts/token]
     resourceNames: [{{ .Name }}]
     verbs: [create]
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Readings }}]
+    verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -105,6 +110,39 @@ subjects:
     name: {{ .Name }}
     namespace: {{ .Namespace }}
 ---
+# The report fills it, so it says nothing of its data, which each sync then leaves alone.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Readings }}
+  namespace: {{ .Namespace }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Readings }}
+  namespace: {{ .Namespace }}
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [{{ .Readings }}]
+    # kubectl patch reads the object before it patches it.
+    verbs: [get, patch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Readings }}
+  namespace: {{ .Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ .Readings }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ .ReportAccount }}
+    namespace: {{ .Namespace }}
+---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -117,7 +155,25 @@ rules:
     resources: [cronjobs, jobs]
     verbs: [list, watch]
   - apiGroups: [""]
-    resources: [pods, nodes]
+    resources: [pods, nodes, namespaces, services, serviceaccounts, persistentvolumeclaims, resourcequotas, limitranges]
+    verbs: [list, watch]
+  - apiGroups: [networking.k8s.io]
+    resources: [ingresses, networkpolicies]
+    verbs: [list, watch]
+  - apiGroups: [rbac.authorization.k8s.io]
+    resources: [roles, rolebindings]
+    verbs: [list, watch]
+  - apiGroups: [argoproj.io]
+    resources: [applications, appprojects]
+    verbs: [list, watch]
+  - apiGroups: [external-secrets.io]
+    resources: [externalsecrets]
+    verbs: [list, watch]
+  - apiGroups: [postgresql.cnpg.io]
+    resources: [clusters, databases, databaseroles]
+    verbs: [list, watch]
+  - apiGroups: [barmancloud.cnpg.io]
+    resources: [objectstores]
     verbs: [list, watch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -220,6 +276,13 @@ spec:
               value: {{ .ArgoCD }}
             - name: CLUSTER_APPLICATIONS
               value: {{ printf "%q" .Applications }}
+            - name: READINGS_CONFIGMAP
+              value: {{ .Readings }}
+            # A dead connection is found out within the ten seconds a reading waits for its watches.
+            - name: HTTP2_READ_IDLE_TIMEOUT_SECONDS
+              value: "5"
+            - name: HTTP2_PING_TIMEOUT_SECONDS
+              value: "3"
 {{- if .Runners }}
             - name: RUNNERS_NAMESPACE
               value: {{ .Runners }}
@@ -227,9 +290,9 @@ spec:
           resources:
             requests:
               cpu: 10m
-              memory: 64Mi
+              memory: 128Mi
             limits:
-              memory: 256Mi
+              memory: 512Mi
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

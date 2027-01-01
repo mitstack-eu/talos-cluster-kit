@@ -176,7 +176,9 @@ func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newe
 	if err != nil {
 		return nil, nil, fmt.Sprintf("the node reports cannot be read: %v", err)
 	}
-	full = fullReports(reports)
+	if full, err = k.withFact(ctx, d, fullReports(reports), contract.FactRunners, "runners"); err != nil {
+		return nil, nil, fmt.Sprintf("the runners the cluster states cannot be read: %v", err)
+	}
 	newest = operator.NewestReport(full, time.Time{})
 	if newest == nil {
 		return nil, nil, "no node report that read everything has reached the platform"

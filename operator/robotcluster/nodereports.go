@@ -127,6 +127,9 @@ func (k *Cluster) reportProblem(ctx context.Context, d contract.Desired, p contr
 	if err != nil {
 		return fmt.Sprintf("the node reports since the last node's creation at %s cannot be read: %v", since, err)
 	}
+	if reports, err = k.withFact(ctx, d, reports, contract.FactNodes, "nodes"); err != nil {
+		return fmt.Sprintf("the nodes the cluster states cannot be read: %v", err)
+	}
 	newest, err := operator.NewestReportNodes(reports, last)
 	if err != nil {
 		return err.Error()

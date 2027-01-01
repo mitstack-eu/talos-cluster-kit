@@ -99,12 +99,19 @@ func (k *Cluster) narrate(ctx context.Context, d contract.Desired, detail string
 	log.Printf("%s: subscription %s: %s", k.cfg.Block, d.SubscriptionID, detail)
 }
 
-// GatewayReports reads the subscription's node reports once per call, however many gateways the call reads.
+// GatewayReports reads the subscription's node reports and its gateways' newest readings once per call, however many
+// gateways the call reads.
 type GatewayReports struct {
 	load    func(ctx context.Context) ([]observe.NodeReport, error)
 	once    sync.Once
 	reports []observe.NodeReport
 	err     error
+
+	// stated adds the gateways the cluster stated since the newest of the reports; nil adds none.
+	stated       func(ctx context.Context, reports []observe.NodeReport) ([]observe.NodeReport, error)
+	gatewaysOnce sync.Once
+	gateways     []observe.NodeReport
+	gatewaysErr  error
 }
 
 // NewGatewayReports reads the reports through load, on the first read alone.
@@ -113,13 +120,26 @@ func NewGatewayReports(load func(ctx context.Context) ([]observe.NodeReport, err
 }
 
 func (k *Cluster) reportsOf(d contract.Desired) *GatewayReports {
-	return NewGatewayReports(func(ctx context.Context) ([]observe.NodeReport, error) {
+	reports := NewGatewayReports(func(ctx context.Context) ([]observe.NodeReport, error) {
 		return k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	})
+	reports.stated = func(ctx context.Context, reports []observe.NodeReport) ([]observe.NodeReport, error) {
+		return k.withFact(ctx, d, reports, contract.FactGateways, "gateways")
+	}
+	return reports
 }
 
 func (g *GatewayReports) loaded(ctx context.Context) {
 	g.once.Do(func() { g.reports, g.err = g.load(ctx) })
+}
+
+func (g *GatewayReports) gatewaysLoaded(ctx context.Context) {
+	g.loaded(ctx)
+	g.gatewaysOnce.Do(func() {
+		if g.gateways, g.gatewaysErr = g.reports, g.err; g.err == nil && g.stated != nil {
+			g.gateways, g.gatewaysErr = g.stated(ctx, g.reports)
+		}
+	})
 }
 
 // ReadReport answers with the newest report received after since, read at its madeAt, else when mitstack received it.
@@ -173,11 +193,11 @@ func readOf(r observe.NodeReport) report.Read {
 // ReadGateway answers from the newest report received after since. A report that cannot be read, or names no gateway,
 // reads nothing, so the route stays and an upgrade waits on it.
 func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since time.Time) (controlplane.GatewayReading, error) {
-	g.loaded(ctx)
-	if g.err != nil {
-		return controlplane.GatewayReading{Detail: "the node reports cannot be read: " + g.err.Error()}, nil
+	g.gatewaysLoaded(ctx)
+	if g.gatewaysErr != nil {
+		return controlplane.GatewayReading{Detail: "the node reports cannot be read: " + g.gatewaysErr.Error()}, nil
 	}
-	newest := operator.NewestReport(g.reports, since)
+	newest := operator.NewestReport(g.gateways, since)
 	if newest == nil {
 		return controlplane.GatewayReading{Detail: "the cluster has sent no node report since " + since.UTC().Format(time.RFC3339)}, nil
 	}
@@ -203,7 +223,7 @@ func (g *GatewayReports) ReadGateway(ctx context.Context, address string, since 
 // servedSince is GatewayReading's ServedSince, which the kept reports reach back to only when one is from before since.
 func (g *GatewayReports) servedSince(address netip.Addr, since time.Time) bool {
 	reachesBack := false
-	for _, r := range g.reports {
+	for _, r := range g.gateways {
 		if !r.ReceivedAt.After(since) {
 			reachesBack = true
 		} else if read := report.GatewayOf(r.Body, address, since, r.ReceivedAt); read.Named && read.Passed {
@@ -216,7 +236,7 @@ func (g *GatewayReports) servedSince(address netip.Addr, since time.Time) bool {
 // failedBefore is when the outside probe took its newest reading of the gateway at address at least ReadingsApart before
 // probed, when that one is after since and it and each one the probe took up to probed did not serve, else zero.
 func (g *GatewayReports) failedBefore(address netip.Addr, since, probed time.Time) time.Time {
-	newestFirst := slices.SortedFunc(slices.Values(g.reports), func(a, b observe.NodeReport) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
+	newestFirst := slices.SortedFunc(slices.Values(g.gateways), func(a, b observe.NodeReport) int { return b.ReceivedAt.Compare(a.ReceivedAt) })
 	for _, r := range newestFirst {
 		if !r.ReceivedAt.After(since) {
 			break

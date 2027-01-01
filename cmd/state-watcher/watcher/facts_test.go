@@ -7,7 +7,6 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -783,7 +782,7 @@ func TestRun_NoFactCarriesWhatAPodPrintedOrASecretsName(t *testing.T) {
 		require.Contains(t, r.statedIn(0), contract.PodsFact("app-shop"))
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		sent := fmt.Sprintf("%s", mustJSON(t, r.stating))
+		sent := string(mustJSON(t, r.stating))
 		for _, hidden := range []string{"s3cr3t-marker", "login-of-the-shop"} {
 			assert.False(t, strings.Contains(sent, hidden), "a request carries %q", hidden)
 		}

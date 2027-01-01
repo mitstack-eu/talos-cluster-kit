@@ -226,6 +226,7 @@ func TestCluster_RunnersDegradedClearsAtTheNextSweepThatRemovesTheRunnerWithNoSu
 
 func TestCluster_RunnersDegradedJudgesTheSweepOfAFactNewerThanEachNodeReportAgainstTheSweepsTheReportsKeep(t *testing.T) {
 	removed := sweepWith(map[string]any{"removed": []any{"mitstack-ci-runner-tlmgf"}})
+	removedAgain := sweepWith(map[string]any{"removed": []any{"mitstack-ci-runner-tlmgf"}, "listed": 4})
 	refusal := sweepWith(map[string]any{"unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 403, "Resource not accessible by integration")}})
 	madeAt := func(at time.Time, sweep map[string]any) observe.NodeReport {
 		body, err := json.Marshal(map[string]any{"madeAt": at, "runners": []any{sweep}})
@@ -239,8 +240,9 @@ func TestCluster_RunnersDegradedJudgesTheSweepOfAFactNewerThanEachNodeReportAgai
 	}{
 		"a refusal since the last report":                               {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), sweepWith(nil))}, []any{refusal}, robotcluster.CauseRunnersLeft},
 		"a removal since the report of the refusal":                     {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), refusal)}, []any{removed}, ""},
-		"a runner removed again since the report that removed it":       {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), removed)}, []any{removed}, robotcluster.CauseRunnersLeft},
+		"a runner removed again since the report that removed it":       {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), removed)}, []any{removedAgain}, robotcluster.CauseRunnersLeft},
 		"the sweep the last report carries too":                         {[]observe.NodeReport{madeAt(sweptAt, removed)}, []any{removed}, ""},
+		"the last report's sweep, stated with a later time":             {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Millisecond), removed)}, []any{removed}, ""},
 		"a sweep while no report has arrived":                           {nil, []any{sweepWith(nil)}, ""},
 		"no sweep the cluster can read, beside a report that holds one": {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), sweepWith(nil))}, nil, ""},
 	} {
@@ -353,9 +355,10 @@ func TestCluster_IsolatesNoJobsWithTheSwitchOffOrNoRunnersWhateverTheNodeReports
 	}
 }
 
-func TestCluster_IsolatesJobsOfAClusterWithNoWorkerAtTheMoment(t *testing.T) {
+func TestCluster_IsolatesJobsOfAClusterWithNoWorkerAtTheMomentAlsoOnceAFactReadsANewerSweep(t *testing.T) {
 	idle := observe.NodeReport{ReceivedAt: sweptAt, Body: json.RawMessage(`{"nodes": [{"name": "shop-cp1", "controlPlane": true, "extensions": []}]}`)}
-	cluster := sweepingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, []observe.NodeReport{idle}, nil)
+	cluster := statingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci", IsolateJobs: true}, nil, []observe.NodeReport{idle}, nil,
+		robotclustertest.Facts{contract.FactRunners: {Name: contract.FactRunners, Value: json.RawMessage(`[]`), At: sweptAt.Add(time.Minute)}})
 
 	isolates, why, err := cluster.IsolatesJobs(context.Background(), contract.Desired{Identity: contract.Identity{SubscriptionID: runnersSubscription}})
 

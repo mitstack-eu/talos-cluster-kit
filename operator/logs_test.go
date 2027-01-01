@@ -853,46 +853,64 @@ func TestReportedHostedApps_AReportItCannotReadIsAnErrorWithNoTokenInIt(t *testi
 	}
 }
 
-// fakeFacts are the cluster's facts by name, each read at one time.
-type fakeFacts map[string]string
-
-func (f fakeFacts) Fact(_ context.Context, ask observe.FactAsk) (contract.Fact, error) {
-	value, stated := f[ask.Name]
-	if !stated || ask.Source != clusterSub {
-		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactNeverStated}
-	}
-	return contract.Fact{Name: ask.Name, Value: json.RawMessage(value), At: logsNow}, nil
+// fakeFacts are the cluster's facts by name, each last read age ago.
+type fakeFacts struct {
+	stated map[string]string
+	age    time.Duration
+	err    error
 }
 
-func TestStatedHostedApps_AreTheLabelledNamespacesOfTheClustersFactsAndOfItsNodeReportOnlyWhileItNeverStatedThem(t *testing.T) {
+func (f fakeFacts) Fact(_ context.Context, ask observe.FactAsk) (contract.Fact, error) {
+	value, stated := f.stated[ask.Name]
+	at := time.Now().Add(-f.age)
+	switch {
+	case f.err != nil:
+		return contract.Fact{}, f.err
+	case !stated || ask.Source != clusterSub:
+		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactNeverStated}
+	case at.Before(ask.NotBefore):
+		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactTooOld, At: at}
+	}
+	return contract.Fact{Name: ask.Name, Value: json.RawMessage(value), At: at}, nil
+}
+
+func TestStatedHostedApps_AreTheLabelledNamespacesOfTheClustersFactsAndOfItsNodeReportWhileTheFactsDoNotTell(t *testing.T) {
 	reports := fakeReports{clusterSub: {receivedAt(1, `{"subscriptionResources":[{"kind":"namespace","name":"app-reported","subscription":"sub_reported"}]}`)}}
 	const shop = `{"subscriptionResources":[{"namespace":null,"kind":"namespace","name":"app-shop","subscription":"sub_slice"},` +
 		`{"namespace":"app-shop","kind":"serviceaccount","name":"app-worker","subscription":"sub_slice"}],"subscriptionResourcesComplete":true}`
+	whole := map[string]string{"subscription-objects": `{"names":["sub_slice"],"complete":true}`, "subscription-objects/sub_slice": shop}
+	reported := []operator.HostedApp{{Namespace: "app-reported", OrgID: ownOrg}}
 	for name, tc := range map[string]struct {
-		facts   fakeFacts
-		want    []operator.HostedApp
+		facts fakeFacts
+		want  []operator.HostedApp
+		// unknown is what the error names for a cluster that sent no report either.
 		unknown string
 	}{
-		"a cluster that states its facts": {facts: fakeFacts{"subscription-objects": `{"names":["sub_slice"],"complete":true}`, "subscription-objects/sub_slice": shop},
+		"a cluster that states its facts": {facts: fakeFacts{stated: whole}, want: []operator.HostedApp{ownShop}},
+		"one whose other kinds cannot be read": {facts: fakeFacts{stated: map[string]string{"subscription-objects": `{"names":["sub_slice"],"complete":false,"kinds":["namespace"]}`, "subscription-objects/sub_slice": shop}},
 			want: []operator.HostedApp{ownShop}},
-		"one whose other kinds cannot be read": {facts: fakeFacts{"subscription-objects": `{"names":["sub_slice"],"complete":false,"kinds":["namespace"]}`, "subscription-objects/sub_slice": shop},
-			want: []operator.HostedApp{ownShop}},
-		"one that hosts no app":              {facts: fakeFacts{"subscription-objects": `{"names":[],"complete":true}`}},
-		"one that still sends reports alone": {facts: fakeFacts{}, want: []operator.HostedApp{{Namespace: "app-reported", OrgID: ownOrg}}},
-		"one whose namespaces cannot be read": {facts: fakeFacts{"subscription-objects": `{"names":["sub_slice"],"complete":false,"kinds":["service"]}`, "subscription-objects/sub_slice": shop},
-			unknown: "subscription-objects"},
-		"one whose index cannot be read":                        {facts: fakeFacts{"subscription-objects": `null`}, unknown: "subscription-objects"},
-		"one that has yet to state the objects its index names": {facts: fakeFacts{"subscription-objects": `{"names":["sub_slice"],"complete":true}`}, unknown: "sub_slice"},
+		"one that hosts no app":                   {facts: fakeFacts{stated: map[string]string{"subscription-objects": `{"names":[],"complete":true}`}}},
+		"one that still sends reports alone":      {want: reported},
+		"one whose watcher stopped two hours ago": {facts: fakeFacts{stated: whole, age: 2 * time.Hour}, want: reported, unknown: "subscription-objects"},
+		"one whose namespaces cannot be read": {facts: fakeFacts{stated: map[string]string{"subscription-objects": `{"names":["sub_slice"],"complete":false,"kinds":["service"]}`, "subscription-objects/sub_slice": shop}},
+			want: reported, unknown: "subscription-objects"},
+		"one whose index cannot be read":                        {facts: fakeFacts{stated: map[string]string{"subscription-objects": `null`}}, want: reported, unknown: "subscription-objects"},
+		"one that has yet to state the objects its index names": {facts: fakeFacts{stated: map[string]string{"subscription-objects": `{"names":["sub_slice"],"complete":true}`}}, want: reported, unknown: "sub_slice"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			apps, err := operator.StatedHostedApps(tc.facts, reports)(context.Background(), clusterRequest)
-
-			if tc.unknown != "" {
-				assert.ErrorContains(t, err, tc.unknown, "an app the facts leave open is never an app the cluster does not host")
-				return
-			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, apps)
+
+			_, err = operator.StatedHostedApps(tc.facts, fakeReports{})(context.Background(), clusterRequest)
+			if tc.unknown == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.unknown, "an app the facts leave open is never an app the cluster does not host")
 		})
 	}
+
+	_, err := operator.StatedHostedApps(fakeFacts{err: errors.New("the platform answered 503")}, reports)(context.Background(), clusterRequest)
+	assert.ErrorContains(t, err, "answered 503", "an unanswered read says nothing of what the cluster stated")
 }

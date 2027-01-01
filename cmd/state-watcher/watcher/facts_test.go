@@ -349,21 +349,21 @@ func TestRun_TheIngressesAreOneFactThatReadsAsTheNodeReports(t *testing.T) {
 	})
 }
 
-func TestRun_ADatabaseCarriesItsInstancesAsTheNewestNodeReportReadThemAndTheTimeOfThatReading(t *testing.T) {
+func TestRun_ADatabaseCarriesItsInstancesAsTheNewestNodeReportReadThemAndTheTimeItWasReadItself(t *testing.T) {
 	report := reportFile(t, "golden", "instance-status.json")
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.reportNodes(t)
 		r.apply(t, fixtures(t, "instance-status-clusters.json", "Cluster", "Database")...)
-		made := time.Now().Add(-time.Minute)
-		r.leave(t, made, map[string]any{"cloudNativePG": report})
+		r.leave(t, time.Now().Add(-time.Minute), map[string]any{"cloudNativePG": report})
+		started := time.Now()
 
 		r.start(t)
 		r.after(told)
 
 		r.assertByNamespace(t, contract.FactDatabases, report)
 		for _, name := range []string{contract.FactDatabases, contract.DatabasesFact("app-pg"), contract.DatabasesFact("app-solo")} {
-			assert.True(t, r.fact(t, name).At.Equal(made), "%s was read at %s", name, r.fact(t, name).At)
+			assert.False(t, r.fact(t, name).At.Before(started), "%s was read at %s", name, r.fact(t, name).At)
 		}
 	})
 }
@@ -644,6 +644,27 @@ func TestRun_WhatOnlyTheNodeReportReadsCarriesItsTimeAndIsNullOnceItIsOldOrMissi
 	})
 }
 
+func TestRun_WhatTheNodeReportReadBeforeTheFactWasNullStillReachesAPlatformThatHoldsTheNull(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, deployment("web", 1, 1))
+		r.reportNodes(t)
+		r.start(t)
+		r.after(told)
+		require.Nil(t, r.value(t, contract.FactGateways))
+		gateways := []any{map[string]any{"address": "10.0.0.2", "passed": true}}
+
+		// A kind of the states that cannot be read ends the sender, and the next one knows nothing of the null.
+		r.answerWith(errors.New("connection refused"))
+		r.endWatch(t)
+		r.leave(t, time.Now().Add(-time.Minute), map[string]any{"gateways": gateways})
+		r.after(told)
+		r.answerWith(nil)
+		r.after(2 * time.Minute)
+
+		assert.Equal(t, gateways, r.value(t, contract.FactGateways))
+	})
+}
+
 func TestRun_AClusterWhoseNodeReportLeavesNoReadingsStatesNoFactThatOnlyTheReportReads(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
@@ -767,19 +788,22 @@ func TestKeySetProof_MintsATenMinuteTokenOfItsOwnAccountForThePlatformAndTheKeyS
 	assert.Equal(t, int64(600), *spec.ExpirationSeconds)
 }
 
-func TestRun_NoFactCarriesWhatAPodPrintedOrASecretsName(t *testing.T) {
+func TestRun_NoFactCarriesWhatAPodPrintedOrALoginAMessageRepeats(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		r.reportNodes(t)
 		printed := object("Pod", "app-shop", "web-1", map[string]any{"status": map[string]any{"phase": "Failed", "message": logLine,
 			"containerStatuses": []any{map[string]any{"name": "app", "state": map[string]any{"terminated": map[string]any{"exitCode": int64(1), "reason": "Error", "message": logLine}},
 				"lastState": map[string]any{"terminated": map[string]any{"exitCode": int64(1), "reason": "Error", "message": logLine}}}}}})
-		r.apply(t, printed, ownedByApp(object("ExternalSecret", "app-shop", "shop-db", map[string]any{"spec": map[string]any{"target": map[string]any{"name": "login-of-the-shop"}}}), "sub_app"))
+		refused := map[string]any{"phase": "Failed", "message": "cannot fetch https://robot:s3cr3t-marker@git.example.com/shop: password=s3cr3t-marker refused (retried 3 times). No token: s3cr3t-marker, not found."}
+		r.apply(t, object("Application", "argocd", "shop", map[string]any{"status": map[string]any{"operationState": refused}}), printed, ownedByApp(object("ExternalSecret", "app-shop", "shop-db", map[string]any{"spec": map[string]any{"target": map[string]any{"name": "login-of-the-shop"}}}), "sub_app"))
 
 		r.start(t)
 		r.after(told)
 
 		require.Contains(t, r.statedIn(0), contract.PodsFact("app-shop"))
+		assert.Equal(t, map[string]any{"phase": "Failed", "message": "cannot fetch https://git.example.com/shop: password=(hidden) refused (retried 3 times). No token: (hidden) not found."},
+			r.value(t, contract.AppliedObjectsFact("shop")).(map[string]any)["operation"], "the rest of the message reads as the node report's")
 		r.mu.Lock()
 		defer r.mu.Unlock()
 		sent := string(mustJSON(t, r.stating))

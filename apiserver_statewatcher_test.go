@@ -280,7 +280,10 @@ func TestAPIServer_EachFactABlockReadsReachesThePlatformAndANodeThatJoinsAddsIts
 			assert.Equal(c, map[string]any{"names": []any{thing}, "complete": true}, server.facts.fact(index).Value, index)
 			assert.NotEmpty(c, server.facts.fact(index+"/"+thing).Value, "%s of %s", index, thing)
 		}
-		assert.Subset(c, server.facts.fact("subscription-objects").Value, map[string]any{"names": []any{"sub_app"}, "complete": false})
+		subscriptions, _ := server.facts.fact("subscription-objects").Value.(map[string]any)
+		assert.Equal(c, []any{"sub_app"}, subscriptions["names"])
+		assert.Equal(c, false, subscriptions["complete"])
+		assert.Contains(c, subscriptions["kinds"], "externalsecret.external-secrets.io")
 		assert.NotEmpty(c, server.facts.fact("subscription-objects/sub_app").Value)
 		assert.NotEmpty(c, server.facts.fact("backup-windows/app-shop").Value)
 		assert.Equal(c, []any{}, server.facts.fact("ingresses").Value)

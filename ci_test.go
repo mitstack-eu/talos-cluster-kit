@@ -535,7 +535,7 @@ func TestOperatorModule_RequiresBlockKitAtAReleaseWithTheEgressForwarderAndTheFe
 	required := regexp.MustCompile(`(?m)^\s*(?:require\s+)?github\.com/mitstack-eu/block-kit (v\S+)`).FindSubmatch(mod)
 
 	require.NotNil(t, required, "operator/go.mod requires github.com/mitstack-eu/block-kit")
-	assert.Equal(t, "v0.145.2", string(required[1]), "the block-kit release operator/go.mod requires")
+	assert.Equal(t, "v0.145.3", string(required[1]), "the block-kit release operator/go.mod requires")
 	assert.NotRegexp(t, `github\.com/mitstack-eu/talos-cluster-kit\s+v`, string(mod),
 		"the operator module requires no release of the kit, so requiring it moves no block's kit")
 }

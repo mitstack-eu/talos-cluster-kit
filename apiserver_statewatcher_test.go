@@ -269,6 +269,7 @@ func TestAPIServer_EachFactABlockReadsReachesThePlatformAndANodeThatJoinsAddsIts
 {apiVersion: postgresql.cnpg.io/v1, kind: Database, metadata: {name: shop, namespace: app-shop}, spec: {name: shop, owner: shop, cluster: {name: shared}}}
 ---
 {apiVersion: barmancloud.cnpg.io/v1, kind: ObjectStore, metadata: {name: backups, namespace: app-shop}, spec: {configuration: {destinationPath: "s3://backups/"}}}`), "create", "-f", "-")
+	server.admin(t, nil, "create", "serviceaccount", reportAccount, "-n", "mitstack-node")
 	room := map[string]any{"cpu": "4", "memory": "8Gi", "pods": "110"}
 
 	watcher := server.startWatcher(t)

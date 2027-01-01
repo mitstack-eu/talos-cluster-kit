@@ -1,0 +1,5 @@
+[
+  {"id": "25afe91c7e8956f1", "hostname": "poc-talos4-cp2", "peerURLs": ["https://10.0.0.6:2380"], "learner": false},
+  {"id": "a48f107742a8605c", "hostname": "poc-talos4-cp1", "peerURLs": ["https://10.0.0.5:2380"], "learner": false},
+  {"id": "1948ccd42e0e52cd", "hostname": "poc-talos4-cp4", "peerURLs": ["https://10.0.0.7:2380"], "learner": true}
+]

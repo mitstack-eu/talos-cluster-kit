@@ -287,9 +287,7 @@ func fakePlatform(t *testing.T, unanswered int) (*httptest.Server, *postedReport
 			return
 		}
 		if posted.reportAnswer != "" || posted.reportStatus != 0 {
-			if posted.reportStatus != 0 {
-				w.WriteHeader(posted.reportStatus)
-			}
+			w.WriteHeader(cmp.Or(posted.reportStatus, http.StatusOK))
 			_, _ = io.WriteString(w, posted.reportAnswer)
 			return
 		}
@@ -534,14 +532,14 @@ func TestReport_PostsEachNodeWithItsTalosVersionAndAllocatableTheEtcdMembershipA
 	assert.Equal(t, reportProof, posted.proof, "the post carries the proof the block's script printed for its exact body")
 }
 
-// bootIDs is each posted node's bootID by its name, failing on a row that carries no bootID member at all.
-func bootIDs(t *testing.T, posted *postedReport) map[string]any {
+// eachNodes is the member of each posted node by the node's name, failing on a row that carries no such member at all.
+func eachNodes(t *testing.T, posted *postedReport, member string) map[string]any {
 	t.Helper()
 	out := map[string]any{}
 	for _, row := range posted.body["nodes"].([]any) {
 		n := row.(map[string]any)
-		require.Contains(t, n, "bootID", "node %v carries no bootID member", n["name"])
-		out[n["name"].(string)] = n["bootID"]
+		require.Contains(t, n, member, "node %v carries no %s member", n["name"], member)
+		out[n["name"].(string)] = n[member]
 	}
 	return out
 }
@@ -558,7 +556,7 @@ func TestReport_PostsANodeWhoseNodeObjectListsNoBootIDWithANullBootIDBesideTheOt
 			require.NoError(t, err, out)
 			assert.Equal(t, 1, posted.posts, "the report posts once although a node lists no boot ID")
 			assert.Equal(t, map[string]any{"poc-talos4-cp1": "6f1c2a4e-8b3d-4f5a-9c7e-0d2b4a6c8e1f",
-				"poc-talos4-cp2": "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e", "poc-talos4-cp3": nil}, bootIDs(t, posted),
+				"poc-talos4-cp2": "a3e5c7b9-1d2f-4a6b-8c0e-2f4a6b8c0d1e", "poc-talos4-cp3": nil}, eachNodes(t, posted, "bootID"),
 				"the node that lists no boot ID reads null and the others keep theirs")
 		})
 	}
@@ -574,19 +572,16 @@ func TestReport_GivesEachNodeTheSameBootIDInTwoReportsWithNoBootBetweenAndANewOn
 	_, after, out, err := runReport(t, kubectlWith(nodesRead, rebooted))
 	require.NoError(t, err, out)
 
-	assert.Equal(t, bootIDs(t, before), bootIDs(t, quiet), "two reports with no boot between them carry each node's same boot ID")
-	want := bootIDs(t, before)
+	want := eachNodes(t, before, "bootID")
+	assert.Equal(t, want, eachNodes(t, quiet, "bootID"), "two reports with no boot between them carry each node's same boot ID")
 	want["poc-talos4-cp2"] = "0b7d9f1a-3e5c-4d7f-a1b3-5c7e9a1b3d5f"
-	assert.Equal(t, want, bootIDs(t, after), "only the node that rebooted carries a boot ID that differs from the report before")
+	assert.Equal(t, want, eachNodes(t, after, "bootID"), "only the node that rebooted carries a boot ID that differs from the report before")
 }
 
 // etcdMember is the etcd member with each member's health in members.txt order, the leader cp1, and no failed read.
-func etcdMember(healthy ...bool) map[string]any {
-	members := []any{
-		map[string]any{"id": "25afe91c7e8956f1", "hostname": "poc-talos4-cp2", "peerURLs": []any{"https://10.0.0.6:2380"}, "learner": false},
-		map[string]any{"id": "a48f107742a8605c", "hostname": "poc-talos4-cp1", "peerURLs": []any{"https://10.0.0.5:2380"}, "learner": false},
-		map[string]any{"id": "1948ccd42e0e52cd", "hostname": "poc-talos4-cp4", "peerURLs": []any{"https://10.0.0.7:2380"}, "learner": true},
-	}
+func etcdMember(t *testing.T, healthy ...bool) map[string]any {
+	t.Helper()
+	members := readJSON(t, "testdata", "golden", "etcd-members.json").([]any)
 	for i, member := range members {
 		member.(map[string]any)["healthy"] = healthy[i]
 	}
@@ -613,7 +608,7 @@ func TestReport_NamesEachEtcdMembersHealthTheLeaderAndTheStatusReadThatFailed(t 
 			_, posted, out, err := runReport(t, map[string]string{"talosctl": talosctlWith("cat testdata/volumes.json", tc.status)}, "REPORT_READ_SECONDS=1")
 
 			require.NoError(t, err, out)
-			want := etcdMember(tc.healthy...)
+			want := etcdMember(t, tc.healthy...)
 			want["leader"], want["statusError"] = tc.leader, tc.statusError
 			assert.Equal(t, want, posted.body["etcd"], "a member whose node does not answer reads unhealthy, never healthy")
 		})
@@ -673,10 +668,7 @@ func TestReport_NamesEachOpenBaoMembersSealStateTheActiveOneTheHashOfTheKnownVal
 }
 
 func TestReport_PostsNoKnownValueAndPutsNoTokenOnACommandLine(t *testing.T) {
-	curl, err := exec.LookPath("curl")
-	require.NoError(t, err)
-
-	tools, posted, out, err := runReport(t, map[string]string{"curl": "exec '" + curl + `' "$@"`})
+	tools, posted, out, err := runReport(t, map[string]string{"curl": realCurl + ` "$@"`})
 
 	require.NoError(t, err, out)
 	calls := strings.Join(tools.Calls(t), "\n")
@@ -727,29 +719,26 @@ func TestManifests_PointsTheReportAtEachOpenBaoPodByANameItsCertificateHoldsTrus
 		[]string{env["KNOWN_VALUE_ROLE"], env["KNOWN_VALUE_PATH"], env["SERVICE_PROBE_NAMESPACE"]}, "what the report reads on a cluster that runs OpenBao")
 	assert.Contains(t, testutil.Field(t, testutil.Named(t, tls, "Certificate", "openbao-tls"), "spec", "dnsNames"), "*."+domain)
 
-	bundle := testutil.Named(t, tls, "Bundle", "openbao-ca")
+	requireAuthority(t, tls, "openbao-ca", job, container, "OPENBAO_CA_FILE")
+}
+
+// requireAuthority finds the Bundle's authority mounted read-only in the report's container, at the file its environment names.
+func requireAuthority(t *testing.T, tls []map[string]any, name string, job, container any, file string) {
+	t.Helper()
+	bundle := testutil.Named(t, tls, "Bundle", name)
 	assert.Contains(t, testutil.Field(t, job, "spec", "jobTemplate", "spec", "template", "spec", "volumes"),
-		map[string]any{"name": "openbao-ca", "configMap": map[string]any{"name": testutil.Field(t, bundle, "metadata", "name"), "optional": true}})
-	assert.Contains(t, testutil.Field(t, container, "volumeMounts"),
-		map[string]any{"name": "openbao-ca", "mountPath": "/var/run/openbao-ca", "readOnly": true})
-	assert.Equal(t, "/var/run/openbao-ca/"+testutil.Field(t, bundle, "spec", "target", "configMap", "key").(string), env["OPENBAO_CA_FILE"],
+		map[string]any{"name": name, "configMap": map[string]any{"name": testutil.Field(t, bundle, "metadata", "name"), "optional": true}})
+	assert.Contains(t, testutil.Field(t, container, "volumeMounts"), map[string]any{"name": name, "mountPath": "/var/run/" + name, "readOnly": true})
+	assert.Equal(t, "/var/run/"+name+"/"+testutil.Field(t, bundle, "spec", "target", "configMap", "key").(string), testutil.ContainerEnv(t, container)[file],
 		"trust-manager names the ConfigMap after its Bundle and writes the authority under the Bundle's key")
 }
 
 func TestManifests_GivesTheReportTheDatabaseCAReadOnlyToCheckEachInstanceManagersCertificate(t *testing.T) {
 	set, err := components.Hosting(testutil.HostingInputs(t))
 	require.NoError(t, err)
-	tls := testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-tls", set.Served).Bytes)
-	bundle := testutil.Named(t, tls, "Bundle", "mitstack-database-ca")
-
 	job, _, container := cronJob(t, manifests(t, reportURL), "mitstack-node-report")
 
-	assert.Contains(t, testutil.Field(t, job, "spec", "jobTemplate", "spec", "template", "spec", "volumes"),
-		map[string]any{"name": "mitstack-database-ca", "configMap": map[string]any{"name": testutil.Field(t, bundle, "metadata", "name"), "optional": true}})
-	assert.Contains(t, testutil.Field(t, container, "volumeMounts"),
-		map[string]any{"name": "mitstack-database-ca", "mountPath": "/var/run/mitstack-database-ca", "readOnly": true})
-	assert.Equal(t, "/var/run/mitstack-database-ca/"+testutil.Field(t, bundle, "spec", "target", "configMap", "key").(string),
-		testutil.ContainerEnv(t, container)["DATABASE_CA_FILE"], "trust-manager names the ConfigMap after its Bundle and writes the authority under the Bundle's key")
+	requireAuthority(t, testutil.Documents(t, testutil.Manifest(t, "mitstack-hosting-tls", set.Served).Bytes), "mitstack-database-ca", job, container, "DATABASE_CA_FILE")
 }
 
 func TestManifests_PointsTheReportAtArgoCDsServerServiceOnItsHTTPSPort(t *testing.T) {
@@ -841,12 +830,9 @@ func TestReport_ThatCannotSendItsListsStillSetsTheDayLongTTLAndExitsNonZeroNamin
 		says                          string
 	}
 	failures := map[string]failure{
-		"the platform answers 503": {status: http.StatusServiceUnavailable,
-			says: "report: the platform did not take the lists: HTTP 503"},
-		"the platform answers 400 naming why": {status: http.StatusBadRequest, answer: "no lists\n",
-			says: "report: the platform did not take the lists: HTTP 400: no lists"},
-		"the platform answers 202": {status: http.StatusAccepted,
-			says: "report: the platform did not take the lists: HTTP 202"},
+		"the platform answers 503":            {status: http.StatusServiceUnavailable, says: "report: the platform did not take the lists: HTTP 503"},
+		"the platform answers 400 naming why": {status: http.StatusBadRequest, answer: "no lists\n", says: "report: the platform did not take the lists: HTTP 400: no lists"},
+		"the platform answers 202":            {status: http.StatusAccepted, says: "report: the platform did not take the lists: HTTP 202"},
 		"the platform answers 200 naming neither what it stored nor what it refused": {status: http.StatusOK, answer: `{}`,
 			says: "report: the platform's answer to the lists does not name what it stored and refused as JSON arrays"},
 		"the platform answers 200 leaving a list it was sent unnamed": {status: http.StatusOK, answer: `{"stored":[],"refused":[]}`,
@@ -1077,56 +1063,35 @@ func TestReport_PostsEachMemberItReadsFromAHealthyCluster(t *testing.T) {
 	_, posted, out, err := runReport(t, fakes)
 	require.NoError(t, err, out)
 	assert.NotContains(t, string(posted.raw), "CIPHERTEXT", "no sealed credential's encrypted data leaves the cluster")
-	cases := map[string]struct {
-		member, msg string
-		want        any
+	argocdPod := map[string]any{"name": "argocd-server-5d9c7b8f4-x2x7q", "containers": []any{map[string]any{"image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}}}
+	recorded := func(file string) any { return readJSON(t, "testdata", "golden", file) }
+	for name, tc := range map[string]struct {
+		member string
+		want   any
 	}{
-		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement when none can, and containers": {"pods", "", readJSON(t, "testdata", "golden", "pods.json")},
-		"each node's state and ephemeral volume with its encryption": {"systemVolumes", "",
-			readJSON(t, "testdata", "golden", "system-volumes.json")},
-		"the key set the API server signs service account tokens with, under jwks": {"jwks",
-			"the report's jwks member is the API server's key set as read", readJSON(t, "testdata", "jwks.json")},
-		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles": {"cloudNativePG", "",
-			readJSON(t, "testdata", "golden", "cloudnative-pg.json")},
-		"each plugin CloudNativePG finds by a Service in its own namespace, in name order, and none a Service elsewhere names": {
-			"cloudNativePGPlugins", "", []any{"barman-cloud.cloudnative-pg.io", "other.example"}},
-		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for": {"cloudNativePGObjectStores", "",
-			readJSON(t, "testdata", "golden", "cloudnative-pg-object-stores.json")},
-		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes": {"storage", "",
-			readJSON(t, "testdata", "golden", "storage.json")},
-		"every Service with its type, whether or not a block labelled it": {"services", "",
-			readJSON(t, "testdata", "golden", "services.json")},
-		"the node-report contract and each of the verdict's nine checks": {"checks", "", everyCheck},
-		"Argo CD's Services": {"argocd.services", "", []any{map[string]any{"name": "argocd-server", "type": "ClusterIP"},
-			map[string]any{"name": "argocd-repo-server", "type": "ClusterIP"}}},
-		"Argo CD's Ingresses": {"argocd.ingresses", "", []any{map[string]any{"name": "argocd-server"}}},
-		"every Ingress in every namespace with its class, each hostname its rules name once, wildcards too, and the addresses its status holds, and one of a class Traefik does not serve with none": {
-			"ingresses", "", readJSON(t, "testdata", "golden", "ingresses.json")},
-		"Argo CD's pods with their images": {"kubernetes", "", map[string]any{"argocdPods": []any{map[string]any{
-			"name": "argocd-server-5d9c7b8f4-x2x7q", "containers": []any{map[string]any{
-				"image": "quay.io/argoproj/argocd:v3.5.5@sha256:13db7b10db23283b1b36f855046602e18539a8a8204c9f6f0aa4a9a6ff5e4f3c"}}}}}},
-		"each default-deny policy with its selector, types and rule counts": {"defaultDenyPolicies", "",
-			readJSON(t, "testdata", "golden", "default-deny-policies.json")},
-		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened": {"serviceProbe", "",
-			readJSON(t, "testdata", "golden", "service-probe.json")},
-		"each sealed repository credential's name, secret type, project and URL, from its template alone": {"repositorySecrets", "",
-			readJSON(t, "testdata", "golden", "repository-secrets.json")},
-		"each AppProject with its source repositories": {"appProjects", "", readJSON(t, "testdata", "golden", "app-projects.json")},
-		"each admission fixture named for a rule, dry-run in rule order with its answer": {"admission", "",
-			readJSON(t, "testdata", "golden", "admission.json")},
-		"the scan CronJob's last runs and each kept summary": {"securityScans", "", readJSON(t, "testdata", "golden", "security-scans.json")},
-		"a call from inside the mesh answered, a plain call from outside refused while ztunnel presents the target's certificate, and a call to a port no policy admits dropped": {
-			"mesh", "", map[string]any{"callFromInside": map[string]any{"passed": true},
-				"plainCallFromOutside": map[string]any{"passed": true, "probedAt": "2026-10-23T15:42:31Z", "curlExitStatus": float64(56),
-					"stderr": "curl: (56) Recv failure: Connection reset by peer\n"},
-				"unadmittedCallFromOutside": map[string]any{"passed": true, "probedAt": "2026-10-23T15:42:31Z", "port": float64(8081),
-					"curlExitStatus": float64(28), "stderr": "curl: (28) Connection timed out after 5002 milliseconds\n"},
-				"workloadIdentity": map[string]any{"passed": true, "probedAt": "2026-10-23T15:42:31Z", "identity": components.MeshProbeIdentity,
-					"serial": "5E1C0A9F3B2D47E8", "notBefore": "2026-10-23T09:12:00Z", "notAfter": "2026-10-24T09:12:00Z"}}},
-	}
-	for name, tc := range cases {
+		"every pod with its namespace, node, phase, controller kind, whether no node can take it, its placement when none can, and containers": {"pods", recorded("pods.json")},
+		"each node's state and ephemeral volume with its encryption":                                                                           {"systemVolumes", recorded("system-volumes.json")},
+		"the key set as the API server, which signs service account tokens with it, answers it":                                                {"jwks", readJSON(t, "testdata", "jwks.json")},
+		"CloudNativePG's clusters with their current primary, archiving and last backup, databases and roles":                                  {"cloudNativePG", recorded("cloudnative-pg.json")},
+		"each plugin CloudNativePG finds by a Service in its own namespace, in name order, and none a Service elsewhere names":                 {"cloudNativePGPlugins", []any{"barman-cloud.cloudnative-pg.io", "other.example"}},
+		"each ObjectStore with every server's recovery window, and one the plugin has not written a status for":                                {"cloudNativePGObjectStores", recorded("cloudnative-pg-object-stores.json")},
+		"each claim with its storage class, phase, requested size and bound capacity, and the default storage classes":                         {"storage", recorded("storage.json")},
+		"every Service with its type, whether or not a block labelled it":                                                                      {"services", recorded("services.json")},
+		"the node-report contract and each of the verdict's nine checks":                                                                       {"checks", everyCheck},
+		"Argo CD's Services":               {"argocd.services", []any{map[string]any{"name": "argocd-server", "type": "ClusterIP"}, map[string]any{"name": "argocd-repo-server", "type": "ClusterIP"}}},
+		"Argo CD's Ingresses":              {"argocd.ingresses", []any{map[string]any{"name": "argocd-server"}}},
+		"Argo CD's pods with their images": {"kubernetes", map[string]any{"argocdPods": []any{argocdPod}}},
+		"every Ingress in every namespace with its class, each hostname its rules name once, wildcards too, and the addresses its status holds, and one of a class Traefik does not serve with none": {"ingresses", recorded("ingresses.json")},
+		"each default-deny policy with its selector, types and rule counts":                                                                                                      {"defaultDenyPolicies", recorded("default-deny-policies.json")},
+		"when the service probe's secret was last refreshed, its certificate last issued and each sealed file last opened":                                                       {"serviceProbe", recorded("service-probe.json")},
+		"each sealed repository credential's name, secret type, project and URL, from its template alone":                                                                        {"repositorySecrets", recorded("repository-secrets.json")},
+		"each AppProject with its source repositories":                                                                                                                           {"appProjects", recorded("app-projects.json")},
+		"each admission fixture named for a rule, dry-run in rule order with its answer":                                                                                         {"admission", recorded("admission.json")},
+		"the scan CronJob's last runs and each kept summary":                                                                                                                     {"securityScans", recorded("security-scans.json")},
+		"a call from inside the mesh answered, a plain call from outside refused while ztunnel presents the target's certificate, and a call to a port no policy admits dropped": {"mesh", recorded("mesh.json")},
+	} {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, testutil.Field(t, posted.body, strings.Split(tc.member, ".")...), tc.msg)
+			assert.Equal(t, tc.want, testutil.Field(t, posted.body, strings.Split(tc.member, ".")...))
 		})
 	}
 }
@@ -1207,6 +1172,8 @@ func TestReport_CarriesOneMessageOfAtMost256BytesForEachOf40FailedKitJobsInsideT
 	}
 	assert.Equal(t, 40, carried, "one message for each Job, from its newest failed pod")
 }
+
+const realCurl = `exec "$(PATH=${PATH#*:} command -v curl)"`
 
 // answeringTraefik answers each curl call whose arguments match a pattern as its body says, and passes every other call on.
 func answeringTraefik(t *testing.T, answers map[string]string) string {
@@ -1508,18 +1475,7 @@ func TestReport_ReadsAtMost8MeshLogsAtOnceAndNoneOnceTheReadsHaveRunOneLimit(t *
 }
 
 func TestManifests_LetsTheReportReadTheLogsOfIstioSystemsPodsAndNothingElseThere(t *testing.T) {
-	docs := testutil.Documents(t, manifests(t, reportURL))
-
-	roles, bindings := inNamespace(t, testutil.Kind(docs, "Role"), "istio-system"), inNamespace(t, testutil.Kind(docs, "RoleBinding"), "istio-system")
-
-	require.Len(t, roles, 1)
-	require.Len(t, bindings, 1)
-	assert.Equal(t, "mitstack-node-report-mesh-logs", testutil.Field(t, roles[0], "metadata", "name"))
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"pods/log"}, "verbs": []any{"get"}}}, testutil.Field(t, roles[0], "rules"))
-	assert.Equal(t, map[string]any{"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-mesh-logs"},
-		testutil.Field(t, bindings[0], "roleRef"))
-	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}},
-		testutil.Field(t, bindings[0], "subjects"))
+	requireGrants(t, testutil.Documents(t, manifests(t, reportURL)), "istio-system")
 }
 
 func TestReport_AsksEachArgoCDRouteWithoutASessionAndKeepsItsStatusItsSizeAndOneBooleanOfUserinfoAndOfSettings(t *testing.T) {
@@ -1681,18 +1637,8 @@ func TestReport_ThatCannotReadPostsOneReportNamingTheReadAndExitsNonZero(t *test
 func TestManifests_LetsTheReportListPodsEachKindItReadsAndCloudNativePGsObjectsAndMintATokenForItsOwnServiceAccountAloneAndGrantsNoVerbOnSecrets(t *testing.T) {
 	docs := testutil.Documents(t, manifests(t, reportURL))
 
-	roles := testutil.Kind(docs, "ClusterRole")
-	tokenRoles, bindings := inNamespace(t, testutil.Kind(docs, "Role"), "mitstack-node"), inNamespace(t, testutil.Kind(docs, "RoleBinding"), "mitstack-node")
-
-	require.Len(t, tokenRoles, 1)
-	require.Len(t, bindings, 1)
-	assert.Equal(t, "mitstack-node", testutil.Field(t, tokenRoles[0], "metadata", "namespace"))
-	assert.Equal(t, []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"serviceaccounts/token"},
-		"resourceNames": []any{"mitstack-node-report"}, "verbs": []any{"create"}}}, testutil.Field(t, tokenRoles[0], "rules"))
-	assert.Equal(t, testutil.Field(t, tokenRoles[0], "metadata", "name"), testutil.Field(t, bindings[0], "roleRef", "name"))
-	assert.Equal(t, []any{map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}},
-		testutil.Field(t, bindings[0], "subjects"))
-	rules := testutil.Field(t, testutil.Named(t, roles, "ClusterRole", "mitstack-node-report"), "rules").([]any)
+	requireGrants(t, docs, "mitstack-node")
+	rules := testutil.Field(t, testutil.Named(t, docs, "ClusterRole", "mitstack-node-report"), "rules").([]any)
 	assert.ElementsMatch(t, readJSON(t, "testdata", "golden", "report-cluster-role-rules.json"), rules)
 	for _, rule := range rules {
 		resources := testutil.Field(t, rule, "resources").([]any)
@@ -1902,11 +1848,9 @@ func TestReport_ReadsEachNodesKubeletVerifiedOnlyWhenItServesACertificateTheClus
 		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp4" | .status.addresses = []] `+
 		`| .items += [.items[2] | .metadata.name = "poc-talos4-cp5" | .status.addresses = [{type: "InternalIP", address: "10.0.0.8"}] `+
 		`| .status.daemonEndpoints.kubeletEndpoint.Port = %s]' testdata/nodes.json`, ports["10.0.0.5"], ports["10.0.0.6"], ports["10.0.0.7"], ports["10.0.0.8"])
-	curl, err := exec.LookPath("curl")
-	require.NoError(t, err)
 	onLoopback := map[string]string{}
 	for address := range ports {
-		onLoopback[`*"https://`+address+`:"*`] = "exec '" + curl + "' --connect-to '" + address + "::127.0.0.1:' \"$@\""
+		onLoopback[`*"https://`+address+`:"*`] = realCurl + " --connect-to '" + address + "::127.0.0.1:' \"$@\""
 	}
 
 	tools, posted, out, err := runReport(t, map[string]string{"kubectl": kubectlAnswering(map[string]string{nodesRead: nodes}), "curl": answeringTraefik(t, onLoopback)},
@@ -1945,15 +1889,11 @@ func TestReport_ReadsEachNodesTokenExpirationAndKubeletAuthorityFromItsKubeSyste
 	_, posted, out, err := runReport(t, kubectlWith(podsRead, `jq -s '.[0].items += .[1].items | .[0]' testdata/pods.json testdata/api-server-pods.json`))
 
 	require.NoError(t, err, out)
-	got := map[string]any{}
-	for _, node := range posted.body["nodes"].([]any) {
-		got[node.(map[string]any)["name"].(string)] = node.(map[string]any)["apiServer"]
-	}
 	assert.Equal(t, map[string]any{
 		"poc-talos4-cp1": map[string]any{"serviceAccountExtendTokenExpiration": "false", "kubeletCertificateAuthority": true},
 		"poc-talos4-cp2": map[string]any{"serviceAccountExtendTokenExpiration": nil, "kubeletCertificateAuthority": false},
 		"poc-talos4-cp3": nil,
-	}, got, "the setting false with the authority set, both missing, and a node whose only API server pod is outside kube-system, with no other argument")
+	}, eachNodes(t, posted, "apiServer"), "the setting false with the authority set, both missing, and a node whose only API server pod is outside kube-system, with no other argument")
 	versions, err := report.Read{Body: posted.raw}.NodeVersions()
 	require.NoError(t, err)
 	off := "false"
@@ -2059,10 +1999,8 @@ func TestReport_NamesEachDatabaseInstancesRoleAndWhetherItStreamsOrWhyItsStatusI
 			instanceManagerAnswering(t, shared, http.StatusOK, primaryStatusAnswer, &jobCalls)),
 	)
 	caFile := database.file(t)
-	curl, err := exec.LookPath("curl")
-	require.NoError(t, err)
 
-	tools, posted, out, err := runReport(t, readingInstances(pods, map[string]string{"curl": "exec '" + curl + `' "$@"`}),
+	tools, posted, out, err := runReport(t, readingInstances(pods, map[string]string{"curl": realCurl + ` "$@"`}),
 		"REPORT_READ_SECONDS=1", "DATABASE_CA_FILE="+caFile)
 
 	require.NoError(t, err, out)
@@ -2127,11 +2065,9 @@ func TestReport_NamesNoInstanceStatusWhenItCannotKeepOneInstancesAnswer(t *testi
 		instancePod(t, "app-pg", "shared", "shared-1", "127.0.0.1", instanceManagerAnswering(t, shared, http.StatusOK, primaryStatusAnswer, &calls)),
 		instancePod(t, "app-pg", "shared", "shared-2", "127.0.0.1", instanceManagerAnswering(t, shared, http.StatusOK,
 			`{"isPrimary": false, "isWalReceiverActive": true}`, &calls)))
-	curl, err := exec.LookPath("curl")
-	require.NoError(t, err)
 	failsOnSharedTwosAnswer := `case "$*" in *'"name":"shared-2"'*'--rawfile answer'*) exit 5 ;; esac` + "\nexec '" + imageJq(t) + `' "$@"`
 
-	_, posted, out, err := runReport(t, readingInstances(pods, map[string]string{"curl": "exec '" + curl + `' "$@"`, "jq": failsOnSharedTwosAnswer}),
+	_, posted, out, err := runReport(t, readingInstances(pods, map[string]string{"curl": realCurl + ` "$@"`, "jq": failsOnSharedTwosAnswer}),
 		"REPORT_READ_SECONDS=1", "DATABASE_CA_FILE="+database.file(t))
 
 	require.NoError(t, err, out)

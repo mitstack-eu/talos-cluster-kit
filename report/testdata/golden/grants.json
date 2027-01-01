@@ -1,0 +1,42 @@
+{
+  "istio-system": {
+    "Role mitstack-node-report-mesh-logs": {"rules": [{"apiGroups": [""], "resources": ["pods/log"], "verbs": ["get"]}]},
+    "RoleBinding mitstack-node-report-mesh-logs": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-mesh-logs"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}]
+    }
+  },
+  "kube-system": {
+    "Role mitstack-mesh-probe": {"rules": [{"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["mitstack-mesh-probe"], "verbs": ["get", "patch"]}]},
+    "RoleBinding mitstack-mesh-probe": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-mesh-probe"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-mesh-probe", "namespace": "kube-system"}]
+    },
+    "Role mitstack-node-report-mesh-probe": {"rules": [{"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["mitstack-mesh-probe"], "verbs": ["get"]}]},
+    "RoleBinding mitstack-node-report-mesh-probe": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-mesh-probe"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}]
+    },
+    "Role mitstack-security-scan": {"rules": [{"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["mitstack-security-scans"], "verbs": ["get", "patch"]}]},
+    "RoleBinding mitstack-security-scan": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-security-scan"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-security-scan", "namespace": "kube-system"}]
+    },
+    "Role mitstack-node-report-security-scan": {"rules": [
+      {"apiGroups": [""], "resources": ["configmaps"], "resourceNames": ["mitstack-security-scans"], "verbs": ["get"]},
+      {"apiGroups": ["batch"], "resources": ["cronjobs"], "resourceNames": ["mitstack-security-scan"], "verbs": ["get"]},
+      {"apiGroups": [""], "resources": ["events"], "verbs": ["list"]}
+    ]},
+    "RoleBinding mitstack-node-report-security-scan": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-security-scan"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}]
+    }
+  },
+  "mitstack-node": {
+    "Role mitstack-node-report-sign": {"rules": [{"apiGroups": [""], "resources": ["serviceaccounts/token"], "resourceNames": ["mitstack-node-report"], "verbs": ["create"]}]},
+    "RoleBinding mitstack-node-report-sign": {
+      "roleRef": {"apiGroup": "rbac.authorization.k8s.io", "kind": "Role", "name": "mitstack-node-report-sign"},
+      "subjects": [{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"}]
+    }
+  }
+}

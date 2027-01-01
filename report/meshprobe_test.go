@@ -24,6 +24,17 @@ func inNamespace(t *testing.T, docs []map[string]any, namespace string) []map[st
 	return slices.DeleteFunc(docs, func(d map[string]any) bool { return testutil.Field(t, d, "metadata", "namespace") != namespace })
 }
 
+// requireGrants compares every Role and RoleBinding of the namespace with its golden file, so a right added there fails it.
+func requireGrants(t *testing.T, docs []map[string]any, namespace string) {
+	t.Helper()
+	granted := map[string]any{}
+	for _, doc := range inNamespace(t, slices.Concat(testutil.Kind(docs, "Role"), testutil.Kind(docs, "RoleBinding")), namespace) {
+		granted[doc["kind"].(string)+" "+testutil.Field(t, doc, "metadata", "name").(string)] = doc
+		maps.DeleteFunc(doc, func(field string, _ any) bool { return field != "rules" && field != "roleRef" && field != "subjects" })
+	}
+	assert.Equal(t, readJSON(t, "testdata", "golden", "grants.json").(map[string]any)[namespace], granted, "the rights granted in %s", namespace)
+}
+
 func configMap(answer string) map[string]string {
 	return map[string]string{"date": reportAt, "kubectl": kubectlAnswering(map[string]string{meshProbeRead: answer})}
 }
@@ -184,34 +195,8 @@ esac`})
 
 func TestManifests_LetsTheOutsideProbeAndTheScanReadAndPatchTheirOwnConfigMapAndTheReportOnlyReadItByNameInKubeSystem(t *testing.T) {
 	rendered := manifests(t, reportURL)
-	docs := testutil.Documents(t, rendered)
 
-	granted := map[string]any{}
-	for _, role := range inNamespace(t, testutil.Kind(docs, "Role"), "kube-system") {
-		granted[testutil.Field(t, role, "metadata", "name").(string)] = role["rules"]
-	}
-	only := func(verbs ...any) []any {
-		return []any{map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{"mitstack-mesh-probe"}, "verbs": verbs}}
-	}
-	scans := func(verbs ...any) map[string]any {
-		return map[string]any{"apiGroups": []any{""}, "resources": []any{"configmaps"}, "resourceNames": []any{"mitstack-security-scans"}, "verbs": verbs}
-	}
-	assert.Equal(t, map[string]any{"mitstack-mesh-probe": only("get", "patch"), "mitstack-node-report-mesh-probe": only("get"),
-		"mitstack-security-scan": []any{scans("get", "patch")},
-		"mitstack-node-report-security-scan": []any{scans("get"), map[string]any{"apiGroups": []any{"batch"}, "resources": []any{"cronjobs"},
-			"resourceNames": []any{"mitstack-security-scan"}, "verbs": []any{"get"}}, map[string]any{"apiGroups": []any{""}, "resources": []any{"events"}, "verbs": []any{"list"}}},
-	}, granted, "kube-system grants nothing beyond the mesh probe's and the security scan's ConfigMaps by name, and the report's list of events")
-	subjects := map[string]any{}
-	for _, binding := range inNamespace(t, testutil.Kind(docs, "RoleBinding"), "kube-system") {
-		subjects[testutil.Field(t, binding, "roleRef", "name").(string)] = testutil.Field(t, binding, "subjects", "0")
-	}
-	assert.Equal(t, map[string]any{
-		"mitstack-mesh-probe":             map[string]any{"kind": "ServiceAccount", "name": "mitstack-mesh-probe", "namespace": "kube-system"},
-		"mitstack-node-report-mesh-probe": map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report", "namespace": "mitstack-node"},
-		"mitstack-security-scan":          map[string]any{"kind": "ServiceAccount", "name": "mitstack-security-scan", "namespace": "kube-system"},
-		"mitstack-node-report-security-scan": map[string]any{"kind": "ServiceAccount", "name": "mitstack-node-report",
-			"namespace": "mitstack-node"},
-	}, subjects)
+	requireGrants(t, testutil.Documents(t, rendered), "kube-system")
 	job, _, _ := cronJob(t, rendered, "mitstack-mesh-probe")
 	assert.Equal(t, "kube-system", testutil.Field(t, job, "metadata", "namespace"), "the outside probe runs where the mesh leaves it out")
 }

@@ -10,8 +10,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/mitstack-eu/talos-cluster-kit/components"
 	"github.com/mitstack-eu/talos-cluster-kit/report"
 	"github.com/mitstack-eu/talos-cluster-kit/testutil"
+	"github.com/mitstack-eu/talos-cluster-kit/tools"
 )
 
 const stateWatcher = "mitstack-state-watcher"
@@ -91,4 +93,50 @@ func TestStateWatcherManifests_NamesWhatTheProgramReads(t *testing.T) {
 	assert.NotContains(t, plain, "RUNNERS_NAMESPACE", "a cluster without runners has no such type to watch")
 	assert.Equal(t, "mitstack-runners", withRunners["RUNNERS_NAMESPACE"])
 	assert.True(t, strings.HasPrefix(plain["TIME_FILE"], "/tmp/"), "the file of the newest times sits on the pod's own disk")
+}
+
+func TestDirectStateWatcherManifests_DifferFromTheMirroredOnesOnlyInANameNoMirrorAnswersFor(t *testing.T) {
+	in := inputs(reportURL)
+	in.ToolsImage = tools.Image
+	mirrored, err := report.StateWatcherManifests(in)
+	require.NoError(t, err)
+
+	direct, err := report.DirectStateWatcherManifests(in)
+	require.NoError(t, err)
+
+	path, ok := strings.CutPrefix(tools.Image, "ghcr.io/")
+	require.True(t, ok, "the kit publishes its tools image on GitHub")
+	assert.Equal(t, strings.ReplaceAll(string(mirrored), "image: "+tools.Image, "image: ghcr.io:443/"+path), string(direct))
+	assert.NotContains(t, components.MirroredRegistries, "ghcr.io:443", "a node asks its mirror only for the names listed")
+}
+
+func TestDirectStateWatcherManifests_RefuseEveryImageButTheKitsToolsImageByDigest(t *testing.T) {
+	name, digest, _ := strings.Cut(tools.Image, "@")
+	for what, image := range map[string]string{
+		"another image on the same registry": testutil.ToolsImage,
+		"an image whose name starts alike":   strings.Replace(tools.Image, "-tools:", "-tools-extra:", 1),
+		"the same name on another registry":  strings.Replace(tools.Image, "ghcr.io/", "quay.io/", 1),
+		"the tools image by its tag alone":   name,
+		"the tools image with a port":        strings.Replace(tools.Image, "ghcr.io/", "ghcr.io:443/", 1),
+		"a digest alone":                     digest,
+	} {
+		t.Run(what, func(t *testing.T) {
+			in := inputs(reportURL)
+			in.ToolsImage = image
+
+			rendered, err := report.DirectStateWatcherManifests(in)
+
+			assert.ErrorContains(t, err, image)
+			assert.Empty(t, rendered)
+		})
+	}
+}
+
+func TestStateWatcherManifests_RefuseAnImageNameThatPassesTheMirror(t *testing.T) {
+	in := inputs(reportURL)
+	in.ToolsImage = strings.Replace(tools.Image, "ghcr.io/", "ghcr.io:443/", 1)
+
+	_, err := report.StateWatcherManifests(in)
+
+	assert.ErrorContains(t, err, in.ToolsImage)
 }

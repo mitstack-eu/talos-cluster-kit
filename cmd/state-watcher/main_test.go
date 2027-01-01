@@ -10,7 +10,7 @@ import (
 
 func TestRun_ASettingThatCannotWorkEndsTheProgramNamingIt(t *testing.T) {
 	good := map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.example.com", "SUBSCRIPTION_ID": "sub_cluster", "RESOURCE": "example.cluster",
-		"POD_NAMESPACE": "mitstack-node", "SERVICE_ACCOUNT": "watcher", "REPORT_TOKEN_FILE": "/var/run/mitstack/token"}
+		"POD_NAMESPACE": "mitstack-node", "SERVICE_ACCOUNT": "watcher", "REPORT_TOKEN_FILE": "/var/run/mitstack/token", "READINGS_CONFIGMAP": "readings"}
 	for name, tc := range map[string]struct {
 		args              []string
 		changed, to, says string
@@ -23,6 +23,7 @@ func TestRun_ASettingThatCannotWorkEndsTheProgramNamingIt(t *testing.T) {
 		"no namespace":            {changed: "POD_NAMESPACE", says: "POD_NAMESPACE"},
 		"no account":              {changed: "SERVICE_ACCOUNT", says: "SERVICE_ACCOUNT"},
 		"no file for its token":   {changed: "REPORT_TOKEN_FILE", says: "REPORT_TOKEN_FILE"},
+		"no readings to follow":   {changed: "READINGS_CONFIGMAP", says: "READINGS_CONFIGMAP"},
 		"a machine in no cluster": {says: "in no cluster"},
 	} {
 		t.Run(name, func(t *testing.T) {

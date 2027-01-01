@@ -65,9 +65,15 @@ func TestMain(m *testing.M) {
 
 // request is one state request the stand-in took.
 type request struct {
-	Complete bool                    `json:"complete"`
-	Messages []contract.StateMessage `json:"messages"`
+	Complete    bool                    `json:"complete"`
+	Messages    []contract.StateMessage `json:"messages"`
+	Facts       []contract.Fact         `json:"facts"`
+	FactsHoldAt time.Time               `json:"factsHoldAt"`
+	KeySet      json.RawMessage         `json:"keySet"`
 }
+
+// ofFactsAlone is whether the request says nothing of how a resource does.
+func (r request) ofFactsAlone() bool { return !r.Complete && len(r.Messages) == 0 && len(r.Facts) > 0 }
 
 // rig runs the watcher against a made-up API server and block-kit's stand-in of the platform, all in the test's own time.
 type rig struct {
@@ -80,6 +86,7 @@ type rig struct {
 
 	mu       sync.Mutex
 	taken    []request
+	stating  []request
 	seen     int
 	busy     time.Time
 	away     int
@@ -87,24 +94,30 @@ type rig struct {
 	unready  error
 	watching watch.Interface
 	events   chan watch.Event
+	refusing map[string]error
+	opened   map[string][]watch.Interface
 }
 
 func newRig(t *testing.T, objects ...runtime.Object) *rig {
 	t.Helper()
 	_, key, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
-	r := &rig{kube: fake.NewClientset(objects...), platform: platformstandin.New(origin, readerToken), key: key}
-	r.dynamic = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
-		{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}:            "ApplicationList",
-		{Group: "actions.github.com", Version: "v1alpha1", Resource: "ephemeralrunners"}: "EphemeralRunnerList",
-	})
-	r.cfg = watcher.Config{Cluster: cluster, Kube: r.kube, Dynamic: r.dynamic, Sender: statesender.Config{
+	r := &rig{kube: fake.NewClientset(objects...), platform: platformstandin.New(origin, readerToken), key: key,
+		refusing: map[string]error{}, opened: map[string][]watch.Interface{}}
+	lists := map[schema.GroupVersionResource]string{}
+	for kind, resource := range served {
+		lists[resource] = kind + "List"
+	}
+	r.dynamic = dynamicfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), lists)
+	r.cfg = watcher.Config{Cluster: cluster, Kube: r.kube, Dynamic: r.dynamic, Readings: readingsAt, Sender: statesender.Config{
 		Origin: origin, Token: func() (string, error) { return r.reportToken, nil }, Client: &http.Client{Transport: r}, Logf: r.logf,
 		Prove: func(_ context.Context, body []byte) (string, error) {
 			return reportproof.Sign(key, kid, body, origin, time.Now()), nil
 		},
 	}}
 	r.enrol(t)
+	r.dynamic.PrependReactor("list", "*", r.refuseList)
+	r.dynamic.PrependWatchReactor("*", r.watchDynamic)
 	r.kube.PrependWatchReactor("deployments", r.watchDeployments)
 	r.kube.PrependReactor("list", "deployments", func(clienttesting.Action) (bool, runtime.Object, error) {
 		r.mu.Lock()
@@ -164,15 +177,22 @@ func (r *rig) RoundTrip(req *http.Request) (*http.Response, error) {
 		return rec.Result(), nil
 	}
 	var answer struct {
-		Refused []any `json:"refused"`
+		Refused            []any  `json:"refused"`
+		RefusedFacts       []any  `json:"refusedFacts"`
+		FactsHoldAtRefused string `json:"factsHoldAtRefused"`
+		KeySetRefused      string `json:"keySetRefused"`
 	}
 	var taken request
-	if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || len(answer.Refused) > 0 || json.Unmarshal(body, &taken) != nil {
-		return nil, fmt.Errorf("the stand-in refused a message: %s", rec.Body)
+	if json.Unmarshal(rec.Body.Bytes(), &answer) != nil || len(answer.Refused)+len(answer.RefusedFacts) > 0 ||
+		answer.FactsHoldAtRefused+answer.KeySetRefused != "" || json.Unmarshal(body, &taken) != nil {
+		return nil, fmt.Errorf("the stand-in refused a part: %s", rec.Body)
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.taken = append(r.taken, taken)
+	r.stating = append(r.stating, taken)
+	if !taken.ofFactsAlone() {
+		r.taken = append(r.taken, taken)
+	}
 	return rec.Result(), nil
 }
 
@@ -212,7 +232,7 @@ func (r *rig) logged() string {
 	return strings.Join(r.log, "\n")
 }
 
-// after lets passed go by and returns the requests taken since the last call.
+// after lets passed go by and returns the requests taken since the last call, without those of facts alone.
 func (r *rig) after(passed time.Duration) []request {
 	time.Sleep(passed)
 	synctest.Wait()
@@ -484,7 +504,7 @@ func comparedAt(minutes int) *unstructured.Unstructured {
 func (r *rig) apply(t *testing.T, objects ...runtime.Object) {
 	t.Helper()
 	for _, object := range objects {
-		resource, tracker := schema.GroupVersionResource{Group: "argoproj.io", Version: "v1alpha1", Resource: "applications"}, r.dynamic.Tracker()
+		resource, tracker := served[object.GetObjectKind().GroupVersionKind().Kind], r.dynamic.Tracker()
 		if _, custom := object.(*unstructured.Unstructured); !custom {
 			kinds, _, err := scheme.Scheme.ObjectKinds(object)
 			require.NoError(t, err)
@@ -698,6 +718,9 @@ func TestRun_CutsALongReasonAt256CharactersWithoutSplittingOne(t *testing.T) {
 
 func TestRun_ListsAndWatchesLabelledObjectsAndOnlyTheKindsTheClusterHolds(t *testing.T) {
 	const labelled = "mitstack.dev/resource,mitstack.dev/subscription"
+	ofFacts := []string{"/applications", "/appprojects", "/clusters", "/databaseroles", "/databases", "mitstack-node/configmaps", "/deployments",
+		"/externalsecrets", "/ingresses", "/limitranges", "/namespaces", "/networkpolicies", "/nodes", "/objectstores", "/persistentvolumeclaims",
+		"/pods", "/resourcequotas", "/rolebindings", "/roles", "/serviceaccounts", "/services"}
 	for name, tc := range map[string]struct {
 		argoCD, runners string
 		want            []string
@@ -719,17 +742,25 @@ func TestRun_ListsAndWatchesLabelledObjectsAndOnlyTheKindsTheClusterHolds(t *tes
 						selectors[action.GetResource().Resource] = list.GetListRestrictions().Labels.String()
 					}
 				}
-				var read []string
+				want := map[string]string{}
+				for _, name := range append(tc.want, ofFacts...) {
+					want[name] = ""
+				}
+				for _, name := range []string{"appprojects", "deployments", "externalsecrets", "limitranges", "namespaces", "networkpolicies",
+					"resourcequotas", "rolebindings", "roles", "serviceaccounts", "services"} {
+					want["/"+name] = "mitstack.dev/subscription"
+				}
+				read := map[string]string{}
 				for _, action := range r.dynamic.Actions() {
 					require.Contains(t, []string{"list", "watch"}, action.GetVerb(), "what the watcher asks of the API server")
-					if action.GetVerb() == "list" {
-						read = append(read, action.GetNamespace()+"/"+action.GetResource().Resource)
+					if list, ok := action.(clienttesting.ListAction); ok {
+						read[action.GetNamespace()+"/"+action.GetResource().Resource] = list.GetListRestrictions().Labels.String()
 					}
 				}
 
 				assert.Equal(t, map[string]string{"deployments": labelled, "statefulsets": labelled, "daemonsets": labelled,
 					"cronjobs": labelled, "jobs": labelled, "pods": labelled, "nodes": ""}, selectors)
-				assert.ElementsMatch(t, tc.want, read)
+				assert.Equal(t, want, read, "what the watcher reads by its generic client, of which none is a Secret or an event")
 			})
 		})
 	}

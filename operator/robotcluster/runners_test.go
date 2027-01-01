@@ -42,10 +42,16 @@ func reportOfRunners(t *testing.T, at time.Time, runners any) observe.NodeReport
 
 // sweepingCluster is a cluster of those runners and node reports, or of the errors their reads end in.
 func sweepingCluster(runners *components.RunnerInputs, runnersErr error, reports []observe.NodeReport, err error) *robotcluster.Cluster {
+	return statingCluster(runners, runnersErr, reports, err, robotclustertest.Facts{})
+}
+
+// statingCluster is a sweepingCluster that states facts too.
+func statingCluster(runners *components.RunnerInputs, runnersErr error, reports []observe.NodeReport, err error, facts robotclustertest.Facts) *robotcluster.Cluster {
 	return robotcluster.New(robotcluster.Config{Block: testBlock, Boundary: "test-boundary",
 		Runners:     func(contract.Desired) (*components.RunnerInputs, error) { return runners, runnersErr },
 		Autoscaler:  true,
 		Now:         func() time.Time { return sweptAt.Add(10 * time.Minute) },
+		Facts:       facts,
 		NodeReports: func(context.Context, contract.Desired, string) ([]observe.NodeReport, error) { return reports, err }})
 }
 
@@ -216,6 +222,44 @@ func TestCluster_RunnersDegradedClearsAtTheNextSweepThatRemovesTheRunnerWithNoSu
 	require.NotNil(t, before, "after the sweep GitHub refused")
 	assert.Contains(t, before.Detail, "mitstack-ci-runner-tlmgf")
 	assert.Nil(t, after, "after the next clean sweep, with only a newer node report between the two reads")
+}
+
+func TestCluster_RunnersDegradedJudgesTheSweepOfAFactNewerThanEachNodeReportAgainstTheSweepsTheReportsKeep(t *testing.T) {
+	removed := sweepWith(map[string]any{"removed": []any{"mitstack-ci-runner-tlmgf"}})
+	refusal := sweepWith(map[string]any{"unremoved": []any{refused("mitstack-ci-runner-tlmgf", 21, 403, "Resource not accessible by integration")}})
+	madeAt := func(at time.Time, sweep map[string]any) observe.NodeReport {
+		body, err := json.Marshal(map[string]any{"madeAt": at, "runners": []any{sweep}})
+		require.NoError(t, err)
+		return observe.NodeReport{ReceivedAt: at.Add(20 * time.Second), Body: body}
+	}
+	for name, tc := range map[string]struct {
+		reports []observe.NodeReport
+		fact    any
+		cause   string
+	}{
+		"a refusal since the last report":                               {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), sweepWith(nil))}, []any{refusal}, robotcluster.CauseRunnersLeft},
+		"a removal since the report of the refusal":                     {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), refusal)}, []any{removed}, ""},
+		"a runner removed again since the report that removed it":       {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), removed)}, []any{removed}, robotcluster.CauseRunnersLeft},
+		"the sweep the last report carries too":                         {[]observe.NodeReport{madeAt(sweptAt, removed)}, []any{removed}, ""},
+		"a sweep while no report has arrived":                           {nil, []any{sweepWith(nil)}, ""},
+		"no sweep the cluster can read, beside a report that holds one": {[]observe.NodeReport{madeAt(sweptAt.Add(-time.Minute), sweepWith(nil))}, nil, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, err := json.Marshal(tc.fact)
+			require.NoError(t, err)
+			cluster := statingCluster(&components.RunnerInputs{ScaleSet: "mitstack-ci"}, nil, tc.reports, nil,
+				robotclustertest.Facts{contract.FactRunners: {Name: contract.FactRunners, Value: raw, At: sweptAt}})
+
+			degraded := runnersDegraded(cluster)
+
+			if tc.cause == "" {
+				assert.Nil(t, degraded)
+				return
+			}
+			require.NotNil(t, degraded)
+			assert.Equal(t, tc.cause, degraded.Cause)
+		})
+	}
 }
 
 func TestCluster_RunnersDegradedNamesWhyTheSweepReadNoneOnceThoughEachScaleSetsEntryCarriesIt(t *testing.T) {

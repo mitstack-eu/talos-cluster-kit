@@ -106,6 +106,8 @@ type Env struct {
 	// Unenrolled sends no node report and spends no enrolment token, as a cluster that never enrolled with the platform.
 	Unenrolled bool
 	Reports    []observe.NodeReport
+	// Facts are the cluster's newest facts, none until State states one, as a cluster that sends node reports alone.
+	Facts Facts
 	// Reporting is what sends the cluster's node reports as the fakes progress.
 	Reporting Reporting
 	// GatewayBoots is how long after its creation a gateway's mirror first answers.
@@ -302,6 +304,8 @@ func (e *Env) faked(cfg robotcluster.Config) robotcluster.Config {
 	cfg.RobotClient = func(string, string) *robot.Client { return e.Robot.Client() }
 	cfg.GitHubClient = e.gitHubAt(e.GitHub.server.URL)
 	cfg.NodeReports = e.nodeReports
+	e.Facts = Facts{}
+	cfg.Facts = e.Facts
 	cfg.EnrolledAt = e.enrolledAt
 	cfg.Mailboxes = func(_ context.Context, subID string) (robot.Mailboxes, error) {
 		return mailbox.Platform{BaseURL: e.Mail.URL, Subscription: subID, Token: e.Mail.Token, HTTPClient: e.Mail.Client()}, nil
@@ -1110,6 +1114,28 @@ func (e *Env) SendReport(report map[string]any) {
 	body, err := json.Marshal(report)
 	require.NoError(e.T, err)
 	e.Reports = append(e.Reports, observe.NodeReport{ReceivedAt: e.Now, Body: body})
+}
+
+// Facts are a cluster's newest facts by name, answered as the platform answers them.
+type Facts map[string]contract.Fact
+
+func (f Facts) Fact(_ context.Context, ask observe.FactAsk) (contract.Fact, error) {
+	fact, stated := f[ask.Name]
+	switch {
+	case !stated:
+		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactNeverStated}
+	case fact.At.Before(ask.NotBefore):
+		return contract.Fact{}, &observe.FactNotReadError{Source: ask.Source, Name: ask.Name, Reason: observe.FactTooOld, At: fact.At}
+	}
+	return fact, nil
+}
+
+// State has the cluster state value as its fact called name, read now.
+func (e *Env) State(name string, value any) {
+	e.T.Helper()
+	raw, err := json.Marshal(value)
+	require.NoError(e.T, err)
+	e.Facts[name] = contract.Fact{Name: name, Value: raw, At: e.Now}
 }
 
 // Release is what a node's machine configuration names once it runs this kit release's.

@@ -4,6 +4,7 @@ package report_test
 import (
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -29,6 +30,13 @@ func TestStateWatcherManifests_ItsAccountListsAndWatchesWhatItJudgesMintsItsOwnT
 		"[list watch] batch/cronjobs", "[list watch] batch/jobs", "[list watch] /pods", "[list watch] /nodes",
 		"[list watch] argoproj.io/applications in argocd",
 		"[create] /serviceaccounts/token [mitstack-state-watcher] in mitstack-node",
+		"[list watch] /configmaps [mitstack-node-readings] in mitstack-node",
+	}
+	for _, kind := range []string{"/limitranges", "/namespaces", "/persistentvolumeclaims", "/resourcequotas", "/serviceaccounts", "/services",
+		"argoproj.io/applications", "argoproj.io/appprojects", "barmancloud.cnpg.io/objectstores", "external-secrets.io/externalsecrets",
+		"networking.k8s.io/ingresses", "networking.k8s.io/networkpolicies", "postgresql.cnpg.io/clusters", "postgresql.cnpg.io/databaseroles",
+		"postgresql.cnpg.io/databases", "rbac.authorization.k8s.io/rolebindings", "rbac.authorization.k8s.io/roles"} {
+		always = append(always, "[list watch] "+kind)
 	}
 	for name, tc := range map[string]struct {
 		in   report.Inputs
@@ -38,9 +46,42 @@ func TestStateWatcherManifests_ItsAccountListsAndWatchesWhatItJudgesMintsItsOwnT
 		"a cluster with runners":    {runnerReportInputs(), append(slices.Clone(always), "[list watch] actions.github.com/ephemeralrunners in mitstack-runners")},
 	} {
 		t.Run(name, func(t *testing.T) {
-			assert.ElementsMatch(t, tc.want, testutil.Rights(t, stateWatcherDocs(t, tc.in), "mitstack-node", stateWatcher))
+			assert.ElementsMatch(t, tc.want, testutil.Rights(t, rightsOf(t, stateWatcherDocs(t, tc.in), stateWatcher), "mitstack-node", stateWatcher))
 		})
 	}
+}
+
+// rightsOf is docs without each binding of another account than the one named.
+func rightsOf(t *testing.T, docs []map[string]any, account string) []map[string]any {
+	t.Helper()
+	return slices.DeleteFunc(docs, func(doc map[string]any) bool {
+		return doc["kind"] == "RoleBinding" && testutil.Field(t, doc, "subjects", "0", "name") != account
+	})
+}
+
+func TestStateWatcherManifests_TheNodeReportMayWriteTheOneConfigMapItLeavesItsReadingsIn(t *testing.T) {
+	docs := stateWatcherDocs(t, inputs(reportURL))
+
+	readings := testutil.Named(t, docs, "ConfigMap", "mitstack-node-readings")
+
+	assert.Equal(t, "mitstack-node", testutil.Field(t, readings, "metadata", "namespace"))
+	assert.NotContains(t, readings, "data", "a sync leaves what the report wrote")
+	assert.Equal(t, []string{"[get patch] /configmaps [mitstack-node-readings] in mitstack-node"},
+		testutil.Rights(t, rightsOf(t, docs, "mitstack-node-report"), "mitstack-node", "mitstack-node-report"))
+}
+
+// Every reading waits ten seconds for its watches, in which a dead connection must be found out.
+func TestStateWatcherManifests_ADeadConnectionToTheAPIServerEndsWithinTheWaitOfAReading(t *testing.T) {
+	env := testutil.ContainerEnv(t, testutil.Field(t, testutil.Named(t, stateWatcherDocs(t, inputs(reportURL)), "Deployment", stateWatcher), "spec", "template", "spec", "containers", "0"))
+
+	idle, err := strconv.Atoi(env["HTTP2_READ_IDLE_TIMEOUT_SECONDS"])
+	require.NoError(t, err)
+	ping, err := strconv.Atoi(env["HTTP2_PING_TIMEOUT_SECONDS"])
+	require.NoError(t, err)
+
+	assert.Positive(t, idle)
+	assert.Positive(t, ping)
+	assert.Less(t, idle+ping, 10)
 }
 
 // The admission policy narrows what the right to mint a token allows, so it must be there before the right is.
@@ -85,7 +126,7 @@ func TestStateWatcherManifests_NamesWhatTheProgramReads(t *testing.T) {
 	plain, withRunners := settings(inputs(reportURL)), settings(runnerReportInputs())
 
 	for key, want := range map[string]string{"MITSTACK_PLATFORM_ORIGIN": "https://api.mitstack.dev", "SUBSCRIPTION_ID": "sub_0123456789ab", "RESOURCE": "example.cluster",
-		"SERVICE_ACCOUNT": stateWatcher, "ARGOCD_NAMESPACE": "argocd", "CLUSTER_APPLICATIONS": "cluster,repository-credentials,component-*"} {
+		"SERVICE_ACCOUNT": stateWatcher, "READINGS_CONFIGMAP": "mitstack-node-readings", "ARGOCD_NAMESPACE": "argocd", "CLUSTER_APPLICATIONS": "cluster,repository-credentials,component-*"} {
 		assert.Equal(t, want, plain[key], key)
 	}
 	assert.NotContains(t, plain, "RUNNERS_NAMESPACE", "a cluster without runners has no such type to watch")

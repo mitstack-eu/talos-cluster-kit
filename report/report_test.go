@@ -67,6 +67,7 @@ const (
 	scanEventsRead    = "get events -n kube-system -o json"
 	serviceProbeRead  = "get externalsecrets.external-secrets.io,certificates.cert-manager.io,sealedsecrets.bitnami.com -n mitstack-service-probe -o json"
 	selfCheck         = "auth can-i patch jobs.batch --namespace mitstack-node"
+	leavesReadings    = "patch configmap mitstack-node-readings -n mitstack-node --type merge --patch-file "
 	// dryRunAnswer refuses the app-label and Pod Security fixtures as Kyverno and the API server word it, and admits the rest.
 	dryRunAnswer = `case "$(cat "${@: -1}")" in
 *refused-require-app-label*)
@@ -124,7 +125,7 @@ func kubectlAnswering(overrides map[string]string) string {
 		sealedSecretsRead: "cat testdata/sealed-secrets.json", appProjectsRead: "cat testdata/app-projects.json", objectStoresRead: "cat testdata/object-stores.json",
 		fixturesRead: "cat testdata/admission-fixtures.json", dryRun: dryRunAnswer, scansRead: "cat testdata/security-scans.json",
 		scanCronJobRead: "cat testdata/security-scan-cronjob.json", scanEventsRead: `echo '{"items": []}'`, selfCheck: "echo yes",
-		serviceProbeRead: "cat testdata/service-probe.json"}
+		serviceProbeRead: "cat testdata/service-probe.json", leavesReadings: "echo patched"}
 	for _, kind := range subscriptionKinds {
 		answers[subscriptionRead(kind)] = "cat testdata/subscription-resources/" + kind + ".json"
 	}

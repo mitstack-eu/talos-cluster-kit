@@ -59,7 +59,7 @@ The table names the parts in the order a block uses them.
 | `gateway` | Renders the cloud-config of the gateway in each location, and mints the cluster's gateway CA and each gateway's certificate | `Render`, `Inputs`, `Deadline`, `StartImages`, `NewCA`, `CA.Issue` |
 | `etcd` | Renders the Job that removes a lost node's etcd member and then its Node object, and holds the gateway's script that bootstraps etcd empty or from a snapshot | `RemoveMemberJob`, `BootstrapScript`, `Bootstrap.Args` |
 | `noderollout` | Renders the Job that gives each running node of one zone the machine configuration a release renders for it, without a reboot, and the Talos release the kit pins, one node at a time. It also holds the gate a zone must pass before the next zone starts, as [How the rollout Job gives each node the release](#how-the-rollout-job-gives-each-node-the-release) explains | `Job`, `Rollout`, `Release`, `Path`, `IsPath`, `JobName`, `Baseline`, `ReadBaseline`, `RecordedBaseline` |
-| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, the state watcher, which [How mitstack hears how each resource does](#how-mitstack-hears-how-each-resource-does) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence`, `StateWatcherManifests`, `StateWatcher` |
+| `report` | Renders the node report, a CronJob that reads the cluster and posts what it read to the platform, signed for its exact body. [What the node report carries](#what-the-node-report-carries) lists its members, the nine checks it names and what happens when a read fails. It also renders the outside probe, a CronJob in `kube-system` that calls the mesh probe's target with no workload identity and reads each gateway's mirror from outside the mesh, the admission probe namespace and the daily security scan. The report holds no right on Secrets. It also renders the push listener, which [How Argo CD hears of a commit at once](#how-argo-cd-hears-of-a-commit-at-once) describes, the state watcher, which [How mitstack hears how each resource does](#how-mitstack-hears-how-each-resource-does) describes, and the Jobs of [a report asked for at once](#how-a-step-asks-for-a-node-report-at-once). On a cluster that hosts the platform it also renders the egress guard's policy writer, which [the section on the guard](#how-a-copy-reaches-the-outside-through-the-egress-guard) describes. The writer's logic takes block-kit's names and rules as `EgressRules` from `egress-report`, a module of its own | `Manifests`, `Interval`, `EgressRules`, `EgressFollow`, `NewReachClient`, `GuardPolicy`, `GuardDenyList`, `CopySubjects`, `ReadCopySubjects`, `Ask`, `ReadAsk`, `AskFile`, `PushListenerManifests`, `PushFollow`, `PushListener`, `SignalsAudience`, `SignalSilence`, `StateWatcherManifests`, `DirectStateWatcherManifests`, `StateWatcher` |
 | `topology` | Renders the topology labeller, a CronJob that labels each Cloud node with its zone and region, labels each burst member of a Cloud pool, a member above the pool's minimum, `mitstack.dev/burst=true`, and holds the zone and region label names | `Manifests`, `Labels`, `ZoneLabel`, `RegionLabel`, `FieldManager` |
 | `openbaoinit` | Renders OpenBao's init Job, which the hosting set carries. On a hosting cluster, a cluster that runs mitstack's own control plane, it initialises OpenBao once, commits the root token and recovery key to the cluster repository as PGP messages, encrypted to the owner's OpenPGP key, then writes every policy and role `openbaoinit/declared.json` declares, such as the policy that External Secrets reads with in each slice, the namespace a block gives one app. It also holds the script of OpenBao's setup Job, which [How OpenBao's policies and roles are kept](#how-openbaos-policies-and-roles-are-kept) describes, and that of the two Jobs which [How a rebuilt engine reaches OpenBao's members](#how-a-rebuilt-engine-reaches-openbaos-members) describes. `cmd/openbao-seal-root` seals a root token for the setup Job | `Manifests`, `Inputs`, `InitFile`, `Declared`, `SetupScript`, `EngineRolloutScript`, `SetupRole`, `RootTokenFile`, `KnownValue`, `KnownValuePath`, `KnownValueRole` |
 | `talossecrets` | Renders the two CronJobs that commit a hosting cluster's Talos secrets bundle to the cluster repository as a PGP message to the recipient key, which only a release carries, as [How the Talos secrets bundle reaches the owner](#how-the-talos-secrets-bundle-reaches-the-owner) explains | `Manifests`, `Inputs`, `File` |
@@ -1571,6 +1571,19 @@ image of the release before, nor one an app deployed. The cluster's admission
 policies alone decide which images an app may run, and the gateway adds no
 list of its own.
 
+One image has a way past the mirror: the kit's own tools image, for the state
+watcher alone, and only on a cluster built without the watcher. A block that
+fills its gateway's mirror once, at the install, has no way to add the image to
+it later, so that cluster could not run the watcher without being built again.
+`report.DirectStateWatcherManifests` therefore renders the watcher with its
+image on `ghcr.io:443`, a name no mirror entry matches. The nodes then pull it
+from GitHub through the gateway's forwarding. The function takes only
+`tools.Image`, the tools image of its own release by its digest, and refuses
+every other reference. `check.DigestRef` and
+`components.ParseImage`, which the kit reads its other references with, still
+refuse a registry with a port. A new cluster takes
+`report.StateWatcherManifests`, whose image its mirror holds.
+
 Such a gateway mirrors the release's pinned list and each image the `images`
 member of the newest node report names, which `ReadReport` gives the plane.
 It mirrors each one under its name and digest. The pinned list holds each
@@ -2585,7 +2598,7 @@ where the last row says.
 | Concern | What the rendered configuration does | Where |
 |---|---|---|
 | DNS and time | Every node asks Hetzner's resolvers `185.12.64.1` and `185.12.64.2` and syncs from `ntp1.hetzner.de`, `ntp2.hetzner.com` and `ntp3.hetzner.net`, and Sidero's discovery service is off | `resolverDocument`, `timeSyncDocument` in `nodeconfig/documents.go` |
-| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. This release pins no image on `public.ecr.aws`, and a cluster of an earlier one runs two from it until its components follow. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
+| Images | `docker.io`, `factory.talos.dev`, `ghcr.io`, `public.ecr.aws`, `quay.io` and `registry.k8s.io` go to every gateway's mirror in turn, with no fallback to the public registry. [One image on one kind of running cluster](#how-mitstack-hears-how-each-resource-does) is named past the mirror. This release pins no image on `public.ecr.aws`, and a cluster of an earlier one runs two from it until its components follow. `factory.talos.dev` serves the installer of each platform `tools.Installers` pins, which a Talos upgrade pulls | `mirrorDocuments` |
 | Components | Cilium, its policy CRD, Argo CD, Kyverno, the CloudNativePG operator, the local path provisioner, Istio's four charts, the mesh probe's target and the kubelet serving certificate approver come from the first gateway over TLS. The metadata policy, the four admission policies, the `cnpg-system` and `local-path-storage` namespaces, the database-slice policy, the provisioner's flow policy and the mesh's policies sit in the configuration | `manifestDocuments` |
 | Logs | The configuration names no log destination and no kernel log sink, since either would send each line a second time. Talos keeps each service's lines and the kernel's in files under `/var/log` without being told to, and [the telemetry Collector reads them there](#what-the-collector-reads) on a cluster that exports telemetry | None |
 | Networking | Flannel and kube-proxy are off, since Cilium replaces both, and etcd and the kubelet bind to the private network | `adapt` |
@@ -8332,19 +8345,26 @@ since the commit has landed and the timed read finds it.
 mitstack shows for each resource whether it works, so it has to hear of a
 change as it happens. The node report leaves the cluster every five minutes and
 speaks of the cluster as a whole. The state watcher runs beside it and tells
-mitstack within seconds that one app lost its last pod.
+mitstack within seconds that one app lost its last pod. It also sends the
+[facts](#the-facts-the-watcher-sends) that blocks read of the cluster.
 
 The watcher is one pod of the Deployment `mitstack-state-watcher` in the
 namespace `mitstack-node`, on a control-plane node. Argo CD applies it as part
 of a release, so a new cluster gets it with its first release and a running one
 with the Update to a version that carries it. A block that assembles its own
 components instead of calling `Plane.Release` has to add
-`report.StateWatcherManifests` to them.
+`report.StateWatcherManifests` to them. Its Update gives a running cluster
+whose mirror lacks the image `report.DirectStateWatcherManifests` instead,
+whose nodes pull that one image from GitHub and not from the mirror.
+
+mitstack checks each message of the watcher against the cluster's key set, the
+public keys that verify its tokens. The watcher sends that set itself, so a
+cluster whose node report lacks `jwks` can run it too.
 
 | File | What it holds |
 |---|---|
 | `cmd/state-watcher` | The program, a module of its own since it takes client-go, the Kubernetes client, and block-kit's sender |
-| `cmd/state-watcher/watcher` | How the program follows the objects, in `mirror.go` and `watch.go`, and how it judges each kind, in the other files |
+| `cmd/state-watcher/watcher` | How the program follows the objects, in `mirror.go` and `watch.go`, what it states of them, in `facts.go` and `factvalues.go`, and how it judges each kind, in the other files |
 | `report/state-watcher.yaml` | The Deployment, its account and the objects that limit it |
 
 The watcher works in three steps:
@@ -8433,7 +8453,72 @@ The watcher keeps the time that something stands still in its memory. A new pod
 of it starts counting anew, and so does the same pod after a time in which it
 could not read the cluster.
 
+#### The facts the watcher sends
+
+A fact is a named value that the cluster states of itself, with the time it was
+read. A block's operator reads one through block-kit's `observe.FactsClient`
+and judges by it, and a value that changed reaches it without the next node
+report. The names are block-kit's constants in its package `contract`:
+
+| Fact | What it holds |
+|---|---|
+| `nodes` | Each node as the node report lists it, with its allocatable CPU and memory, which is the room its pods may use |
+| `ingresses` | Each Ingress with its class, hosts and addresses |
+| `subscription-objects` and `subscription-objects/<subscription>` | The subscriptions whose label an object carries, and the objects of each |
+| `applied-objects` and `applied-objects/<application>` | The Argo CD Applications, and the sync and health of each with its objects |
+| `pods` and `pods/<namespace>` | The namespaces that hold pods, and the pods of each |
+| `storage-claims` and `storage-claims/<namespace>` | The same for the claims on storage |
+| `databases` and `databases/<namespace>` | The same for the CloudNativePG clusters, databases and roles |
+| `backup-windows/<namespace>` | Each backup store with its databases' first restorable time, last backup and last failed backup |
+| `etcd-members`, `ingress-answers`, `gateways`, `runners` | What only the node report can read, as of its last run. A cluster without runners states no `runners` |
+
+Each value is the one the node report carries of the same object, with two
+exceptions. A pod's fact leaves out the end of what a failed container printed,
+and a message that repeats a password or a token holds `(hidden)` in its place.
+
+Two members are as of the node report's last run, though the fact around them
+is newer: a node's `kubeletServing` and a database cluster's `instanceStatus`.
+
+Where a fact without a name after it stands beside facts with one, it is their
+index. It lists what there is, so a thing missing from it is gone. An index and
+the facts of its things come from one reading. `subscription-objects` proves
+less, because an object can be of a kind the watcher may not read, such as a
+Secret. It and its facts name the kinds that were read, and an object missing
+from them is gone only when its kind is among those.
+
+The watcher reads the cluster again after each change, and at least every
+minute. A reading takes up to ten seconds, in which a watch over a dead
+connection ends and the reading is dropped. The watcher hands each reading to
+block-kit's sender, which sends a fact whose value changed at once, and every
+fact once an hour. A fact is null while the watcher cannot read its kind, for
+example because the cluster has no such type, and a reader takes null for
+unknown. While the watcher cannot read a kind that a state needs, such as the
+Deployments, it sends nothing at all, and every fact grows old.
+
+Each request vouches for all facts as of the oldest reading among them. An
+unchanged fact therefore reads as no newer than the node report's last run,
+which is at most a few minutes ago while the report runs.
+
+The report leaves what only it can read in the ConfigMap
+`mitstack-node-readings` in `mitstack-node`, and the watcher follows that
+object. A reading older than 15 minutes counts as none. The program takes the
+object's name from `READINGS_CONFIGMAP`, and without it states none of the
+facts in the table's last row.
+
+With every complete list the watcher also sends the cluster's key set, the
+public keys that the API server signs service accounts' tokens with. mitstack
+checks each request's proof with them. The key set's own proof is a token that
+the cluster signed and that is bound to these keys alone.
+
+The node report goes on as before. A block that reads facts falls back to the
+report on a cluster that has not stated them yet, such as one on an earlier
+release.
+
 #### What the watcher never sends
+
+No fact holds a log line or the contents of a Secret. The name of a Secret can
+stand in one, as in the node report: in the message of a pod that waits for it,
+and in the list of an Application that manages it.
 
 A reason is at most 256 characters, and no log line, output of a command or
 secret belongs in it. The watcher therefore writes its own words for a pod's
@@ -8486,9 +8571,9 @@ account to that:
 
 | Object | What it leaves the watcher |
 |---|---|
-| The ClusterRole, and a Role in `argocd` and in `mitstack-runners` | List and watch each kind it judges |
-| The Role in `mitstack-node` | Mint a token of its own account, the proof on each request. It is the one right to create anything |
-| The ValidatingAdmissionPolicy | Mint that token only for the platform and one request's body, for ten minutes. A token for the API server is refused |
+| The ClusterRole, and a Role in `argocd` and in `mitstack-runners` | List and watch each kind it judges or states facts of |
+| The Role in `mitstack-node` | Mint a token of its own account, the proof on each request. It is the one right to create anything. Follow the one ConfigMap `mitstack-node-readings` |
+| The ValidatingAdmissionPolicy | Mint that token only for the platform and one request's body or one key set, for ten minutes. A token for the API server is refused |
 | The CiliumNetworkPolicy | Look up names, reach the API server, and reach the platform on the port of its URL. Nothing may connect to the watcher |
 
 A Lease would let a second instance stand by, but it takes a right to write, so
@@ -12269,7 +12354,7 @@ none, which `TestPlane_TheKitRequiresNeitherBlockKitNorOperatorKit` checks.
 This code is built on block-kit's handler and request types, so it lives in a
 module with its own `go.mod`. A block that requires the kit inherits no
 block-kit release from it. A block that requires the operator module or the
-robot cluster module inherits block-kit v0.145.2. That release has three things
+robot cluster module inherits block-kit v0.145.3. That release has three things
 the logs reader uses. One is the log filters a block's manifest declares.
 Another is the log-values operation, a request for the nodes or services whose
 lines a person can filter on. The last is the store-failure mark, which the reader adds to an
@@ -12278,7 +12363,7 @@ read. The operator module requires no release of the kit itself.
 
 | Package | What it does | Main entry points |
 |---|---|---|
-| `operator` | Reads what a request carries. It refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `ReportedHostedApps` with block-kit's `observe.NodeReportsClient`. That source reads the cluster's newest node report through the request's events callback and lists each namespace the report labels `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. A cluster that sent no report shows the system namespaces alone, and a report the source cannot read fails the read with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
+| `operator` | Reads what a request carries. It refuses a request without a Hetzner token or an app name, or one handled by an operator built against an unreleased kit, lists every secret a request carries so a log line can mask it, and gives an observation of state Unknown with its reason. It reads the newest node report a cluster sent after a given time, and the nodes that report names with whether each is Ready. It reads a request's `controlPlaneSize` as 1 or 3, with 3 when the request names none, and refuses any other value, one server for a cluster that hosts the platform until an ADR 0125 restore drill has passed for it, and a size other than the one a block's manifest lists a server in each location for. Its logs reader answers a cluster's logs request from Scaleway Cockpit, the log store the cluster's `scaleway.cockpit` binding names, with a read token mitstack leases for that one request. It reads the last 15 minutes and up to 1,000 lines by default, and at most 24 hours, newest first, within the 1 MiB mitstack reads of an answer. It applies block-kit's own filters, `since`, `until`, `contains`, `limit`, `node` and `service`, the last two of which block-kit allows only for a block whose manifest lists `log-values` under `spec.lifecycle.operations`. It also applies two more, `namespace` and `pod`. A block declares those two in its manifest, under `spec.lifecycle.logFilters`, which tells a person what they can narrow by. The reader also applies them for a block that declares none. Either way both values are checked before the store is read. It refuses any other filter a request carries, and names it. It shows each system namespace, one the kit installs its components in, and `SystemNamespaces` is the full list. Among them are `harbor`, the egress guard's `mitstack-egress` and `mitstack-steady`, which holds the pods that keep the smallest number of Cloud servers running. A system namespace the cluster does not have answers no line. The reader shows an app's namespace only to the org that owns the app, as the block's records say, so a second org's namespace answers no line. A block feeds those records by setting the reader's `HostedApps` to `StatedHostedApps` with block-kit's `observe.FactsClient` and `observe.NodeReportsClient`. That source reads [the facts the cluster sends](#the-facts-the-watcher-sends) through the request's events callback, and lists each namespace labelled `mitstack.dev/subscription`, such as the `app-` namespace of an app slice, as the requesting org's, since mitstack binds a cluster only to its own org's apps. While those facts are missing, unreadable or older than 72 minutes it reads the newest node report instead, as `ReportedHostedApps` does alone. A cluster that sent neither shows the system namespaces alone. Without a report, facts that are old or unreadable fail the read, as an unreadable report does, with an error that carries no token. It enters `contains` only as a quoted text match, verifies the store's certificate, follows no redirect, and keeps the token out of every line and error | `HetznerToken`, `AppName`, `ControlPlaneSize`, `ControlPlaneSizes`, `DefaultControlPlaneSize`, `ParamControlPlaneSize`, `RefuseUndeclaredSize`, `RefuseUnreleasedTools`, `RequestSecrets`, `Unknown`, `RefusalDetail`, `ObserverFunc`, `NewestReport`, `NewestReportNodes`, `ReportedNode`, `LogsReader`, `HostedApp`, `StatedHostedApps`, `ReportedHostedApps`, `LogStoreRequirement`, `SystemNamespaces`, `DefaultLogsQueryTimeout` |
 | `operator/clusterrepo` | Handles the private repository the cluster's Argo CD syncs from, named for the app as `<app>-cluster`. It dials GitHub, taking the API host the request names only when block-kit's `ghapi.Base` allows it: `api.github.com`, or a public host the operator's own environment lists in `MITSTACK_GITHUB_API_HOSTS`. It refuses a request it cannot act on before any call, a request that names no app among them. It reads whether the repository carries the subscription's mark, creates, marks and seeds it, and deletes a `.snyk` file it finds there. The create names the subscription in the repository's description, so a repository whose create stopped before the mark is still known as the subscription's, while GitHub's own first commit is its only one, and the next `Access.Ensure` marks and seeds it. A repository without the mark and without that proof stays unchanged. A person can rename such an unmarked repository of the subscription. While it holds no work of theirs, `Access.RefuseUnmarked` asks for the old name back or a delete. Once it does, its old name counts as free, and the next create takes it. `Access.DeleteOwn` deletes the subscription's repository, one whose create stopped before the mark included, and keeps any other. The package also observes the repository and its seed | `Dial`, `DialApp`, `NewClient`, `For`, `Mark`, `CarriesMark`, `Access.Read`, `Access.Ensure`, `Access.RefuseUnmarked`, `Access.DeleteOwn`, `Access.Delete`, `Observe`, `RepositoryObserver`, `SeedObserver` |
 
 The view below shows the operator module's two packages and what each Talos

@@ -65,7 +65,9 @@ type Config struct {
 	GitHubClient func(base, token string) *ghapi.Client
 	ToolsImage   func() string
 	NodeReports  func(ctx context.Context, d contract.Desired, subscriptionID string) ([]observe.NodeReport, error)
-	EnrolledAt   func(ctx context.Context, d contract.Desired, subscriptionID string) (*time.Time, error)
+	// Facts are what the cluster states as soon as it changes, read over an older node report; nil asks mitstack.
+	Facts      observe.FactsAPI
+	EnrolledAt func(ctx context.Context, d contract.Desired, subscriptionID string) (*time.Time, error)
 	// Mailboxes are the platform mailboxes a dedicated server's helper deposits each step's output in.
 	Mailboxes    func(ctx context.Context, subID string) (robot.Mailboxes, error)
 	EmitProgress func(ctx context.Context, detail string) error
@@ -122,6 +124,9 @@ func (cfg Config) withDefaults() Config {
 	}
 	if cfg.NodeReports == nil {
 		cfg.NodeReports = PlatformReports{}.NodeReports
+	}
+	if cfg.Facts == nil {
+		cfg.Facts = observe.FactsClient{}
 	}
 	if cfg.EnrolledAt == nil {
 		cfg.EnrolledAt = PlatformReports{}.EnrolledAt

@@ -94,29 +94,49 @@ func errorOf(application *unstructured.Unstructured) string {
 
 const hidden = "(hidden)"
 
-// cuts take out of Argo CD's text, in this order, each part that can hold a command's output or a secret.
-var cuts = []struct {
+type cut struct {
 	form *regexp.Regexp
 	to   string
-}{
+}
+
+var logins = []cut{
+	{regexp.MustCompile(`(://)[^/\s@]*@`), "$1"},
+	{regexp.MustCompile(`(://[^\s?#]*)[?#]\S*`), "$1"},
+	{regexp.MustCompile(`(?i)\b(bearer|basic) +\S+`), "$1 " + hidden},
+}
+
+var secretFlag = cut{regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*(?:password|passwd|secret|token|credential|key)[\w-]* +)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden}
+
+// credentials take a login out of a text and leave its other words, so "no token: not found" reads in full and "token: a1b2" does not.
+var credentials = append(slices.Clone(logins),
+	cut{regexp.MustCompile(`(?i)([\w-]*(?:secret|token|credential|key)[\w-]*(?:["']?\s*=\s*|["']\s*:\s*|:))("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
+	cut{regexp.MustCompile(`(?i)([\w-]*(?:secret|token|credential|key)[\w-]*:\s+)([^\s\d]*\d\S*)`), "${1}" + hidden},
+	cut{regexp.MustCompile(`(?i)([\w-]*(?:password|passwd)[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
+	secretFlag)
+
+// cuts take out of Argo CD's text, in this order, each part that can hold a command's output or a secret.
+var cuts = slices.Concat([]cut{
 	{regexp.MustCompile("`[^`]*(`|$)"), "a command"},
 	{regexp.MustCompile(`(exit (?:status|code) \d+).*`), "$1"},
 	{regexp.MustCompile(`((?:Invalid|Unsupported|Duplicate) value):.*`), "$1"},
 	// Each try raises this count, and each new reason would be sent.
 	{regexp.MustCompile(` *\(retried \d+ times\)\.?`), ""},
-	{regexp.MustCompile(`(://)[^/\s@]*@`), "$1"},
-	{regexp.MustCompile(`(://[^\s?#]*)[?#]\S*`), "$1"},
-	{regexp.MustCompile(`(?i)\b(bearer|basic) +\S+`), "$1 " + hidden},
+}, logins, []cut{
 	{regexp.MustCompile(`(?i)([\w-]*(?:password|passwd|secret|token|credential|key)[\w-]*["']?\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
-	{regexp.MustCompile(`(?i)((?:^|\s)--?[\w-]*(?:password|passwd|secret|token|credential|key)[\w-]* +)("[^"]*"|'[^']*'|\S+)`), "${1}" + hidden},
+	secretFlag,
 	{regexp.MustCompile(`((?:^|\s)--?[A-Za-z][\w-]*[ =]+)("[^"]*"|'[^']*'|[^\s-]\S*)`), "${1}" + hidden},
+})
+
+func without(cuts []cut, text string) string {
+	for _, cut := range cuts {
+		text = cut.form.ReplaceAllString(text, cut.to)
+	}
+	return text
 }
 
 func withoutOutput(message string) string {
 	text, _, _ := strings.Cut(strings.TrimSpace(message), "\n")
-	for _, cut := range cuts {
-		text = cut.form.ReplaceAllString(text, cut.to)
-	}
+	text = without(cuts, text)
 	text = longWord.ReplaceAllStringFunc(text, func(word string) string {
 		if looksRandom(word) {
 			return hidden

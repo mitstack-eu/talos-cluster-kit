@@ -43,8 +43,11 @@
 # With SERVICE_PROBE_NAMESPACE set, its serviceProbe member says when External Secrets last refreshed each secret there,
 # when cert-manager last issued each certificate and whether Sealed Secrets opened each sealed file.
 # When a read, the body or the token request fails or times out, it posts an unsigned report whose error names it
-# instead, then exits non-zero. Once a report is posted, it gives its own CronJob's finished Jobs without a TTL the
-# one-day TTL, and exits non-zero when it cannot, or when the platform did not store a list it wanted.
+# instead, then exits non-zero. Once a report is posted, it leaves the etcd members, each kubelet's certificate, each
+# database instance's answer, Traefik's answers, the gateways and the runner sweep in the ConfigMap
+# mitstack-node-readings, from which the state watcher tells them as facts, since only this run can read them. It then
+# gives its own CronJob's finished Jobs without a TTL the one-day TTL, and exits non-zero when it cannot, or when the
+# platform did not store a list it wanted.
 # Usage: REPORT_URL=<https url> LISTS_URL=<https url> SUBSCRIPTION_ID=<id> HOST_IP=<this pod's node> REPORT_PROOF_SCRIPT=<script> MESH_PROBE_URL=<target's url> MESH_PROBE_ANSWER=<its answer> MESH_PROBE_IDENTITY=<its SPIFFE id> MESH_PROBE_CONFIGMAP=<namespace/name> OPENBAO_MEMBERS="<name>=<https url> ..." OPENBAO_CA_FILE=<pem> KNOWN_VALUE_ROLE=<role> KNOWN_VALUE_PATH=<path in kv> [ACCOUNT_TOKEN_FILE=<file>] [SERVICE_PROBE_NAMESPACE=<namespace>] [DATABASE_CA_FILE=<pem>] [KUBELET_CA_FILE=<pem>] ARGOCD_URL=<https url> GATEWAYS="<address> ..." EGRESS_URL=<https url> [POD_NAMESPACE=mitstack-node] [REPORT_TOKEN_FILE=/var/run/mitstack/token] [REPORT_READ_SECONDS=21] [RUNNERS_ORGANIZATION=<org> RUNNER_GROUP=<name> RUNNER_SCALE_SETS="<name> ..." RUNNERS_NAMESPACE=<namespace> RUNNER_TOKEN_FILE=<file> GITHUB_API_URL=<https url>] [READ_SEALING_CERTIFICATE=true] [ARGOCD_COMPONENT_PREFIX=component-] report.sh
 # It exists so the platform sees a cluster it never dials into, as ADR 0072 requires, with os:reader and no Secret right.
 set -euo pipefail
@@ -66,7 +69,7 @@ post_pause=5
 # The TTL step after the post starts only while its question and its patch, each with its kill grace, fit what is left of
 # the budget.
 ttl_seconds=5
-readonly report_cronjob=mitstack-node-report day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
+readonly readings_configmap=mitstack-node-readings report_cronjob=mitstack-node-report day_long_ttl='{"spec":{"ttlSecondsAfterFinished":86400}}'
 # The sweep's fourteen GitHub calls at most, one list of groups, three pages and ten removals, of five seconds each fit its five limits.
 runners_per_page=100
 runner_pages_max=3
@@ -1699,6 +1702,30 @@ name_lists() {
           else del(.resources) | .resourcesDigest = $digest end] end' "$work/body.full.json" > "$work/body.json"
 }
 
+# leave_readings leaves the state watcher what only this run can read. A run that cannot has still told the platform
+# everything, so it says why and goes on, and the facts of these readings read as unknown once the last are too old.
+leave_readings() {
+  local status=0 reason
+  if [ $((budget - (SECONDS - report_started))) -lt $((ttl_seconds + 5)) ]; then
+    echo "report: too little of the run's budget is left to leave its readings for the state watcher" >&2
+    return 0
+  fi
+  jq '{data: {readings: ({madeAt, etcd, ingressAnswers, gateways, nodes: [.nodes[] | {name, bootID, kubeletServing}],
+      cloudNativePG: [.cloudNativePG | arrays | .[] | select(.kind == "Cluster") | {namespace, kind, name, instanceStatus}]}
+      + (if has("runners") then {runners} else {} end) | tojson)}}' \
+    "$work/body.full.json" > "$work/readings-patch.json" 2> "$work/readings.err" || status=$?
+  if [ "$status" -eq 0 ]; then
+    limited "$ttl_seconds" kubectl patch configmap "$readings_configmap" -n "${POD_NAMESPACE:-mitstack-node}" --type merge \
+      --patch-file "$work/readings-patch.json" > /dev/null 2> "$work/readings.err" || status=$?
+  fi
+  case $status in
+    0) return 0 ;;
+    124 | 137) reason="the call ran out of its $ttl_seconds seconds" ;;
+    *) reason=$(scrubbed "$work/readings.err" | tail -c 512) ;;
+  esac
+  echo "report: could not leave its readings for the state watcher: $reason" >&2
+}
+
 # send_lists sends each list the platform's answer to the report wants, once, in posts of at most
 # lists_post_max_bytes, and sets lists_unsent when the platform did not store one, so main exits non-zero after the
 # TTL step. A platform without the lists route wants none, whatever it answers, and so does a 200 with no listsWanted.
@@ -1819,6 +1846,7 @@ main() {
   [ "$status" -eq 0 ] || report_failure body "$status"
   sign
   post
+  leave_readings
   send_lists
   set_day_long_ttl
   [ "$lists_unsent" -eq 0 ] || exit 1

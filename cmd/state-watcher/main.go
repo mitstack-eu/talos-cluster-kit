@@ -1,9 +1,10 @@
-// Command state-watcher tells mitstack how each resource a cluster runs does, as soon as the API server says it changed.
-// It is a program of its own since the node report runs on a timer, and a change is to be told as it happens.
+// Command state-watcher tells mitstack how each resource a cluster runs does and the facts its blocks read, as soon as the
+// API server says they changed. It is a program of its own since the node report runs on a timer.
 //
 // Usage: MITSTACK_PLATFORM_ORIGIN=<https origin> SUBSCRIPTION_ID=<subscription> RESOURCE=<resource>
-// POD_NAMESPACE=<namespace> SERVICE_ACCOUNT=<account> REPORT_TOKEN_FILE=<file> [ARGOCD_NAMESPACE=<namespace>]
-// [CLUSTER_APPLICATIONS=<pattern,...>] [RUNNERS_NAMESPACE=<namespace>] [TIME_FILE=<file>] state-watcher
+// POD_NAMESPACE=<namespace> SERVICE_ACCOUNT=<account> REPORT_TOKEN_FILE=<file> [READINGS_CONFIGMAP=<name>]
+// [ARGOCD_NAMESPACE=<namespace>] [CLUSTER_APPLICATIONS=<pattern,...>] [RUNNERS_NAMESPACE=<namespace>] [TIME_FILE=<file>]
+// state-watcher
 package main
 
 import (
@@ -20,6 +21,7 @@ import (
 	"syscall"
 
 	"github.com/mitstack-eu/block-kit/helpers/statesender"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -82,10 +84,15 @@ func configured(env func(string) string, logf func(string, ...any)) (watcher.Con
 			Subscription: env("SUBSCRIPTION_ID"), Resource: env("RESOURCE"), ArgoCDNamespace: env("ARGOCD_NAMESPACE"),
 			Applications: strings.Split(env("CLUSTER_APPLICATIONS"), ","), RunnersNamespace: env("RUNNERS_NAMESPACE"),
 		},
+		Readings: types.NamespacedName{Namespace: env("POD_NAMESPACE"), Name: env("READINGS_CONFIGMAP")},
+		KeySet: func(ctx context.Context) ([]byte, error) {
+			return kube.Discovery().RESTClient().Get().AbsPath("/openid/v1/jwks").DoRaw(ctx)
+		},
 		Kube: kube, Dynamic: custom,
 		Sender: statesender.Config{
 			Origin: origin.String(), Token: tokenIn(env("REPORT_TOKEN_FILE")), TimeFile: env("TIME_FILE"), Client: eachOnItsOwn(), Logf: logf,
-			Prove: watcher.TokenProof(kube, env("POD_NAMESPACE"), env("SERVICE_ACCOUNT"), origin.String()),
+			Prove:       watcher.TokenProof(kube, env("POD_NAMESPACE"), env("SERVICE_ACCOUNT"), origin.String()),
+			ProveKeySet: watcher.KeySetProof(kube, env("POD_NAMESPACE"), env("SERVICE_ACCOUNT"), origin.String()),
 		},
 	}, nil
 }

@@ -54,12 +54,14 @@ var (
 	stateWatcherManifests   = tmpl.Must("the state watcher", stateWatcherTemplate)
 )
 
-// The report dry-runs each fixture of one ConfigMap in the probe namespace, and reads what the scan last kept from another.
+// The report dry-runs each fixture of one ConfigMap in the probe namespace, reads what the scan last kept from another,
+// and leaves the state watcher its own readings in a third.
 const (
 	admissionProbeNamespace = "mitstack-admission-probe"
 	admissionFixturesName   = "admission-fixtures"
 	securityScanNamespace   = nodeconfig.SecurityScanNamespace
 	securityScansConfigMap  = "mitstack-security-scans"
+	readingsConfigMap       = "mitstack-node-readings"
 )
 
 // fixture is one admission fixture, under the name of the rule it breaks.
@@ -337,16 +339,33 @@ type customKind struct{ Namespace, Group, Resource string }
 // StateWatcherManifests renders the state watcher against the origin of URL, with a right to the runners only where the
 // cluster holds a runner pool, since the API server knows no such kind elsewhere.
 func StateWatcherManifests(in Inputs) ([]byte, error) {
+	return renderStateWatcher(in, in.ToolsImage)
+}
+
+// DirectStateWatcherManifests renders the state watcher for a running cluster whose mirror lacks ToolsImage, which must
+// be tools.Image: its nodes pull that one image from GitHub itself.
+func DirectStateWatcherManifests(in Inputs) ([]byte, error) {
+	path, onGitHub := strings.CutPrefix(in.ToolsImage, "ghcr.io/")
+	if !onGitHub || in.ToolsImage != tools.Image {
+		return nil, fmt.Errorf("tools image %q is not %s, the one image a node may pull past its mirror", in.ToolsImage, tools.Image)
+	}
+	// containerd matches a mirror by the whole host, so the port alone sends this name past the one for ghcr.io.
+	return renderStateWatcher(in, "ghcr.io:443/"+path)
+}
+
+func renderStateWatcher(in Inputs, image string) ([]byte, error) {
 	data, err := in.besideThePlatform(StateWatcher)
 	if err != nil {
 		return nil, err
 	}
+	data["Image"] = image
 	custom := []customKind{{rollout.ArgoCDNamespace, "argoproj.io", "applications"}}
 	if in.Runners != nil {
 		data["Runners"] = components.RunnersNamespace
 		custom = append(custom, customKind{components.RunnersNamespace, "actions.github.com", "ephemeralrunners"})
 	}
 	data["Custom"] = custom
+	data["Readings"], data["ReportAccount"] = readingsConfigMap, ReportAccount
 	data["Resource"] = in.Resource
 	data["TokenSecret"] = TokenSecret
 	data["Applications"] = strings.Join([]string{rollout.ClusterApplication, rollout.CredentialsApplication, rollout.ApplicationPrefix + "*"}, ",")

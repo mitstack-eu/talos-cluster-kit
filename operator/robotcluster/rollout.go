@@ -169,7 +169,11 @@ func (c convergence) istioStep(ctx context.Context, due carriage) (carriage, err
 	if due.wait, err = judgeIstio(running, move.pinned); err != nil || due.wait != "" {
 		return due, err
 	}
-	due.held, due.wait, err = c.holdNodeAgents(ctx, due, *read, move.istiod)
+	stated, err := c.req.k.withApplications(ctx, c.req.d, *read, []string{rollout.ApplicationPrefix + istiod})
+	if err != nil {
+		return due, err
+	}
+	due.held, due.wait, err = c.holdNodeAgents(ctx, due, stated, move.istiod)
 	return due, err
 }
 
@@ -551,7 +555,7 @@ func (g *githubAccess) listBlobs(ctx context.Context, head string) (map[string]s
 	return held, nil
 }
 
-// readBack reads a release main holds as stated back from the newest node report.
+// readBack reads a release main holds as stated back from the newest node report and each newer fact of an Application.
 func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *heldRelease) (applied, problem string, err error) {
 	reports, err := g.k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {
@@ -565,19 +569,23 @@ func (g *githubAccess) readBack(ctx context.Context, d contract.Desired, held *h
 	if err != nil {
 		return "", "", err
 	}
-	reading, err := stated.readingOf(held.release, newest.Body)
+	read, err := g.k.withApplications(ctx, d, readOf(*newest), applicationsOf(held.release.Components))
+	if err != nil {
+		return "", fmt.Sprintf("the Applications the cluster states cannot be read to read the component set back: %v", err), nil
+	}
+	reading, err := stated.readingOf(held.release, read.Body)
 	if err != nil {
 		return "", "", err
 	}
 	if reading.Problem != "" {
-		waiting, err := noderollout.NamesWaiting(held.release.Components, readOf(*newest))
+		waiting, err := noderollout.NamesWaiting(held.release.Components, read)
 		if err != nil {
 			return "", "", err
 		}
 		if waiting != "" {
 			waiting += "; "
 		}
-		unplaced, err := leadsWithUnplaced(held.release, readOf(*newest))
+		unplaced, err := leadsWithUnplaced(held.release, read)
 		if err != nil {
 			return "", "", err
 		}

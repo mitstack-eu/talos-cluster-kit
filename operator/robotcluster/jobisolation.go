@@ -55,7 +55,7 @@ func (k *Cluster) IsolatesJobs(ctx context.Context, d contract.Desired) (isolate
 // reportedWorkers is each worker the newest full report lists, a Cloud worker fresh from the release's image naming
 // the release, and the release each is judged by.
 func (k *Cluster) reportedWorkers(ctx context.Context, d contract.Desired) ([]report.NodeVersion, string, error) {
-	newest, _, unread := k.freshFullReport(ctx, d)
+	newest, unread := k.freshReport(k.readFull(ctx, d))
 	if unread != "" {
 		return nil, "", handler.Wait("%s, so whether each worker isolates its CI jobs is unknown", unread)
 	}

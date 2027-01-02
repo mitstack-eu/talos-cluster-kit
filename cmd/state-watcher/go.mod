@@ -3,7 +3,7 @@ module github.com/mitstack-eu/talos-cluster-kit/cmd/state-watcher
 go 1.26.10
 
 require (
-	github.com/mitstack-eu/block-kit v0.143.1
+	github.com/mitstack-eu/block-kit v0.145.3
 	github.com/stretchr/testify v1.12.1
 	k8s.io/api v0.37.1
 	k8s.io/apimachinery v0.37.1

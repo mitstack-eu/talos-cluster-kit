@@ -81,7 +81,7 @@ func ttlStepCalls(t *testing.T, tools *testutil.Tools) []string {
 	t.Helper()
 	var calls []string
 	for _, call := range tools.Calls(t) {
-		if call == "kubectl "+selfCheck || strings.HasPrefix(call, "kubectl patch") {
+		if call == "kubectl "+selfCheck || strings.HasPrefix(call, "kubectl patch jobs.batch") {
 			calls = append(calls, call)
 		}
 	}

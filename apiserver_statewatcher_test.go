@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os/exec"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -56,12 +57,41 @@ func clusterIs(state, reason string) stateMessage {
 
 // stateRequest is one request the platform's stand-in took, with who sent it as its proof names them.
 type stateRequest struct {
-	Complete bool           `json:"complete"`
-	Messages []stateMessage `json:"messages"`
+	Complete bool            `json:"complete"`
+	Messages []stateMessage  `json:"messages"`
+	Facts    []statedFact    `json:"facts"`
+	KeySet   json.RawMessage `json:"keySet"`
 	token    string
 	subject  string
 	audience []string
 	digest   string
+}
+
+// statedFact is one fact of a request to the platform.
+type statedFact struct {
+	Name  string    `json:"name"`
+	Value any       `json:"value"`
+	At    time.Time `json:"at"`
+}
+
+// statedFacts are the newest facts the platform's stand-in took, by name.
+type statedFacts struct {
+	mu     sync.Mutex
+	newest map[string]statedFact
+}
+
+func (f *statedFacts) take(facts []statedFact) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, fact := range facts {
+		f.newest[fact.Name] = fact
+	}
+}
+
+func (f *statedFacts) fact(name string) statedFact {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.newest[name]
 }
 
 func readStateRequest(t *testing.T, r *http.Request) stateRequest {
@@ -84,7 +114,7 @@ func readStateRequest(t *testing.T, r *http.Request) stateRequest {
 }
 
 // stateWatcherServer is an API server that holds the rendered watcher and an app's Deployment, the watcher's manifest,
-// the platform's stand-in it is rendered for and the state requests that stand-in takes.
+// the platform's stand-in it is rendered for, the requests with states that stand-in takes and the facts it is told.
 type stateWatcherServer struct {
 	*apiServer
 	components []components.Manifest
@@ -92,14 +122,19 @@ type stateWatcherServer struct {
 	url        string
 	caDir      string
 	taken      chan stateRequest
+	facts      *statedFacts
 }
 
 func startStateWatcherServer(t *testing.T) stateWatcherServer {
 	t.Helper()
-	s := stateWatcherServer{apiServer: startAPIServer(t, auditedWatches...), taken: make(chan stateRequest, 64)}
+	s := stateWatcherServer{apiServer: startAPIServer(t, auditedWatches...), taken: make(chan stateRequest, 64), facts: &statedFacts{newest: map[string]statedFact{}}}
 	s.installArgoCDTypes(t)
 	s.url, s.caDir = serveHTTPS(t, networkAddress(t, s.etcd, "Gateway"), func(w http.ResponseWriter, r *http.Request) {
-		s.taken <- readStateRequest(t, r)
+		got := readStateRequest(t, r)
+		s.facts.take(got.Facts)
+		if got.Complete || len(got.Messages) > 0 || len(got.Facts) == 0 {
+			s.taken <- got
+		}
 		_, _ = io.WriteString(w, `{"refused":[]}`)
 	})
 	plane := tokenAndLeasePlane(t, time.Now())
@@ -191,9 +226,92 @@ func (s stateWatcherServer) next(t *testing.T, watcher *followedContainer) state
 	return stateRequest{}
 }
 
+// installTypes installs the types that the named components of a cluster and of its hosting set bring.
+func (s stateWatcherServer) installTypes(t *testing.T, names ...string) {
+	t.Helper()
+	for _, name := range names {
+		for _, doc := range testutil.Documents(t, testutil.Manifest(t, name, s.components, components.HostingServed().Served).Bytes) {
+			if doc["kind"] == "CustomResourceDefinition" {
+				s.admin(t, jsonOf(t, doc), "create", "-f", "-")
+				s.admin(t, nil, "wait", "--for=condition=Established", "crd/"+testutil.Field(t, doc, "metadata", "name").(string), "--timeout=30s")
+			}
+		}
+	}
+}
+
+// joinNode creates a node with cpu and memory to allocate, as its kubelet does.
+func (s stateWatcherServer) joinNode(t *testing.T, name, cpu, memory string) {
+	t.Helper()
+	s.admin(t, []byte(`{apiVersion: v1, kind: Node, metadata: {name: `+name+`}}`), "create", "-f", "-")
+	s.beat(t, name, time.Now())
+	s.setStatus(t, "", "node/"+name, map[string]any{"allocatable": map[string]any{"cpu": cpu, "memory": memory, "pods": "110"}})
+}
+
+func allocatable(nodes any) map[string]any {
+	room := map[string]any{}
+	listed, _ := nodes.([]any)
+	for _, node := range listed {
+		room[node.(map[string]any)["name"].(string)] = node.(map[string]any)["allocatable"]
+	}
+	return room
+}
+
+func TestAPIServer_EachFactABlockReadsReachesThePlatformAndANodeThatJoinsAddsItsAllocatable(t *testing.T) {
+	server := startStateWatcherServer(t)
+	server.installTypes(t, "cloudnative-pg", "plugin-barman-cloud", "external-secrets")
+	server.setReady(t, 1, "rolled out")
+	server.joinNode(t, "node-a", "4", "8Gi")
+	server.createPod(t, "web-1", "node-a", "registry.k8s.io/pause:3.10")
+	server.createApplication(t, map[string]any{"name": "shop", "namespace": "argocd"})
+	server.admin(t, []byte(`{apiVersion: v1, kind: PersistentVolumeClaim, metadata: {name: data, namespace: app-shop},
+ spec: {accessModes: [ReadWriteOnce], resources: {requests: {storage: 1Gi}}}}
+---
+{apiVersion: postgresql.cnpg.io/v1, kind: Database, metadata: {name: shop, namespace: app-shop}, spec: {name: shop, owner: shop, cluster: {name: shared}}}
+---
+{apiVersion: barmancloud.cnpg.io/v1, kind: ObjectStore, metadata: {name: backups, namespace: app-shop}, spec: {configuration: {destinationPath: "s3://backups/"}}}`), "create", "-f", "-")
+	server.admin(t, nil, "create", "serviceaccount", reportAccount, "-n", "mitstack-node")
+	room := map[string]any{"cpu": "4", "memory": "8Gi", "pods": "110"}
+
+	watcher := server.startWatcher(t)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		assert.Equal(c, map[string]any{"node-a": room}, allocatable(server.facts.fact("nodes").Value))
+		for index, thing := range map[string]string{"applied-objects": "shop", "pods": "app-shop", "storage-claims": "app-shop", "databases": "app-shop"} {
+			assert.Equal(c, map[string]any{"names": []any{thing}, "complete": true}, server.facts.fact(index).Value, index)
+			assert.NotEmpty(c, server.facts.fact(index+"/"+thing).Value, "%s of %s", index, thing)
+		}
+		subscriptions, _ := server.facts.fact("subscription-objects").Value.(map[string]any)
+		assert.Equal(c, []any{"sub_app"}, subscriptions["names"])
+		assert.Equal(c, false, subscriptions["complete"])
+		assert.Contains(c, subscriptions["kinds"], "externalsecret.external-secrets.io")
+		assert.NotEmpty(c, server.facts.fact("subscription-objects/sub_app").Value)
+		assert.NotEmpty(c, server.facts.fact("backup-windows/app-shop").Value)
+		assert.Equal(c, []any{}, server.facts.fact("ingresses").Value)
+	}, time.Minute, time.Second, "the watcher printed:\n%s", watcher.log())
+
+	joined := time.Now().Truncate(time.Second)
+	server.joinNode(t, "node-b", "16", "32Gi")
+	readings := jsonOf(t, map[string]any{"madeAt": joined.UTC().Format(time.RFC3339), "nodes": []any{}, "cloudNativePG": []any{},
+		"etcd": map[string]any{"leader": "1"}, "ingressAnswers": []any{}, "gateways": []any{}})
+	out, err := server.asIn(t, "mitstack-node", reportAccount, nil, "kubectl", "patch", "configmap", "mitstack-node-readings", "-n", "mitstack-node",
+		"--type", "merge", "-p", string(jsonOf(t, map[string]any{"data": map[string]any{"readings": string(readings)}})))
+	require.NoError(t, err, "the report's account leaving its readings printed:\n%s", out)
+
+	require.EventuallyWithT(t, func(c *assert.CollectT) {
+		nodes := server.facts.fact("nodes")
+		assert.Equal(c, map[string]any{"node-a": room, "node-b": map[string]any{"cpu": "16", "memory": "32Gi", "pods": "110"}}, allocatable(nodes.Value))
+		assert.False(c, nodes.At.Before(joined), "read at %s, before the node joined", nodes.At)
+		for name, value := range map[string]any{"etcd-members": map[string]any{"leader": "1"}, "ingress-answers": []any{}, "gateways": []any{}} {
+			assert.Equal(c, value, server.facts.fact(name).Value, name)
+			assert.WithinDuration(c, joined, server.facts.fact(name).At, time.Millisecond, "%s carries the time of the report's reading, which the sender rounds down", name)
+		}
+	}, time.Minute, time.Second)
+}
+
 func TestAPIServer_ADeploymentThatLosesItsLastReadyPodSendsOneDownMessageThatNamesItsResource(t *testing.T) {
 	server := startStateWatcherServer(t)
 	server.setReady(t, 1, "rolled out")
+	keySet := server.admin(t, nil, "get", "--raw", "/openid/v1/jwks")
 
 	watcher := server.startWatcher(t)
 	opening := server.next(t, watcher)
@@ -205,6 +323,7 @@ func TestAPIServer_ADeploymentThatLosesItsLastReadyPodSendsOneDownMessageThatNam
 	back := server.next(t, watcher)
 
 	assert.True(t, opening.Complete, "the first request lists every resource")
+	assert.JSONEq(t, string(keySet), string(opening.KeySet), "the first request brings the cluster's key set")
 	assert.ElementsMatch(t, []stateMessage{webIs("ok", "", ""), clusterIs("ok", "")}, opening.Messages)
 	assert.Equal(t, []stateMessage{webIs("down", "No pod of web is ready", "")}, lost.Messages)
 	assert.Equal(t, []stateMessage{webIs("ok", "", "")}, back.Messages, "nothing between the loss and the return")
@@ -316,7 +435,9 @@ func TestAPIServer_TheStateWatchersAccountReadsNoSecretChangesNothingAndMintsOnl
 	}, 30*time.Second, time.Second)
 	out, err := run(mint("--audience", server.url, "--audience", body, "--duration", "10m"))
 	require.NoError(t, err, "the proof of a request printed:\n%s", out)
-	out, err = run([]string{"get", "deployments,pods,jobs,cronjobs", "-A"})
+	out, err = run(mint("--audience", server.url, "--audience", "jwks-sha256:"+strings.Repeat("0a", 32), "--duration", "10m"))
+	require.NoError(t, err, "the proof of a key set printed:\n%s", out)
+	out, err = run([]string{"get", "deployments,pods,jobs,cronjobs,nodes,ingresses,persistentvolumeclaims", "-A"})
 	require.NoError(t, err, "reading what it judges printed:\n%s", out)
 
 	for name, request := range map[string][]string{

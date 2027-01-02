@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -77,7 +78,14 @@ func (k *Cluster) sweepGaps(ctx context.Context, d contract.Desired) (left, unpr
 	case runners == nil:
 		return nil, nil
 	}
-	newest, full, unread := k.freshFullReport(ctx, d)
+	full, unread := k.readFull(ctx, d)
+	if unread != "" {
+		return nil, []string{unread}
+	}
+	if full, err = k.withStatedSweeps(ctx, d, full); err != nil {
+		return nil, []string{fmt.Sprintf("the runners the cluster states cannot be read: %v", err)}
+	}
+	newest, unread := k.freshReport(full, "")
 	if unread != "" {
 		return nil, []string{unread}
 	}
@@ -171,21 +179,12 @@ func standingRefusals(scaleSet string, full []observe.NodeReport) []refusedRunne
 	return standing
 }
 
-func (k *Cluster) freshFullReport(ctx context.Context, d contract.Desired) (newest *observe.NodeReport, full []observe.NodeReport, unread string) {
+func (k *Cluster) readFull(ctx context.Context, d contract.Desired) (full []observe.NodeReport, unread string) {
 	reports, err := k.cfg.NodeReports(ctx, d, d.SubscriptionID)
 	if err != nil {
-		return nil, nil, fmt.Sprintf("the node reports cannot be read: %v", err)
+		return nil, fmt.Sprintf("the node reports cannot be read: %v", err)
 	}
-	full = fullReports(reports)
-	newest = operator.NewestReport(full, time.Time{})
-	if newest == nil {
-		return nil, nil, "no node report that read everything has reached the platform"
-	}
-	if k.cfg.Now().Sub(newest.ReceivedAt) > staleReportBound {
-		return nil, nil, fmt.Sprintf("the newest node report that read everything was received at %s, more than %d minutes ago",
-			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleReportBound/time.Minute))
-	}
-	return newest, full, ""
+	return fullReports(reports), ""
 }
 
 // fullReports drops each report of a failed read, which carries no runner sweep and would hide the one before it.
@@ -196,6 +195,38 @@ func fullReports(reports []observe.NodeReport) []observe.NodeReport {
 		}
 		return json.Unmarshal(r.Body, &body) == nil && body.Error != nil
 	})
+}
+
+// freshReport is the newest of what readFull answers, or why the cluster's state is unknown.
+func (k *Cluster) freshReport(full []observe.NodeReport, unread string) (*observe.NodeReport, string) {
+	if unread != "" {
+		return nil, unread
+	}
+	newest := operator.NewestReport(full, time.Time{})
+	if newest == nil {
+		return nil, "no node report that read everything has reached the platform"
+	}
+	if k.cfg.Now().Sub(newest.ReceivedAt) > staleReportBound {
+		return nil, fmt.Sprintf("the newest node report that read everything was received at %s, more than %d minutes ago",
+			newest.ReceivedAt.UTC().Format(time.RFC3339), int(staleReportBound/time.Minute))
+	}
+	return newest, ""
+}
+
+// withStatedSweeps puts the sweeps of a newer fact beside those of the reports, and in place of the newest report's when
+// both are the same sweeps, since a removal counted twice reads as a runner GitHub still lists.
+func (k *Cluster) withStatedSweeps(ctx context.Context, d contract.Desired, full []observe.NodeReport) ([]observe.NodeReport, error) {
+	stated, err := k.withFact(ctx, d, full, contract.FactRunners, "runners")
+	last := operator.NewestReport(full, time.Time{})
+	if err != nil || last == nil || len(stated) == len(full) {
+		return stated, err
+	}
+	reported, reportedErr := sweepsOf(*last)
+	sweeps, statedErr := sweepsOf(stated[len(full)])
+	if reportedErr != nil || statedErr != nil || !reflect.DeepEqual(reported, sweeps) {
+		return stated, nil
+	}
+	return slices.DeleteFunc(stated, func(r observe.NodeReport) bool { return r.ReceivedAt.Equal(last.ReceivedAt) }), nil
 }
 
 // sweepsOf also reads the single entry an earlier kit, which swept one scale set, wrote in place of a list.
